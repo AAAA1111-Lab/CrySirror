@@ -9,7 +9,7 @@ use std::io::{Read, Seek};
 
 pub struct FlvStream<R> {
     demux: Demux<R>,
-    codec: H263State,
+    codec: SparkDecoder,
     pending: Option<Packet>,
     info: VideoInfo,
     last: Option<u32>,
@@ -29,6 +29,71 @@ fn picture(packet: &Packet) -> Result<&[u8]> {
     Ok(&packet.data[1..])
 }
 
+/// Device-free Sorenson Spark packet decoder shared with container-hosted Flash.
+pub struct SparkDecoder(H263State);
+
+impl Default for SparkDecoder {
+    fn default() -> Self {
+        Self(H263State::new(DecoderOption::SORENSON_SPARK_BITSTREAM))
+    }
+}
+
+impl SparkDecoder {
+    /// Validate a packet header and return the actual size and reference mode.
+    pub fn inspect(&self, bytes: &[u8]) -> Result<([u32; 2], bool)> {
+        let pic = self
+            .0
+            .parse_picture(&mut H263Reader::from_source(bytes), None)
+            .context("FLV Sorenson Spark header")?
+            .context("missing FLV picture header")?;
+        let (w, h) = pic
+            .format
+            .and_then(|f| f.into_width_and_height())
+            .context("FLV dimensions")?;
+        let (w, h) = (u32::from(w), u32::from(h));
+        ensure!(w <= 8192 && h <= 8192, "FLV dimensions exceed media limits");
+        crysirror_image::rgba_len(w, h)?;
+        let key = match pic.picture_type {
+            PictureTypeCode::IFrame => true,
+            PictureTypeCode::PFrame | PictureTypeCode::DisposablePFrame => false,
+            ref other => anyhow::bail!("unsupported Spark picture type {other:?}"),
+        };
+        Ok(([w, h], key))
+    }
+
+    pub fn decode(&mut self, bytes: &[u8], expected_size: Option<[u32; 2]>) -> Result<Frame> {
+        let ([width, height], key) = self.inspect(bytes)?;
+        ensure!(
+            expected_size.is_none_or(|size| size == [width, height]),
+            "FLV resolution changed"
+        );
+        if key {
+            *self = Self::default();
+        }
+        self.0
+            .decode_next_picture(&mut H263Reader::from_source(bytes))
+            .context("decode FLV Sorenson Spark")?;
+        let out = self
+            .0
+            .get_last_picture()
+            .context("FLV decoder produced no picture")?;
+        let (y, u, v) = out.as_yuv();
+        let rgba = crate::i420::rgba(
+            width,
+            height,
+            [y, u, v],
+            [width as usize, out.chroma_samples_per_row()],
+        )?;
+        self.0.cleanup_buffers();
+        Ok(Frame {
+            pts_ms: 0,
+            width,
+            height,
+            rgba,
+        })
+    }
+}
+
 impl<R: Read + Seek + Send> FlvStream<R> {
     pub fn new(reader: R, mut cancelled: impl FnMut() -> bool) -> Result<Self> {
         let mut demux = Demux::new(reader)?;
@@ -36,29 +101,20 @@ impl<R: Read + Seek + Send> FlvStream<R> {
         let first = demux
             .next_video(&mut cancelled)?
             .context("FLV has no readable video packet")?;
-        let codec = H263State::new(DecoderOption::SORENSON_SPARK_BITSTREAM);
-        let pic = codec
-            .parse_picture(&mut H263Reader::from_source(picture(&first)?), None)
-            .context("FLV Sorenson Spark header")?
-            .context("missing FLV picture header")?;
+        let codec = SparkDecoder::default();
+        let ([w, h], key) = codec.inspect(picture(&first)?)?;
         ensure!(
-            matches!(pic.picture_type, PictureTypeCode::IFrame) && first.data[0] >> 4 == 1,
+            key && first.data[0] >> 4 == 1,
             "FLV must start with a keyframe"
         );
-        let (w, h) = pic
-            .format
-            .and_then(|f| f.into_width_and_height())
-            .context("FLV dimensions")?;
-        ensure!(w <= 8192 && h <= 8192, "FLV dimensions exceed media limits");
-        crysirror_image::rgba_len(u32::from(w), u32::from(h))?;
         Ok(Self {
             demux,
             codec,
             pending: Some(first),
             info: VideoInfo {
                 container: Container::Flv,
-                width: w.into(),
-                height: h.into(),
+                width: w,
+                height: h,
                 fps: None,
             },
             last: None,
@@ -100,42 +156,12 @@ impl<R: Read + Seek + Send> FlvStream<R> {
             self.last.is_none_or(|last| last <= packet.timestamp_ms),
             "FLV video timestamps moved backwards"
         );
-        let bytes = picture(&packet)?;
-        let pic = self
+        let mut frame = self
             .codec
-            .parse_picture(&mut H263Reader::from_source(bytes), None)
-            .context("FLV Sorenson Spark header")?
-            .context("missing FLV picture header")?;
-        let (w, h) = pic
-            .format
-            .and_then(|f| f.into_width_and_height())
-            .context("FLV dimensions")?;
-        ensure!(
-            [u32::from(w), u32::from(h)] == self.metadata().size,
-            "FLV resolution changed"
-        );
-        self.codec
-            .decode_next_picture(&mut H263Reader::from_source(bytes))
-            .context("decode FLV Sorenson Spark")?;
-        let out = self
-            .codec
-            .get_last_picture()
-            .context("FLV decoder produced no picture")?;
-        let (y, u, v) = out.as_yuv();
-        let rgba = crate::i420::rgba(
-            w.into(),
-            h.into(),
-            [y, u, v],
-            [usize::from(w), out.chroma_samples_per_row()],
-        )?;
-        self.codec.cleanup_buffers();
+            .decode(picture(&packet)?, Some([self.info.width, self.info.height]))?;
+        frame.pts_ms = packet.timestamp_ms.into();
         self.last = Some(packet.timestamp_ms);
-        Ok(Some(Frame {
-            pts_ms: packet.timestamp_ms.into(),
-            width: w.into(),
-            height: h.into(),
-            rgba,
-        }))
+        Ok(Some(frame))
     }
 }
 
@@ -148,7 +174,7 @@ impl<R: Read + Seek + Send> VideoStream for FlvStream<R> {
     }
     fn rewind(&mut self) -> Result<()> {
         self.demux.rewind()?;
-        self.codec = H263State::new(DecoderOption::SORENSON_SPARK_BITSTREAM);
+        self.codec = SparkDecoder::default();
         self.pending = None;
         self.last = None;
         self.failed = false;

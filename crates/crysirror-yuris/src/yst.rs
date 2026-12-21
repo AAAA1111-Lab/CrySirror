@@ -605,10 +605,6 @@ impl Runtime {
                     asset.to_ascii_lowercase().ends_with(".swf"),
                     "YST FLASH needs a loose SWF"
                 );
-                ensure!(
-                    !asset.to_ascii_lowercase().ends_with(".flv.swf"),
-                    "YST FLASH external FLV wrapper needs a scoped media backend"
-                );
                 let x = a
                     .get("X")
                     .map(|v| self.integer(v, -8192, 8192))
@@ -1181,6 +1177,15 @@ impl Runtime {
                     "unexpected quote inside YST string literal"
                 );
                 out.push_str(text);
+            } else if let Some(numeric) = piece.strip_prefix('$').filter(|v| v.starts_with('@')) {
+                // 0.276 sample 009 renders FLASHINFO's integer frame counts
+                // through the original $@NAME decimal-text conversion.
+                Self::variable(numeric)?;
+                let (value, float) = self.expr(numeric)?;
+                ensure!(!float && value.is_finite() && value.fract() == 0. &&
+                    (i32::MIN as f64..=i32::MAX as f64).contains(&value),
+                    "unsupported YST non-integer string conversion {piece}");
+                out.push_str(&(value as i32).to_string());
             } else {
                 if let Some(index) = piece
                     .strip_prefix("$_RSTR(")
@@ -1740,11 +1745,11 @@ impl Runtime {
         };
         if a.contains_key("RECTPAINT") || a.contains_key("RECTPAINT3") {
             only(&a, &["NO", "ID", "RECTPAINT", "RECTPAINT3", "SET"])?;
-            ensure!(
-                src.asset.is_none() && src.text.is_none(),
-                "YST paint requires a standalone color layer"
-            );
             let clear = a.contains_key("RECTPAINT3");
+            ensure!(
+                src.asset.is_none() && (clear || src.text.is_none()),
+                "YST paint requires a standalone color or text canvas"
+            );
             if clear {
                 ensure!(
                     !a.contains_key("RECTPAINT"),
@@ -1752,6 +1757,9 @@ impl Runtime {
                 );
                 self.arg(&a, "RECTPAINT3", 1, 1)?;
                 self.arg(&a, "SET", 0, 0)?;
+                // The script clears the canvas pixels before painting each
+                // frame-counter label; remove the previous text backing too.
+                l.text = None;
                 l.solid = Some([0; 4]);
             } else {
                 self.arg(&a, "RECTPAINT", 1, 1)?;
@@ -3194,7 +3202,7 @@ impl Runtime {
                     "WAIT" => {
                         let a = syn::args(&raw)?;
                         only(&a, &["FRAME"])?;
-                        let n = self.arg(&a, "FRAME", 0, 65_535)? as u64;
+                        let n = self.arg(&a, "FRAME", 0, i32::MAX)? as u64;
                         if n > 0 {
                             if self.current_id.is_none() {
                                 self.controls_next = true;

@@ -6,7 +6,8 @@
 //! presentation and audio device: each tick returns the read-back RGBA
 //! frame (presented as one dynamic surface) and 48 kHz stereo PCM mixed by
 //! Ruffle's software mixer. The movie is read through the client's scoped
-//! asset storage. Inline movie loading explicitly disables external resources.
+//! asset storage. Embedded loading denies external resources except an explicit,
+//! same-name FLV companion in the same asset directory.
 use crate::native_app::graph_flash::{capture_player_frame, new_descriptors, panic_message};
 use anyhow::{Context, Result, bail, ensure};
 use crysirror_core::{
@@ -42,6 +43,9 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 use url::{ParseError, Url};
+
+#[path = "flash_flv.rs"]
+mod flash_flv;
 
 const FRAME: u32 = 0xf1a5_0000;
 const SAMPLE_RATE: u32 = 48_000;
@@ -126,25 +130,33 @@ pub struct TimelinePosition {
 
 // Default Ruffle's navigator can open file URLs. Inline SWF assets do not
 // receive that capability or any browser/network/fs handles.
-#[derive(Default)]
-struct ClosedNavigator(NullNavigatorBackend);
+struct ClosedNavigator {
+    null: NullNavigatorBackend,
+    base: String,
+    companion: Option<flash_flv::Companion>,
+}
 impl NavigatorBackend for ClosedNavigator {
     fn navigate_to_url(
         &self, _: &str, _: &str, _: Option<(NavigationMethod, indexmap::IndexMap<String, String>)>,
     ) {}
-    fn fetch(&self, _: NavRequest) -> OwnedFuture<Box<dyn SuccessResponse>, ErrorResponse> {
-        async_return(Err(create_specific_fetch_error("external Flash resources disabled", "asset-local://movie", "")))
+    fn fetch(&self, request: NavRequest) -> OwnedFuture<Box<dyn SuccessResponse>, ErrorResponse> {
+        if let Some(response) = self.companion.as_ref().and_then(|c| c.fetch(&request)) {
+            return async_return(Ok(response));
+        }
+        async_return(Err(create_specific_fetch_error("external Flash resources disabled", &self.base, "")))
     }
     fn resolve_url(&self, url: &str) -> Result<Url, ParseError> {
-        url_from_relative_url("asset-local://movie/main.swf", url)
+        url_from_relative_url(&self.base, url)
     }
-    fn spawn_future(&mut self, _: OwnedFuture<(), loader::Error>) {}
+    fn spawn_future(&mut self, future: OwnedFuture<(), loader::Error>) {
+        if let Some(companion) = &self.companion { companion.spawn(future); }
+    }
     fn pre_process_url(&self, url: Url) -> Url { url }
     fn connect_socket(
         &mut self, host: String, port: u16, timeout: Duration, handle: SocketHandle,
         receiver: async_channel::Receiver<Vec<u8>>, sender: async_channel::Sender<SocketAction>,
     ) {
-        self.0.connect_socket(host, port, timeout, handle, receiver, sender);
+        self.null.connect_socket(host, port, timeout, handle, receiver, sender);
     }
 }
 
@@ -190,27 +202,53 @@ fn inline_movie_bytes(mut data: Vec<u8>) -> Result<Vec<u8>> {
     Ok(data)
 }
 
-fn run_worker(storage: Arc<dyn ClientStorage>, path: VfsPath, scope: PlaybackScope, requests: mpsc::Receiver<Request>,
-    replies: mpsc::SyncSender<Reply>) -> Result<()> {
-    let reader = storage.open_read(&path).with_context(|| format!("open {}", path.relative()))?;
+fn read_asset(storage: &dyn ClientStorage, path: &VfsPath, max: u64) -> Result<Vec<u8>> {
+    let reader = storage.open_read(path).with_context(|| format!("open {}", path.relative()))?;
     let len = reader.len()?;
-    let max = if matches!(scope, PlaybackScope::Embedded { .. }) { MAX_INLINE_SWF_BYTES } else { MAX_MOVIE_BYTES };
-    ensure!(len > 0 && len <= max, "unsupported SWF size {len}");
+    ensure!(len > 0 && len <= max, "unsupported asset size {len}: {}", path.relative());
     let mut data = vec![0; len as usize];
     let mut at = 0;
     while at < data.len() {
         let n = reader.read_at(at as u64, &mut data[at..])?;
-        ensure!(n > 0, "truncated SWF {}", path.relative());
+        ensure!(n > 0 && n <= data.len() - at, "invalid read: {}", path.relative());
         at += n;
     }
-    if matches!(scope, PlaybackScope::Embedded { .. }) {
+    Ok(data)
+}
+
+fn inline_url(name: &str) -> Result<Url> {
+    let mut url = Url::parse("asset-local://movie/")?;
+    url.path_segments_mut().map_err(|_| anyhow::anyhow!("invalid embedded Flash origin"))?
+        .pop_if_empty().push(name);
+    Ok(url)
+}
+
+fn run_worker(storage: Arc<dyn ClientStorage>, path: VfsPath, scope: PlaybackScope, requests: mpsc::Receiver<Request>,
+    replies: mpsc::SyncSender<Reply>) -> Result<()> {
+    let embedded = matches!(scope, PlaybackScope::Embedded { .. });
+    let max = if embedded { MAX_INLINE_SWF_BYTES } else { MAX_MOVIE_BYTES };
+    let mut data = read_asset(storage.as_ref(), &path, max)?;
+    let name = path.relative().rsplit('/').next().context("Flash name")?;
+    let mut companion = None;
+    let origin = if embedded {
         data = inline_movie_bytes(data)?;
-    }
-    let name = path.relative().rsplit('/').next().unwrap_or("movie.swf").replace(' ', "%20");
-    let origin = if matches!(scope, PlaybackScope::Embedded { .. }) {
-        "asset-local://movie/main.swf".to_owned()
-    } else { format!("file:///flash/{name}") };
-    let movie = SwfMovie::from_data(&data, origin, None, None)
+        if name.to_ascii_lowercase().ends_with(".flv.swf") {
+            let relative = &path.relative()[..path.relative().len() - 4];
+            let asset = VfsPath::new(Mount::Asset, relative)?;
+            ensure!(asset.relative() == relative, "noncanonical Flash companion path");
+            let bytes = read_asset(storage.as_ref(), &asset, flash_flv::MAX_COMPANION_BYTES)
+                .with_context(|| format!("Flash needs companion {relative}"))?;
+            // Admit only a supported ordinary FLV, not arbitrary local files.
+            crysirror_video::flv::FlvStream::new(std::io::Cursor::new(bytes.as_slice()), || false)
+                .with_context(|| format!("unsupported Flash companion {relative}"))?;
+            let companion_name = relative.rsplit('/').next().context("Flash companion name")?;
+            companion = Some(flash_flv::Companion::new(inline_url(companion_name)?, bytes));
+        }
+        inline_url(name)?.to_string()
+    } else {
+        format!("file:///flash/{}", name.replace(' ', "%20"))
+    };
+    let movie = SwfMovie::from_data(&data, origin.clone(), None, None)
         .map_err(|e| anyhow::anyhow!("SWF {}: {e}", path.relative()))?;
     let size = [movie.width().to_pixels().round() as u32, movie.height().to_pixels().round() as u32];
     ensure!(size.iter().all(|v| (1..=8192).contains(v)), "unsupported SWF stage {size:?}");
@@ -230,8 +268,10 @@ fn run_worker(storage: Arc<dyn ClientStorage>, path: VfsPath, scope: PlaybackSco
     let embedded_autoplay = if let PlaybackScope::Embedded { autoplay } = scope {
         Some(autoplay)
     } else { None };
+    let futures = companion.as_ref().map(|c| c.futures.clone());
     let builder = if embedded_autoplay.is_some() {
-        builder.with_navigator(ClosedNavigator::default())
+        builder.with_navigator(ClosedNavigator { null: NullNavigatorBackend::default(), base: origin, companion })
+            .with_video(flash_flv::SharedVideo::default())
             .with_autoplay(true)
             .with_max_execution_duration(Duration::from_millis(100))
     } else {
@@ -250,6 +290,10 @@ fn run_worker(storage: Arc<dyn ClientStorage>, path: VfsPath, scope: PlaybackSco
     while let Ok(request) = requests.recv() {
         let Request::Tick { elapsed_ms, events } = request else { break };
         let result = catch_unwind(AssertUnwindSafe(|| -> Result<Reply> {
+            if let Some(futures) = &futures {
+                // NetStream loader takes the player lock. Poll only outside it.
+                flash_flv::poll_futures(futures)?;
+            }
             let position = {
                 let mut p = player.lock().map_err(|_| anyhow::anyhow!("Ruffle player mutex was poisoned"))?;
                 for event in events {

@@ -619,24 +619,46 @@ screensaver interoperability or Windows parity. The exact release suite
 passed 13/13 stock tests (including 010's intentional headless refusal)
 and 19/19 units.
 
-## Loose YST Flash commands: scoped self-contained SWF
+## Loose YST Flash commands: SWF and scoped FLV companions
 
 On supported desktop targets `FLASH`, `FLASHINFO` and `FLASHEND` now
 use the existing CrySirror Ruffle worker, not an installed Flash Player.
 The movie is loaded only through the current client's asset capability.
-Embedded navigation refuses file, network and socket access. Plain FWS
+Embedded navigation refuses file, network and socket access. The one
+exception is the exact owner-scoped `.flv` sibling for an inline
+`.flv.swf` wrapper. Plain FWS
 and bounded zlib CWS are admitted; protected tags and unsupported
 encodings are rejected. Output is an owner-scoped top layer at the
 scripted rectangle; its frame count, position and play state come from
 Ruffle. Ending the movie removes the layer and releases its surface.
 
-This path is not a 009 or 011 playback result. Original 009 references an
-absent SWF. Original 011 supplies a small SWF wrapper but its authoring
-notes require an independently supplied, matching FLV. Companion-resource
-playback is not wired into this embedded service. The separate shared
-[FLV reader and media worker](shared-flv.md) do not change embedded
-Ruffle resource permissions or establish 011 playback.
-It does not fall back to filesystem paths or substitute another asset.
+Original 009 expects the user to supply a SWF; original 011 ships a
+small SWF wrapper and expects the user to supply the identically named
+FLV. Neither video asset comes in the stock demo bundle. The existing
+Ruffle worker uses the same [shared FLV/Spark decoder](shared-flv.md) as
+the native media layer for supported companion FLV1 pictures. It does not
+fall back to filesystem paths or substitute another asset.
+
+`official_flash_routes_run_with_author_supplied_companions` runs the stock
+009 and 011 YST sources using a separate self-authored SWF and two FLVs
+(MP3 and AAC), as the author instructions allow. The 011 SWF wrapper is
+unchanged. Set `CRYSIRROR_YST_0276_BUNDLE` to the original 11-demo directory
+and run:
+
+```sh
+cargo test --locked --offline --release -p crysirror-yuris --test official_yst \
+  official_flash_routes_run_with_author_supplied_companions -- --ignored
+```
+
+The macOS arm64 release suite passed 14/14, including 010's intentional
+headless refusal. On the two Flash routes, original 009 displayed its frame
+counter, and the original 011 wrapper rendered the supplied FLV and delivered
+non-silent host PCM with both MP3 and AAC. Each original script reached
+its `終了.` caption after releasing its video surface. The guard check also
+confirmed that a same-name FLV elsewhere in the asset root does not count as a
+companion. The `$@NAME` decimal counter conversion, zero-alpha clears of text
+canvases, and `WAIT[FRAME=10000000]` are exercised without altering the
+original scripts. No hardware audio playback is claimed.
 
 The self-authored offscreen Runtime check is self-contained:
 

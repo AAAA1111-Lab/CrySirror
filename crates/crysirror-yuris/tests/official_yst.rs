@@ -1103,3 +1103,105 @@ fn official_monitor_profile_requires_a_real_native_window() {
     }
     panic!("original 010 did not reach its native window capability check");
 }
+
+#[cfg(not(any(target_os = "vita", target_os = "horizon", target_arch = "wasm32")))]
+#[test]
+#[ignore = "requires stock YST sample_009/sample_011 and an offscreen Ruffle renderer"]
+fn official_flash_routes_run_with_author_supplied_companions() {
+    use crysirror_core::state::ClientId;
+    const SURFACE: &str = "__surface/4054122496";
+    for (demo, sound) in [
+        ("sample_009", None),
+        ("sample_011", Some(include_bytes!("../../crysirror-video/tests/fixtures/flv1_mp3.flv").as_slice())),
+        ("sample_011", Some(include_bytes!("../../crysirror-video/tests/fixtures/flv1_aac.flv").as_slice())),
+    ] {
+        let src = bundle().join(demo);
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        for path in ["config", "script", "cg", "swf"] {
+            std::fs::create_dir(root.join(path)).unwrap();
+        }
+        for file in [YST_PROJECT_CONFIG, YST_SYSTEM_SOURCE, "cg/bg_030.jpg"] {
+            std::fs::copy(src.join(file), root.join(file)).unwrap();
+        }
+        if let Some(sound) = sound {
+            let file = "swf/○○○.flv.swf";
+            std::fs::copy(src.join(file), root.join(file)).unwrap();
+            assert!(!src.join("swf/○○○.flv").exists(),
+                "this test expects the stock archive without a companion");
+            {
+                // An FLV elsewhere in the asset root does not count as the
+                // wrapper's companion, even if it has exactly the same name.
+                std::fs::write(root.join("○○○.flv"), sound).unwrap();
+                let save = tempfile::tempdir().unwrap();
+                let mut missing = boot(root, save.path());
+                let mut error = None;
+                for _ in 0..300 {
+                    if let Err(e) = missing.tick(17, InputFrame::default()) {
+                        error = Some(format!("{e:#}"));
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                }
+                assert!(error.is_some_and(|e| e.contains("Flash needs companion swf/○○○.flv")));
+            }
+            // Same user-supplied asset slot explicitly described by sample 011.
+            std::fs::write(root.join("swf/○○○.flv"), sound).unwrap();
+        } else {
+            // Same user-supplied asset slot explicitly described by sample 009.
+            std::fs::write(root.join("swf/○○○.swf"), authored_stop_movie()).unwrap();
+        }
+        let save = tempfile::tempdir().unwrap();
+        let mut rt = boot(root, save.path());
+        add_cjk_test_font(&mut rt);
+        let (mut visible, mut audible, mut finished, mut counter) = (false, false, false, false);
+        for _ in 0..1500 {
+            tick(&mut rt, false);
+            let inspect = rt.inspect();
+            let layers = inspect["engine"]["layers"]["clients"]["1"].as_object();
+            if let Some(layers) = layers {
+                counter |= layers.values().any(|l| l["paint"]["text"].as_str().is_some_and(|s| s.ends_with(" / 8")));
+                finished = layers.values().any(|l| l["paint"]["text"] == "終了.");
+            }
+            audible |= rt.host.take_pcm_output().iter().flatten().any(|sample| sample.abs() > 0.002);
+            if let Some(surface) = rt.assets.surface(ClientId(1), SURFACE) {
+                assert_eq!(inspect["sessions"][0]["native"]["flash"]["rect"], json!([10, 10, 640, 480]));
+                // Source colors must reach the actual software-decoded, GPU-rendered
+                // surface. A blank Ruffle stage cannot satisfy these predicates.
+                visible |= if demo == "sample_009" {
+                    surface.rgba.chunks_exact(4).any(|p| p[2] > 200 && p[1] < 140)
+                } else {
+                    let mut colors = [0usize; 3];
+                    for p in surface.rgba.chunks_exact(4) {
+                        for c in 0..3 {
+                            colors[c] += usize::from(p[c] > 160 && p[(c + 1) % 3] < 100 && p[(c + 2) % 3] < 100);
+                        }
+                    }
+                    colors.iter().all(|&n| n > 20)
+                };
+            }
+            if finished { break; }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert!(visible && finished, "{demo}: {}", state(&rt));
+        if demo == "sample_009" { assert!(counter, "original frame counter did not update"); }
+        else { assert!(audible, "companion audio did not reach CrySirror PCM"); }
+        assert!(rt.assets.surface(ClientId(1), SURFACE).is_none());
+    }
+}
+
+// A minimal author-generated SWF with an opaque blue stage and frame-8 Stop.
+#[cfg(not(any(target_os = "vita", target_os = "horizon", target_arch = "wasm32")))]
+fn authored_stop_movie() -> Vec<u8> {
+    let mut bits = String::from("01011");
+    for v in [0, 640, 0, 480] { bits.push_str(&format!("{v:011b}")); }
+    while bits.len() % 8 != 0 { bits.push('0'); }
+    let mut file = b"FWS\x07\x00\x00\x00\x00".to_vec();
+    file.extend(bits.as_bytes().chunks(8).map(|c| u8::from_str_radix(std::str::from_utf8(c).unwrap(), 2).unwrap()));
+    file.extend_from_slice(&[0, 12, 8, 0, 0x43, 2, 32, 96, 240]);
+    for _ in 0..7 { file.extend_from_slice(&[0x40, 0]); }
+    file.extend_from_slice(&[0x02, 0x03, 0x07, 0, 0x40, 0, 0, 0]);
+    let len = file.len() as u32;
+    file[4..8].copy_from_slice(&len.to_le_bytes());
+    file
+}

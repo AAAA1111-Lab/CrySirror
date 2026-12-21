@@ -12,9 +12,16 @@ frame rate or duration from metadata hints.
 Scope: ordinary, unfiltered FLV v1 with fixed-size Spark video starting at a
 keyframe; MP3 or AAC when audio is enabled. Not AVC/VP6, encrypted or enhanced
 tags, or live streaming. Dropped MPEG audio frames or arbitrary audio timestamp
-gaps are not reconstructed. This does not change SWF parsing or runtime:
-CrySirror already wraps its pinned third-party Ruffle crates for SWF. YST 011
-still requires the original companion FLV and scoped SWF-to-companion plumbing.
+gaps are not reconstructed.
+
+The existing pinned Ruffle worker runs the SWF and its NetStream timeline.
+For an inline `name.flv.swf`, its only additional asset permission is
+`name.flv` in the same asset directory. The URL retains the original basename,
+including non-ASCII characters. The worker rejects missing siblings instead of
+guessing names or substituting another asset. It bounds the companion to 32 MiB
+and uses the same device-free Spark decoder as shared Media playback. Ruffle
+handles its own movie audio and completion callbacks; CrySirror owns rendering
+and PCM output. The general filesystem, external URLs and sockets remain closed.
 
 The two small fixtures are authored test patterns and tones. Only fixture
 generation uses FFmpeg; validation runs on the engine paths:
@@ -34,5 +41,6 @@ cargo test --locked --offline --release -p crysirror-runtime --lib flv_uses_scop
 
 These checks cover frame pixels and PTS, inter pictures, rewind, cancellation,
 invalid input rejection, the authored frequencies, and frame/PCM scheduling
-through the real scoped Media entry point. No physical audio device or stock
-Flash wrapper is needed for these checks.
+through the real scoped Media entry point. No physical audio device is needed.
+The separate [YST Flash checks](yuris-yst-0276.md) exercise the stock wrapper
+and its completion callback.
