@@ -265,6 +265,35 @@ fn translated_stage_element(
     chain
 }
 
+/// Normalize a stage reference passed as an argument, not just the outer call.
+pub(crate) fn translate_stage_element(
+    ctx: &CommandContext,
+    chain: &[i32],
+) -> Option<(u32, Vec<i32>)> {
+    let first = *chain.first()?;
+    if first != excall_form_key(ctx) as i32 && first != codes::FORM_GLOBAL_EXCALL as i32 {
+        return None;
+    }
+    let (selector, op_pos) =
+        if chain.len() >= 3 && chain[1] == codes::ELM_ARRAY && (chain[2] == 0 || chain[2] == 1) {
+            (chain[2], 3)
+        } else {
+            (1, 1)
+        };
+    let op = *chain.get(op_pos)?;
+    let tail = chain.get(op_pos + 1..).unwrap_or(&[]);
+    let stage_form_id = excall_stage_form_key(ctx, selector);
+    let stage_idx = match op {
+        excall_op::OP_0 => None,
+        excall_op::FRONT | excall_op::BACK | excall_op::NEXT => Some(excall_stage_index(op)?),
+        _ => return None,
+    };
+    Some((
+        stage_form_id,
+        translated_stage_element(stage_form_id, stage_idx, tail),
+    ))
+}
+
 fn with_forwarded_vm_call<F>(ctx: &mut CommandContext, element: Vec<i32>, f: F) -> Result<bool>
 where
     F: FnOnce(&mut CommandContext) -> Result<bool>,

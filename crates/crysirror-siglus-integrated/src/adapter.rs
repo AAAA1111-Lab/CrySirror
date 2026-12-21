@@ -289,10 +289,10 @@ impl Worker {
                                             }
                                         }
                                         if pressed & buttons::WHEEL_UP != 0 {
-                                            session.mouse_wheel(1);
+                                            session.mouse_wheel(120);
                                         }
                                         if pressed & buttons::WHEEL_DOWN != 0 {
-                                            session.mouse_wheel(-1);
+                                            session.mouse_wheel(-120);
                                         }
                                         // A press/release within one host sample still needs
                                         // a native release on the next sample.

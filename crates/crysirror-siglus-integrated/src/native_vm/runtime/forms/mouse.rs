@@ -23,7 +23,7 @@ pub fn dispatch(ctx: &mut CommandContext, args: &[Value]) -> Result<bool> {
     let op = chain[1] as i64;
     match op {
         o if o == ctx.ids.mouse_op_clear as i64 => {
-            ctx.script_input.use_current();
+            ctx.script_input.clear_mouse();
             Ok(true)
         }
         o if o == ctx.ids.mouse_op_next as i64 => {
@@ -75,7 +75,7 @@ pub fn dispatch(ctx: &mut CommandContext, args: &[Value]) -> Result<bool> {
             Ok(true)
         }
         o if o == ctx.ids.mouse_op_wheel as i64 => {
-            let d = ctx.script_input.take_wheel_delta();
+            let d = ctx.script_input.wheel_notches();
             ctx.push(Value::Int(d as i64));
             Ok(true)
         }

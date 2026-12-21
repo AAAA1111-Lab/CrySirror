@@ -56,3 +56,6 @@ use crate::native_vm::runtime::{CommandContext, Value};
 pub fn dispatch_form(ctx: &mut CommandContext, form_id: u32, args: &[Value]) -> Result<bool> {
     global::dispatch_global_form(ctx, form_id, args)
 }
+
+#[cfg(test)]
+mod upstream_properties_tests;
