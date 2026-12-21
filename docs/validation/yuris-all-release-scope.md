@@ -16,7 +16,7 @@ describes the verified native routes separately.
 | Evidence | Results |
 | --- | --- |
 | Official ERIS authoring distributions with Metal title and dialogue | 4 (β3 0.292/0.92, β4.5 0.466/0.19, β4.7 0.479/0.14, β4.8 0.495/0.32) |
-| Additional official 0.276 plain YST demo bundle | 11 demos examined with `crysirror play ROOT --detect-only`; 0 recognized on `a1b35c03` |
+| Additional official 0.276 plain YST demo bundle | 11 demos in the bundle. 0 recognized at `a1b35c03`; standalone native Runtime now runs `sample_005` to its authored ending ([details](yuris-yst-0276.md)) |
 | Other dated entries without a reference sample identified in this audit | 416 |
 | Verified loose compiled YBN / unprotected packaged YPF | 0 / 0 |
 

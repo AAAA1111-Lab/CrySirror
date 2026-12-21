@@ -42,7 +42,7 @@ def parse(page, family, url):
         verified = (date, yuris, eris) in METAL
         loose = (
             "metal_title_and_dialogue" if verified else
-            "yst_demos_not_detected" if yuris == "0.276" else
+            "native_runtime_one_yst_demo" if yuris == "0.276" else
             "unverified"
         )
         sample = (
