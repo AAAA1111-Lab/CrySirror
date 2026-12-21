@@ -9,6 +9,7 @@ script, game asset, Windows executable, or test capture is distributed here.
 
 | Release | Authoring package | SHA-256 |
 | --- | --- | --- |
+| β3 0.285/0.85 | [Vector LZH](https://www.vector.co.jp/download/file/win95/game/fh478684.html), dated 2009-04-22 in the [author’s β3 history](https://yu-ris.net/history/index_b3.html) | `f50666a79a8efe59c7089b574c5f75f403e4729a7eaaa14201122f9cd43a25f8` |
 | β3 0.292/0.92 | Self-extracting original released 2010-05-16 | `5dd0ba7b08ff9c92d344477f3bcfebf3a45062cabf04755f0892ac260330fd40` |
 | β4.5 0.466/0.19 | LZH original released 2014-11-05 | `111c819860cf99635b3f88424786b747f59d3699a3a6d3d6719cb254b44a6c1b` |
 | β4.7 0.479/0.14 | ZIP original released 2021-10-31 | `75e9e6863eaa41158d7e6af5982bf8e7207521ed3ebdc39c004b8ea853c6c3e8` |
@@ -22,12 +23,13 @@ store; it does not run vendor Windows executables.
 
 | Release | Original loose authoring route | Compiled loose `ysbin/.ybn` | Packaged `.ypf` | Commercial distributions |
 | --- | --- | --- | --- | --- |
-| β3 | Title artwork and authored BGM; four visible first-run choices; return to title; fresh-process snapshot restore and the selected original dialogue | Not implemented/tested | Not integrated/tested | Not tested |
+| β3 0.285/0.85 and 0.292/0.92 | Title artwork and authored BGM; four visible first-run choices; return to title; fresh-process snapshot restore and the selected original dialogue | Not implemented/tested | Not integrated/tested | Not tested |
 | β4.5 | Original title and epilogue, nested choices, Basic BGM and fresh-process restore into the next SE line | Not implemented/tested | Not integrated/tested | Not tested |
 | β4.7 | Original title and epilogue, nested choices, Basic BGM and fresh-process restore into the next SE line | Not implemented/tested | Not integrated/tested | Not tested |
 | β4.8 | Same route; stock optional-module scenario text is indexed recursively. E-mote execution itself is not tested | Not implemented/tested | Not integrated/tested | Not tested |
 
 ```sh
+# Run once per original β3 0.285/0.85 or 0.292/0.92 package.
 CRYSIRROR_YURIS_LEGACY_REFERENCE='/path/to/beta3/システム' \
   cargo test --release --locked -p crysirror-yuris --test official_loose -- \
   --ignored --exact official_legacy_title_choice_and_restart
@@ -51,7 +53,7 @@ does not claim comparison to the old release's mixer or a speaker-device test.
 ## CrySirror desktop player smoke
 
 Built the native release player on Apple M4 Max (Metal), without optional
-desktop features. For each of the same four original loose project roots,
+desktop features. For each of the five original loose project roots,
 `crysirror play ROOT --detect-only` reached the correct ERIS profile and
 `crysirror play ROOT --headless --frames N --data-dir DIR --capture FRAME.png`
 rendered the title; a second run with `--input-track TRACK.json` rendered
@@ -64,12 +66,19 @@ cargo build --release --locked -p crysirror-desktop --no-default-features --bin 
 
 | Release | Recognized scripts | Desktop title path | Dialogue reached by scripted keys |
 | --- | ---: | --- | --- |
-| β3 | 6 | Legacy title | `ERISとYU-RISを連動させるサンプルです。` |
+| β3 0.285/0.85 and 0.292/0.92 | 6 each | Legacy title | `ERISとYU-RISを連動させるサンプルです。` |
 | β4.5 | 12 | `Title(4001)` | `ＢＧＭを再生しました。` |
 | β4.7 | 12 | `Title(4001)` | `ＢＧＭを再生しました。` |
 | β4.8 | 18 | `Title(4001)` | `ＢＧＭを再生しました。` |
 
-The desktop logs recorded one active audio source at the β3 title and
+The Vector archive passed its LZH integrity check, and 79 loose YST
+files were present in the sample. 0.285 is admitted by the existing
+legacy `eris092` adapter profile. This is an internal profile name,
+not a claim that the original 0.85 executable was 0.92. For 0.285 the
+native headless Metal run reached the original title at frame 300 and
+the original minigame dialogue at frame 400 through the same input track.
+
+The earlier desktop logs recorded one active audio source at the β3 title and
 the β4 Basic dialogue; headless checks do not validate hardware playback.
 A synthetic launcher check also confirmed that an invalid legacy title
 marker does not match and that a nested scenario symlink outside the

@@ -67,9 +67,9 @@ describes the verified native routes separately.
 
 | Evidence | Results |
 | --- | --- |
-| Official ERIS authoring distributions with Metal title and dialogue | 4 (β3 0.292/0.92, β4.5 0.466/0.19, β4.7 0.479/0.14, β4.8 0.495/0.32) |
+| Official ERIS authoring distributions with Metal title and dialogue | 5 (β3 0.285/0.85 and 0.292/0.92, β4.5 0.466/0.19, β4.7 0.479/0.14, β4.8 0.495/0.32) |
 | Additional official 0.276 plain YST demo bundle | 11 demos in the bundle; eleven distinct stock demo routes verified with native Runtime or CrySirror Metal evidence: 001 tutorial through its authored ending, including numbered-save persistence and actual Z/alpha-gated click, 002 authored menu/Exit, all three branches, and Park playthrough through the ending, 003 keyboard title-to-game movement and firing, spawned-enemy collision, return to title and fresh round, 004 right-click script-position rewind and ending, 005 scale/rotation through the ending, 006 pixel-alpha drag, 007 concurrent text analysis through the ending, and 008 mouse maze loss/retry and ending, and 010 real monitor-sized native window with four moving sprites, logical Metal readback and original pointer exit (no swapchain presentation in the background session) plus 009 SWF and 011 SWF/FLV with author-supplied test media ([details](yuris-yst-0276.md)). These passes are scoped to the listed behavior. |
-| Other dated entries without a reference sample identified in this audit | 416 |
+| Other dated entries without a reference sample identified in this audit | 415 |
 | Verified loose compiled YBN / unprotected packaged YPF | 0 / 0 |
 
 The 0.276 developer demos are separate from the later 0.292 ERIS route. Native loose YST now has a bounded self-contained SWF bridge over
