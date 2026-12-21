@@ -766,7 +766,7 @@ fn official_standalone_adv_runs_declared_style_and_image_fade_macros() {
 
 #[test]
 #[ignore = "set CRYSIRROR_YST_0276_BUNDLE to the original 11-demo directory"]
-fn official_standalone_adv_selects_original_park_branch_from_pointer() {
+fn official_standalone_adv_selects_original_park_branch_and_completes() {
     let save = tempfile::tempdir().unwrap();
     let mut rt = boot(&bundle().join("sample_002"), save.path());
     let font = std::env::var_os("CRYSIRROR_YST_TEST_FONT")
@@ -831,4 +831,42 @@ fn official_standalone_adv_selects_original_park_branch_from_pointer() {
     .unwrap();
     until(&mut rt, |r| state(r)["dialogue"] == "公園へ行きました。\n");
     assert!(layer(&rt, "302").is_null() && layer(&rt, "402").is_null());
+    tick(&mut rt, true); // the original branch joins the post-choice tutorial
+    for (caption, horizontal, vertical, max) in [
+        ("横揺れ。", true, false, 80),
+        ("縦揺れ。", false, true, 80),
+        ("縦横揺れ。", true, true, 80),
+        ("揺れ時間指定。", true, false, 210),
+    ] {
+        assert_eq!(state(&rt)["dialogue"].as_str().unwrap().trim_end(), caption);
+        tick(&mut rt, true);
+        let mut changed = [false; 2];
+        let mut moved_ticks = 0;
+        for _ in 0..max {
+            if state(&rt)["waiting_for_input"] == true {
+                break;
+            }
+            let position = layer(&rt, "102")["rect"].clone();
+            for axis in 0..2 {
+                changed[axis] |= position[axis].as_f64().unwrap() != 0.;
+            }
+            moved_ticks += 1;
+            tick(&mut rt, false);
+        }
+        assert_eq!(changed, [horizontal, vertical]);
+        assert_eq!(state(&rt)["waiting_for_input"], true);
+        assert!(
+            (max - 38..max).contains(&moved_ticks),
+            "{caption}: {moved_ticks}"
+        );
+        assert_eq!(layer(&rt, "102")["rect"][0], 0.);
+        assert_eq!(layer(&rt, "102")["rect"][1], 0.);
+    }
+    assert_eq!(
+        state(&rt)["dialogue"],
+        "簡易サンプルを終わります。
+"
+    );
+    tick(&mut rt, true);
+    assert_eq!(state(&rt)["halted"], true);
 }

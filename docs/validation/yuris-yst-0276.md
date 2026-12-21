@@ -383,5 +383,18 @@ scene, verifies all three captions, moves the actual pointer onto the
 park rectangle so only its opacity rises, and clicks it. Both the caption
 and highlight layers are removed by the stock script before it reaches
 the original park branch. The eleven stock route tests pass across
-eight distinct demos. The later quake and ending are not part of this
-selection check.
+eight distinct demos. The extended Runtime test also observes independent
+horizontal/vertical/combined displacement, the original timed quake,
+the stationary reset, the ending caption and the authored halt.
+
+The `25855261` Metal build took five 640 × 480 choice captures. The
+original three captions appear at frame 570; before/after pointer movement
+changes rendered pixels only inside the authored park rectangle
+`[50, 376)–[550, 402)`. Separate ordinary pointer replays reach the
+library, park, and arcade captions after removing all six choice layers.
+The park replay continues through the untouched horizontal, vertical,
+combined and timed quakes. Six more captures include the moving original
+background, its reset to (0, 0), the original ending caption at 1085,
+and the authored halt at frame 1110. This establishes a complete Park
+playthrough in the native application, not exact Win32 typography,
+quantization or random offsets. The release library suite passed 18/18.
