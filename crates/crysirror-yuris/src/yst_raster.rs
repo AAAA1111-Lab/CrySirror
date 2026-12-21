@@ -8,11 +8,14 @@ use crysirror_core::{
 };
 use serde_json::{Value, json};
 
+const NATIVE_LUMA_WEIGHTS: [i32; 3] = [77, 150, 29];
+
 pub(super) enum ColorEdit {
     Saturation(i32),
     Lightness([i32; 3]),
     Brightness(i32),
     Reverse,
+    Monochrome(i32),
 }
 
 impl ColorEdit {
@@ -21,10 +24,9 @@ impl ColorEdit {
             Self::Saturation(value) => {
                 // Keep author-neutral 128 and move RGB toward/away from a
                 // shared luma. Original Win32 coefficients are not attested.
-                let weights = [77, 150, 29];
                 let matrix = std::array::from_fn(|row| {
                     std::array::from_fn(|column| {
-                        weights[column] * (128 - value)
+                        NATIVE_LUMA_WEIGHTS[column] * (128 - value)
                             + if row == column { 256 * value } else { 0 }
                     })
                 });
@@ -46,6 +48,18 @@ impl ColorEdit {
             }
             Self::Brightness(value) => ([[1, 0, 0], [0, 1, 0], [0, 0, 1]], [value - 128; 3], 1),
             Self::Reverse => return json!({"kind":"invert"}),
+            Self::Monochrome(threshold) => {
+                let table = (0..256)
+                    .map(|index| {
+                        let value = if index >= threshold { 255u8 } else { 0 };
+                        [value, value, value, 255]
+                    })
+                    .collect::<Vec<_>>();
+                return json!({"kind":"luma_lookup","spec":{
+                    "index":{"kind":"weighted_rgb","coefficients":NATIVE_LUMA_WEIGHTS,"fractional_bits":8},
+                    "table":table,"preserve_alpha":true
+                }});
+            }
         };
         json!({"kind":"integer_color_matrix","spec":{"matrix":matrix,"offset":offset,"divisor":divisor}})
     }

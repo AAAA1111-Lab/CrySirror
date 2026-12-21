@@ -608,6 +608,7 @@ fn official_standalone_tutorial_uses_original_independent_rule_transitions() {
         "明るさを１９２",
         "明るさを８０",
         "ネガポジ反転",
+        "２階調化",
     ] {
         tick(&mut rt, true);
         until(&mut rt, |r| state(r)["waiting_for_input"] == true);
@@ -622,6 +623,9 @@ fn official_standalone_tutorial_uses_original_independent_rule_transitions() {
         assert!(generations.insert(asset.to_owned()), "{asset}");
         assert_eq!(layer(&rt, "5")["paint"]["asset"], "cg/back.jpg");
         assert_eq!(generated["rect"], layer(&rt, "5")["rect"]);
+        let leases = &rt.inspect()["published_images"];
+        assert_eq!(leases["resources"], 1);
+        assert_eq!(leases["retired"], 0);
     }
 }
 

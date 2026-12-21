@@ -430,3 +430,26 @@ probe the previous five generated images had retired (one image and no
 retired or reserved resources) and the original `MONO` was the observed
 frontier at frame 1450. This is native-renderer comparison against the
 copied original input, not comparison against Windows output.
+
+The next native slice implements the authored two-tone `MONO` command
+through the same shared worker, preserving source alpha. It uses the
+standalone adapter's fixed RGB luma policy and maps values below the
+authored threshold to black and the others to white. The range 0–256
+allows both white-only and black-only endpoints. The author documents the
+threshold range and the two-tone result, not the exact original Windows
+luma coefficients or tie rounding. The original 001 Runtime route displays
+its authored two-tone caption after seven independently generated image
+stops, with one live bitmap generation and no retired generations at each
+stop. The exact stock release Runtime suite passed 11/11.
+
+### Separate 010 screensaver blocker
+
+The unchanged 010 project still fails detection at authored
+`SYSTEMMODE[RX=0 RY=0]`: no monitor-sized YST profile is admitted.
+The desktop presenter does publish actual monitor pixel dimensions and
+the shared runtime can resize a single-client logical canvas. Those
+capabilities are not a substitute for 010's requested physical window
+lifecycle. Before the authored `WINDOWINFO` calls the script demands an
+always-on-top window and a particular close mode. The current scoped
+window policy does not expose those controls. No synthetic canvas size
+or ignored window command was used to call 010 supported.

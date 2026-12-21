@@ -1453,7 +1453,7 @@ impl Runtime {
             }
             return self.insert(dst, src);
         }
-        if let Some(operation) = ["SAIDO", "MEIDO", "AKARUSA", "REVERSE"]
+        if let Some(operation) = ["SAIDO", "MEIDO", "AKARUSA", "REVERSE", "MONO"]
             .into_iter()
             .find(|key| a.contains_key(*key))
         {
@@ -1470,6 +1470,7 @@ impl Runtime {
                     ColorEdit::Lightness([r, g, b].map(i32::from))
                 }
                 "AKARUSA" => ColorEdit::Brightness(self.arg(&a, "SET", 0, 256)?),
+                "MONO" => ColorEdit::Monochrome(self.arg(&a, "SET", 0, 256)?),
                 _ => ColorEdit::Reverse,
             };
             ensure!(
