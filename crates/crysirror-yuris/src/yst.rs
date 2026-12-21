@@ -157,6 +157,7 @@ struct Program {
     labels: BTreeMap<String, usize>,
     pairs: BTreeMap<usize, usize>,
     branch_next: BTreeMap<usize, usize>,
+    if_continue: BTreeMap<usize, usize>,
     inline_click: bool,
     macros: syn::Macros,
     loop_end: BTreeMap<usize, usize>,
@@ -286,6 +287,10 @@ impl Program {
                         }
                     }
                 }
+                "IFCONTINUE" => {
+                    let chain = open_if.last().context("YST IFCONTINUE outside IF")?;
+                    self.if_continue.insert(pc, chain[0]);
+                }
                 "LOOP" => loops.push(pc),
                 "LOOPEND" => {
                     let start = loops.pop().context("YST LOOPEND outside LOOP")?;
@@ -303,6 +308,7 @@ impl Program {
 #[derive(Clone)]
 struct Layer {
     asset: Option<String>,
+    solid: Option<[u8; 4]>,
     rect: [i32; 4],
     order: i32,
     explicit_order: bool,
@@ -318,6 +324,7 @@ impl Layer {
     fn new(order: i32) -> Self {
         Self {
             asset: None,
+            solid: None,
             rect: [0, 0, 1, 1],
             order,
             explicit_order: false,
@@ -423,6 +430,7 @@ struct ScriptPosition {
 }
 enum ScriptString {
     Text(String),
+    Array(Vec<String>),
     Position(ScriptPosition),
 }
 
@@ -639,6 +647,30 @@ impl Runtime {
         })
     }
     fn n(&self, raw: &str) -> Result<f64> {
+        if raw.trim_start().starts_with(['$', '"']) {
+            let mut quote = false;
+            let mut nesting = 0;
+            for (i, ch) in raw.char_indices() {
+                if ch == '"' {
+                    quote = !quote;
+                    continue;
+                }
+                if quote {
+                    continue;
+                }
+                if ch == '(' {
+                    nesting += 1;
+                } else if ch == ')' {
+                    nesting -= 1;
+                }
+                if nesting == 0 && (raw[i..].starts_with("==") || raw[i..].starts_with("!=")) {
+                    let left = self.string_expr(&raw[..i])?;
+                    let right = self.string_expr(&raw[i + 2..])?;
+                    return Ok(f64::from(u8::from((left == right) == (ch == '='))));
+                }
+            }
+            bail!("unsupported YST string comparison")
+        }
         Ok(self.expr(raw)?.0)
     }
     fn integer(&self, raw: &str, min: i32, max: i32) -> Result<i32> {
@@ -878,6 +910,20 @@ impl Runtime {
                     start = i + 1;
                     continue;
                 }
+                if piece.contains('(') {
+                    let (name, slot) = self.string_array_target(piece)?;
+                    let ScriptString::Array(values) = self.read_string(&name)? else {
+                        bail!("unbound YST string array")
+                    };
+                    out.push_str(
+                        values
+                            .get(slot)
+                            .context("YST string array index out of bounds")?,
+                    );
+                    ensure!(out.len() <= 8192, "YST string budget");
+                    start = i + 1;
+                    continue;
+                }
                 let name = Self::string_name(piece)?;
                 if name == "_TEXT" {
                     out.push_str(&self.text.source_text);
@@ -924,14 +970,76 @@ impl Runtime {
         dest.insert(name, value);
         Ok(())
     }
+    fn string_array_target(&self, raw: &str) -> Result<(String, usize)> {
+        let (name, selector) = raw
+            .trim()
+            .split_once('(')
+            .context("expected YST string array")?;
+        let index = self.integer(
+            selector
+                .strip_suffix(')')
+                .context("unclosed YST string array selector")?,
+            0,
+            256,
+        )? as usize;
+        Ok((Self::string_name(name)?, index))
+    }
     fn assign_string(&mut self, raw: &str, declare: bool, global: bool) -> Result<()> {
-        if let Some((name, rhs)) = raw.split_once('=') {
-            let text = self.string_expr(rhs)?;
-            self.put_string(name, text, declare, global)
-        } else {
-            ensure!(declare, "missing YST string assignment value");
-            self.put_string(raw, String::new(), true, global)
+        let (name, rhs) = raw
+            .split_once('=')
+            .map_or((raw, None), |(name, rhs)| (name, Some(rhs)));
+        let value = rhs
+            .map(|rhs| self.string_expr(rhs))
+            .transpose()?
+            .unwrap_or_default();
+        ensure!(
+            rhs.is_some() || declare,
+            "missing YST string assignment value"
+        );
+        if name.contains('(') {
+            let (name, slot) = self.string_array_target(name)?;
+            ensure!(!name.starts_with('_'), "reserved YST string array");
+            let dest = if global
+                || (!declare
+                    && !self.current.strings.contains_key(&name)
+                    && self.shared_strings.contains_key(&name))
+            {
+                &mut self.shared_strings
+            } else {
+                &mut self.current.strings
+            };
+            if declare {
+                let allocated: usize = dest
+                    .iter()
+                    .filter_map(|(k, v)| match v {
+                        ScriptString::Array(a) if k != &name => Some(a.len()),
+                        _ => None,
+                    })
+                    .sum();
+                ensure!(
+                    slot > 0
+                        && allocated + slot <= 256
+                        && (dest.len() < 256 || dest.contains_key(&name))
+                        && value.len().saturating_mul(slot) <= 65_536,
+                    "YST declared string array budget"
+                );
+                dest.insert(name, ScriptString::Array(vec![value; slot]));
+            } else {
+                let Some(ScriptString::Array(a)) = dest.get_mut(&name) else {
+                    bail!("unbound YST string array ${name}")
+                };
+                ensure!(
+                    a.get(slot)
+                        .is_some_and(|old| a.iter().map(String::len).sum::<usize>() - old.len()
+                            + value.len()
+                            <= 65_536),
+                    "YST string array index or budget"
+                );
+                a[slot] = value;
+            }
+            return Ok(());
         }
+        self.put_string(name, value, declare, global)
     }
     fn layer_id(&mut self, args: &syn::Args, index: &str, name: &str) -> Result<u32> {
         match (args.get(index), args.get(name)) {
@@ -1037,6 +1145,8 @@ impl Runtime {
                 json!({"kind":"text","text":text,"font":font,"size":size,"color":[255,255,255,255]})
             } else if let Some(asset) = &l.asset {
                 json!({"kind":"image","asset":asset})
+            } else if let Some(color) = l.solid {
+                json!({"kind":"solid","color":color})
             } else {
                 if self.published.remove(&id) {
                     ops.push(json!({"op":"remove","id":id}));
@@ -1099,6 +1209,7 @@ impl Runtime {
             .cloned()
             .unwrap_or_else(|| Layer::new(id.min(i32::MAX as u32) as i32));
         if let Some(file) = a.get("FILE") {
+            l.solid = None;
             let file = if file.trim_start().starts_with('$') {
                 self.string_expr(file)?
             } else {
@@ -1218,7 +1329,6 @@ impl Runtime {
         ensure!(l.rotate_deg == 0., "YST CGINFO coverage on rotated layers");
         let x = x.saturating_sub(l.rect[0]);
         let y = y.saturating_sub(l.rect[1]);
-        let asset = l.asset.as_ref().context("YST CGINFO has no source image")?;
         let kind = if mode == "ONMOUSE" {
             HitValue::Color
         } else {
@@ -1226,7 +1336,17 @@ impl Runtime {
         };
         if x < 0 || y < 0 || x >= l.rect[2] || y >= l.rect[3] {
             self.write(dest, -1., None, false)?;
+        } else if let Some([r, g, b, alpha]) = l.solid {
+            let sample = if mode == "ONMOUSE2" {
+                i32::from(alpha)
+            } else if alpha == 0 {
+                -1
+            } else {
+                i32::from_be_bytes([0, r, g, b])
+            };
+            self.write(dest, f64::from(sample), None, false)?;
         } else {
+            let asset = l.asset.as_ref().context("YST CGINFO has no source image")?;
             let size = host.image_size(self.id, asset)?;
             ensure!(
                 size == [l.rect[2] as u32, l.rect[3] as u32],
@@ -1262,6 +1382,28 @@ impl Runtime {
                 .cloned()
                 .unwrap_or_else(|| Layer::new(dst as i32))
         };
+        if a.contains_key("RECTPAINT") || a.contains_key("RECTPAINT3") {
+            only(&a, &["NO", "ID", "RECTPAINT", "RECTPAINT3", "SET"])?;
+            ensure!(
+                src.asset.is_none() && src.text.is_none(),
+                "YST paint requires a standalone color layer"
+            );
+            let clear = a.contains_key("RECTPAINT3");
+            if clear {
+                ensure!(
+                    !a.contains_key("RECTPAINT"),
+                    "multiple YST painting operations"
+                );
+                self.arg(&a, "RECTPAINT3", 1, 1)?;
+                self.arg(&a, "SET", 0, 0)?;
+                l.solid = Some([0; 4]);
+            } else {
+                self.arg(&a, "RECTPAINT", 1, 1)?;
+                let [_, r, g, b] = self.arg(&a, "SET", 0, 0xffffff)?.to_be_bytes();
+                l.solid = Some([r, g, b, 255]);
+            }
+            return self.insert(dst, l);
+        }
         if a.contains_key("SWAP") {
             only(&a, &["NO", "ID", "NO2", "ID2", "SWAP"])?;
             self.arg(&a, "SWAP", 1, 1)?;
@@ -1289,6 +1431,7 @@ impl Runtime {
                 "YST COPY2 requires a plain image layer"
             );
             l.asset = src.asset;
+            l.solid = src.solid;
             l.rect[2..].copy_from_slice(&src.rect[2..]);
             l.text = None;
             return self.insert(dst, l);
@@ -2110,6 +2253,10 @@ impl Runtime {
                     }
                     "ELSE" => self.current.pc = self.program.as_ref().unwrap().pairs[&at],
                     "IFEND" => ensure!(raw.is_empty(), "unexpected YST IFEND arguments"),
+                    "IFCONTINUE" => {
+                        ensure!(raw.is_empty(), "unsupported YST IFCONTINUE operands");
+                        self.current.pc = self.program.as_ref().unwrap().if_continue[&at];
+                    }
                     "GO" | "GOSUB" => {
                         let a = syn::args(&raw)?;
                         if name == "GO" {
@@ -2150,14 +2297,13 @@ impl Runtime {
                                 }
                             }
                             self.current.calls.push(frame);
-                        } else if self
-                            .current
-                            .repeats
-                            .last()
-                            .filter(|r| r.call_depth == self.current.calls.len())
-                            .is_some_and(|r| pc < r.start || pc > r.end)
-                        {
-                            bail!("YST GO outside current loop is not supported");
+                        } else {
+                            while self.current.repeats.last().is_some_and(|r| {
+                                r.call_depth == self.current.calls.len()
+                                    && (pc < r.start || pc > r.end)
+                            }) {
+                                self.current.repeats.pop();
+                            }
                         }
                         self.current.pc = pc;
                     }
@@ -2180,8 +2326,9 @@ impl Runtime {
                         let end = self.program.as_ref().unwrap().loop_end[&at];
                         let count = a
                             .get("SET")
-                            .map(|n| self.integer(n, 0, 65_535))
+                            .map(|n| self.integer(n, -1, 65_535))
                             .transpose()?
+                            .filter(|n| *n >= 0)
                             .map(|n| n as u32);
                         if count == Some(0) {
                             self.current.pc = end + 1;

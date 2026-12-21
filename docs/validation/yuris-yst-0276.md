@@ -367,3 +367,21 @@ and third artwork/captions are on frames 225 and 285. Continuing with the
 same binary reaches `sub_select.yst:15` at frame 555, where the original
 `STR[$SELSTR(10)]` stops that revision. The release library suite also
 passed 18/18.
+
+## Original ADV choices
+
+The main 002 route's choice code uses zero-based indexed string storage,
+string equality, `IFCONTINUE[]`, an unbounded script loop that still
+yields at its own waits, and jumps that unwind the structured loops they
+leave. Choice captions and subtractive hover rectangles are retained
+native layers. Hit-testing uses the original solid-layer pixels and
+coordinates even when presentation opacity is zero; polling, variables,
+and the decision to branch remain in the untouched YST procedure.
+
+The release Runtime test enters the unchanged original three-choice
+scene, verifies all three captions, moves the actual pointer onto the
+park rectangle so only its opacity rises, and clicks it. Both the caption
+and highlight layers are removed by the stock script before it reaches
+the original park branch. The eleven stock route tests pass across
+eight distinct demos. The later quake and ending are not part of this
+selection check.

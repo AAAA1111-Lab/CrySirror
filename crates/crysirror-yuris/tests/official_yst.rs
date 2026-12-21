@@ -763,3 +763,72 @@ fn official_standalone_adv_runs_declared_style_and_image_fade_macros() {
     assert!(first && second && fade, "actual stock CG fade not observed");
     assert_eq!(state(&rt)["dialogue"], "かきくけこ\n");
 }
+
+#[test]
+#[ignore = "set CRYSIRROR_YST_0276_BUNDLE to the original 11-demo directory"]
+fn official_standalone_adv_selects_original_park_branch_from_pointer() {
+    let save = tempfile::tempdir().unwrap();
+    let mut rt = boot(&bundle().join("sample_002"), save.path());
+    let font = std::env::var_os("CRYSIRROR_YST_TEST_FONT")
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            [
+                "/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc",
+                "/System/Library/Fonts/Hiragino Sans GB.ttc",
+            ]
+            .into_iter()
+            .map(std::path::PathBuf::from)
+            .find(|p| p.is_file())
+        })
+        .expect("set CRYSIRROR_YST_TEST_FONT to a local CJK font");
+    rt.host
+        .text
+        .add_font("default", std::fs::read(font).unwrap())
+        .unwrap();
+    let layer = |r: &Runtime, id: &str| r.inspect()["engine"]["layers"]["clients"]["1"][id].clone();
+    until(&mut rt, |r| state(r)["waiting_for_input"] == true);
+    for _ in 0..850 {
+        if layer(&rt, "303")["paint"]["text"] == "ゲームセンター" {
+            break;
+        }
+        let waiting = state(&rt)["waiting_for_input"] == true;
+        tick(&mut rt, waiting);
+    }
+    assert_eq!(layer(&rt, "301")["paint"]["text"], "図書館");
+    assert_eq!(layer(&rt, "302")["paint"]["text"], "公園");
+    assert_eq!(layer(&rt, "303")["paint"]["text"], "ゲームセンター");
+    assert_eq!(layer(&rt, "402")["opacity"], 0);
+    rt.tick(
+        17,
+        InputFrame {
+            pointer_x: 64,
+            pointer_y: 386,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    rt.tick(
+        17,
+        InputFrame {
+            pointer_x: 64,
+            pointer_y: 386,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(layer(&rt, "401")["opacity"], 0);
+    assert_eq!(layer(&rt, "402")["opacity"], 255);
+    assert_eq!(layer(&rt, "403")["opacity"], 0);
+    rt.tick(
+        17,
+        InputFrame {
+            pointer_x: 64,
+            pointer_y: 386,
+            buttons_pressed: buttons::MOUSE_LEFT,
+            buttons_down: buttons::MOUSE_LEFT,
+        },
+    )
+    .unwrap();
+    until(&mut rt, |r| state(r)["dialogue"] == "公園へ行きました。\n");
+    assert!(layer(&rt, "302").is_null() && layer(&rt, "402").is_null());
+}
