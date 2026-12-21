@@ -89,3 +89,12 @@ CRYSIRROR_YST_0276_DRAG_REFERENCE=/path/to/sample_006 \
 ```
 
 Both expected original routes passed in the same release Runtime suite.
+
+The desktop release build at `ccf8d447` was separately launched on Apple
+M4 Max/Metal with the original 006 demo and a replayed pointer timeline.
+Four 640 × 480 captures show the transparent press matching the initial
+frame, the opaque drag shifting the layer to (40, 30), and the release
+frame matching the dragged frame after pointer motion. Layer dimensions
+remained 240 × 180 and both pairwise visual equality checks were exact RGB
+equality. This is native pointer/alpha/render evidence, not a Windows
+pixel-parity comparison.
