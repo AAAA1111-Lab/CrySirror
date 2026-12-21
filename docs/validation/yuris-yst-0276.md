@@ -539,3 +539,10 @@ discarded afterward. The test checks a fixed civil-time mapping,
 including an offset crossing into the previous year, and reaches the
 unaltered date and time dialogue via the live host. The release unit
 suite passed 19/19 and the stock release Runtime suite passed 11/11.
+
+The `d7484187` native Metal release shows 1, 5 and 15 authored characters
+at frames 1933, 1953 and 2015, including checks that no future glyph ink
+appeared in the unexposed region. The continued replay showed the correct
+admitted local civil instant (compared with the host clock), then stopped
+at the original OS-name helper's unsupported `@_OS_VERSION` on line 20
+(frame 2742). This was not a Windows OS-version equivalence check.
