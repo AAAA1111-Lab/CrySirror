@@ -398,3 +398,24 @@ background, its reset to (0, 0), the original ending caption at 1085,
 and the authored halt at frame 1110. This establishes a complete Park
 playthrough in the native application, not exact Win32 typography,
 quantization or random offsets. The release library suite passed 18/18.
+
+## Original tutorial: bitmap copy and colour operations
+
+After 001's overlapping rule transitions, the untouched source copies the
+original 960 × 480 backdrop and retires the transition layers. Whole-layer
+`COPY` transfers retained image and layer attributes, unlike image-only
+`COPY2`. The scoped `SAIDO`, `MEIDO`, `AKARUSA` and `REVERSE`
+operations process the original asset through the shared image worker,
+pause script progress until the owner's immutable image generation is
+ready, and replace only the destination. When no layer refers to a
+generated image, it is retired through the shared lifetime fence.
+
+The stock 001 release Runtime test checks the copied asset, geometry,
+opacity, cleanup of all six transition layers, lower and higher saturation,
+packed RGB lightness, the two additive brightness levels and inversion.
+Each colour stop has its original Japanese caption and a new image
+generation; source layer 5 remains bound to the original backdrop. All
+eleven stock release Runtime tests pass. This is bounded whole-image
+behaviour, not a claim for subrectangle operations or exact Win32
+luma coefficients and quantization. The later bitmap operations start
+with the unimplemented `MONO` at `script/sample.yst:498`.

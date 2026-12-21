@@ -4,12 +4,14 @@ use super::{
     source,
     yst_input::Controls,
     yst_pointer::{Coverage, HitValue, Pointer},
+    yst_raster::ColorEdit,
     yst_syntax as syn,
     yst_ui::{Dialog, MenuDecl, Menus},
 };
 use anyhow::{Context, Result, bail, ensure};
 use crysirror_core::{
     Error,
+    image_processing::{ImageJob, ImageProcessState},
     path::{Mount, VfsPath},
     service::{
         ClientStorage, HostServices, InputFrame, SessionSeedQuery, SessionSeedSource,
@@ -496,6 +498,8 @@ struct Runtime {
     random: Option<u64>,
     pointer: Pointer,
     coverage: Coverage,
+    bitmap: Option<(u32, Layer, ImageJob)>,
+    owned_bitmaps: BTreeSet<String>,
     halt: bool,
     start_ms: Option<u64>,
     now: u64,
@@ -538,6 +542,8 @@ impl Runtime {
             random: None,
             pointer: Pointer::default(),
             coverage: Coverage::default(),
+            bitmap: None,
+            owned_bitmaps: BTreeSet::new(),
             halt: false,
             start_ms: None,
             now: 0,
@@ -1197,6 +1203,21 @@ impl Runtime {
         }
         if !ops.is_empty() {
             host.submit_engine(self.id, 1, &serde_json::to_vec(&json!({"layers":ops}))?)?;
+            let expired = self
+                .owned_bitmaps
+                .iter()
+                .filter(|path| {
+                    !self
+                        .layers
+                        .values()
+                        .any(|layer| layer.asset.as_ref() == Some(*path))
+                })
+                .cloned()
+                .collect::<Vec<_>>();
+            for path in expired {
+                host.release_image_resource(self.id, &path)?;
+                self.owned_bitmaps.remove(&path);
+            }
         }
         Ok(())
     }
@@ -1361,7 +1382,7 @@ impl Runtime {
         }
         Ok(())
     }
-    fn canvas_edit(&mut self, raw: &str) -> Result<()> {
+    fn canvas_edit(&mut self, raw: &str, host: &mut dyn HostServices) -> Result<()> {
         let a = syn::args(raw)?;
         let id = self.layer_id(&a, "NO", "ID")?;
         let src = self
@@ -1422,6 +1443,56 @@ impl Runtime {
             }
             self.insert(id, l)?;
             return self.insert(dst, src);
+        }
+        if a.contains_key("COPY") {
+            only(&a, &["NO", "ID", "NO2", "ID2", "COPY"])?;
+            self.arg(&a, "COPY", 1, 1)?;
+            let mut src = src;
+            if !src.explicit_order {
+                src.order = dst as i32;
+            }
+            return self.insert(dst, src);
+        }
+        if let Some(operation) = ["SAIDO", "MEIDO", "AKARUSA", "REVERSE"]
+            .into_iter()
+            .find(|key| a.contains_key(*key))
+        {
+            let mut keys = vec!["NO", "ID", "NO2", "ID2", operation];
+            if operation != "REVERSE" {
+                keys.push("SET");
+            }
+            only(&a, &keys)?;
+            self.arg(&a, operation, 1, 1)?;
+            let edit = match operation {
+                "SAIDO" => ColorEdit::Saturation(self.arg(&a, "SET", 0, 256)?),
+                "MEIDO" => {
+                    let [_, r, g, b] = self.arg(&a, "SET", 0, 0xffffff)?.to_be_bytes();
+                    ColorEdit::Lightness([r, g, b].map(i32::from))
+                }
+                "AKARUSA" => ColorEdit::Brightness(self.arg(&a, "SET", 0, 256)?),
+                _ => ColorEdit::Reverse,
+            };
+            ensure!(
+                self.bitmap.is_none() && src.rotate_deg == 0.,
+                "YST bitmap operation busy or transformed"
+            );
+            let asset = src
+                .asset
+                .as_deref()
+                .context("YST raster source is not an image")?;
+            let size = [u32::try_from(src.rect[2])?, u32::try_from(src.rect[3])?];
+            let job = edit.begin(
+                host,
+                self.id,
+                asset,
+                size,
+                self.owned_bitmaps.contains(asset),
+            )?;
+            l.rect[2..].copy_from_slice(&src.rect[2..]);
+            l.solid = None;
+            l.text = None;
+            self.bitmap = Some((dst, l, job));
+            return Ok(());
         }
         if a.contains_key("COPY2") {
             only(&a, &["NO", "ID", "NO2", "ID2", "COPY2"])?;
@@ -1708,6 +1779,20 @@ impl Runtime {
         if self.menu_code == 0 {
             self.menu_code = self.menus.next().unwrap_or(0);
         }
+        if let Some((_, _, job)) = &mut self.bitmap {
+            match job.poll()? {
+                ImageProcessState::Pending => return Ok(VmYield::BudgetExhausted),
+                ImageProcessState::Failed(error) => bail!("YST raster: {error}"),
+                ImageProcessState::Ready(image) => {
+                    let (id, mut layer, _) = self.bitmap.take().unwrap();
+                    let result = host.publish_image_resource(self.id, id, image)?;
+                    let path = result.path.relative().to_owned();
+                    layer.asset = Some(path.clone());
+                    self.owned_bitmaps.insert(path);
+                    self.insert(id, layer)?;
+                }
+            }
+        }
         let resuming_coverage = self.coverage.pending();
         if resuming_coverage {
             let Some((dest, alpha)) = self.coverage.poll()? else {
@@ -1756,7 +1841,11 @@ impl Runtime {
                 (VmYield::WaitUntil(a), _) | (_, VmYield::WaitUntil(a)) => VmYield::WaitUntil(a),
                 _ => VmYield::WaitForInput,
             };
-            if self.halt || self.dialog.is_some() || self.coverage.pending() || self.seed.is_some()
+            if self.halt
+                || self.dialog.is_some()
+                || self.coverage.pending()
+                || self.bitmap.is_some()
+                || self.seed.is_some()
             {
                 break;
             }
@@ -1832,7 +1921,7 @@ impl Runtime {
             self.current.line = line.number;
             self.execute(host, at, global, line.op)
                 .with_context(|| format!("YST {}:{}", self.current.last, self.current.line))?;
-            if self.coverage.pending() || self.seed.is_some() {
+            if self.coverage.pending() || self.bitmap.is_some() || self.seed.is_some() {
                 return Ok(VmYield::BudgetExhausted);
             }
             if self.halt || self.current.done {
@@ -2111,7 +2200,7 @@ impl Runtime {
                 }
                 match name.as_str() {
                     "CG" => self.canvas_layer(&raw, host)?,
-                    "CGACT" => self.canvas_edit(&raw)?,
+                    "CGACT" => self.canvas_edit(&raw, host)?,
                     "CGINFO" => {
                         ensure!(
                             self.current_id.is_none(),

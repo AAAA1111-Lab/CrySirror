@@ -586,6 +586,43 @@ fn official_standalone_tutorial_uses_original_independent_rule_transitions() {
             .contains("トランジション中に別のトランジション")
     );
     assert_eq!(phase(&rt, "13"), 1.);
+    tick(&mut rt, true);
+    until(&mut rt, |r| state(r)["waiting_for_input"] == true);
+    assert!(
+        state(&rt)["dialogue"]
+            .as_str()
+            .unwrap()
+            .contains("画像加工機能")
+    );
+    assert_eq!(layer(&rt, "10")["paint"]["asset"], "cg/back.jpg");
+    assert_eq!(layer(&rt, "10")["rect"], layer(&rt, "5")["rect"]);
+    assert_eq!(layer(&rt, "10")["opacity"], layer(&rt, "5")["opacity"]);
+    for id in ["11", "12", "13", "101", "102", "103"] {
+        assert!(layer(&rt, id).is_null());
+    }
+    let mut generations = std::collections::BTreeSet::new();
+    for caption in [
+        "彩度をさげました",
+        "彩度をあげました",
+        "明度を赤",
+        "明るさを１９２",
+        "明るさを８０",
+        "ネガポジ反転",
+    ] {
+        tick(&mut rt, true);
+        until(&mut rt, |r| state(r)["waiting_for_input"] == true);
+        assert!(
+            state(&rt)["dialogue"].as_str().unwrap().contains(caption),
+            "{}",
+            state(&rt)
+        );
+        let generated = layer(&rt, "10");
+        let asset = generated["paint"]["asset"].as_str().unwrap();
+        assert!(asset.starts_with("__image_resource/"), "{generated}");
+        assert!(generations.insert(asset.to_owned()), "{asset}");
+        assert_eq!(layer(&rt, "5")["paint"]["asset"], "cg/back.jpg");
+        assert_eq!(generated["rect"], layer(&rt, "5")["rect"]);
+    }
 }
 
 #[test]
