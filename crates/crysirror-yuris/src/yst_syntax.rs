@@ -92,6 +92,45 @@ pub(super) fn command(line: &str) -> Result<Option<(&str, &str, &str)>> {
     bail!("unterminated YST command {opcode}")
 }
 
+/// YST permits parenthesized index expressions, semicolon-delimited
+/// assignments and native commands after an assignment on the same line.
+pub(super) fn assignment(source: &str) -> Result<(&str, &str)> {
+    ensure!(source.starts_with(['@', '$']), "expected a YST assignment");
+    let mut nesting = 0u8;
+    let mut quoted = false;
+    for (i, c) in source.char_indices() {
+        match c {
+            '"' => quoted = !quoted,
+            _ if quoted => {}
+            '(' => {
+                ensure!(nesting < 32, "YST assignment nesting budget");
+                nesting += 1;
+            }
+            ')' => {
+                nesting = nesting
+                    .checked_sub(1)
+                    .context("unbalanced YST assignment")?
+            }
+            ';' if nesting == 0 => {
+                return Ok((source[..i].trim_end(), source[i + 1..].trim_start()));
+            }
+            c if c.is_whitespace() && nesting == 0 => {
+                let rest = source[i..].trim_start();
+                let opcode_len = rest
+                    .bytes()
+                    .take_while(|c| c.is_ascii_alphabetic() || *c == b'_')
+                    .count();
+                if opcode_len > 0 && rest[opcode_len..].starts_with('[') {
+                    return Ok((source[..i].trim_end(), rest));
+                }
+            }
+            _ => {}
+        }
+    }
+    ensure!(!quoted && nesting == 0, "unbalanced YST assignment");
+    Ok((source, ""))
+}
+
 #[derive(Clone, Copy)]
 struct Num(f64, bool);
 impl Num {
@@ -231,6 +270,18 @@ impl<F: Fn(&str, Option<i64>) -> Result<(f64, bool)>> Expr<'_, F> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn chained_assignments_and_inline_native_block_ends() {
+        let (int, tail) =
+            assignment(r#"@V((@J-1)*4+@I) = 3; $S(@I)="a;b IFEND[]" IFEND[]"#).unwrap();
+        assert_eq!(int, "@V((@J-1)*4+@I) = 3");
+        let (text, tail) = assignment(tail).unwrap();
+        assert_eq!(text, r#"$S(@I)="a;b IFEND[]""#);
+        assert_eq!(tail, "IFEND[]");
+        assert_eq!(assignment("@A=1 IFEND[]").unwrap(), ("@A=1", "IFEND[]"));
+        assert!(assignment("@A=(1").is_err());
+    }
+
     #[test]
     fn argument_boundaries_keep_spaces_and_quotes() {
         let fields = args(r#"NO=@COUNT+1 X=(640 - @ZX) / 2 FILE="cg/cg 2" Z=2"#).unwrap();

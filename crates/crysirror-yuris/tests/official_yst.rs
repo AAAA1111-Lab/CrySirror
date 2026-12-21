@@ -15,14 +15,21 @@ fn boot(root: &Path, save: &Path) -> Runtime {
     )
     .unwrap()
     .unwrap();
-    let mut scripts = vec![];
-    for p in std::fs::read_dir(root.join("script")).unwrap() {
-        let p = p.unwrap();
-        let name = p.file_name().into_string().unwrap();
-        if p.file_type().unwrap().is_file() && name.to_ascii_lowercase().ends_with(".yst") {
-            scripts.push(format!("script/{name}"));
+    fn gather(root: &Path, relative: &str, out: &mut Vec<String>) {
+        for p in std::fs::read_dir(root.join(relative)).unwrap() {
+            let p = p.unwrap();
+            let name = format!("{relative}/{}", p.file_name().into_string().unwrap());
+            if p.file_type().unwrap().is_dir() {
+                gather(root, &name, out);
+            } else if p.file_type().unwrap().is_file()
+                && name.to_ascii_lowercase().ends_with(".yst")
+            {
+                out.push(name);
+            }
         }
     }
+    let mut scripts = vec![];
+    gather(root, "script", &mut scripts);
     scripts.sort();
     let p: Project = serde_json::from_value(
         json!({"schema":2,"name":"YU-RIS standalone sample","content_revision":"1",
@@ -149,4 +156,35 @@ fn official_standalone_drag_obeys_source_alpha_and_release() {
     sample(&mut rt, [90, 80], false, false);
     sample(&mut rt, [100, 100], false, false);
     assert_eq!(rect(&rt), Some(json!([40., 30., 240., 180.])));
+}
+
+#[test]
+#[ignore = "set CRYSIRROR_YST_0276_BUNDLE to the original 11-demo directory"]
+fn official_inline_assignments_advance_two_boot_frontiers() {
+    let base = std::path::PathBuf::from(std::env::var_os("CRYSIRROR_YST_0276_BUNDLE").unwrap());
+    for (sample, path, op) in [
+        ("sample_002", "sub_menubar.yst", "MENU"),
+        ("sample_007", "sample.yst", "TASK"),
+    ] {
+        let save = tempfile::tempdir().unwrap();
+        let mut rt = boot(&base.join(sample), save.path());
+        let mut failure = None;
+        for _ in 0..400 {
+            if let Err(err) = rt.tick(17, InputFrame::default()) {
+                failure = Some(format!("{err:#}"));
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let error = failure.expect("expected an explicit unsupported command");
+        assert!(
+            error.contains(&format!("unsupported standalone YST command {op}")),
+            "{error}"
+        );
+        assert!(
+            state(&rt)["path"].as_str().unwrap().ends_with(path),
+            "{}",
+            state(&rt)
+        );
+    }
 }

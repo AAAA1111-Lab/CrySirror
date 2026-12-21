@@ -208,9 +208,10 @@ impl Program {
                 } else if let Some((name, args, tail)) = syn::command(source)? {
                     op = Op::Native(name.to_ascii_uppercase(), args.into());
                     source = tail;
-                } else if source.starts_with('@') {
-                    op = Op::Assign(source.into());
-                    source = "";
+                } else if source.starts_with(['@', '$']) {
+                    let (assignment, tail) = syn::assignment(source)?;
+                    op = Op::Assign(assignment.into());
+                    source = tail;
                 } else {
                     op = Op::Text(source.into());
                     source = "";
@@ -898,7 +899,10 @@ impl Runtime {
     ) -> Result<()> {
         match op {
             Op::Label => {}
-            Op::Assign(s) => self.assign(&s, None)?,
+            Op::Assign(s) => {
+                ensure!(!s.starts_with('$'), "unsupported YST string assignment");
+                self.assign(&s, None)?;
+            }
             Op::Text(s) => self.say(&s)?,
             Op::Native(name, raw) => {
                 if global {

@@ -98,3 +98,19 @@ frame matching the dragged frame after pointer motion. Layer dimensions
 remained 240 × 180 and both pairwise visual equality checks were exact RGB
 equality. This is native pointer/alpha/render evidence, not a Windows
 pixel-parity comparison.
+
+## Same-line statements in the other original demos
+
+The original 002 and 007 scripts now pass source linking and execute their
+boot instructions. The tokenizer separates a scalar or string assignment
+from the following native command, including semicolon-separated assignments
+and trailing `IFEND[]`, without confusing quoted text or array subscripts.
+This does not add string or array execution. In the untouched originals,
+002 now stops explicitly at `MENU` in `sub_menubar.yst`; 007 stops at
+`TASK` in `sample.yst`. Neither demo is runnable beyond those frontiers.
+
+Set `CRYSIRROR_YST_0276_BUNDLE` to the full official demo directory for the
+frontier test. With all three fixture variables set, the release Runtime
+suite passed 3/3: the two completed interaction tests and the single
+expected-failure frontier test covering both 002 and 007. The release
+unit suite passed 13/13, including the new tokenizer test.
