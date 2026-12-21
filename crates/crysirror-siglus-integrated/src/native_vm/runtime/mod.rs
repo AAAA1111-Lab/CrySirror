@@ -7755,6 +7755,11 @@ impl CommandContext {
                         name_filter_config_color: m.name_filter_config_color,
                         name_filter_config_tr: m.name_filter_config_tr,
                         name_waku_no: m.name_waku_no,
+                        name_waku_extend_type: m
+                            .name_waku_no
+                            .and_then(|no| usize::try_from(no).ok())
+                            .and_then(|no| self.tables.waku_templates.get(no))
+                            .map_or(0, |waku| waku.extend_type),
                         face_file: (!m.face_file.is_empty()).then(|| m.face_file.clone()),
                         face_no: m.face_no,
                         rep_pos: m.rep_pos,
@@ -7803,6 +7808,7 @@ impl CommandContext {
                         slide_time: m.slide_time,
                         vertical_writing: m.vertical_writing,
                         name_text: m.name_text.clone(),
+                        name_appear: m.name_appear,
                         name_extend_type: m.name_extend_type,
                         name_window_align: m.name_window_align,
                         name_window_pos: m.name_window_pos,
@@ -17608,7 +17614,9 @@ mod msg_back_voice_tests {
         m.initialized_from_gameexe = true;
         m.open = true;
         m.name_text = "Name".to_string();
+        m.name_appear = true;
         m.name_waku_no = Some(3);
+        ctx.tables.waku_templates[3].extend_type = 1;
         m.name_waku_file = "name_frame".to_string();
         m.name_filter_file = "name_filter".to_string();
         m.name_filter_margin = Some((1, 2, 3, 4));
@@ -17620,6 +17628,8 @@ mod msg_back_voice_tests {
         ctx.sync_mwnd_window_ui();
 
         assert!(ctx.ui.mwnd.name.waku_active);
+        assert!(ctx.ui.mwnd.name.appear);
+        assert_eq!(ctx.ui.mwnd.name.waku_extend_type, 1);
         assert_eq!(ctx.ui.mwnd.name.waku.bg_file.as_deref(), Some("name_frame"));
         assert_eq!(
             ctx.ui.mwnd.name.waku.filter_file.as_deref(),

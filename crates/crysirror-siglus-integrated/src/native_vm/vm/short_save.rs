@@ -563,7 +563,7 @@ impl<'a> SceneVm<'a> {
             obj.button.action_no = rd.i32()? as i64;
             obj.button.se_no = rd.i32()? as i64;
             obj.button.button_no = rd.i32()? as i64;
-            obj.button.group_no = rd.i32()? as i64;
+            obj.button.set_group_no(rd.i32()? as i64);
             obj.button.enabled = obj.button.action_no >= 0;
             obj.button.push_keep = rd.i32()? != 0;
             obj.button.state = rd.i32()? as i64;
