@@ -336,3 +336,23 @@ scrolls independently. The single Z press shows the original shot move
 from (216, 156) to (336, 156) at frames 165/177, with no second shot active.
 These are native rendered gameplay frames; the check does not establish
 a complete play/lose/restart or exact Windows input/RNG behavior.
+
+## Original ADV tutorial: author-defined style and image macros
+
+The 002 menu test does not cover the separate ADV main scene. This slice
+reads its original loose macro table, expands bounded whole-line
+invocations into the authored YST commands, and admits the declared
+numeric/string GOSUB arguments. It preserves separate fonts and colors
+for already drawn complete lines rather than changing their styles when
+a later macro selects another size/color. Its CG macro runs the original
+subroutine, using its declared filename, layer-existence query, opacity
+loop and layer swap. No image paths or delays are substituted in the VM.
+
+The unchanged official 002 Runtime test preserves the introductory header
+while rendering the next line at the authored 16-point blue style. The
+original page command then clears those runs and subsequent text returns to
+24-point white. The original CG routine loads `test1.jpg` and `test2.jpg`
+through the supplied parameters, and its second fade exposes both layers
+with the old image partially transparent before reaching the original
+second caption. All ten stock Runtime tests across eight demos passed.
+This is not a Win32 text-layout or a selection/ending compatibility claim.

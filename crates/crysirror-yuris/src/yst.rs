@@ -158,6 +158,7 @@ struct Program {
     pairs: BTreeMap<usize, usize>,
     branch_next: BTreeMap<usize, usize>,
     inline_click: bool,
+    macros: syn::Macros,
     loop_end: BTreeMap<usize, usize>,
     globals: Vec<Line>,
 }
@@ -166,6 +167,7 @@ impl Program {
     fn load(storage: &dyn ClientStorage, config: &YstConfig) -> Result<Self> {
         let mut p = Self::default();
         let mut bytes_left = 2 * 1024 * 1024;
+        let mut sources = Vec::new();
         for path in &config.scripts {
             let reader = storage.open_asset(&VfsPath::new(Mount::Asset, path)?)?;
             let n = usize::try_from(reader.len()?)?;
@@ -179,36 +181,32 @@ impl Program {
                 read += got;
             }
             let text = source::decode(&bytes).with_context(|| format!("YST source {path}"))?;
+            if path.eq_ignore_ascii_case("script/macro.yst") {
+                p.add(path, &text)?;
+            } else {
+                sources.push((path, text));
+            }
+        }
+        for (path, text) in sources {
             p.add(path, &text)?;
         }
         p.link()?;
         Ok(p)
     }
     fn add(&mut self, path: &str, text: &str) -> Result<()> {
-        // The macro table is data, not executable script. Admit only the
-        // canonical single-character click expansion for now.
         if path.eq_ignore_ascii_case("script/macro.yst") {
-            for line in text.lines().map(source::line_code).map(str::trim) {
-                let Ok(Some((name, args, tail))) = syn::command(line) else {
-                    continue;
-                };
-                if !name.eq_ignore_ascii_case("MACRO") || !tail.is_empty() {
-                    continue;
-                }
-                let Ok(a) = syn::args(args) else {
-                    continue;
-                };
-                if a.get("NAME").is_some_and(|v| syn::value(v) == "c") {
-                    let expansion = a.get("STR").map(|v| syn::value(v)).unwrap_or("");
-                    self.inline_click =
-                        a.len() == 2 && expansion.eq_ignore_ascii_case("TEXT[CLICK=1]");
-                }
-            }
+            self.macros.read(text)?;
+            self.inline_click = self.macros.is_click();
             return Ok(());
         }
         let global = path.eq_ignore_ascii_case("script/global.yst");
         for (idx, source) in text.lines().enumerate() {
-            let mut source = super::source::line_code(source).trim();
+            let original = super::source::line_code(source).trim();
+            let expanded = self
+                .macros
+                .expand(original)
+                .with_context(|| format!("YST macro {path}:{}", idx + 1))?;
+            let mut source = expanded.as_deref().unwrap_or(original);
             while !source.is_empty() {
                 ensure!(
                     self.code.len() + self.globals.len() <= 32768,
@@ -307,6 +305,7 @@ struct Layer {
     asset: Option<String>,
     rect: [i32; 4],
     order: i32,
+    explicit_order: bool,
     opacity: u16,
     transition: LayerTransition,
     blend: &'static str,
@@ -321,6 +320,7 @@ impl Layer {
             asset: None,
             rect: [0, 0, 1, 1],
             order,
+            explicit_order: false,
             opacity: 256,
             transition: LayerTransition::default(),
             blend: "normal",
@@ -367,10 +367,21 @@ struct Repeat {
     count: Option<u32>,
 }
 
+#[derive(Clone)]
+struct TextSpan {
+    font: String,
+    size: i32,
+    color: [u8; 4],
+    content: String,
+}
+
 struct Text {
     layer: u32,
     size: i32,
     font: String,
+    color: [u8; 4],
+    spans: Vec<TextSpan>,
+    published_spans: usize,
     auto_click: bool,
     auto_page: bool,
     auto_return: bool,
@@ -384,6 +395,9 @@ impl Default for Text {
             layer: 0,
             size: 24,
             font: "default".into(),
+            color: [255; 4],
+            spans: Vec::new(),
+            published_spans: 0,
             auto_click: false,
             auto_page: false,
             auto_return: false,
@@ -405,11 +419,18 @@ pub(super) enum TaskId {
 struct ScriptPosition {
     pc: usize,
     repeats: Vec<Repeat>,
-    calls: Vec<usize>,
+    calls: Vec<CallFrame>,
 }
 enum ScriptString {
     Text(String),
     Position(ScriptPosition),
+}
+
+#[derive(Clone, Default)]
+struct CallFrame {
+    return_pc: usize,
+    ints: [f64; 8],
+    strings: [String; 8],
 }
 
 struct NumericArray {
@@ -424,7 +445,7 @@ struct Fiber {
     arrays: BTreeMap<String, NumericArray>,
     strings: BTreeMap<String, ScriptString>,
     repeats: Vec<Repeat>,
-    calls: Vec<usize>,
+    calls: Vec<CallFrame>,
     last: String,
     text_tail: Option<String>,
     line: usize,
@@ -560,6 +581,14 @@ impl Runtime {
                 (name, _) if name.starts_with("_PAD_") => {
                     bail!("unsupported YST pad selector @{name}")
                 }
+                ("_PINT", [index]) if (1..=8).contains(index) => Ok((
+                    self.current
+                        .calls
+                        .last()
+                        .context("YST parameter outside GOSUB")?
+                        .ints[*index as usize - 1],
+                    false,
+                )),
                 ("_SCREEN_COLOR", []) => Ok((32., false)),
                 ("_OS_SOUND", []) => Ok((f64::from(u8::from(self.config.sound)), false)),
                 ("_MEDIA_READONLY", []) => Ok((0., false)),
@@ -832,6 +861,23 @@ impl Runtime {
                 );
                 out.push_str(text);
             } else {
+                if let Some(index) = piece
+                    .strip_prefix("$_PSTR(")
+                    .and_then(|s| s.strip_suffix(')'))
+                {
+                    let slot = self.integer(index, 1, 8)? as usize - 1;
+                    out.push_str(
+                        &self
+                            .current
+                            .calls
+                            .last()
+                            .context("YST string parameter outside GOSUB")?
+                            .strings[slot],
+                    );
+                    ensure!(out.len() <= 8192, "YST string budget");
+                    start = i + 1;
+                    continue;
+                }
                 let name = Self::string_name(piece)?;
                 if name == "_TEXT" {
                     out.push_str(&self.text.source_text);
@@ -941,6 +987,41 @@ impl Runtime {
     }
     fn publish(&mut self, host: &mut dyn HostServices) -> Result<()> {
         let mut ops = vec![];
+        if self.dirty.contains(&self.text.layer) {
+            const SPAN_BASE: u32 = 32_000_000;
+            let count = self.text.spans.len().saturating_sub(1);
+            if count > 0 {
+                let l = self
+                    .layers
+                    .get(&self.text.layer)
+                    .context("YST styled text layer missing")?;
+                let mut y = l.rect[1] as f32;
+                for (index, span) in self.text.spans.iter().enumerate() {
+                    if index > 0 {
+                        let rect = [l.rect[0] as f32, y, l.rect[2] as f32, l.rect[3] as f32];
+                        ops.push(json!({"op":"put","layer":{
+                            "id":SPAN_BASE+index as u32,"rect":rect,"order":[l.order,index],
+                            "opacity":u32::from(l.opacity)*255/256,"visible":l.shown,
+                            "paint":{"kind":"text","text":span.content,
+                                     "font":span.font,"size":span.size,"color":span.color}
+                        }}));
+                    }
+                    if index < count {
+                        let font = host.text_measurement(self.id)?.measure_simple(
+                            &span.font,
+                            span.size as f32,
+                            "",
+                        )?;
+                        y += font.line_height
+                            * span.content.bytes().filter(|c| *c == b'\n').count() as f32;
+                    }
+                }
+            }
+            for index in count + 1..=self.text.published_spans {
+                ops.push(json!({"op":"remove","id":SPAN_BASE+index as u32}));
+            }
+            self.text.published_spans = count;
+        }
         for id in std::mem::take(&mut self.dirty) {
             let Some(l) = self.layers.get(&id) else {
                 if self.published.remove(&id) {
@@ -948,8 +1029,10 @@ impl Runtime {
                 }
                 continue;
             };
-            let paint = if id == self.text.layer && !self.text.content.is_empty() {
-                json!({"kind":"text","text":self.text.content,"font":self.text.font,"size":self.text.size,"color":[255,255,255,255]})
+            let paint = if let Some(span) =
+                self.text.spans.first().filter(|_| id == self.text.layer)
+            {
+                json!({"kind":"text","text":span.content,"font":span.font,"size":span.size,"color":span.color})
             } else if let Some((text, font, size)) = &l.text {
                 json!({"kind":"text","text":text,"font":font,"size":size,"color":[255,255,255,255]})
             } else if let Some(asset) = &l.asset {
@@ -1016,11 +1099,15 @@ impl Runtime {
             .cloned()
             .unwrap_or_else(|| Layer::new(id.min(i32::MAX as u32) as i32));
         if let Some(file) = a.get("FILE") {
-            let file = syn::value(file);
+            let file = if file.trim_start().starts_with('$') {
+                self.string_expr(file)?
+            } else {
+                syn::value(file).to_owned()
+            };
             if file.is_empty() {
                 l.asset = None;
             } else {
-                let (path, size) = self.asset(host, file)?;
+                let (path, size) = self.asset(host, &file)?;
                 l.asset = Some(path);
                 l.rect[2..].copy_from_slice(&size);
             }
@@ -1069,7 +1156,10 @@ impl Runtime {
                 }
                 "SX" => l.rect[2] = self.integer(&v, 1, 8192)?,
                 "SY" => l.rect[3] = self.integer(&v, 1, 8192)?,
-                "Z" => l.order = self.integer(&v, -16_777_216, 16_777_216)?,
+                "Z" => {
+                    l.order = self.integer(&v, -16_777_216, 16_777_216)?;
+                    l.explicit_order = true;
+                }
                 "A" => l.opacity = self.integer(&v, 0, 256)? as u16,
                 "A+" | "A-" => {
                     let delta = self.integer(&v, -256, 256)?;
@@ -1087,11 +1177,21 @@ impl Runtime {
         only(
             &a,
             &[
-                "NO", "ID", "SX", "SY", "ONMOUSE", "ONMOUSE2", "SET", "SET2", "LET",
+                "NO", "ID", "SX", "SY", "EXIST", "ONMOUSE", "ONMOUSE2", "SET", "SET2", "LET",
             ],
         )?;
         let dest = Self::variable(a.get("LET").context("missing YST CGINFO destination")?)?;
         let id = self.layer_id(&a, "NO", "ID")?;
+        if a.contains_key("EXIST") {
+            only(&a, &["NO", "ID", "EXIST", "LET"])?;
+            self.arg(&a, "EXIST", 1, 1)?;
+            return self.write(
+                dest,
+                f64::from(u8::from(self.layers.contains_key(&id))),
+                None,
+                false,
+            );
+        }
         let l = self.layers.get(&id).context("missing YST CGINFO layer")?;
         let mut modes = ["SX", "SY", "ONMOUSE", "ONMOUSE2"]
             .into_iter()
@@ -1162,6 +1262,25 @@ impl Runtime {
                 .cloned()
                 .unwrap_or_else(|| Layer::new(dst as i32))
         };
+        if a.contains_key("SWAP") {
+            only(&a, &["NO", "ID", "NO2", "ID2", "SWAP"])?;
+            self.arg(&a, "SWAP", 1, 1)?;
+            ensure!(
+                dst != id && self.layers.contains_key(&dst),
+                "YST SWAP requires two distinct existing layers"
+            );
+            let mut src = src;
+            // A default numeric-ID draw order belongs to the target slot;
+            // an authored Z attribute follows its layer data.
+            if !src.explicit_order {
+                src.order = dst as i32;
+            }
+            if !l.explicit_order {
+                l.order = id as i32;
+            }
+            self.insert(id, l)?;
+            return self.insert(dst, src);
+        }
         if a.contains_key("COPY2") {
             only(&a, &["NO", "ID", "NO2", "ID2", "COPY2"])?;
             self.arg(&a, "COPY2", 1, 1)?;
@@ -1245,6 +1364,7 @@ impl Runtime {
     fn say(&mut self, line: &str) -> Result<()> {
         if self.text.clear_next {
             self.text.content.clear();
+            self.text.spans.clear();
             self.text.clear_next = false;
         }
         let mut tail = line;
@@ -1286,6 +1406,10 @@ impl Runtime {
         if !inline_click && self.text.auto_return {
             self.text.content.push('\n');
         }
+        if !inline_click && self.text.auto_return {
+            s.push('\n');
+        }
+        self.append_span(&s)?;
         ensure!(
             self.text.content.chars().count() <= 1024,
             "YST text page budget"
@@ -1305,6 +1429,30 @@ impl Runtime {
         }
         Ok(())
     }
+    fn append_span(&mut self, s: &str) -> Result<()> {
+        if let Some(last) = self.text.spans.last_mut().filter(|t| {
+            t.font == self.text.font && t.size == self.text.size && t.color == self.text.color
+        }) {
+            last.content.push_str(s);
+        } else if !s.is_empty() {
+            ensure!(
+                self.text.spans.len() < 16
+                    && self
+                        .text
+                        .spans
+                        .last()
+                        .is_none_or(|t| t.content.ends_with('\n')),
+                "unsupported YST inline style change or styled text budget"
+            );
+            self.text.spans.push(TextSpan {
+                font: self.text.font.clone(),
+                size: self.text.size,
+                color: self.text.color,
+                content: s.into(),
+            });
+        }
+        Ok(())
+    }
     fn text_mode(&mut self, raw: &str) -> Result<()> {
         let a = syn::args(raw)?;
         if a.contains_key("NO") || a.contains_key("ID") {
@@ -1313,6 +1461,29 @@ impl Runtime {
         for (key, val) in a {
             match key.as_str() {
                 "ID" | "NO" => {}
+                "PAGE" => {
+                    self.integer(&val, 1, 1)?;
+                    self.text.content.clear();
+                    self.text.source_text.clear();
+                    self.text.spans.clear();
+                    self.text.clear_next = false;
+                    self.dirty.insert(self.text.layer);
+                }
+                "CLICK" => {
+                    self.integer(&val, 1, 1)?;
+                    self.current.click = true;
+                }
+                "RETURN" => {
+                    self.integer(&val, 1, 1)?;
+                    ensure!(
+                        self.text.content.chars().count() < 1024,
+                        "YST text page budget"
+                    );
+                    self.text.content.push('\n');
+                    self.text.source_text = self.text.content.clone();
+                    self.append_span("\n")?;
+                    self.dirty.insert(self.text.layer);
+                }
                 "AUTOCLICK" => self.text.auto_click = self.integer(&val, 0, 1)? != 0,
                 "AUTOPAGE" => self.text.auto_page = self.integer(&val, 0, 1)? != 0,
                 "AUTORETURN" => self.text.auto_return = self.integer(&val, 0, 1)? != 0,
@@ -1819,7 +1990,11 @@ impl Runtime {
                     "TEXT" => self.text_mode(&raw)?,
                     "FONT" => {
                         let a = syn::args(&raw)?;
-                        only(&a, &["SIZE", "NAME"])?;
+                        only(&a, &["SIZE", "NAME", "COLOR"])?;
+                        if a.contains_key("COLOR") {
+                            let [_, r, g, b] = self.arg(&a, "COLOR", 0, 0xffffff)?.to_be_bytes();
+                            self.text.color = [r, g, b, 255];
+                        }
                         if a.contains_key("SIZE") {
                             self.text.size = self.arg(&a, "SIZE", 1, 128)?;
                         }
@@ -1937,7 +2112,9 @@ impl Runtime {
                     "IFEND" => ensure!(raw.is_empty(), "unexpected YST IFEND arguments"),
                     "GO" | "GOSUB" => {
                         let a = syn::args(&raw)?;
-                        only(&a, &["#"])?;
+                        if name == "GO" {
+                            only(&a, &["#"])?;
+                        }
                         let target = syn::value(a.get("#").context("missing YST label")?)
                             .to_ascii_uppercase();
                         let pc = *self
@@ -1949,7 +2126,30 @@ impl Runtime {
                             .with_context(|| format!("unknown YST label {target}"))?;
                         if name == "GOSUB" {
                             ensure!(self.current.calls.len() < 32, "YST call nesting");
-                            self.current.calls.push(self.current.pc);
+                            let mut frame = CallFrame {
+                                return_pc: self.current.pc,
+                                ..Default::default()
+                            };
+                            for (key, arg) in a.iter().filter(|(k, _)| k.as_str() != "#") {
+                                let (kind, suffix) = key
+                                    .split_at_checked(4)
+                                    .context("unsupported YST GOSUB argument")?;
+                                let slot = if suffix.is_empty() {
+                                    0
+                                } else {
+                                    suffix
+                                        .parse::<usize>()?
+                                        .checked_sub(1)
+                                        .context("YST GOSUB slot")?
+                                };
+                                ensure!(slot < 8, "YST GOSUB slot");
+                                match kind {
+                                    "PINT" => frame.ints[slot] = self.n(arg)?.trunc(),
+                                    "PSTR" => frame.strings[slot] = self.string_expr(arg)?,
+                                    _ => bail!("unsupported YST GOSUB argument {key}"),
+                                }
+                            }
+                            self.current.calls.push(frame);
                         } else if self
                             .current
                             .repeats
@@ -1963,11 +2163,11 @@ impl Runtime {
                     }
                     "RETURN" => {
                         ensure!(raw.is_empty(), "unexpected YST RETURN arguments");
-                        if let Some(pc) = self.current.calls.pop() {
+                        if let Some(frame) = self.current.calls.pop() {
                             self.current
                                 .repeats
                                 .retain(|r| r.call_depth <= self.current.calls.len());
-                            self.current.pc = pc;
+                            self.current.pc = frame.return_pc;
                         } else if self.current_id.is_some() {
                             self.current.done = true;
                         } else {

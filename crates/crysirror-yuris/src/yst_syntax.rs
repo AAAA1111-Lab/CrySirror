@@ -314,6 +314,29 @@ mod tests {
         assert!(args("NO=(1").is_err());
     }
     #[test]
+    fn authored_macros_preserve_quoted_arguments_defaults_and_inline_controls() {
+        let mut macros = Macros::default();
+        macros
+            .read(
+                r#"MACRO[NAME=r STR="TEXT[RETURN=1]"]
+MACRO[NAME=CG STR="GOSUB[#=FADE PSTR=$_M PINT2=$_M2]" DEF="''" DEF2="0"]"#,
+            )
+            .unwrap();
+        assert_eq!(
+            macros
+                .expand(r#"\CG("cg/a,b.jpg", (2+3))"#)
+                .unwrap()
+                .as_deref(),
+            Some(r#"GOSUB[#=FADE PSTR="cg/a,b.jpg" PINT2=(2+3)]"#)
+        );
+        assert_eq!(
+            macros.expand(r#"\CG()"#).unwrap().as_deref(),
+            Some(r#"GOSUB[#=FADE PSTR="" PINT2=0]"#)
+        );
+        assert!(macros.expand(r"\rOriginal line text").unwrap().is_none());
+    }
+
+    #[test]
     fn integer_promotion_comparison_and_index() {
         let resolve = |name: &str, index: &[i64]| match (name, index) {
             ("REAL", []) => Ok((0.51, true)),
@@ -334,5 +357,140 @@ mod tests {
             (1., false)
         );
         assert_eq!(expr("0 && 1/0", resolve).unwrap(), (0., false));
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Macros(BTreeMap<String, (String, [Option<String>; 8])>);
+
+impl Macros {
+    pub fn read(&mut self, text: &str) -> Result<()> {
+        for line in text.lines().map(super::source::line_code).map(str::trim) {
+            let Ok(Some((name, args, tail))) = command(line) else {
+                continue;
+            };
+            if !name.eq_ignore_ascii_case("MACRO") || !tail.is_empty() {
+                continue;
+            }
+            let Ok(a) = self::args(args) else { continue };
+            let Some(key) = a.get("NAME").map(|v| value(v)) else {
+                continue;
+            };
+            let Some(body) = a.get("STR").map(|v| value(v)) else {
+                continue;
+            };
+            if key.is_empty() || key.len() > 64 || body.len() > 4096 || self.0.len() >= 128 {
+                continue;
+            }
+            let defaults = std::array::from_fn(|i| {
+                let field = if i == 0 {
+                    "DEF".into()
+                } else {
+                    format!("DEF{}", i + 1)
+                };
+                a.get(&field).map(|v| {
+                    let raw = value(v);
+                    if raw == "''" {
+                        "\"\"".into()
+                    } else {
+                        raw.into()
+                    }
+                })
+            });
+            self.0.insert(key.to_owned(), (body.to_owned(), defaults));
+        }
+        Ok(())
+    }
+
+    pub fn is_click(&self) -> bool {
+        self.0.get("c").is_some_and(|(body, defaults)| {
+            body.eq_ignore_ascii_case("TEXT[CLICK=1]") && defaults.iter().all(Option::is_none)
+        })
+    }
+
+    /// Bounded whole-line source macro expansion. Parameters retain their
+    /// original YST quoting and expression syntax; no raw runtime data or
+    /// shell execution enters this preprocessor.
+    pub fn expand(&self, line: &str) -> Result<Option<String>> {
+        let Some(src) = line.strip_prefix('\\') else {
+            return Ok(None);
+        };
+        let size = src
+            .bytes()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == b'_')
+            .count();
+        let Some((body, defaults)) = self.0.get(&src[..size]) else {
+            return Ok(None);
+        };
+        let tail = src[size..].trim_start();
+        let mut args = Vec::new();
+        if let Some(inner) = tail.strip_prefix('(') {
+            let mut depth = 0;
+            let mut quote = false;
+            let mut start = 0;
+            let mut end = None;
+            for (i, c) in inner.char_indices() {
+                if c == '"' {
+                    quote = !quote;
+                    continue;
+                }
+                if quote {
+                    continue;
+                }
+                match c {
+                    '(' => depth += 1,
+                    ')' if depth > 0 => depth -= 1,
+                    ',' | ')' if depth == 0 => {
+                        let arg = inner[start..i].trim();
+                        if !arg.is_empty() || !args.is_empty() || c == ',' {
+                            args.push(arg);
+                        }
+                        ensure!(args.len() <= 8, "YST macro argument budget");
+                        if c == ')' {
+                            end = Some(i);
+                            break;
+                        }
+                        start = i + 1;
+                    }
+                    _ => {}
+                }
+                ensure!(depth <= 32, "YST macro nesting budget");
+            }
+            let end = end.context("unclosed YST macro invocation")?;
+            ensure!(
+                inner[end + 1..].trim().is_empty(),
+                "unsupported YST trailing macro source"
+            );
+        } else if !tail.is_empty() {
+            // As in the original tutorial's "\r<text>", a single
+            // character text-control macro can be the first token of a
+            // display line. Leave that line to the runtime text scanner.
+            return Ok(None);
+        }
+        let mut out = String::new();
+        let mut rest = body.as_str();
+        while let Some(i) = rest.find("$_M") {
+            out.push_str(&rest[..i]);
+            rest = &rest[i + 3..];
+            let n = match rest.as_bytes().first() {
+                Some(b'2'..=b'8') => {
+                    let n = usize::from(rest.as_bytes()[0] - b'1');
+                    rest = &rest[1..];
+                    n
+                }
+                _ => 0,
+            };
+            let replacement = args
+                .get(n)
+                .copied()
+                .filter(|v| !v.is_empty())
+                .or(defaults[n].as_deref())
+                .context("missing YST macro argument")?;
+            out.push_str(replacement);
+            ensure!(out.len() <= 8192, "YST expanded macro budget");
+        }
+        out.push_str(rest);
+        ensure!(out.len() <= 8192, "YST expanded macro budget");
+        Ok(Some(out))
     }
 }

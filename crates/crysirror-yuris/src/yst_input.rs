@@ -4,7 +4,7 @@ use crysirror_core::service::{
     ControllerAxis, ControllerButton, InputFrame, InputSourcesFrame, buttons, extended_keys,
 };
 
-const KEY_MASKS: [u64; 7] = [
+const KEY_MASKS: [u64; 8] = [
     buttons::ENTER,
     buttons::SPACE,
     buttons::KEY_Z,
@@ -12,6 +12,7 @@ const KEY_MASKS: [u64; 7] = [
     buttons::DOWN,
     buttons::LEFT,
     buttons::RIGHT,
+    buttons::CTRL,
 ];
 const KEY_X: usize = KEY_MASKS.len();
 
@@ -42,7 +43,7 @@ impl Counter {
 
 #[derive(Default)]
 pub(super) struct Controls {
-    keys: [Counter; 8],
+    keys: [Counter; 9],
     pads: Vec<(u32, [Counter; 21])>,
     available: bool,
 }
@@ -121,6 +122,7 @@ impl Controls {
             "_KEY_DOWN" => 4,
             "_KEY_LEFT" => 5,
             "_KEY_RIGHT" => 6,
+            "_KEY_CTRL" => 7,
             "_KEY_X" => KEY_X,
             _ => return None,
         };

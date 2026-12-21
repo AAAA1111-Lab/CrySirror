@@ -677,3 +677,89 @@ fn official_standalone_shooter_starts_moves_and_fires_from_keyboard() {
     assert!(x(&rt, "100001") > first);
     assert_eq!(layer(&rt, "100002")["visible"], false);
 }
+
+#[test]
+#[ignore = "set CRYSIRROR_YST_0276_BUNDLE to the original 11-demo directory"]
+fn official_standalone_adv_runs_declared_style_and_image_fade_macros() {
+    let save = tempfile::tempdir().unwrap();
+    let mut rt = boot(&bundle().join("sample_002"), save.path());
+    let font = std::env::var_os("CRYSIRROR_YST_TEST_FONT")
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            [
+                "/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc",
+                "/System/Library/Fonts/Hiragino Sans GB.ttc",
+            ]
+            .into_iter()
+            .map(std::path::PathBuf::from)
+            .find(|p| p.is_file())
+        })
+        .expect("set CRYSIRROR_YST_TEST_FONT to a local CJK font");
+    rt.host
+        .text
+        .add_font("default", std::fs::read(font).unwrap())
+        .unwrap();
+    let layers = |r: &Runtime| r.inspect()["engine"]["layers"]["clients"]["1"].clone();
+    let find = |r: &Runtime, prefix: &str| {
+        layers(r)
+            .as_object()
+            .unwrap()
+            .values()
+            .find(|l| {
+                l["paint"]["text"]
+                    .as_str()
+                    .is_some_and(|s| s.starts_with(prefix))
+            })
+            .cloned()
+    };
+    until(&mut rt, |r| state(r)["waiting_for_input"] == true);
+    let title = find(&rt, "簡易ＡＤＶ").unwrap();
+    tick(&mut rt, true);
+    let original = find(&rt, "簡易ＡＤＶ").unwrap();
+    let note = find(&rt, "※スクリプト").unwrap();
+    assert_eq!(title["paint"], original["paint"]);
+    assert_eq!(note["paint"]["size"], 16.);
+    assert_eq!(note["paint"]["color"], json!([153, 187, 255, 255]));
+    assert!(note["rect"][1].as_f64() > original["rect"][1].as_f64());
+    tick(&mut rt, true);
+    assert!(find(&rt, "※スクリプト").is_none());
+    let plain = find(&rt, "ＡＤＶスクリプト").unwrap();
+    assert_eq!(plain["paint"]["size"], 24.);
+    assert_eq!(plain["paint"]["color"], json!([255, 255, 255, 255]));
+
+    let mut first = false;
+    let mut second = false;
+    let mut fade = false;
+    for _ in 0..300 {
+        let snapshot = layers(&rt);
+        let visible = snapshot
+            .as_object()
+            .unwrap()
+            .values()
+            .filter(|l| l["visible"] == true)
+            .map(|l| {
+                (
+                    l["paint"]["asset"].as_str().unwrap_or(""),
+                    l["opacity"].as_i64().unwrap_or(0),
+                )
+            })
+            .collect::<Vec<_>>();
+        first |= visible.iter().any(|l| l.0 == "cg/test1.jpg" && l.1 == 255);
+        second |= visible.iter().any(|l| l.0 == "cg/test2.jpg" && l.1 == 255);
+        fade |= visible
+            .iter()
+            .any(|l| l.0 == "cg/test1.jpg" && l.1 > 0 && l.1 < 255)
+            && visible.iter().any(|l| l.0 == "cg/test2.jpg" && l.1 == 255);
+        if state(&rt)["dialogue"]
+            .as_str()
+            .unwrap()
+            .contains("かきくけこ")
+        {
+            break;
+        }
+        let waiting = state(&rt)["waiting_for_input"] == true;
+        tick(&mut rt, waiting);
+    }
+    assert!(first && second && fade, "actual stock CG fade not observed");
+    assert_eq!(state(&rt)["dialogue"], "かきくけこ\n");
+}
