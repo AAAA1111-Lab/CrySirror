@@ -304,6 +304,7 @@ struct Layer {
     rect: [i32; 4],
     order: i32,
     opacity: u16,
+    transition: LayerTransition,
     blend: &'static str,
     shown: bool,
     rotate_deg: f64,
@@ -317,12 +318,39 @@ impl Layer {
             rect: [0, 0, 1, 1],
             order,
             opacity: 256,
+            transition: LayerTransition::default(),
             blend: "normal",
             shown: true,
             rotate_deg: 0.,
             clip_rotation: false,
             text: None,
         }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct LayerTransition {
+    phase: u16,
+    precision: u16,
+    rule: Option<u32>,
+}
+impl Default for LayerTransition {
+    fn default() -> Self {
+        Self {
+            phase: 256,
+            precision: 0,
+            rule: None,
+        }
+    }
+}
+impl LayerTransition {
+    fn render_opacity(self, layer_opacity: u16) -> u32 {
+        let phase = if self.rule.is_some() && self.precision > 0 {
+            256
+        } else {
+            self.phase
+        };
+        u32::from(layer_opacity) * u32::from(phase) * 255 / 65_536
     }
 }
 
@@ -839,6 +867,11 @@ impl Runtime {
         );
         self.layers.insert(id, l);
         self.dirty.insert(id);
+        self.dirty.extend(
+            self.layers
+                .iter()
+                .filter_map(|(other, layer)| (layer.transition.rule == Some(id)).then_some(*other)),
+        );
         Ok(())
     }
     fn publish(&mut self, host: &mut dyn HostServices) -> Result<()> {
@@ -862,8 +895,39 @@ impl Runtime {
                 }
                 continue;
             };
-            let opacity = u32::from(l.opacity) * 255 / 256;
+            let opacity = l.transition.render_opacity(l.opacity);
             let mut layer = json!({"id":id,"rect":l.rect,"order":[l.order,0],"paint":paint,"blend":l.blend,"visible":l.shown,"opacity":opacity});
+            if let Some(rule_id) = l.transition.rule.filter(|_| l.transition.precision != 0) {
+                let rule = self
+                    .layers
+                    .get(&rule_id)
+                    .context("YST missing transition rule layer")?;
+                let asset = rule
+                    .asset
+                    .as_ref()
+                    .context("YST transition rule is not a loose image")?;
+                ensure!(
+                    rule.rect
+                        == [
+                            0,
+                            0,
+                            self.config.canvas[0] as i32,
+                            self.config.canvas[1] as i32
+                        ]
+                        && rule.rotate_deg == 0.
+                        && host.image_size(self.id, asset)? == self.config.canvas,
+                    "YST transition needs a canvas-sized untransformed source rule"
+                );
+                // Use the owner's layer mask, not a global previous-frame
+                // transition. T is directly script-controlled every frame.
+                layer["filter"] = json!({"mask":{
+                    "asset":asset, "channel":"red", "coverage":{
+                        "progress":f32::from(l.transition.phase)/256.,
+                        "feather":1.-f32::from(l.transition.precision)/256.,
+                        "canvas":self.config.canvas
+                    }
+                }});
+            }
             if l.rotate_deg != 0. {
                 layer["transform"] = json!({"pivot_x":l.rect[2] as f64/2.,"pivot_y":l.rect[3] as f64/2.,"rotate":l.rotate_deg.to_radians()});
                 if l.clip_rotation {
@@ -914,6 +978,19 @@ impl Runtime {
                         "YST relative layer position range"
                     );
                     l.rect[component] = next;
+                }
+                "T" => l.transition.phase = self.integer(&v, 0, 256)? as u16,
+                "T+" | "T-" => {
+                    let delta = self.integer(&v, -256, 256)?;
+                    let sign = if k.ends_with('+') { 1 } else { -1 };
+                    l.transition.phase =
+                        (i32::from(l.transition.phase) + sign * delta).clamp(0, 256) as u16;
+                }
+                "TA" => l.transition.precision = self.integer(&v, 0, 256)? as u16,
+                "TNO" => {
+                    let rule = self.integer(&v, 0, 16_777_215)? as u32;
+                    ensure!(rule != id, "YST layer cannot use its own rule");
+                    l.transition.rule = (rule != 0).then_some(rule);
                 }
                 "MODE" => {
                     l.blend = match self.integer(&v, 0, 5)? {
@@ -1562,6 +1639,10 @@ impl Runtime {
                         let id = self.layer_id(&a, "NO", "ID")?;
                         self.layers.remove(&id);
                         self.dirty.insert(id);
+                        self.dirty
+                            .extend(self.layers.iter().filter_map(|(other, layer)| {
+                                (layer.transition.rule == Some(id)).then_some(*other)
+                            }));
                     }
                     "TEXT" => self.text_mode(&raw)?,
                     "FONT" => {
@@ -1773,17 +1854,22 @@ impl Runtime {
                     }
                     "MATH" => {
                         let a = syn::args(&raw)?;
-                        only(&a, &["SIN", "LET", "SET"])?;
-                        ensure!(self.arg(&a, "SIN", 1, 1)? == 1, "unsupported YST MATH mode");
+                        only(&a, &["SIN", "COS", "LET", "SET"])?;
+                        let op = match (a.contains_key("SIN"), a.contains_key("COS")) {
+                            (true, false) => "SIN",
+                            (false, true) => "COS",
+                            _ => bail!("unsupported YST MATH mode"),
+                        };
+                        self.arg(&a, op, 1, 1)?;
                         let name =
                             Self::variable(a.get("LET").context("missing YST MATH destination")?)?;
-                        self.write(
-                            name,
-                            self.n(a.get("SET").context("missing YST MATH value")?)?
-                                .sin(),
-                            None,
-                            false,
-                        )?;
+                        let angle = self.n(a.get("SET").context("missing YST MATH value")?)?;
+                        let value = if op == "SIN" {
+                            angle.sin()
+                        } else {
+                            angle.cos()
+                        };
+                        self.write(name, value, None, false)?;
                     }
                     "WAIT" => {
                         let a = syn::args(&raw)?;
@@ -1902,6 +1988,20 @@ impl VmAdapter for Runtime {
 #[cfg(test)]
 mod branch_tests {
     use super::*;
+
+    #[test]
+    fn native_transition_zero_precision_uses_a_fade_not_rule_coverage() {
+        let mut t = LayerTransition {
+            phase: 128,
+            precision: 0,
+            rule: Some(101),
+        };
+        assert_eq!(t.render_opacity(256), 127);
+        assert_eq!(t.render_opacity(128), 63);
+        t.precision = 16;
+        assert_eq!(t.render_opacity(256), 255);
+        assert_eq!(t.render_opacity(128), 127);
+    }
 
     #[test]
     fn native_else_chain_selects_first_truth_and_does_not_enter_later_alternatives() {

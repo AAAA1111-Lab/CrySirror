@@ -477,3 +477,113 @@ fn official_standalone_tutorial_uses_original_click_breaks_layers_and_fades() {
             .contains("不透明度")
     );
 }
+
+#[test]
+#[ignore = "set CRYSIRROR_YST_0276_BUNDLE to the original 11-demo directory"]
+fn official_standalone_tutorial_uses_original_independent_rule_transitions() {
+    let save = tempfile::tempdir().unwrap();
+    let mut rt = boot(&bundle().join("sample_001"), save.path());
+    let layer = |r: &Runtime, id: &str| r.inspect()["engine"]["layers"]["clients"]["1"][id].clone();
+    let phase = |r: &Runtime, id: &str| {
+        layer(r, id)["filter"]["mask"]["coverage"]["progress"]
+            .as_f64()
+            .unwrap_or(-1.)
+    };
+    until(&mut rt, |r| state(r)["waiting_for_input"] == true);
+    for _ in 0..1000 {
+        let native = state(&rt);
+        if native["dialogue"]
+            .as_str()
+            .unwrap()
+            .contains("例を挙げてみます")
+        {
+            break;
+        }
+        tick(&mut rt, native["waiting_for_input"] == true);
+    }
+    assert!(
+        state(&rt)["dialogue"]
+            .as_str()
+            .unwrap()
+            .contains("例を挙げてみます")
+    );
+    assert_eq!(
+        layer(&rt, "11")["filter"]["mask"]["asset"],
+        "cg/ysr_002.png"
+    );
+    assert_eq!(layer(&rt, "101")["visible"], false);
+    assert_eq!(layer(&rt, "10")["opacity"], 255);
+    assert_eq!(phase(&rt, "11"), 1.);
+    tick(&mut rt, true);
+    for _ in 0..25 {
+        tick(&mut rt, false);
+    }
+    let middle = phase(&rt, "11");
+    assert!(middle > 0. && middle < 1., "{middle}");
+    until(&mut rt, |r| state(r)["waiting_for_input"] == true);
+    assert_eq!(phase(&rt, "11"), 0.);
+    assert!(state(&rt)["dialogue"].as_str().unwrap().contains("従来の"));
+
+    for _ in 0..3 {
+        tick(&mut rt, true);
+    }
+    assert_eq!(
+        layer(&rt, "11")["filter"]["mask"]["asset"],
+        "cg/ysr_004r.png"
+    );
+    let mut peak = 0_f64;
+    for _ in 0..160 {
+        peak = peak.max(phase(&rt, "11"));
+        if state(&rt)["waiting_for_input"] == true {
+            break;
+        }
+        tick(&mut rt, false);
+    }
+    assert!(
+        (0.55..0.65).contains(&peak),
+        "original cosine phase peaked at {peak}"
+    );
+    assert_eq!(phase(&rt, "11"), 0.);
+    assert!(
+        state(&rt)["dialogue"]
+            .as_str()
+            .unwrap()
+            .contains("このような演出")
+    );
+
+    tick(&mut rt, true);
+    assert_eq!(
+        layer(&rt, "12")["filter"]["mask"]["asset"],
+        "cg/ysr_004r.png"
+    );
+    assert_eq!(
+        layer(&rt, "13")["filter"]["mask"]["asset"],
+        "cg/ysr_003.png"
+    );
+    let mut concurrent = false;
+    for _ in 0..170 {
+        concurrent |= ["11", "12", "13"]
+            .into_iter()
+            .filter(|id| {
+                let t = phase(&rt, id);
+                t > 0. && t < 1.
+            })
+            .count()
+            > 1;
+        if state(&rt)["waiting_for_input"] == true {
+            break;
+        }
+        tick(&mut rt, false);
+    }
+    assert!(
+        concurrent,
+        "the tutorial must update multiple native masks in one tick"
+    );
+    assert!(
+        state(&rt)["dialogue"]
+            .as_str()
+            .unwrap()
+            .contains("トランジション中に別のトランジション")
+    );
+    assert_eq!(phase(&rt, "13"), 1.);
+}

@@ -260,3 +260,30 @@ attempt progressed into the transition explanation and stopped exactly at
 selector and malformed-chain rejection independently passed the release
 unit tests; no later original tutorial branches or Win32 pixel parity are
 implied by these runs.
+
+## Original per-layer rule transitions
+
+The [official CG manual](https://yu-ris.net/manual/yu-ris/html/cg/cg.html)
+assigns `T` to transition progress, `TNO` to the rule layer index, and `TA`
+to precision. The original 0.276 tutorial specifies `TA=0` as a regular
+fade and uses increasing `T` to make a layer appear. The
+[official history](https://yu-ris.net/history/index_b3.html) identifies
+`TA=256` as maximum precision. CrySirror maps the scoped numeric rule to
+its owner’s canvas-sized loose image and applies the effect per layer at
+the phase selected by the source script. It does not animate a global
+screenshot timer. Normal opacity remains independent of mask coverage.
+
+For nonzero precision this adapter uses CrySirror’s shared continuous
+grayscale rule coverage with a dark-first threshold and a feather of
+`1 - TA/256`. Exact Win32 thresholds, rule ordering and feather
+coefficients are not established by the manual. This is compatibility of
+the observable script routes, not a claim of byte-level original mask or
+pixel parity. This slice is limited to untransformed, canvas-sized numeric
+rule layers.
+
+All eight stock release Runtime tests passed, covering seven distinct
+demos. In the unchanged 001 tutorial the new test verifies the first
+authored rule falling from full coverage to zero, the second rule's cosine
+reveal and reverse, and separate rule layers updating concurrently. The
+original dialogue after the simultaneous transitions is reached; rule
+images remain hidden as ordinary layers while their masks are consumed.
