@@ -9,19 +9,35 @@ use crysirror_yuris::{CANVAS, Config, ENGINE_ID};
 use serde_json::{Value, json};
 use std::path::Path;
 
+fn gather(root: &Path, rel: &str, output: &mut Vec<String>) {
+    for row in std::fs::read_dir(root.join(rel)).unwrap() {
+        let row = row.unwrap();
+        let child = format!("{rel}/{}", row.file_name().into_string().unwrap());
+        if row.file_type().unwrap().is_dir() {
+            gather(root, &child, output);
+        } else if child.to_ascii_lowercase().ends_with(".txt") {
+            output.push(child);
+        }
+    }
+}
+
 fn boot(root: &Path, save: &Path) -> Runtime {
-    let paths = std::fs::read_dir(root.join("data/script/UserScript")).unwrap();
-    let mut scripts: Vec<String> = paths
-        .map(|e| e.unwrap().file_name().into_string().unwrap())
-        .filter(|s| s.to_ascii_lowercase().ends_with(".txt"))
-        .map(|s| format!("data/script/UserScript/{s}"))
-        .collect();
+    let project =
+        crysirror_yuris::project_folder(&std::fs::read(root.join("system/ysconfig.txt")).unwrap())
+            .unwrap();
+    let profile = crysirror_yuris::bootstrap_profile(
+        &std::fs::read(root.join(format!("{project}/script/system_start.yst"))).unwrap(),
+    )
+    .unwrap()
+    .unwrap();
+    let mut scripts = vec![];
+    gather(root, &format!("{project}/script/UserScript"), &mut scripts);
     scripts.sort();
     let p: Project = serde_json::from_value(
         json!({"schema":2,"name":"ERIS stable sample","content_revision":"1",
         "assets":"game","canvas":CANVAS,
         "clients":[{"name":"game","game":"eris-stable-sample","adapter":ENGINE_ID,
-            "config":Config{root:"data".into(),scripts,font:"default".into()}}]}),
+            "config":Config{root:project,scripts,font:"default".into(),profile}}]}),
     )
     .unwrap();
     let mut registry = AdapterRegistry::default();
@@ -94,7 +110,7 @@ fn official_stable_sample_title_choice_and_restart() {
     press(&mut rt, buttons::ENTER);
     until(&mut rt, |s| s["wait"]["Title"] == 4001);
     press(&mut rt, buttons::ENTER);
-    until(&mut rt, |s| choice_len(s, 4));
+    until(&mut rt, |s| choice_len(s, 4) || choice_len(s, 5));
     press(&mut rt, buttons::ENTER);
     until(&mut rt, |s| choice_len(s, 7));
     for _ in 0..5 {
@@ -136,6 +152,81 @@ fn official_stable_sample_title_choice_and_restart() {
     assert!(
         child.status.success(),
         "fresh-process ERIS restore failed: {}
+{}",
+        String::from_utf8_lossy(&child.stdout),
+        String::from_utf8_lossy(&child.stderr)
+    );
+}
+
+#[test]
+#[ignore = "set CRYSIRROR_YURIS_LEGACY_REFERENCE to the unpacked vendor beta-3 system directory"]
+fn official_legacy_title_choice_and_restart() {
+    let root =
+        std::path::PathBuf::from(std::env::var_os("CRYSIRROR_YURIS_LEGACY_REFERENCE").unwrap());
+    if let Some(dir) = std::env::var_os("CRYSIRROR_YURIS_LEGACY_RESTORE") {
+        let dir = std::path::PathBuf::from(dir);
+        let mut restored = boot(&root, &dir);
+        restored
+            .restore(&std::fs::read(dir.join("quick.save")).unwrap())
+            .unwrap();
+        assert!(choice_len(&state(&restored), 4));
+        assert_eq!(state(&restored)["selected"], 2);
+        press(&mut restored, buttons::ENTER);
+        until(&mut restored, |s| s["wait"] == "Text");
+        assert_eq!(
+            state(&restored)["dialogue"],
+            "ERISとYU-RISを連動させるサンプルです。"
+        );
+        return;
+    }
+    let data = tempfile::tempdir().unwrap();
+    let mut rt = boot(&root, data.path());
+    until(&mut rt, |s| s["wait"] == "LegacyTitle");
+    // The title's own BGM is part of the legacy design, not a default track.
+    for _ in 0..120 {
+        if rt.host.audio_playing(ClientId(1), 20).unwrap() {
+            break;
+        }
+        rt.tick(16, InputFrame::default()).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert!(rt.host.audio_playing(ClientId(1), 20).unwrap());
+    assert!(
+        rt.inspect()["engine"]
+            .to_string()
+            .contains("cg/title/back.jpg")
+    );
+    press(&mut rt, buttons::ENTER);
+    until(&mut rt, |s| choice_len(s, 4));
+    assert_eq!(state(&rt)["dialogue"], "どの紹介を見ますか？");
+    assert!(
+        !state(&rt)["wait"]["Choice"]
+            .to_string()
+            .contains("スタッフロール")
+    );
+    press(&mut rt, buttons::UP);
+    press(&mut rt, buttons::ENTER);
+    until(&mut rt, |s| s["wait"] == "LegacyTitle");
+    press(&mut rt, buttons::ENTER);
+    until(&mut rt, |s| choice_len(s, 4));
+    press(&mut rt, buttons::DOWN);
+    press(&mut rt, buttons::DOWN);
+    assert_eq!(state(&rt)["selected"], 2);
+    std::fs::write(data.path().join("quick.save"), rt.snapshot().unwrap()).unwrap();
+    drop(rt);
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "official_legacy_title_choice_and_restart",
+            "--ignored",
+            "--nocapture",
+        ])
+        .env("CRYSIRROR_YURIS_LEGACY_RESTORE", data.path())
+        .output()
+        .unwrap();
+    assert!(
+        child.status.success(),
+        "legacy ERIS restore failed: {}
 {}",
         String::from_utf8_lossy(&child.stdout),
         String::from_utf8_lossy(&child.stderr)

@@ -40,6 +40,10 @@ pub fn project_folder(bytes: &[u8]) -> Result<String> {
 }
 
 pub fn is_eris_bootstrap(bytes: &[u8]) -> Result<bool> {
+    Ok(bootstrap_profile(bytes)?.is_some())
+}
+
+pub fn bootstrap_profile(bytes: &[u8]) -> Result<Option<crate::Profile>> {
     let src = decode(bytes)?;
     let lines = src
         .lines()
@@ -47,9 +51,16 @@ pub fn is_eris_bootstrap(bytes: &[u8]) -> Result<bool> {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .collect::<Vec<_>>();
-    Ok(lines.len() == 2
-        && lines[0].eq_ignore_ascii_case("#SYSTEM_START")
-        && lines[1].eq_ignore_ascii_case("GO[#=es.ERIS]"))
+    if lines.len() != 2 || !lines[0].eq_ignore_ascii_case("#SYSTEM_START") {
+        return Ok(None);
+    }
+    Ok(if lines[1].eq_ignore_ascii_case("GO[#=es.ERIS]") {
+        Some(crate::Profile::Eris4)
+    } else if lines[1].eq_ignore_ascii_case("GOSUB[#=es.ERISMAIN]") {
+        Some(crate::Profile::Eris092)
+    } else {
+        None
+    })
 }
 
 pub(crate) fn line_code(line: &str) -> &str {

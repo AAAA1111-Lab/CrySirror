@@ -1,0 +1,91 @@
+# YU-RIS / ERIS stock loose-project compatibility
+
+## Evidence inputs
+
+[Firstia official downloads](https://yu-ris.net/download/), locally unpacked
+as conventional unprotected distributions. The β3 self-extracting download
+was read as a plain embedded 7-Zip archive without executing the stub. No
+script, game asset, Windows executable, or test capture is distributed here.
+
+| Release | Authoring package | SHA-256 |
+| --- | --- | --- |
+| β3 0.292/0.92 | Self-extracting original released 2010-05-16 | `5dd0ba7b08ff9c92d344477f3bcfebf3a45062cabf04755f0892ac260330fd40` |
+| β4.5 0.466/0.19 | LZH original released 2014-11-05 | `111c819860cf99635b3f88424786b747f59d3699a3a6d3d6719cb254b44a6c1b` |
+| β4.7 0.479/0.14 | ZIP original released 2021-10-31 | `75e9e6863eaa41158d7e6af5982bf8e7207521ed3ebdc39c004b8ea853c6c3e8` |
+| β4.8 0.495/0.32 | ZIP original released 2026-09-30 | `eac034dbf55551d4a037c97830916ba1f2e0fdccc1a6c143dcd9874a92f964f8` |
+
+## macOS arm64 release runtime, December 21 2026
+
+Run the test with the absolute original unpacked `システム` directory. The
+runtime owns the scenario, host layers, input, logical audio and save
+store; it does not run vendor Windows executables.
+
+| Release | Original loose authoring route | Compiled loose `ysbin/.ybn` | Packaged `.ypf` | Commercial distributions |
+| --- | --- | --- | --- | --- |
+| β3 | Title artwork and authored BGM; four visible first-run choices; return to title; fresh-process snapshot restore and the selected original dialogue | Not implemented/tested | Not integrated/tested | Not tested |
+| β4.5 | Original title and epilogue, nested choices, Basic BGM and fresh-process restore into the next SE line | Not implemented/tested | Not integrated/tested | Not tested |
+| β4.7 | Original title and epilogue, nested choices, Basic BGM and fresh-process restore into the next SE line | Not implemented/tested | Not integrated/tested | Not tested |
+| β4.8 | Same route; stock optional-module scenario text is indexed recursively. E-mote execution itself is not tested | Not implemented/tested | Not integrated/tested | Not tested |
+
+```sh
+CRYSIRROR_YURIS_LEGACY_REFERENCE='/path/to/beta3/システム' \
+  cargo test --release --locked -p crysirror-yuris --test official_loose -- \
+  --ignored --exact official_legacy_title_choice_and_restart
+
+# Run once per original β4.5 / β4.7 / β4.8 package.
+CRYSIRROR_YURIS_REFERENCE='/path/to/beta4/システム' \
+  cargo test --release --locked -p crysirror-yuris --test official_loose -- \
+  --ignored --exact official_stable_sample_title_choice_and_restart
+```
+
+The β4.8 stock route needed two specific compatibility changes: transition
+0 remains a crossfade even with a named placeholder and width 0; and
+E-mote menu targets are located in nested user source files. Those targets
+are indexed, not a claim of rendering or playing the E-mote animations.
+The official [history](https://yu-ris.net/history/) distinguishes its
+folder-definition correction from SSE. An independent generated-audio
+test specifies separate non-default directories for EBGM and SSE, and
+tests admission and stop on their distinct CrySirror channels. This test
+does not claim comparison to the old release's mixer or a speaker-device test.
+
+## CrySirror desktop player smoke
+
+Built the native release player on Apple M4 Max (Metal), without optional
+desktop features. For each of the same four original loose project roots,
+`crysirror play ROOT --detect-only` reached the correct ERIS profile and
+`crysirror play ROOT --headless --frames N --data-dir DIR --capture FRAME.png`
+rendered the title; a second run with `--input-track TRACK.json` rendered
+original dialogue. Captures were 800 × 600. The restart/save checks above
+were exercised in the runtime suite, not in this desktop smoke.
+
+```sh
+cargo build --release --locked -p crysirror-desktop --no-default-features --bin crysirror
+```
+
+| Release | Recognized scripts | Desktop title path | Dialogue reached by scripted keys |
+| --- | ---: | --- | --- |
+| β3 | 6 | Legacy title | `ERISとYU-RISを連動させるサンプルです。` |
+| β4.5 | 12 | `Title(4001)` | `ＢＧＭを再生しました。` |
+| β4.7 | 12 | `Title(4001)` | `ＢＧＭを再生しました。` |
+| β4.8 | 18 | `Title(4001)` | `ＢＧＭを再生しました。` |
+
+The desktop logs recorded one active audio source at the β3 title and
+the β4 Basic dialogue; headless checks do not validate hardware playback.
+A synthetic launcher check also confirmed that an invalid legacy title
+marker does not match and that a nested scenario symlink outside the
+game root is rejected.
+
+## Remaining distinctions
+
+- The stock archive downloads do not contain ready-to-run YBN/YPF witnesses.
+  [The author's publishing guide](https://yu-ris.net/manual/eris/html/tutorial/chap07/04.html)
+  documents generating `ysbin` in release mode and separately creating YPF.
+  No verified non-protected compiled or packaged sample was available.
+  Existing generic archive-format inventory is not a player acceptance
+  result. No protection bypass, archive reader hookup or commercial execution
+  was performed.
+- The beta-3 loose ERIS route does not establish behavior of independent native
+  YST samples, full dialogue graphics, mini-games, native save formats, or
+  a later persistent/global state. The beta-4 routes do not establish
+  arbitrary scenario, rendering, or layout equivalence. Unimplemented
+  commands still fail visibly. Save/restore uses CrySirror snapshots only.

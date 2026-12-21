@@ -2,10 +2,12 @@
 
 Mode: **adopt**. This is a CrySirror source adapter, not a copy or loader of
 Firstia's original executable. The supported input is a loose, unprotected
-ERIS authoring directory based on the stable β4.7 (0.479/0.14) layout. The
-normal player looks for `system/ysconfig.txt`, the configured loose project
-root, the shipped ERIS-directed `script/system_start.yst` bootstrap, title
-design, and `script/UserScript/*.txt`. CP932 decoding is strict.
+ERIS authoring directory. The β4 profile has stock witnesses for β4.5,
+β4.7 and β4.8; the separate ERIS 0.92 profile is selected by the β3
+stock bootstrap. The normal player looks for `system/ysconfig.txt`,
+the configured loose project root, the shipped ERIS-directed
+`script/system_start.yst` bootstrap, the corresponding title design,
+and `.txt` scenarios under `script/UserScript/`. CP932 decoding is strict.
 
 The adapter maintains the script counter, branch targets, title state and
 wait policy. CrySirror owns scoped file access, image decode, layer effects,
@@ -28,8 +30,15 @@ host does not reopen source files. Audio uses CrySirror's snapshot policy.
 
 ## Scope
 
-- First supported route: stock logo, title and Start, textual selection
-  branches, visible dialogue, loose BGM and SE, focused continuation.
+- β4 witnesses: stock logo, title and Start, textual selection branches,
+  visible dialogue, loose BGM and SE, and focused continuation.
+- β3 witness: original title layout and BGM, initial introduction choice
+  with its fresh-profile visibility masks, return to title, and entry to
+  the selected original dialogue. Raw non-ERIS YST, mini-game execution,
+  old alternate title pages and arbitrary ERIS scripts remain unsupported.
+- β4 sound directories are read from literal supported folder slots;
+  distinct BGM/SE banks submit scoped CrySirror channels. Voice banks,
+  track tables, native end waits and exact audio fades remain unverified.
 - The stock title's load, settings, galleries, replay and web actions are
   displayed using their assets but explicitly reject execution.
 - Original title-loading/initialization and arbitrary YST/ERIS library
@@ -42,7 +51,7 @@ host does not reopen source files. Audio uses CrySirror's snapshot policy.
 
 | Target | Verification |
 | --- | --- |
-| macOS arm64 | See the [dated validation](../../docs/validation/yuris-eris-beta47.md). |
+| macOS arm64 | See the [release matrix](../../docs/validation/yuris-eris-release-matrix.md). |
 | Windows, Linux | No exercised run yet. |
 | Web, iOS, Android, Switch, PS Vita | No exercised integration; the source worker needs a platform-specific task admission decision. |
 

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::{
-    CANVAS, Config, ENGINE_ID,
-    design::{self, Action},
+    CANVAS, Config, ENGINE_ID, Profile,
+    design::{self, Action, SoundBank},
+    legacy,
     source::*,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -33,8 +34,6 @@ const TEXT: u32 = 0x7902;
 const TEXT_BACK: u32 = 0x7903;
 const TITLE: u32 = 0x7920;
 const CHOICE: u32 = 0x7940;
-const BGM: u32 = 20;
-const SE: u32 = 21;
 const ADVANCE: u64 = buttons::ENTER | buttons::SPACE | buttons::MOUSE_LEFT;
 const LIMIT: usize = 2 * 1024 * 1024;
 const MAX_SNAPSHOT: usize = 8 * 1024 * 1024;
@@ -46,13 +45,18 @@ struct SourceBundle {
     title: String,
     selection: String,
     transitions: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    folders: Option<String>,
 }
 
 struct Sources {
     code: Program,
     title: Vec<design::Button>,
     choices: design::ChoiceGeometry,
+    legacy_starts: BTreeMap<i32, String>,
+    title_bgm: Option<String>,
     rules: BTreeMap<u16, (String, u16)>,
+    sound_folders: design::SoundFolders,
     identity: [u8; 32],
     bundle: SourceBundle,
 }
@@ -88,18 +92,21 @@ impl Sources {
         for path in &cfg.scripts {
             text.push(load(path)?);
         }
+        let folders = format!("{}/script/UserDefine/フォルダ定義.txt", cfg.root);
+        let folders = storage
+            .metadata(Mount::Asset, &folders)?
+            .map(|_| load(&folders))
+            .transpose()?;
         Self::assemble(
             SourceBundle {
                 scripts: text,
-                title: load(&format!(
-                    "{}/script/UserDesign/タイトル画面設計.txt",
-                    cfg.root
-                ))?,
-                selection: load(&format!("{}/script/UserDefine/選択肢定義.txt", cfg.root))?,
+                title: load(&format!("{}/{}", cfg.root, cfg.profile.title_definition()))?,
+                selection: load(&format!("{}/{}", cfg.root, cfg.profile.choice_definition()))?,
                 transitions: load(&format!(
                     "{}/script/UserDefine/トランジション定義.txt",
                     cfg.root
                 ))?,
+                folders,
             },
             cfg,
         )
@@ -112,11 +119,11 @@ impl Sources {
         );
         let mut hash = Sha256::new();
         let mut total = 0usize;
-        for piece in
-            bundle
-                .scripts
-                .iter()
-                .chain([&bundle.title, &bundle.selection, &bundle.transitions])
+        for piece in bundle
+            .scripts
+            .iter()
+            .chain([&bundle.title, &bundle.selection, &bundle.transitions])
+            .chain(bundle.folders.iter())
         {
             total = total
                 .checked_add(piece.len())
@@ -132,16 +139,40 @@ impl Sources {
             hash.update(piece.as_bytes());
         }
         let code = Program::parse(&bundle.scripts)?;
-        let title = design::title(&bundle.title).context("parse loose ERIS title design")?;
-        let choices = design::selection(&bundle.selection)
-            .context("parse loose ERIS selection definition")?;
+        let (title, legacy_starts, title_bgm, choices) = match cfg.profile {
+            Profile::Eris4 => (
+                design::title(&bundle.title).context("parse loose ERIS title design")?,
+                BTreeMap::new(),
+                None,
+                design::selection(&bundle.selection)
+                    .context("parse loose ERIS selection definition")?,
+            ),
+            Profile::Eris092 => {
+                let parsed =
+                    legacy::Title::parse(&bundle.title).context("parse ERIS 0.92 title design")?;
+                for label in parsed.starts.values() {
+                    code.target(label)?;
+                }
+                (
+                    parsed.buttons,
+                    parsed.starts,
+                    parsed.bgm,
+                    legacy::selection(&bundle.selection)
+                        .context("parse ERIS 0.92 selection design")?,
+                )
+            }
+        };
         let rules = transition_rules(&bundle.transitions)
             .context("parse loose ERIS transition definition")?;
+        let sound_folders = design::sound_folders(bundle.folders.as_deref())?;
         Ok(Self {
             code,
             title,
             choices,
+            legacy_starts,
+            title_bgm,
             rules,
+            sound_folders,
             identity: hash.finalize().into(),
             bundle,
         })
@@ -172,7 +203,9 @@ fn transition_rules(src: &str) -> Result<BTreeMap<u16, (String, u16)>> {
                 width = string(x).parse()?;
             }
             ("TRDEF", [id]) => {
-                if let (Ok(id), Some(asset)) = (string(id).parse::<u16>(), asset.take()) {
+                if let (Ok(id), Some(asset)) = (string(id).parse::<u16>(), asset.take())
+                    && id != 0
+                {
                     ensure!((1..=4096).contains(&width), "ERIS transition width");
                     out.insert(id, (asset, width));
                 }
@@ -199,6 +232,7 @@ enum Wait {
     Run,
     Text,
     Title(u16),
+    LegacyTitle,
     Choice(Vec<String>),
     Delay { until: u64, click: bool },
     End,
@@ -216,6 +250,10 @@ struct State {
     curtain: bool,
     last_label: String,
     layers: BTreeSet<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    legacy_choice_mask: Option<Vec<bool>>,
+    #[serde(default)]
+    legacy_keep_text: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -288,6 +326,8 @@ impl Runtime {
             curtain: false,
             last_label: "SCENARIO_START".into(),
             layers: BTreeSet::new(),
+            legacy_choice_mask: None,
+            legacy_keep_text: false,
         });
         self.sources = Some(data);
         self.boot = None;
@@ -343,7 +383,11 @@ impl Runtime {
         relative(name)?;
         let storage = h.storage(self.client)?;
         for ext in extensions.iter().copied().chain(std::iter::once("")) {
-            let candidate = format!("{}/{base}/{name}{ext}", self.config.root);
+            let candidate = if base.is_empty() {
+                format!("{}/{name}{ext}", self.config.root)
+            } else {
+                format!("{}/{base}/{name}{ext}", self.config.root)
+            };
             relative(&candidate)?;
             if storage.metadata(Mount::Asset, &candidate)?.is_some() {
                 return Ok(candidate);
@@ -384,7 +428,13 @@ impl Runtime {
         }
         let mut rects = Vec::new();
         for (i, item) in self.src().title.iter().enumerate() {
-            let resource = if matches!(item.action, Action::Background) {
+            let resource = if let Some(over) = &item.over {
+                if self.s().selection == i {
+                    over.clone()
+                } else {
+                    item.resource.clone()
+                }
+            } else if matches!(item.action, Action::Background) {
                 item.resource.clone()
             } else {
                 let suffix = if self.s().selection == i {
@@ -394,7 +444,11 @@ impl Runtime {
                 };
                 format!("{}{suffix}", item.resource)
             };
-            let path = self.asset(h, "cgsys", &resource, &[".png"])?;
+            let path = if item.over.is_some() {
+                self.asset(h, "", &resource, &[".png", ".jpg"])?
+            } else {
+                self.asset(h, "cgsys", &resource, &[".png"])?
+            };
             let (command, rect) = self.image(h, &path, item.xy, TITLE + i as u32, item.z)?;
             ops.push(command);
             rects.push(rect);
@@ -405,25 +459,36 @@ impl Runtime {
     }
 
     fn paint_choices(&mut self, h: &mut dyn HostServices, labels: &[String]) -> Result<()> {
-        let style = self.src().choices;
+        let style = &self.src().choices;
         let n = i32::try_from(labels.len())?;
-        let mut cmds = vec![remove(TEXT), remove(TEXT_BACK)];
+        let mut cmds = if self.config.profile == Profile::Eris092 {
+            Vec::new()
+        } else {
+            vec![remove(TEXT), remove(TEXT_BACK)]
+        };
         let mut rects = vec![];
         for (i, label) in labels.iter().enumerate() {
             let i = i as i32;
             // Original ES.SEL.REF uses the number of bars, not n-1.
-            let y = style.center_y - n * style.step / 2 + i * style.step;
-            let state = if self.s().selection == i as usize {
-                "over"
+            let y = style.center_y
+                - if style.centered {
+                    n * style.step / 2
+                } else {
+                    0
+                }
+                + i * style.step;
+            let focused = self.s().selection == i as usize;
+            let path = if let Some(arts) = &style.arts {
+                self.asset(h, "", &arts[usize::from(focused)], &[".png", ".jpg"])?
             } else {
-                "off"
+                let state = if focused { "over" } else { "off" };
+                self.asset(h, "cgsys", &format!("select/btn_select_{state}"), &[".png"])?
             };
-            let path = self.asset(h, "cgsys", &format!("select/btn_select_{state}"), &[".png"])?;
             let (img, rect) = self.image(h, &path, [style.x, y], CHOICE + i as u32 * 2, 1000)?;
             cmds.push(img);
             rects.push(rect);
-            cmds.push(put(CHOICE+i as u32*2+1,1001,[rect[0]+14,rect[1]+3,rect[2]-28,rect[3]-6],
-                json!({"kind":"text","text":label,"font":self.config.font,"size":21,"color":[136,204,238,255]})));
+            cmds.push(put(CHOICE+i as u32*2+1,1001,[rect[0]+14,rect[1]+style.text_y,rect[2]-28,rect[3]-style.text_y-3],
+                json!({"kind":"text","text":label,"font":self.config.font,"size":style.text_size,"color":[136,204,238,255]})));
         }
         self.submit(h, cmds)?;
         self.choice_rects = rects;
@@ -431,6 +496,12 @@ impl Runtime {
     }
 
     fn dialogue(&mut self, h: &mut dyn HostServices, text: &str) -> Result<()> {
+        let keep = self.config.profile == Profile::Eris092 && self.s().legacy_keep_text;
+        let text = if keep {
+            text.strip_suffix(r"\c").unwrap_or(text)
+        } else {
+            text
+        };
         ensure!(
             !text.contains('\\') && text.chars().count() < 240,
             "unsupported ERIS inline text control or long page"
@@ -440,11 +511,13 @@ impl Runtime {
             put(TEXT,1201,[41,451,716,107],json!({"kind":"text","text":text,"font":self.config.font,"size":23,"color":[239,246,255,255]})),
         ])?;
         self.s_mut().transcript = text.into();
-        self.s_mut().wait = Wait::Text;
+        if !keep {
+            self.s_mut().wait = Wait::Text;
+        }
         Ok(())
     }
 
-    fn boot_title(&mut self, h: &mut dyn HostServices, variable: u16) -> Result<()> {
+    fn boot_title(&mut self, h: &mut dyn HostServices, variable: Option<u16>) -> Result<()> {
         let index = self
             .src()
             .title
@@ -453,7 +526,19 @@ impl Runtime {
             .context("ERIS title start button")?;
         self.s_mut().selection = index;
         self.paint_title(h, true)?;
-        self.s_mut().wait = Wait::Title(variable);
+        self.s_mut().wait = variable.map_or(Wait::LegacyTitle, Wait::Title);
+        if let Some(sound) = self.src().title_bgm.clone() {
+            self.start_audio(
+                h,
+                &sound,
+                SoundBank::MUSIC,
+                0,
+                AudioParameters {
+                    looping: true,
+                    ..Default::default()
+                },
+            )?;
+        }
         self.s_mut().curtain = false;
         self.s_mut().transcript.clear();
         Ok(())
@@ -490,7 +575,12 @@ impl Runtime {
                 }
             }
         }
-        match self.s().wait.clone() {
+        let wait = self.s().wait.clone();
+        let title_variable = match wait {
+            Wait::Title(value) => Some(value),
+            _ => None,
+        };
+        match wait {
             Wait::Run => return Ok(None),
             Wait::End => return Ok(Some(VmYield::Halted)),
             Wait::Delay { until, click }
@@ -506,7 +596,7 @@ impl Runtime {
                 self.submit(h, vec![remove(TEXT), remove(TEXT_BACK)])?;
                 self.s_mut().transcript.clear();
             }
-            Wait::Title(variable) => {
+            Wait::Title(_) | Wait::LegacyTitle => {
                 if self.title_rects.is_empty() {
                     self.paint_title(h, false)?;
                 }
@@ -533,7 +623,24 @@ impl Runtime {
                     None => return Ok(Some(VmYield::WaitForInput)),
                     Some(Action::Start(value)) => {
                         self.leave_title(h)?;
-                        self.s_mut().variables.insert(variable, value);
+                        if let Some(variable) = title_variable {
+                            self.s_mut().variables.insert(variable, value);
+                        } else {
+                            let label = self
+                                .src()
+                                .legacy_starts
+                                .get(&value)
+                                .cloned()
+                                .context("missing ERIS 0.92 title route")?;
+                            h.submit_audio(
+                                self.client,
+                                AudioRequest::Stop {
+                                    channel: SoundBank::MUSIC.channel(0),
+                                    fade_ms: 1000.0,
+                                },
+                            )?;
+                            self.jump(&label)?;
+                        }
                     }
                     Some(Action::End) => {
                         self.s_mut().wait = Wait::End;
@@ -575,6 +682,10 @@ impl Runtime {
                 )?;
                 self.s_mut().choice_targets.clear();
                 self.choice_rects.clear();
+                if self.config.profile == Profile::Eris092 {
+                    self.submit(h, vec![remove(TEXT), remove(TEXT_BACK)])?;
+                    self.s_mut().transcript.clear();
+                }
             }
         }
         input.buttons_pressed &= !ADVANCE;
@@ -609,6 +720,105 @@ impl Runtime {
         self.submit(h, ops)
     }
 
+    fn start_audio(
+        &mut self,
+        h: &mut dyn HostServices,
+        name: &str,
+        bank: SoundBank,
+        slot: u32,
+        parameters: AudioParameters,
+    ) -> Result<()> {
+        let path = self.asset(
+            h,
+            self.src().sound_folders.path(bank),
+            name,
+            &[".ogg", ".wav"],
+        )?;
+        self.audio = Some(h.begin_audio(
+            self.client,
+            AudioRequest::PlayAsset {
+                channel: bank.channel(slot),
+                source: AudioAsset {
+                    path: VfsPath::new(Mount::Asset, &path)?,
+                    frame_limit: None,
+                },
+                intro: None,
+                parameters,
+            },
+        )?);
+        Ok(())
+    }
+
+    fn sound(&mut self, h: &mut dyn HostServices, name: &str, fields: &[&str]) -> Result<bool> {
+        if self.config.profile == Profile::Eris092 && !matches!(name, "BGM" | "SE") {
+            return Ok(false);
+        }
+        let stop = name.ends_with(".STOP");
+        let op = name.strip_suffix(".STOP").unwrap_or(name);
+        let Some((bank, slot)) = SoundBank::alias(op) else {
+            return Ok(false);
+        };
+        let channel = bank.channel(slot);
+        if stop {
+            ensure!(fields.len() <= 1, "unsupported ERIS audio stop operands");
+            h.submit_audio(
+                self.client,
+                AudioRequest::Stop {
+                    channel,
+                    fade_ms: Self::duration(fields.first())? as f32,
+                },
+            )?;
+            return Ok(true);
+        }
+        ensure!(fields.len() <= 5, "unsupported ERIS sound operands");
+        let file = fields.first().map_or("", |v| string(v));
+        let fade_ms = Self::duration(fields.get(1).filter(|v| **v != "-1"))? as f32;
+        let option = |i| {
+            fields
+                .get(i)
+                .copied()
+                .filter(|v: &&str| !v.is_empty() && *v != "-1")
+                .map(num)
+                .transpose()
+        };
+        let gain = option(2)?;
+        let passes = option(3)?;
+        ensure!(
+            gain.is_none_or(|n| (0..=256).contains(&n))
+                && passes.is_none_or(|n| matches!(n, 0 | 1))
+                && option(4)?.is_none_or(|n| n == 0),
+            "unsupported ERIS audio volume, repeat, or end wait"
+        );
+        if file.is_empty() {
+            if let Some(gain) = gain {
+                h.submit_audio(
+                    self.client,
+                    AudioRequest::SetGain {
+                        channel,
+                        gain: gain as f32 / 256.0,
+                        fade_ms,
+                    },
+                )?;
+            } else {
+                h.submit_audio(self.client, AudioRequest::Stop { channel, fade_ms })?;
+            }
+        } else {
+            self.start_audio(
+                h,
+                file,
+                bank,
+                slot,
+                AudioParameters {
+                    gain: gain.unwrap_or(256) as f32 / 256.0,
+                    looping: passes.map_or_else(|| bank.loops_by_default(), |n| n == 0),
+                    fade_ms,
+                    ..Default::default()
+                },
+            )?;
+        }
+        Ok(true)
+    }
+
     fn duration(a: Option<&&str>) -> Result<u64> {
         let Some(a) = a.filter(|s| !s.is_empty()) else {
             return Ok(0);
@@ -636,7 +846,36 @@ impl Runtime {
                     self.jump(string(dest))?;
                 }
             }
-            ("TITLE", [v, "-1"]) => self.boot_title(h, local(v)?)?,
+            ("TITLE", [v, "-1"]) if self.config.profile == Profile::Eris4 => {
+                self.boot_title(h, Some(local(v)?))?
+            }
+            ("TITLE", []) if self.config.profile == Profile::Eris092 => self.boot_title(h, None)?,
+            ("AUTOCRP", [v @ ("0" | "1")]) if self.config.profile == Profile::Eris092 => {
+                self.s_mut().legacy_keep_text = *v == "0";
+            }
+            ("SEL.E", mask)
+                if self.config.profile == Profile::Eris092 && (1..=8).contains(&mask.len()) =>
+            {
+                let mask = mask
+                    .iter()
+                    .map(|v| {
+                        Ok(match *v {
+                            "1" => true,
+                            "0" => false,
+                            v if v.starts_with("@G.I(") && v.ends_with(')') => {
+                                ensure!(
+                                    v[5..v.len() - 1].parse::<u16>()? < 20_000,
+                                    "legacy ERIS global index"
+                                );
+                                // The supported profile has a fresh global bank and no writes.
+                                false
+                            }
+                            _ => bail!("unsupported legacy ERIS selection expression {v}"),
+                        })
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                self.s_mut().legacy_choice_mask = Some(mask);
+            }
             ("GO.TITLE", []) => self.jump("SCENARIO_TITLE")?,
             ("END", []) => {
                 self.s_mut().wait = Wait::End;
@@ -657,10 +896,21 @@ impl Runtime {
                         .all(|s| !s.is_empty() && s.chars().count() <= 60),
                     "ERIS choice label bounds"
                 );
-                let labels = labels
+                let mut labels = labels
                     .iter()
                     .map(|s| string(s).to_string())
                     .collect::<Vec<_>>();
+                if let Some(mask) = self.s_mut().legacy_choice_mask.take() {
+                    ensure!(
+                        mask.len() == labels.len(),
+                        "legacy ERIS selection condition count"
+                    );
+                    let mut bits = mask.iter().copied();
+                    labels.retain(|_| bits.next().unwrap());
+                    let mut bits = mask.into_iter();
+                    self.s_mut().choice_targets.retain(|_| bits.next().unwrap());
+                }
+                ensure!(!labels.is_empty(), "ERIS selection has no available entry");
                 self.s_mut().selection = 0;
                 self.paint_choices(h, &labels)?;
                 self.s_mut().wait = Wait::Choice(labels);
@@ -669,13 +919,42 @@ impl Runtime {
                 if (1..=4).contains(&fields.len())
                     && fields.iter().skip(1).all(|v| matches!(*v, "" | "0" | "1")) =>
             {
-                let click = a.get(2).is_none_or(|v| *v != "1");
+                let click = if self.config.profile == Profile::Eris092 {
+                    a.get(1) == Some(&"1")
+                } else {
+                    a.get(2).is_none_or(|v| *v != "1")
+                };
                 self.s_mut().wait = Wait::Delay {
                     until: h.now_ms().saturating_add(Self::duration(a.first())?),
                     click,
                 };
             }
             ("BG.CMXYZ", ["0", "0", "0"]) => { /* The supported background always uses the stock zero transform. */
+            }
+            ("BG", fields)
+                if self.config.profile == Profile::Eris092 && (1..=5).contains(&fields.len()) =>
+            {
+                ensure!(
+                    a.get(3).is_none_or(|f| f.is_empty())
+                        && a.get(4).is_none_or(|f| matches!(*f, "" | "0" | "1")),
+                    "unsupported ERIS 0.92 background flags"
+                );
+                let asset = self.asset(h, "cg/bg", string(a[0]), &[".jpg", ".png"])?;
+                let (op, _) = self.image(h, &asset, [0, 0], BG, 0)?;
+                let ms = Self::duration(a.get(1))?;
+                let mode = a
+                    .get(2)
+                    .filter(|v| !v.is_empty())
+                    .map(|v| v.parse::<u16>())
+                    .transpose()?
+                    .unwrap_or(0);
+                self.transition(h, ms, mode, vec![op])?;
+                if ms != 0 {
+                    self.s_mut().wait = Wait::Delay {
+                        until: h.now_ms().saturating_add(ms),
+                        click: false,
+                    };
+                }
             }
             ("BG", fields) if (1..=7).contains(&fields.len()) => {
                 ensure!(
@@ -746,50 +1025,11 @@ impl Runtime {
                     };
                 }
             }
-            ("BGM" | "SE", fields) if (1..=4).contains(&fields.len()) => {
-                let music = name.eq_ignore_ascii_case("BGM");
-                let channel = if music { BGM } else { SE };
-                let sound = string(a[0]);
-                let fade = Self::duration(a.get(1))? as f32;
-                ensure!(
-                    a.get(2).is_none_or(|v| v.is_empty())
-                        && a.get(3).is_none_or(|v| matches!(*v, "" | "0")),
-                    "unsupported ERIS sound arguments"
-                );
-                if sound.is_empty() {
-                    h.submit_audio(
-                        self.client,
-                        AudioRequest::Stop {
-                            channel,
-                            fade_ms: fade,
-                        },
-                    )?;
-                } else {
-                    let path = self.asset(
-                        h,
-                        if music { "bgm" } else { "se" },
-                        sound,
-                        &[".ogg", ".wav"],
-                    )?;
-                    self.audio = Some(h.begin_audio(
-                        self.client,
-                        AudioRequest::PlayAsset {
-                            channel,
-                            source: AudioAsset {
-                                path: VfsPath::new(Mount::Asset, &path)?,
-                                frame_limit: None,
-                            },
-                            intro: None,
-                            parameters: AudioParameters {
-                                looping: music || a.get(3) == Some(&"0"),
-                                fade_ms: fade,
-                                ..Default::default()
-                            },
-                        },
-                    )?);
+            (name, fields) => {
+                if !self.sound(h, name, fields)? {
+                    fail(raw)?;
                 }
             }
-            _ => fail(raw)?,
         }
         Ok(())
     }
@@ -844,6 +1084,10 @@ impl Runtime {
             Wait::Title(v) => ensure!(
                 *v < 20_000 && s.selection < p.title.len(),
                 "invalid ERIS title snapshot"
+            ),
+            Wait::LegacyTitle => ensure!(
+                !p.legacy_starts.is_empty() && s.selection < p.title.len(),
+                "invalid ERIS 0.92 title snapshot"
             ),
             Wait::Choice(labels) => ensure!(
                 !labels.is_empty()
@@ -1003,8 +1247,17 @@ mod tests {
 \TR.FILE("cell")
 \TR.A(128)
 \TRDEF("23")"#;
-        let rules = transition_rules(src).unwrap();
-        assert!(!rules.contains_key(&0));
-        assert_eq!(rules[&23], ("cell".into(), 128));
+        for fade_asset in ["", "ysr000"] {
+            let rule_source = src.replacen(
+                r#"\TR.FILE("")"#,
+                &format!(r#"\TR.FILE("{fade_asset}")"#),
+                1,
+            );
+            let rules = transition_rules(&rule_source).unwrap();
+            assert!(!rules.contains_key(&0));
+            assert_eq!(rules[&23], ("cell".into(), 128));
+        }
+        let zero_width_mask = src.replace(r#"\TR.A(128)"#, r#"\TR.A(0)"#);
+        assert!(transition_rules(&zero_width_mask).is_err());
     }
 }

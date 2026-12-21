@@ -15,6 +15,7 @@ pub(crate) enum Action {
 #[derive(Debug, Clone)]
 pub(crate) struct Button {
     pub resource: String,
+    pub over: Option<String>,
     pub xy: [i32; 2],
     pub z: i32,
     pub action: Action,
@@ -135,6 +136,7 @@ pub(crate) fn title(input: &str) -> Result<Vec<Button>> {
                         .context("missing ERIS title resource")?,
                     xy: pending.xy.take().context("missing ERIS title position")?,
                     z: pending.z.take().context("missing ERIS title depth")?,
+                    over: None,
                     action,
                 };
                 ensure!(out.len() < 24, "ERIS title widget budget");
@@ -154,11 +156,15 @@ pub(crate) fn title(input: &str) -> Result<Vec<Button>> {
     Ok(out)
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct ChoiceGeometry {
     pub x: i32,
     pub center_y: i32,
     pub step: i32,
+    pub centered: bool,
+    pub text_y: i32,
+    pub text_size: i32,
+    pub arts: Option<[String; 2]>,
 }
 
 pub(crate) fn selection(input: &str) -> Result<ChoiceGeometry> {
@@ -188,12 +194,131 @@ pub(crate) fn selection(input: &str) -> Result<ChoiceGeometry> {
             && (24..=80).contains(&step),
         "unsupported ERIS choice layout"
     );
-    Ok(ChoiceGeometry { x, center_y, step })
+    Ok(ChoiceGeometry {
+        x,
+        center_y,
+        step,
+        centered: true,
+        text_y: 3,
+        text_size: 21,
+        arts: None,
+    })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SoundBank(usize);
+impl SoundBank {
+    const NAMES: [&str; 10] = [
+        "BGM", "SE", "EBGM", "ESE", "E2BGM", "E2SE", "SBGM", "SSE", "S2BGM", "S2SE",
+    ];
+    const FIELD: [&str; 10] = [
+        "$T(38,11)",
+        "$T(38,12)",
+        "$T(38,14)",
+        "$T(38,15)",
+        "$T(38,17)",
+        "$T(38,18)",
+        "$T(38,20)",
+        "$T(38,21)",
+        "$T(38,23)",
+        "$T(38,24)",
+    ];
+    pub const MUSIC: Self = Self(0);
+    pub const EFFECT: Self = Self(1);
+
+    pub fn alias(op: &str) -> Option<(Self, u32)> {
+        let (name, slot) = match op.as_bytes().last()? {
+            last @ b'1'..=b'4' => (&op[..op.len() - 1], u32::from(last - b'1')),
+            _ => (op, 0),
+        };
+        Self::NAMES
+            .iter()
+            .position(|&n| n == name)
+            .map(|i| (Self(i), slot))
+    }
+
+    pub fn channel(self, slot: u32) -> u32 {
+        match (self, slot) {
+            (Self::MUSIC, 0) => 20,
+            (Self::EFFECT, 0) => 21,
+            (Self(i), slot) => 40 + i as u32 * 4 + slot,
+        }
+    }
+
+    pub fn loops_by_default(self) -> bool {
+        matches!(self.0, 0 | 2 | 3 | 4 | 5 | 6 | 8)
+    }
+}
+
+pub(crate) struct SoundFolders([String; 10]);
+impl SoundFolders {
+    pub fn path(&self, bank: SoundBank) -> &str {
+        &self.0[bank.0]
+    }
+}
+
+pub(crate) fn sound_folders(input: Option<&str>) -> Result<SoundFolders> {
+    let mut fields: [Option<String>; 10] = std::array::from_fn(|_| None);
+    if let Some(src) = input {
+        let src = blocks(src)?;
+        let mut active = false;
+        for line in src.lines().map(line_code).map(str::trim) {
+            if line.starts_with('#') {
+                active = line.eq_ignore_ascii_case("#=ES.FOLDER.DEFINE");
+            } else if line.eq_ignore_ascii_case("RETURN[]") {
+                active = false;
+            } else if active && let Some((key, value)) = line.split_once('=') {
+                let Some(index) = SoundBank::FIELD
+                    .iter()
+                    .position(|&field| field == key.trim())
+                else {
+                    continue;
+                };
+                let path = value
+                    .trim()
+                    .strip_prefix('"')
+                    .and_then(|v| v.strip_suffix('"'))
+                    .context("ERIS sound folder must be a literal")?;
+                let path = path.strip_suffix('/').unwrap_or(path);
+                relative(path)?;
+                ensure!(
+                    fields[index].replace(path.to_string()).is_none(),
+                    "duplicate ERIS sound folder"
+                );
+            }
+        }
+    }
+    Ok(SoundFolders(std::array::from_fn(|i| {
+        fields[i]
+            .take()
+            .unwrap_or_else(|| if i % 2 == 0 { "bgm" } else { "se" }.into())
+    })))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn modern_audio_banks_resolve_paths_and_host_slots_separately() {
+        let definition = r#"#=ES.FOLDER.DEFINE
+$T(38,14)="extra/score/"
+$T(38,21)="ui/sound/"
+RETURN[]"#;
+        let dirs = sound_folders(Some(definition)).unwrap();
+        let (ebgm, first) = SoundBank::alias("EBGM").unwrap();
+        let (ebgm_again, second) = SoundBank::alias("EBGM2").unwrap();
+        let (sse, one) = SoundBank::alias("SSE").unwrap();
+        assert_eq!(ebgm, ebgm_again);
+        assert_eq!(dirs.path(ebgm), "extra/score");
+        assert_eq!(dirs.path(sse), "ui/sound");
+        assert_eq!(dirs.path(SoundBank::MUSIC), "bgm");
+        assert_ne!(ebgm.channel(first), ebgm.channel(second));
+        assert_ne!(ebgm.channel(first), sse.channel(one));
+        assert!(ebgm.loops_by_default() && !sse.loops_by_default());
+        assert!(SoundBank::alias("VO2").is_none());
+        assert!(sound_folders(Some(&definition.replace("ui/sound/", "../escape/"))).is_err());
+    }
+
     #[test]
     fn title_design_resolves_the_active_branch() {
         let script = concat!(
