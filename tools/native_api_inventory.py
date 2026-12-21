@@ -593,6 +593,8 @@ def choose(engine, r, root=ROOT):
         if value.startswith("(c.op.module,"):
             return "Adapter module/opcode pairs / " + fn, True, 1
     elif engine == "avg32":
+        if file == "scenario.rs" and fn == "wait" and value == "self.wait_cmd":
+            return "Subcommands / wait / self.wait_cmd", True, None
         if file == "scenario.rs" and value == "self.cmd" and fn == "decode":
             return "Scenario opcodes", True, None
         if file == "scenario.rs" and value in ("subcommand", "subcommand >> 4", "self.byte()") and fn not in ("decode", "value", "conditions"):
@@ -1406,7 +1408,9 @@ def catalogues(inventories, root_dir=ROOT, majiro=None, allow_empty=None):
     if "avg32" in inventories:
         inv = inventories["avg32"]
         meanings = {
-            0x02: "Insert message line break", 0x05: "Set message font size", 0x08: "Consume control operands",
+            0x02: "Insert message line break", 0x05: "Set message font size", 0x06: "Read and discard a compact value",
+            0x08: "Sample keyboard state after an input pump", 0x1A: "Toggle secondary message window",
+            0x65: "Draw a tile grid selected by values or bits",
             0x15: "Branch when condition is false", 0x16: "Call or transfer to another Seen scenario",
             0x17: "Start/wait for screen shake", 0x18: "Set font colour", 0x1B: "Call local subroutine",
             0x1C: "Jump", 0x1D: "Call selected jump-table entry", 0x1E: "Jump to selected jump-table entry",
@@ -1419,12 +1423,19 @@ def catalogues(inventories, root_dir=ROOT, majiro=None, allow_empty=None):
             row = inv.rows.get(("Scenario opcodes", short_id(code)))
             if row:
                 row["purpose"] = meaning
-                if code == 0x08:
-                    row["status"], row["gap"] = "Partial", "Operands consumed without a connected runtime effect"
-        for code in [0x06, 0x1A, *range(0x22, 0x2A), 0x65]:
+        for code in range(0x22, 0x2A):
             row = inv.rows.get(("Scenario opcodes", short_id(code)))
             if row:
-                row["purpose"] = "End command and yield"
+                row["purpose"] = "Resume decoding (AVG3216M VA 426BA5)"
+        for code, purpose_text, state, gap in (
+            (0x10, "Read BGM volume serial", "Unsupported", "ClientStorage exposes no volume serial"),
+            (0x11, "Read CD drive letter", "Partial", "SETUP.INI only, no Windows directory fallback"),
+            (0x14, "Count disc tracks", "Partial", "CCD/IMG only"),
+            (0x15, "Read track length in MMSSFF", "Partial", "CCD/IMG only"),
+        ):
+            row = inv.rows.get(("Subcommands / system_command / self.byte()", short_id(code)))
+            if row:
+                row["purpose"], row["status"], row["gap"] = purpose_text, state, gap
     if "krkr" in inventories:
         # TJS2 has a complete 0..127 catalogue, including four property forms of
         # each arithmetic/logical family. Read its names directly from the source.

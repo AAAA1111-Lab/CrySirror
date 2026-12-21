@@ -81,6 +81,9 @@ pub struct Avg32Vm {
     storage: Option<vm::fs::Storage>,
     engine: Option<Avg32Engine>,
     last_buttons: u64,
+    ime: Option<crysirror_core::service::TextInputSessionHandle>,
+    ime_job: Option<Box<dyn crysirror_core::service::DesktopRequestJob>>,
+    ime_unavailable: bool,
     screen_revision: Option<u64>,
     text_revision: Option<u64>,
     shake: (i32, i32),
@@ -138,6 +141,9 @@ impl Avg32Vm {
             storage: None,
             engine: None,
             last_buttons: 0,
+            ime: None,
+            ime_job: None,
+            ime_unavailable: false,
             screen_revision: None,
             text_revision: None,
             shake: (0, 0),
@@ -201,6 +207,9 @@ impl Avg32Vm {
             if pressed & bit != 0 {
                 engine.key_down(key);
             }
+            if released & bit != 0 || (pressed & bit != 0 && input.buttons_down & bit == 0) {
+                engine.system_mut().key_up(key);
+            }
         }
         // The original reacts to button release (WM_LBUTTONUP / WM_RBUTTONUP).
         if released & buttons::MOUSE_LEFT != 0 {
@@ -220,6 +229,7 @@ impl Avg32Vm {
                     channel, clip, looped, ..
                 } => format!("play {channel} {} bytes looped={looped}", clip.wav.len()),
                 AudioCommand::Stop { channel, fade_ms } => format!("stop {channel} fade={fade_ms}"),
+                AudioCommand::Pause { channel, paused } => format!("pause {channel} {paused}"),
                 AudioCommand::Gain { channel, volume } => format!("gain {channel} {volume:.2}"),
             };
             if self.recent_audio.len() == WARNINGS {
@@ -268,6 +278,7 @@ impl Avg32Vm {
                     channel,
                     fade_ms: fade_ms as f32,
                 },
+                AudioCommand::Pause { channel, paused } => AudioRequest::Pause { channel, paused, fade_ms: 0. },
                 AudioCommand::Gain { channel, volume } => AudioRequest::SetGain {
                     channel,
                     gain: volume as f32,
@@ -466,13 +477,69 @@ impl Avg32Vm {
         Ok(false)
     }
 
+    fn sync_ime(&mut self, host: &mut dyn HostServices, quitting: bool) -> Result<()> {
+        use crysirror_core::service::DesktopRequest;
+        let sys = self.engine.as_mut().expect("booted").system_mut();
+        let wanted = !quitting && sys.name_input.is_some();
+        // A window IME request and a control owning committed text are
+        // independent. Never let 61:30 steal all subsequent game keys.
+        if let Some(open) = sys.ime_requested.take() {
+            match host.begin_desktop_request(
+                self.client,
+                DesktopRequest::InputMethod { open: Some(open) },
+            ) {
+                Ok(job) => self.ime_job = Some(job),
+                Err(Error::Unsupported(reason) | Error::Limit(reason)) => {
+                    self.warn(format!("IME: {reason}"))
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
+        if !wanted {
+            if let Some(handle) = self.ime.take() {
+                host.release_text_input_session(self.client, handle)?;
+            }
+        } else if self.ime.is_none() && !self.ime_unavailable {
+            let spec = crysirror_core::service::TextInputSessionSpec {
+                capture: true,
+                ..Default::default()
+            };
+            match host.open_text_input_session(self.client, spec) {
+                Ok(handle) => self.ime = Some(handle),
+                Err(Error::Unsupported(reason)) => {
+                    self.ime_unavailable = true;
+                    self.warn(format!("IME unavailable: {reason}"));
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
+        Ok(())
+    }
+
     fn run(&mut self, host: &mut dyn HostServices, input: InputFrame) -> Result<VmYield> {
+        use crysirror_core::service::{DesktopRequestState, DesktopResponse};
+        if let Some(job) = &mut self.ime_job {
+            match job.poll()? {
+                DesktopRequestState::Pending => {
+                    return Ok(VmYield::WaitUntil(host.now_ms().saturating_add(1)));
+                }
+                DesktopRequestState::Ready(DesktopResponse::InputMethod(_)) => self.ime_job = None,
+                _ => anyhow::bail!("invalid IME host reply"),
+            }
+        }
         vm::nls::set(self.nls);
         if self.engine.is_none() {
             self.boot(host)?;
         }
         let storage = self.storage.clone().expect("booted");
         let now = host.now_ms();
+        // Commit text before delivering Enter to the edit control.
+        if let Some(handle) = self.ime {
+            let text = host.take_text_input_committed(self.client, handle)?;
+            if !text.is_empty() {
+                self.engine.as_mut().expect("booted").text_input(&text);
+            }
+        }
         self.input(&input);
         let engine = self.engine.as_mut().expect("booted");
         engine.system_mut().clock = vm::system::Clock::Virtual(now);
@@ -494,6 +561,7 @@ impl Avg32Vm {
                 .any(|request| request == HostRequest::Quit);
             self.buffer_text(host)?;
         }
+        self.sync_ime(host, quit || !self.engine.as_ref().expect("booted").running())?;
         self.audio(host)?;
         self.publish_cursor(host)?;
         self.publish(host)?;

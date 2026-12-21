@@ -150,10 +150,10 @@ fn native_cur16m_uses_shared_pointer_and_area_clear_restores_os_default() {
         json!([1,{"kind":"standard","shape":"default"}]));
 }
 
-/// `0x0b:09 "BG" 0` load into buffer 0, `0x0e:01 "002"` loop BGM, a text
+/// `0x0b:10 "BG" 0` load into buffer 0, `0x0e:01 "002"` loop BGM, a text
 /// packet, `0x01` click wait, then `0x3b` sets value 1 to 7.
 fn story() -> Vec<u8> {
-    let mut code = vec![0x0b, 0x09, b'B', b'G', 0];
+    let mut code = vec![0x0b, 0x10, b'B', b'G', 0];
     code.extend(number(0));
     code.extend([0x0e, 0x01]);
     code.extend(b"002\0");
@@ -214,7 +214,7 @@ fn overwriting_buffer_zero_removes_the_glyphs_standing_there() {
     code.extend(TEXT);
     code.push(0);
     code.push(0x01);
-    code.extend([0x0b, 0x09, b'B', b'G', 0]);
+    code.extend([0x0b, 0x10, b'B', b'G', 0]);
     code.extend(number(0));
     code.extend([0x60, 0x20]);
     let (_temp, mut r) = fixture(&code);
@@ -271,8 +271,10 @@ fn cinepak_avi() -> Vec<u8> {
         .concat(),
     );
     let mut movi = Vec::new();
-    for _ in 0..3 {
-        movi.extend(riff_chunk(b"00dc", frame.clone()));
+    let red = [200u8, 10, 30].repeat((w*h) as usize);
+    let first = oxideav_cinepak::encode_rgb24(&red, w, h, Default::default()).unwrap();
+    for i in 0..3 {
+        movi.extend(riff_chunk(b"00dc", if i==0 {first.clone()} else {frame.clone()}));
         movi.extend(riff_chunk(b"01wb", vec![0; 8820]));
     }
     let mut body = b"AVI ".to_vec();
@@ -477,4 +479,174 @@ fn choice_highlight_recolours_glyphs_instead_of_removing_them() {
         3,
         "{highlighted:?}"
     );
+}
+
+/// Opt-in original project. All saves and other state use the private test directory.
+#[test]
+#[ignore = "set AVG32_QA_PROJECT to an installed Kanon AVG3216M CrySirror project"]
+fn installed_1613_prologue() {
+    let path = std::path::PathBuf::from(std::env::var_os("AVG32_QA_PROJECT").unwrap());
+    let project = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let mut registry = AdapterRegistry::default();
+    crysirror_avg32::register(&mut registry).unwrap();
+    let mut runtime = Runtime::with_registry(project, &path, temp.path(), registry).unwrap();
+    let mut scenes = Vec::new();
+    let mut glyphs = 0;
+    for frame in 0..1800 {
+        let buttons_pressed = match frame % 168 {
+            1 => buttons::DOWN,
+            _ if frame % 24 == 0 => buttons::ENTER,
+            _ => 0,
+        };
+        runtime
+            .tick(
+                17,
+                InputFrame {
+                    pointer_x: 320,
+                    pointer_y: 240,
+                    buttons_pressed,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        if frame % 24 == 0 {
+            let state = diag(&runtime);
+            let scene = state["scene"].as_i64().unwrap();
+            if scenes.last() != Some(&scene) {
+                scenes.push(scene);
+            }
+            glyphs = glyphs.max(state["glyphs"].as_u64().unwrap_or_default());
+        }
+    }
+    let d = diag(&runtime);
+    eprintln!("AVG32 QA scenes={scenes:?} max_glyphs={glyphs} {d}");
+    assert_eq!(d["version"], 1613);
+    assert!(scenes.contains(&50), "{d}");
+    assert!(glyphs > 0);
+    assert_eq!(d["warnings"], json!([]), "{d}");
+    let _ = screen_pixel(&runtime, 320, 240);
+}
+
+#[test]
+fn avi_pause_resume_stop_and_bgm_pause_are_host_commands() {
+    let mut code = vec![0x0e, 1];
+    code.extend(b"002\0");
+    code.extend([14, 0x13, 14, 0x14, 14, 0x51]);
+    code.extend(b"OP\0");
+    for n in [13, 15, 32, 27] {
+        code.extend(number(n));
+    }
+    code.extend([14, 0x61, 0x19, 1]);
+    code.extend(number(400));
+    code.extend([14, 0x62, 0x19, 1]);
+    code.extend(number(180));
+    code.extend([14, 0x60, 0x60, 0x20]);
+    let (temp, mut r) = fixture(&code);
+    std::fs::write(temp.path().join("assets/game/DAT/OP.AVI"), cinepak_avi()).unwrap();
+    ticks(&mut r, 12, InputFrame::default());
+    let pixel = screen_pixel(&r, 13, 15);
+    assert!(pixel[0] > 155, "{pixel:?}");
+    assert_eq!(screen_pixel(&r, 45, 15)[..3], [0; 3]);
+    ticks(&mut r, 10, InputFrame::default());
+    assert_eq!(screen_pixel(&r, 13, 15), pixel);
+    ticks(&mut r, 19, InputFrame::default());
+    assert!(screen_pixel(&r, 13, 15)[1] > 150);
+    ticks(&mut r, 20, InputFrame::default());
+    let d = diag(&r);
+    let events = d["recent_audio"].to_string();
+    for cmd in [
+        "pause 20000 true",
+        "pause 20000 false",
+        "pause 20003 true",
+        "pause 20003 false",
+        "stop 20003",
+    ] {
+        assert!(events.contains(cmd), "{d}");
+    }
+    assert_eq!(d["warnings"], json!([]));
+}
+
+#[test]
+fn wave_channel_selection_and_primary_format_preserve_unrelated_playback() {
+    let mut code = vec![
+        14, 0x32, b'W', 0, 14, 0x33, b'W', 0, 0x12, 14, 0x39, 0x12, 14, 0x3a, 0x19, 1,
+    ];
+    code.extend(number(320));
+    code.extend([14, 0x36, 0x19, 1]);
+    code.extend(number(320));
+    code.extend([14, 0x37, 0x12, 14, 0x32, b'W', 0, 14, 0x38, 0x60, 0x20]);
+    let (temp, mut r) = fixture(&code);
+    let dir = temp.path().join("assets/game/WAV");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("W.WAV"), wav()).unwrap();
+    ticks(&mut r, 12, InputFrame::default());
+    let events = diag(&r)["recent_audio"].to_string();
+    assert!(
+        events.contains("play 21001") && events.contains("play 21003") && !events.contains("stop"),
+        "{events}"
+    );
+    ticks(&mut r, 18, InputFrame::default());
+    let events = diag(&r)["recent_audio"].to_string();
+    assert!(
+        events.contains("stop 21001") && !events.contains("stop 21003"),
+        "{events}"
+    );
+    ticks(&mut r, 28, InputFrame::default());
+    let events = diag(&r)["recent_audio"].to_string();
+    assert!(
+        events.contains("stop 21003") && events.matches("stop 21001").count() == 2,
+        "{events}"
+    );
+}
+
+#[test]
+fn ime_window_requests_wait_for_presenter_without_capturing_menu_keys() {
+    let (_temp, mut r) = fixture(&[0x61, 0x30, 0x61, 0x31, 0x60, 0x20]);
+    r.host.text_input.set_presenter_available(true);
+    for enabled in [true, false] {
+        ticks(&mut r, 1, InputFrame::default());
+        assert_eq!(
+            r.host.text_input.take_ime_presentation(),
+            Some((ClientId(1), Some(enabled), false))
+        );
+        assert!(r.host.text_input.presentation().is_none());
+        let pc = diag(&r)["position"].clone();
+        ticks(&mut r, 2, InputFrame::default());
+        assert_eq!(diag(&r)["position"], pc);
+        r.host.text_input.finish_ime_presentation(enabled);
+    }
+    ticks(&mut r, 1, InputFrame::default());
+    assert_eq!(diag(&r)["warnings"], json!([]));
+}
+
+#[test]
+fn avi_with_a_named_wave_uses_channel_zero_and_skip_cancels_it() {
+    let code = [
+        14, 0x57, b'O', b'P', 0, b'W', 0, 0x10, 0x10, 0x18, 0x18, 0x10, 0x60, 0x20,
+    ];
+    let (temp, mut r) = fixture(&code);
+    let root = temp.path().join("assets/game");
+    std::fs::write(root.join("DAT/OP.AVI"), cinepak_avi()).unwrap();
+    std::fs::create_dir_all(root.join("WAV")).unwrap();
+    std::fs::write(root.join("WAV/W.WAV"), wav()).unwrap();
+    ticks(&mut r, 2, InputFrame::default());
+    let d = diag(&r);
+    let events = d["recent_audio"].to_string();
+    assert!(
+        events.contains("play 21001") && !events.contains("play 20003"),
+        "{d}"
+    );
+    ticks(
+        &mut r,
+        1,
+        InputFrame {
+            buttons_down: buttons::CTRL,
+            ..Default::default()
+        },
+    );
+    ticks(&mut r, 2, InputFrame::default());
+    let d = diag(&r);
+    assert!(d["recent_audio"].to_string().contains("stop 21001"), "{d}");
+    assert_eq!(d["warnings"], json!([]));
 }

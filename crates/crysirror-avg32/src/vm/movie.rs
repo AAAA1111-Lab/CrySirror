@@ -25,6 +25,7 @@ pub struct MoviePlayer {
     interval_us: u64,
     /// Engine-clock due time of the next frame, in microseconds.
     due_us: u64,
+    paused: Option<u64>,
     looped: bool,
     active: bool,
     rect: Rect,
@@ -62,6 +63,7 @@ impl MoviePlayer {
             next_frame: 0,
             interval_us: u64::from(movie.micro_sec_per_frame.max(1)),
             due_us: 0,
+            paused: None,
             looped,
             active: true,
             rect,
@@ -79,9 +81,22 @@ impl MoviePlayer {
         self.active = false;
     }
 
+    pub fn pause(&mut self, paused: bool, now: u64) -> bool {
+        if !self.active || paused == self.paused.is_some() {
+            return false;
+        }
+        if paused {
+            self.paused = Some(now);
+        } else if let Some(start) = self.paused.take() {
+            self.due_us = self
+                .due_us
+                .saturating_add(now.saturating_sub(start).saturating_mul(1000));
+        }
+        true
+    }
     pub fn tick(&mut self, gfx: &mut PdtManager, now: u64) -> Result<()> {
         let now_us = now.saturating_mul(1000);
-        if !self.active || now_us < self.due_us {
+        if !self.active || self.paused.is_some() || now_us < self.due_us {
             return Ok(());
         }
         self.show_next(gfx)?;
@@ -143,12 +158,16 @@ mod tests {
     fn plays_cinepak_into_buffer_zero_on_the_engine_clock() {
         let mut gfx = PdtManager::new();
         gfx.ensure(0);
-        let mut player = MoviePlayer::start(&movie([200, 40, 40]), false, Rect::full(), &mut gfx, 1000)
-            .unwrap()
-            .expect("frames");
+        let mut player =
+            MoviePlayer::start(&movie([200, 40, 40]), false, Rect::full(), &mut gfx, 1000)
+                .unwrap()
+                .expect("frames");
         let screen = gfx.get(0).unwrap();
         let pixel = screen.pixel(screen.at(320, 240));
-        assert!(pixel[0] > 150 && pixel[1] < 90 && pixel[2] < 90, "{pixel:?}");
+        assert!(
+            pixel[0] > 150 && pixel[1] < 90 && pixel[2] < 90,
+            "{pixel:?}"
+        );
         // The second frame is due 100 ms later on the engine clock.
         player.tick(&mut gfx, 1050).unwrap();
         assert_eq!(player.next_frame, 1);

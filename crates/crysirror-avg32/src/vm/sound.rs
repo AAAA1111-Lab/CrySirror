@@ -16,7 +16,6 @@ use anyhow::{Context, Result, bail};
 use crate::vm::ini::Ini;
 use crate::vm::resource::Avg32Resources;
 
-
 /// A decoded, ready-to-play PCM clip (wrapped as an in-memory WAV).
 #[derive(Debug, Clone)]
 pub struct Clip {
@@ -32,6 +31,10 @@ type Handle = u32;
 /// One device-free playback request for the shared engine mixer.
 #[derive(Debug, Clone)]
 pub enum AudioCommand {
+    Pause {
+        channel: u32,
+        paused: bool,
+    },
     Play {
         channel: u32,
         clip: Clip,
@@ -225,10 +228,31 @@ impl Sound {
 
     // ---- BGM -------------------------------------------------------------
 
+    // MCI status refers to a single disc, including its data tracks. Never
+    // combine TOCs the way the music-only file search combines albums.
+    pub(crate) fn cd_status(&self, track: Option<i32>) -> i32 {
+        let toc = parse_ccd(&self.game_root, true)
+            .ok()
+            .filter(|t| !t.is_empty());
+        match track {
+            None => toc.map_or(-1, |toc| toc.len() as i32),
+            Some(id) => toc
+                .and_then(|toc| toc.get(&usize::try_from(id).ok()?).map(|t| t.sector_count))
+                .map_or(2_575_755, |n| {
+                    ((n / 4500 & 255) * 10000 + n / 75 % 60 * 100 + n % 75) as i32
+                }),
+        }
+    }
+
     pub fn current_bgm(&self) -> &str {
         &self.bgm_name
     }
 
+    pub fn pause(&mut self, movie: bool, paused: bool) {
+        if let Some(channel) = if movie { self.movie } else { self.bgm } {
+            self.commands.push(AudioCommand::Pause { channel, paused });
+        }
+    }
     pub fn bgm_playing(&self) -> bool {
         self.playing(self.bgm.as_ref())
     }
@@ -361,9 +385,7 @@ impl Sound {
     }
 
     pub fn wav_playing(&self) -> bool {
-        self.waves
-            .values()
-            .any(|handle| self.playing(Some(handle)))
+        self.waves.values().any(|handle| self.playing(Some(handle)))
     }
 
     /// `#SE.nnn` on its own channel so it never cuts an
@@ -455,6 +477,16 @@ impl Sound {
     // ---- movie ------------------------------------------------------------------
 
     pub fn movie_play(&mut self, sample_rate: u32, channels: u16, bits: u16, pcm: &[u8]) {
+        self.movie_pcm(sample_rate, channels, bits, pcm, false);
+    }
+    pub(crate) fn movie_pcm(
+        &mut self,
+        sample_rate: u32,
+        channels: u16,
+        bits: u16,
+        pcm: &[u8],
+        looped: bool,
+    ) {
         let clip = Clip {
             wav: wrap_pcm_as_wav(sample_rate, channels, bits, pcm),
             loop_start: None,
@@ -464,7 +496,7 @@ impl Sound {
             let handle = self.movie.take();
             self.stop_handle(handle, 0);
         }
-        self.movie = self.start(&clip, false, CHANNEL_WAV, 0);
+        self.movie = self.start(&clip, looped, CHANNEL_WAV, 0);
     }
 
     pub fn movie_stop(&mut self) {
@@ -497,7 +529,12 @@ impl Sound {
         let volume = self.volume(channel);
         let handles: Vec<Handle> = match channel {
             CHANNEL_BGM => self.bgm.iter().copied().collect(),
-            CHANNEL_WAV => self.waves.values().chain(self.movie.iter()).copied().collect(),
+            CHANNEL_WAV => self
+                .waves
+                .values()
+                .chain(self.movie.iter())
+                .copied()
+                .collect(),
             CHANNEL_KOE => self.koe.iter().copied().collect(),
             _ => self.se.iter().copied().collect(),
         };
@@ -805,14 +842,14 @@ fn discover_cd_tracks(game_root: &Path) -> BTreeMap<usize, CdTrack> {
     // directories first.
     let mut tracks = BTreeMap::new();
     for directory in directories {
-        for (number, track) in parse_ccd(&directory).unwrap_or_default() {
+        for (number, track) in parse_ccd(&directory, false).unwrap_or_default() {
             tracks.entry(number).or_insert(track);
         }
     }
     tracks
 }
 
-fn parse_ccd(directory: &Path) -> Result<BTreeMap<usize, CdTrack>> {
+fn parse_ccd(directory: &Path, include_data: bool) -> Result<BTreeMap<usize, CdTrack>> {
     let ccd = crate::vm::fs::read_dir(directory)?
         .into_iter()
         .map(|(_, path)| path)
@@ -852,12 +889,18 @@ fn parse_ccd(directory: &Path) -> Result<BTreeMap<usize, CdTrack>> {
         }
     }
     let lead_out = entries.get(&0xa2).copied().unwrap_or_default();
+    if include_data {
+        let size = crate::vm::fs::file_len(&image)?;
+        if lead_out == 0 || lead_out as u64 > size / 2352 {
+            bail!("missing lead-out or truncated CD image");
+        }
+    }
     let mut tracks = BTreeMap::new();
     for track in 1..=99usize {
         let Some(&start) = entries.get(&track) else {
             continue;
         };
-        if data_tracks.contains(&track) {
+        if !include_data && data_tracks.contains(&track) {
             continue;
         }
         let end = ((track + 1)..=99)
@@ -881,8 +924,23 @@ fn decode_cd_track(track: &CdTrack) -> Result<Clip> {
     use std::io::{Read, Seek, SeekFrom};
     const SECTOR: usize = 2352;
     let mut image = crate::vm::fs::open(&track.image)?;
-    image.seek(SeekFrom::Start((track.first_sector * SECTOR) as u64))?;
-    let mut data = vec![0; track.sector_count * SECTOR];
+    let start = track
+        .first_sector
+        .checked_mul(SECTOR)
+        .context("CD track offset")?;
+    let bytes = track
+        .sector_count
+        .checked_mul(SECTOR)
+        .context("CD track length")?;
+    let end = start.checked_add(bytes).context("CD track end")?;
+    if end as u64 > crate::vm::fs::file_len(&track.image)? || bytes > u32::MAX as usize - 44 {
+        bail!("CD track outside the image or WAV size limit");
+    }
+    image.seek(SeekFrom::Start(start as u64))?;
+    let mut data = Vec::new();
+    data.try_reserve_exact(bytes)
+        .context("CD track allocation")?;
+    data.resize(bytes, 0);
     image.read_exact(&mut data)?;
     Ok(Clip {
         wav: wrap_pcm_as_wav(44_100, 2, 16, &data),
@@ -933,7 +991,10 @@ pub fn frame_bytes(clip: &Clip) -> Option<usize> {
         let size = u32::from_le_bytes(bytes[at + 4..at + 8].try_into().ok()?) as usize;
         let body = at + 8;
         if &bytes[at..at + 4] == b"fmt " && body + 14 <= bytes.len() {
-            return Some(usize::from(u16::from_le_bytes([bytes[body + 12], bytes[body + 13]])));
+            return Some(usize::from(u16::from_le_bytes([
+                bytes[body + 12],
+                bytes[body + 13],
+            ])));
         }
         at = body.checked_add(size + (size & 1))?;
     }

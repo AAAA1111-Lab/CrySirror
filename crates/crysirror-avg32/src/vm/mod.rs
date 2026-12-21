@@ -26,6 +26,8 @@ pub mod input;
 pub mod menu;
 pub mod meswin;
 pub mod movie;
+mod mpeg;
+mod scenario_menu;
 pub mod nls;
 pub mod resource;
 pub mod rng;
