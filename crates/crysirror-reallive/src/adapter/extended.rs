@@ -1140,6 +1140,7 @@ impl RealLiveVm {
         let mut gfx = std::mem::take(&mut m.sys.gfx);
         let loader = gfx.loader.take();
         m.sys.gfx = crate::vm::graphics::Gfx { loader, width: gfx.width, height: gfx.height, ..Default::default() };
+        m.sys.reset_owner_text();
         m.memory.clear_dynamic();
         m.memory.local = Default::default();
         m.init_local_memory();
@@ -1158,10 +1159,16 @@ impl RealLiveVm {
             // TIMEWAITKEY_NOMOUSECLEAR / DONTJUMP_TIMEWAIT(KEY)(_NOMOUSECLEAR)
             102..=105 => {
                 let time = ms(m.int_param(c, 0)?);
-                self.wait = Some(Wait::Time { until: now + time, cancel: opcode != 103 });
+                self.wait = Some(Wait::ScriptWait {
+                    until: Some(now.saturating_add(time)),
+                    cancel: opcode != 103,
+                    unskippable: opcode >= 103,
+                });
             }
             // KEYWAIT_NOMOUSECLEAR
-            107 => self.wait = Some(Wait::Click { record: None }),
+            107 => {
+                self.wait = Some(Wait::ScriptWait { until: None, cancel: true, unskippable: true });
+            }
             // CmpTimer / CmpExTimer, SetTimer / SetExTimer
             115 | 125 | 116 | 126 => {
                 let layer = usize::from(opcode >= 120);
@@ -1175,15 +1182,15 @@ impl RealLiveVm {
                     self.timers[layer][i as usize] = now.saturating_sub(time.max(0) as u64);
                 }
             }
-            // AUTOMODEWAIT...: in auto mode, the pause auto mode gives.
+            // The 0288930 owner wait is script-driven, independently of the
+            // toolbar auto-mode toggle. Already elapsed glyph reveal counts.
             180..=185 => {
-                if m.sys.settings.auto_mode {
-                    let s = &m.sys.settings;
-                    let time = s.auto_base_time.max(0) as u64;
-                    self.wait = Some(Wait::Time { until: now + time, cancel: matches!(opcode, 181 | 182 | 184 | 185) });
-                } else {
-                    m.store = 0;
-                }
+                let time = m.sys.take_owner_delay();
+                self.wait = Some(Wait::ScriptWait {
+                    until: Some(now.saturating_add(time)),
+                    cancel: matches!(opcode, 181 | 182 | 184 | 185),
+                    unskippable: opcode >= 183,
+                });
             }
             // SET/GET_WAIP_WINDOWCLOSE_MOD, SET/GET_GRPCOM_WINDOWCLOSE_MOD
             212 => self.wipe_closes = m.int_param(c, 0)? != 0,
@@ -1356,7 +1363,7 @@ impl RealLiveVm {
             // PAGE: wait, then start a new page.
             163 => {
                 self.toolbar.pause_started = None;
-                self.wait = Some(Wait::Pause { kind: 210, window: self.window });
+                self.wait = Some(Wait::Pause { kind: 210, window: self.window, return_at: m.sys.return_deadline() });
             }
             // CANCELCALL: the right-click routine, as if right-clicked.
             200 => {

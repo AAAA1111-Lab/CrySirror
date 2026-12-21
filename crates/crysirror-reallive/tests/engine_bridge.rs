@@ -600,3 +600,151 @@ fn upstream_selection_labels_and_cancel_run_through_the_retained_host() {
         assert!(runtime.host.engine.layers.get(id, 605_000).is_none());
     }
 }
+
+#[test]
+fn upstream_return_wait_uses_distinct_mode_and_native_pause_deadline() {
+    for (delay, mode, advances) in [
+        (150, true, true),
+        (150, false, false),
+        (60_000, true, false),
+    ] {
+        let mut code = command(4, 341, &[encode::int(delay)]);
+        code.extend(command(4, if mode { 343 } else { 344 }, &[]));
+        code.extend(command(4, 342, &[]));
+        // Native itoa(store) into strS[0], then expose store through the host.
+        code.extend(command(
+            10,
+            17,
+            &[
+                vec![b'$', 0xc8],
+                encode::mem(crysirror_reallive::vm::expr::bank::STR_S, 0),
+            ],
+        ));
+        code.extend(command(
+            4,
+            0,
+            &[encode::mem(crysirror_reallive::vm::expr::bank::STR_S, 0)],
+        ));
+        code.extend(asm::command(Opcode::new(0, 3, 15, 0), 0, &[]));
+        code.extend(command(4, 0, &[encode::quoted(b"past pause")]));
+        let (_t, mut runtime) = fixture(code);
+        runtime.tick(0, InputFrame::default()).unwrap();
+        let title = |rt: &Runtime| rt.host.engine.ui.title.as_ref().unwrap().1.clone();
+        assert_eq!(title(&runtime), if mode { "1" } else { "0" });
+        let before = if advances { 149 } else { 70_000 };
+        runtime.tick(before, InputFrame::default()).unwrap();
+        assert_eq!(title(&runtime), if mode { "1" } else { "0" });
+        runtime.tick(1, InputFrame::default()).unwrap();
+        assert_eq!(
+            title(&runtime),
+            if advances {
+                "past pause"
+            } else if mode {
+                "1"
+            } else {
+                "0"
+            }
+        );
+    }
+}
+
+#[test]
+fn upstream_script_key_waits_keep_signed_results_and_dontskip_is_respected() {
+    fn exercise(
+        opcode: u16,
+        args: &[Vec<u8>],
+        key: u64,
+        after_ctrl: Option<&str>,
+        after_key: &str,
+    ) {
+        let mut code = command(4, opcode, args);
+        code.extend(command(
+            10,
+            17,
+            &[
+                vec![b'$', 0xc8],
+                encode::mem(crysirror_reallive::vm::expr::bank::STR_S, 0),
+            ],
+        ));
+        code.extend(command(
+            4,
+            0,
+            &[encode::mem(crysirror_reallive::vm::expr::bank::STR_S, 0)],
+        ));
+        let (_t, mut runtime) = fixture(code);
+        runtime
+            .tick(
+                0,
+                InputFrame {
+                    buttons_down: buttons::CTRL,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let title = |rt: &Runtime| rt.host.engine.ui.title.as_ref().map(|(_, t)| t.clone());
+        assert_eq!(title(&runtime).as_deref(), after_ctrl);
+        runtime
+            .tick(
+                1,
+                InputFrame {
+                    buttons_pressed: key,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(title(&runtime).as_deref(), Some(after_key));
+    }
+    exercise(107, &[], buttons::ESCAPE, None, "-1");
+    exercise(107, &[], buttons::MOUSE_RIGHT, None, "-1");
+    exercise(107, &[], buttons::ENTER, None, "1");
+    exercise(104, &[encode::int(100)], buttons::MOUSE_RIGHT, None, "-1");
+    exercise(102, &[encode::int(100)], buttons::ENTER, Some("0"), "0");
+    exercise(181, &[], buttons::ENTER, Some("0"), "0");
+    exercise(184, &[], buttons::ENTER, None, "1");
+}
+
+#[test]
+#[ignore = "requires CRYSIRROR_REALLIVE_TEST_FONT"]
+fn upstream_owner_wait_discounts_reveal_without_requiring_toolbar_auto_mode() {
+    let font = std::env::var("CRYSIRROR_REALLIVE_TEST_FONT").unwrap();
+    let mut code = command(4, 191, &[encode::int(29)]);
+    code.extend(command(4, 192, &[encode::int(199)]));
+    code.extend(command(4, 196, &[]));
+    code.extend(command(
+        10,
+        17,
+        &[
+            vec![b'$', 0xc8],
+            encode::mem(crysirror_reallive::vm::expr::bank::STR_S, 0),
+        ],
+    ));
+    code.extend(command(
+        4,
+        0,
+        &[encode::mem(crysirror_reallive::vm::expr::bank::STR_S, 0)],
+    ));
+    code.extend_from_slice(b"\"abc\"");
+    code.extend(command(4, 180, &[]));
+    code.extend(command(4, 0, &[encode::quoted(b"first wait done")]));
+    code.extend(command(4, 180, &[]));
+    code.extend(command(4, 0, &[encode::quoted(b"second wait done")]));
+    let (_t, mut runtime) = fixture(code);
+    let font = std::fs::read(font).unwrap();
+    runtime.host.text.add_font("default", font.clone()).unwrap();
+    runtime.assets.text.add_font("default", font).unwrap();
+    let title = |rt: &Runtime| rt.host.engine.ui.title.as_ref().unwrap().1.clone();
+    runtime.tick(0, InputFrame::default()).unwrap();
+    assert_eq!(title(&runtime), "20");
+    // Reveal needs 60 ms. The first owner's 7*20 ms minus 60 already
+    // elapsed, plus a minimum 100 ms, sets the total deadline to t=240.
+    runtime.tick(60, InputFrame::default()).unwrap();
+    runtime.tick(179, InputFrame::default()).unwrap();
+    assert_eq!(title(&runtime), "20");
+    runtime.tick(1, InputFrame::default()).unwrap();
+    assert_eq!(title(&runtime), "first wait done");
+    // The next owner wait has no text history: just the minimum.
+    runtime.tick(99, InputFrame::default()).unwrap();
+    assert_eq!(title(&runtime), "first wait done");
+    runtime.tick(1, InputFrame::default()).unwrap();
+    assert_eq!(title(&runtime), "second wait done");
+}

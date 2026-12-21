@@ -23,6 +23,8 @@ pub struct Sys {
     /// Skip / fast-forward in effect (Ctrl, skip mode).
     pub fast_forward: bool,
     pub input: Input,
+    owner_text_start: Option<u64>,
+    owner_text_count: u32,
     pub frames: crate::vm::clock::FrameCounters,
     pub backlog_enabled: bool,
     pub read_jump_cancel: bool,
@@ -95,6 +97,18 @@ pub struct Input {
 }
 
 impl Input {
+    pub(crate) fn take_wait_trigger(&mut self) -> Option<i32> {
+        let at = self
+            .events
+            .iter()
+            .position(|event| matches!(event, InputEvent::Press(_) | InputEvent::KeyDown(_)))?;
+        let event = self.events.remove(at);
+        Some(match event {
+            InputEvent::Press(Button::Right) | InputEvent::KeyDown(Key::Escape) => -1,
+            _ => 1,
+        })
+    }
+
     pub fn take_click(&mut self) -> Option<(i32, i32)> {
         (!self.clicks.is_empty()).then(|| self.clicks.remove(0))
     }
@@ -118,6 +132,8 @@ impl Sys {
             clock_ms: 0,
             fast_forward: false,
             input: Input::default(),
+            owner_text_start: None,
+            owner_text_count: 0,
             frames: Default::default(),
             backlog_enabled: true,
             read_jump_cancel: false,
@@ -135,6 +151,49 @@ impl Sys {
             se_requests: Vec::new(),
             polled_buttons: None,
         }
+    }
+
+    pub(crate) fn record_owner_text(&mut self, glyphs: usize) {
+        if glyphs != 0 {
+            self.owner_text_start.get_or_insert(self.clock_ms);
+            self.owner_text_count = self
+                .owner_text_count
+                .saturating_add(glyphs.min(u32::MAX as usize) as u32);
+        }
+    }
+
+    pub(crate) fn reset_owner_text(&mut self) {
+        self.owner_text_start = None;
+        self.owner_text_count = 0;
+    }
+
+    /// 0288930 (5143B0): one or more glyphs incur at least seven glyphs'
+    /// time; elapsed reveal reduces the character delay but never the minimum.
+    pub(crate) fn take_owner_delay(&mut self) -> u64 {
+        let per_char = self.remembered.get(&191).copied().unwrap_or(70) as u64;
+        let min = self.remembered.get(&192).copied().unwrap_or(300) as u64;
+        let count = self.owner_text_count;
+        let count = if count == 0 { 0 } else { count.max(7) };
+        let elapsed = self
+            .clock_ms
+            .saturating_sub(self.owner_text_start.unwrap_or(self.clock_ms));
+        self.reset_owner_text();
+        (u64::from(count) * per_char)
+            .saturating_sub(elapsed)
+            .saturating_add(min)
+            .clamp(1, i32::MAX as u64)
+    }
+
+    pub(crate) fn return_deadline(&self) -> Option<u64> {
+        let time = self.remembered.get(&341).copied().unwrap_or(0);
+        ((1..60_000).contains(&time) && self.remembered.get(&343) == Some(&1))
+            .then(|| self.clock_ms.saturating_add(time as u64))
+    }
+
+    pub(crate) fn return_ready(&self, deadline: Option<u64>) -> bool {
+        self.remembered.get(&343) == Some(&1)
+            && self.remembered.get(&341).is_some_and(|time| *time != 0)
+            && deadline.is_some_and(|deadline| self.clock_ms >= deadline)
     }
 
     /// Original `System::play_se`: an interface sound by `#SE` number.

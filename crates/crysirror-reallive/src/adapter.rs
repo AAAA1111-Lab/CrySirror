@@ -82,6 +82,12 @@ enum Wait {
         until: u64,
         cancel: bool,
     },
+    /// Script-owned timed/key waits preserve native signed click results.
+    ScriptWait {
+        until: Option<u64>,
+        cancel: bool,
+        unskippable: bool,
+    },
     Click {
         record: Option<(IntTarget, IntTarget)>,
     },
@@ -127,6 +133,7 @@ enum Wait {
     PageFull {
         window: u32,
         rest: String,
+        return_at: Option<u64>,
     },
     /// `grpZoom`: `from` → `to` of DC `source` stretched onto `dest` of DC 0
     /// (upstream `longop::ZoomOp`).
@@ -141,6 +148,7 @@ enum Wait {
     Pause {
         kind: u16,
         window: u32,
+        return_at: Option<u64>,
     },
     Name {
         local: bool,
@@ -422,7 +430,7 @@ impl RealLiveVm {
                     return Ok(false);
                 }
                 if let Some(rest) = self.page_rest.take() {
-                    self.wait = Some(Wait::PageFull { window: self.window, rest });
+                    self.wait = Some(Wait::PageFull { window: self.window, rest, return_at: m.sys.return_deadline() });
                     return Ok(false);
                 }
                 return Ok(true);
@@ -436,6 +444,26 @@ impl RealLiveVm {
                     m.store = 1;
                     true
                 } else if h.now_ms() >= *until {
+                    if *cancel {
+                        m.store = 0;
+                    }
+                    true
+                } else {
+                    false
+                }
+            }
+            Wait::ScriptWait { until, cancel, unskippable } => {
+                let click = (*cancel && !self.input_used)
+                    .then(|| m.sys.input.take_wait_trigger())
+                    .flatten();
+                let fast = !*unskippable
+                    && (m.sys.fast_forward && m.sys.ctrl_key_skip
+                        || m.kidoku_read && (m.skip_mode || m.sys.syscom.skip_mode));
+                if let Some(button) = click {
+                    self.input_used = true;
+                    m.store = button;
+                    true
+                } else if fast || until.is_some_and(|until| h.now_ms() >= until) {
                     if *cancel {
                         m.store = 0;
                     }
@@ -541,12 +569,13 @@ impl RealLiveVm {
                     None => false,
                 }
             }
-            Wait::PageFull { window, rest } => {
-                let automatic = self.button_pause_ready(m, h);
+            Wait::PageFull { window, rest, return_at } => {
+                let automatic = m.sys.return_ready(*return_at) || self.button_pause_ready(m, h);
                 if !self.input_used && (pressed || automatic) {
                     self.input_used = true;
                     self.toolbar.pause_started = None;
                     self.toolbar.chars_since_pause = 0;
+                    m.sys.reset_owner_text();
                     self.clear_window(h, *window)?;
                     let rest = rest.clone();
                     // The continuation may itself fill the page again.
@@ -609,12 +638,13 @@ impl RealLiveVm {
                     }
                 }
             }
-            Wait::Pause { kind, window } => {
-                let automatic = self.button_pause_ready(m, h);
+            Wait::Pause { kind, window, return_at } => {
+                let automatic = m.sys.return_ready(*return_at) || self.button_pause_ready(m, h);
                 if !self.input_used && (pressed || automatic) {
                     self.input_used = true;
                     self.toolbar.pause_started = None;
                     self.toolbar.chars_since_pause = 0;
+                    m.sys.reset_owner_text();
                     self.finish_pause(m, h, *kind, *window)?;
                     true
                 } else {
@@ -659,7 +689,7 @@ impl RealLiveVm {
             self.wait = Some(wait);
         } else if let Some(rest) = self.page_rest.take() {
             // The shown page was full: wait for a click before the rest.
-            self.wait = Some(Wait::PageFull { window: self.window, rest });
+            self.wait = Some(Wait::PageFull { window: self.window, rest, return_at: m.sys.return_deadline() });
             return Ok(false);
         }
         Ok(done)

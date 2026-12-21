@@ -20,9 +20,6 @@ use crate::vm::memory::{BANK_Z, IntRef};
 /// Remembered switches: `(setter, getter, default)`; an `ON`/`OFF` pair
 /// is written as setters `n` (1) and `n + 1` (0).
 const REMEMBERED: &[(u16, u16, i32)] = &[
-    // SET/GET_OWNER_AUTOMODE_MOJIWAIT, _MINWAIT
-    (191, 196, 0),
-    (192, 197, 0),
     // SET/GET_SELCOM_* modes
     (240, 241, 0),
     (242, 243, 0),
@@ -33,8 +30,6 @@ const REMEMBERED: &[(u16, u16, i32)] = &[
     // GET/SET_MOUSEMOVE_USE, _MOUSECURSOR_DISP
     (251, 250, 1),
     (253, 252, 1),
-    // SET/GET_RETURNWAIT
-    (341, 340, 0),
     // SET_RETURNCURSOR_DISP / GET_RETURNCURSOR_DISP
     (367, 360, 1),
     // SET/GET_HINT_AUTOMODE_DISP, _READJUMP_DISP
@@ -285,8 +280,25 @@ pub fn dispatch(machine: &mut Machine, command: &Command) -> Result<Option<Next>
         }
         // GET_LINENO
         1121 => machine.store = machine.line,
-        // GET_RETURNWAIT (the second number for it)
-        342 => machine.store = remembered(machine, 341, 0),
+        // Owner wait options are quantized as in the Max player.
+        190..=192 => {
+            let input = machine.int_param(command, 0)?;
+            let value = match opcode {
+                190 => i32::from(input != 0),
+                191 => input.clamp(0, 500) / 10 * 10,
+                _ => input.clamp(0, 10_000) / 100 * 100,
+            };
+            machine.sys.remembered.insert(opcode, value);
+        }
+        195..=197 => {
+            machine.store = remembered(machine, opcode - 5, [0, 70, 300][usize::from(opcode - 195)]);
+        }
+        340 => machine.store = remembered(machine, 341, 0),
+        341 => {
+            let time = machine.int_param(command, 0)?.max(0);
+            machine.sys.remembered.insert(341, time);
+        }
+        342 => machine.store = remembered(machine, 343, 0),
         // H/I/J_FLAG_ALLOC/_FREE allocate real transient packed banks.
         3600 | 3601 | 3610 | 3611 | 3620 | 3621 => {
             let slot = usize::from((opcode - 3600) / 10);

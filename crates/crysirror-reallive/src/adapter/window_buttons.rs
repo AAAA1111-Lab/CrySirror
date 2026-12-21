@@ -550,6 +550,7 @@ mod tests {
         vm.wait = Some(Wait::Pause {
             kind: 15,
             window: 0,
+            return_at: None,
         });
         vm.toolbar.open.insert(0);
         (t, r, vm, m)
@@ -643,7 +644,8 @@ mod tests {
             vm.wait,
             Some(Wait::Pause {
                 kind: 15,
-                window: 0
+                window: 0,
+                ..
             })
         ));
         assert!(vm.toolbar.return_wait.is_none());

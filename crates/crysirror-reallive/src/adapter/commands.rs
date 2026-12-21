@@ -951,6 +951,7 @@ impl RealLiveVm {
                 self.wait = Some(Wait::Pause {
                     kind: c.op.opcode,
                     window: self.window,
+                    return_at: m.sys.return_deadline(),
                 })
             }
             103 => self.fast_text = true,
@@ -1318,7 +1319,9 @@ impl RealLiveVm {
         }
         self.submit(h, json!({"layers":backing}))?;
         self.toolbar.open.insert(self.window);
-        self.toolbar.record(self.window, &text[..overflow.unwrap_or(text.len())], total.saturating_sub(old));
+        let shown = total.saturating_sub(old);
+        self.toolbar.record(self.window, &text[..overflow.unwrap_or(text.len())], shown);
+        m.sys.record_owner_text(shown);
         m.message_page_empty = false;
         self.wait = Some(Wait::Reveal { layer: id });
         Ok(())
