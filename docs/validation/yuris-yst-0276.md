@@ -188,3 +188,11 @@ original background, held and released the actual right button, verified
 that the introductory dialogue and first background returned, then went
 forward again through the third background and the authored `END[]`.
 All five original Runtime routes passed with this change.
+
+The `d3860057` desktop release also ran on Apple M4 Max/Metal through
+`crysirror play --headless` with original 004 assets and pointer input.
+Five 640 × 480 captures at frames 40, 95, 140, 230 and 310 show the initial
+`back2`, the second `back3`, the restored `back2`, the third `back4`, and
+the ending respectively. The initial and restored PNGs were byte-identical
+and the final native receipt reports halt. This compares the CrySirror
+frames on either side of the rewind, not with a Win32 rendering.

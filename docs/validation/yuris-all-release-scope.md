@@ -16,7 +16,7 @@ describes the verified native routes separately.
 | Evidence | Results |
 | --- | --- |
 | Official ERIS authoring distributions with Metal title and dialogue | 4 (β3 0.292/0.92, β4.5 0.466/0.19, β4.7 0.479/0.14, β4.8 0.495/0.32) |
-| Additional official 0.276 plain YST demo bundle | 11 demos in the bundle; four distinct stock routes verified in the native release Runtime and CrySirror Metal desktop: 002 menu and dialogs through its authored Exit, 005 scale/rotation through the ending, 006 pixel-alpha drag, and 007 concurrent text analysis through the ending ([details](yuris-yst-0276.md)). Not four fully verified demos. |
+| Additional official 0.276 plain YST demo bundle | 11 demos in the bundle; five distinct stock routes verified in the native release Runtime and CrySirror Metal desktop: 002 menu and dialogs through its authored Exit, 004 right-click script-position rewind and ending, 005 scale/rotation through the ending, 006 pixel-alpha drag, and 007 concurrent text analysis through the ending ([details](yuris-yst-0276.md)). These passes are scoped to the listed behavior. |
 | Other dated entries without a reference sample identified in this audit | 416 |
 | Verified loose compiled YBN / unprotected packaged YPF | 0 / 0 |
 
