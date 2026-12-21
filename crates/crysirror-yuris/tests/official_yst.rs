@@ -90,6 +90,7 @@ fn official_standalone_scale_rotate_and_halt() {
     tick(&mut rt, false);
     assert_eq!(state(&rt)["dialogue"], "拡大縮小のサンプルです。\n");
     tick(&mut rt, true);
+    until(&mut rt, |r| state(r)["waiting_for_input"] == true);
     assert_eq!(
         state(&rt)["dialogue"],
         "Ｓｉｎの値を使ってゆらゆら拡大縮小させてみます。\n"
@@ -322,11 +323,12 @@ fn official_standalone_right_click_restores_original_script_position() {
     assert_eq!(background(&rt).as_deref(), Some("cg/back2.jpg"));
     let intro = state(&rt)["dialogue"].as_str().unwrap().to_owned();
     assert!(intro.contains("セーブロード"));
-    for _ in 0..12 {
-        if background(&rt).as_deref() == Some("cg/back3.jpg") {
+    for _ in 0..150 {
+        let waiting = state(&rt)["waiting_for_input"] == true;
+        if waiting && background(&rt).as_deref() == Some("cg/back3.jpg") {
             break;
         }
-        tick(&mut rt, true);
+        tick(&mut rt, waiting);
     }
     assert_eq!(background(&rt).as_deref(), Some("cg/back3.jpg"));
     assert!(
@@ -355,12 +357,13 @@ fn official_standalone_right_click_restores_original_script_position() {
     assert_eq!(state(&rt)["dialogue"], intro);
 
     let mut third = false;
-    for _ in 0..30 {
-        if state(&rt)["halted"] == true {
+    for _ in 0..220 {
+        let s = state(&rt);
+        if s["halted"] == true {
             break;
         }
         third |= background(&rt).as_deref() == Some("cg/back4.jpg");
-        tick(&mut rt, true);
+        tick(&mut rt, s["waiting_for_input"] == true);
     }
     assert!(third, "the third original background never appeared");
     assert_eq!(state(&rt)["halted"], true, "{}", state(&rt));
@@ -683,7 +686,17 @@ fn official_standalone_tutorial_uses_original_independent_rule_transitions() {
         assert!(last_x < x, "same-line runs overlap or were reordered");
         last_x = x;
     }
-    advance(&mut rt, "文字の表示速度を変更");
+    tick(&mut rt, true);
+    assert_eq!(state(&rt)["text_revealing"], true);
+    assert_eq!(state(&rt)["dialogue"], "文");
+    for _ in 0..4 {
+        tick(&mut rt, false);
+        assert_eq!(state(&rt)["dialogue"], "文");
+    }
+    tick(&mut rt, false);
+    assert_eq!(state(&rt)["dialogue"], "文字");
+    until(&mut rt, |r| state(r)["waiting_for_input"] == true);
+    assert_eq!(state(&rt)["dialogue"], "文字の表示速度を変更しました。\n");
     assert_eq!(
         layer(&rt, "250")["paint"]["color"],
         json!([255, 255, 255, 255])
@@ -691,6 +704,39 @@ fn official_standalone_tutorial_uses_original_independent_rule_transitions() {
     for id in ["32000001", "32000002", "32000003", "32000004", "32000005"] {
         assert!(layer(&rt, id).is_null());
     }
+    for _ in 0..130 {
+        if state(&rt)["dialogue"]
+            .as_str()
+            .unwrap()
+            .contains("今日の日付は")
+        {
+            break;
+        }
+        let waiting = state(&rt)["waiting_for_input"] == true;
+        tick(&mut rt, waiting);
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    let now = state(&rt);
+    let text = now["dialogue"].as_str().unwrap();
+    let date = text.rsplit_once("今日の日付は").unwrap().1;
+    let (month, day) = date.split_once('月').unwrap();
+    let day = day.split_once('日').unwrap().0;
+    assert!((1..=12).contains(&month.parse::<u8>().unwrap()));
+    assert!((1..=31).contains(&day.parse::<u8>().unwrap()));
+    advance(&mut rt, "時間は");
+    let now = state(&rt);
+    let text = now["dialogue"]
+        .as_str()
+        .unwrap()
+        .rsplit_once("時間は")
+        .unwrap()
+        .1;
+    let (hour, rest) = text.split_once('時').unwrap();
+    let (minute, rest) = rest.split_once('分').unwrap();
+    let (second, _) = rest.split_once('秒').unwrap();
+    assert!(hour.parse::<u8>().unwrap() < 24);
+    assert!(minute.parse::<u8>().unwrap() < 60);
+    assert!(second.parse::<u8>().unwrap() < 61);
 }
 
 #[test]

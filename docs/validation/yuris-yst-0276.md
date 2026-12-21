@@ -522,3 +522,20 @@ The stock release Runtime suite also passed 11/11 with the scoped CJK
 font service installed by the bare Runtime fixture. It asserts all six
 authored spans, one shared line, and the restored single white run after
 the next page.
+
+## Original glyph pacing and local clock
+
+The stock `TEXT[WAIT]` tutorial uses the documented per-character
+milliseconds and default Ctrl skip, independent of script `WAIT[FRAME]`.
+The VM visibly commits a prefix without admitting the next line or
+consuming advance as a final click during the reveal. The stock Runtime
+run asserts the 80 ms example's first character remains after 68 ms and
+the second has appeared at 85 ms, then verifies the final authored line.
+
+The original two date/time lines sample the existing client-owned civil
+time worker separately from deterministic frame time. A single completed
+sample supplies all original field interpolations in its line, and is
+discarded afterward. The test checks a fixed civil-time mapping,
+including an offset crossing into the previous year, and reaches the
+unaltered date and time dialogue via the live host. The release unit
+suite passed 19/19 and the stock release Runtime suite passed 11/11.

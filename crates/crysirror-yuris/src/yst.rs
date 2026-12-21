@@ -14,8 +14,8 @@ use crysirror_core::{
     image_processing::{ImageJob, ImageProcessState},
     path::{Mount, VfsPath},
     service::{
-        ClientStorage, HostServices, InputFrame, SessionSeedQuery, SessionSeedSource,
-        SessionSeedState, buttons,
+        CivilTime, CivilTimeQuery, CivilTimeState, ClientStorage, HostServices, InputFrame,
+        SessionSeedQuery, SessionSeedSource, SessionSeedState, buttons,
     },
     state::ClientId,
     vm::{VmAdapter, VmYield},
@@ -384,6 +384,26 @@ struct TextSpan {
     content: String,
 }
 
+#[derive(Clone, Copy)]
+struct TextReveal {
+    started: u64,
+    delay_ms: u64,
+    before: usize,
+    count: usize,
+    visible: usize,
+    inline_click: bool,
+}
+impl TextReveal {
+    fn at(self, now: u64, skip: bool) -> usize {
+        if skip {
+            self.count
+        } else {
+            self.count
+                .min((now.saturating_sub(self.started) / self.delay_ms) as usize + 1)
+        }
+    }
+}
+
 struct Text {
     layer: u32,
     size: i32,
@@ -391,6 +411,8 @@ struct Text {
     color: [u8; 4],
     spans: Vec<TextSpan>,
     published_spans: usize,
+    glyph_wait_ms: u64,
+    reveal: Option<TextReveal>,
     auto_click: bool,
     auto_page: bool,
     auto_return: bool,
@@ -407,6 +429,8 @@ impl Default for Text {
             color: [255; 4],
             spans: Vec::new(),
             published_spans: 0,
+            glyph_wait_ms: 0,
+            reveal: None,
             auto_click: false,
             auto_page: false,
             auto_return: false,
@@ -415,6 +439,22 @@ impl Default for Text {
             source_text: String::new(),
         }
     }
+}
+
+fn rendered_glyphs(text: &str) -> usize {
+    text.chars().filter(|c| !c.is_control()).count()
+}
+
+fn glyph_prefix(text: &str, left: &mut usize) -> usize {
+    for (i, c) in text.char_indices() {
+        if !c.is_control() {
+            if *left == 0 {
+                return i;
+            }
+            *left -= 1;
+        }
+    }
+    text.len()
 }
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -496,6 +536,8 @@ struct Runtime {
     controls_next: bool,
     seed: Option<Box<dyn SessionSeedQuery>>,
     random: Option<u64>,
+    civil_request: Option<Box<dyn CivilTimeQuery>>,
+    civil_sample: Option<CivilTime>,
     pointer: Pointer,
     coverage: Coverage,
     bitmap: Option<(u32, Layer, ImageJob)>,
@@ -540,6 +582,8 @@ impl Runtime {
             controls_next: true,
             seed: None,
             random: None,
+            civil_request: None,
+            civil_sample: None,
             pointer: Pointer::default(),
             coverage: Coverage::default(),
             bitmap: None,
@@ -622,7 +666,13 @@ impl Runtime {
                     ),
                     false,
                 )),
-                ("_OS_TIME", [0]) => Ok((
+                ("_TIME", [0, index]) => {
+                    let t = self
+                        .civil_sample
+                        .context("YST host time sample unavailable")?;
+                    Ok((f64::from(Self::civil_field(t, *index)?), false))
+                }
+                ("_OS_TIME", [0 | 1]) => Ok((
                     self.now.saturating_sub(self.start_ms.unwrap_or(self.now)) as f64,
                     false,
                 )),
@@ -1101,9 +1151,29 @@ impl Runtime {
     }
     fn publish(&mut self, host: &mut dyn HostServices) -> Result<()> {
         let mut ops = vec![];
+        let spans = if let Some(reveal) = self.text.reveal {
+            let mut remaining = reveal.before + reveal.visible;
+            Some(
+                self.text
+                    .spans
+                    .iter()
+                    .filter_map(|span| {
+                        let end = glyph_prefix(&span.content, &mut remaining);
+                        (end > 0).then(|| {
+                            let mut visible = span.clone();
+                            visible.content.truncate(end);
+                            visible
+                        })
+                    })
+                    .collect::<Vec<_>>(),
+            )
+        } else {
+            None
+        };
+        let spans = spans.as_deref().unwrap_or(&self.text.spans);
         if self.dirty.contains(&self.text.layer) {
             const SPAN_BASE: u32 = 32_000_000;
-            let count = self.text.spans.len().saturating_sub(1);
+            let count = spans.len().saturating_sub(1);
             if count > 0 {
                 let l = self
                     .layers
@@ -1114,7 +1184,7 @@ impl Runtime {
                 let (mut x, mut y) = (origin_x, origin_y);
                 let mut line_height = 0.0_f32;
                 let font_service = host.text_measurement(self.id)?;
-                for (index, span) in self.text.spans.iter().enumerate() {
+                for (index, span) in spans.iter().enumerate() {
                     if index > 0 {
                         let rect = [
                             x,
@@ -1164,9 +1234,7 @@ impl Runtime {
                 }
                 continue;
             };
-            let paint = if let Some(span) =
-                self.text.spans.first().filter(|_| id == self.text.layer)
-            {
+            let paint = if let Some(span) = spans.first().filter(|_| id == self.text.layer) {
                 json!({"kind":"text","text":span.content,"font":span.font,"size":span.size,"color":span.color})
             } else if let Some((text, font, size)) = &l.text {
                 json!({"kind":"text","text":text,"font":font,"size":size,"color":[255,255,255,255]})
@@ -1627,12 +1695,65 @@ impl Runtime {
             max,
         )
     }
+    fn civil_field(t: CivilTime, index: i64) -> Result<i32> {
+        // Selectors used by the original date/time tutorial. Other fields
+        // require version-specific documentation; they are not invented.
+        Ok(i32::from(match index {
+            1 => t.month,
+            2 => t.day,
+            4 => t.hour,
+            5 => t.minute,
+            6 => t.second,
+            _ => bail!("unsupported YST local time selector {index}"),
+        }))
+    }
+    fn prepare_civil_text(&mut self, line: &str, host: &mut dyn HostServices) -> Result<bool> {
+        // Only numeric interpolation asks this bounded YST profile to
+        // consult local time. No retained timestamp can leak across lines.
+        self.civil_sample = None;
+        let needs_civil = line
+            .split("_[")
+            .skip(1)
+            .filter_map(|part| part.split_once(']').map(|(expr, _)| expr))
+            .any(|expr| {
+                expr.as_bytes()
+                    .windows(7)
+                    .any(|w| w.eq_ignore_ascii_case(b"@_TIME("))
+            });
+        if !needs_civil {
+            return Ok(true);
+        }
+        ensure!(
+            self.current_id.is_none(),
+            "YST host time in a background task"
+        );
+        if self.civil_request.is_none() {
+            let q = host.begin_civil_time(self.id)?;
+            ensure!(q.client() == self.id, "foreign YST civil query");
+            self.civil_request = Some(q);
+        }
+        match self.civil_request.as_mut().unwrap().poll()? {
+            CivilTimeState::Pending => Ok(false),
+            CivilTimeState::Failed(msg) => bail!("YST host local time: {msg}"),
+            CivilTimeState::Ready(t) => {
+                ensure!(t.client == self.id, "foreign YST civil time");
+                self.civil_request = None;
+                self.civil_sample = Some(t);
+                Ok(true)
+            }
+        }
+    }
     fn say(&mut self, line: &str) -> Result<()> {
         if self.text.clear_next {
             self.text.content.clear();
             self.text.spans.clear();
             self.text.clear_next = false;
         }
+        let before = if self.text.glyph_wait_ms > 0 {
+            rendered_glyphs(&self.text.content)
+        } else {
+            0
+        };
         let mut tail = line;
         let mut s = String::new();
         let mut inline_click = false;
@@ -1708,6 +1829,29 @@ impl Runtime {
             "YST text target is missing"
         );
         self.dirty.insert(self.text.layer);
+        let delay_ms = self.text.glyph_wait_ms;
+        if delay_ms > 0 {
+            ensure!(
+                self.current_id.is_none(),
+                "paced YST dialogue from a background task"
+            );
+            let count = rendered_glyphs(&self.text.content) - before;
+            if count > 1 {
+                self.text.reveal = Some(TextReveal {
+                    started: self.now,
+                    delay_ms,
+                    before,
+                    count,
+                    visible: 1,
+                    inline_click,
+                });
+                return Ok(());
+            }
+        }
+        self.finish_text(inline_click);
+        Ok(())
+    }
+    fn finish_text(&mut self, inline_click: bool) {
         if inline_click {
             self.current.click = true;
         } else if self.text.auto_click {
@@ -1716,7 +1860,6 @@ impl Runtime {
         } else {
             self.current.wait_us = Some(self.now.saturating_mul(1000).saturating_add(1));
         }
-        Ok(())
     }
     fn append_span(&mut self, s: &str) -> Result<()> {
         if let Some(last) = self.text.spans.last_mut().filter(|t| {
@@ -1771,11 +1914,7 @@ impl Runtime {
                 "OUTPUTMODE" => {
                     self.integer(&val, 1, 1)?;
                 }
-                "WAIT" => {
-                    // Legacy glyph pacing is not yet connected to the shared
-                    // glyph clock; the native wait for user advance is preserved.
-                    self.integer(&val, 0, 1000)?;
-                }
+                "WAIT" => self.text.glyph_wait_ms = self.integer(&val, 0, 1000)? as u64,
                 _ => bail!("unsupported YST TEXT option {key}"),
             }
         }
@@ -1913,6 +2052,7 @@ impl Runtime {
                 || self.coverage.pending()
                 || self.bitmap.is_some()
                 || self.seed.is_some()
+                || self.civil_request.is_some()
             {
                 break;
             }
@@ -1939,6 +2079,28 @@ impl Runtime {
         input: InputFrame,
         budget: u32,
     ) -> Result<VmYield> {
+        if self.current_id.is_none() {
+            if let Some(mut reveal) = self.text.reveal {
+                let skip = self.keyboard_enabled
+                    && (input.buttons_pressed | input.buttons_down) & buttons::CTRL != 0;
+                let visible = reveal.at(self.now, skip);
+                if visible != reveal.visible {
+                    reveal.visible = visible;
+                    self.dirty.insert(self.text.layer);
+                }
+                if visible < reveal.count {
+                    self.text.reveal = Some(reveal);
+                    return Ok(VmYield::BudgetExhausted);
+                }
+                self.text.reveal = None;
+                self.finish_text(reveal.inline_click);
+                return Ok(if self.current.click {
+                    VmYield::WaitForInput
+                } else {
+                    VmYield::WaitUntil(self.now.saturating_add(1))
+                });
+            }
+        }
         if self.current.click {
             if input.buttons_pressed & self.input == 0 {
                 return Ok(VmYield::WaitForInput);
@@ -1958,8 +2120,19 @@ impl Runtime {
             self.controls_next = false;
         }
         if let Some(tail) = self.current.text_tail.take() {
+            if !self
+                .prepare_civil_text(&tail, host)
+                .with_context(|| format!("YST {}:{}", self.current.last, self.current.line))?
+            {
+                self.current.text_tail = Some(tail);
+                return Ok(VmYield::BudgetExhausted);
+            }
             self.say(&tail)
                 .with_context(|| format!("YST {}:{}", self.current.last, self.current.line))?;
+            self.civil_sample = None;
+            if self.text.reveal.is_some() {
+                return Ok(VmYield::BudgetExhausted);
+            }
             if self.current.click {
                 return Ok(VmYield::WaitForInput);
             }
@@ -1986,9 +2159,23 @@ impl Runtime {
             };
             self.current.last = line.path;
             self.current.line = line.number;
+            if let Op::Text(text) = &line.op {
+                if !self
+                    .prepare_civil_text(text, host)
+                    .with_context(|| format!("YST {}:{}", self.current.last, self.current.line))?
+                {
+                    self.current.pc = at;
+                    return Ok(VmYield::BudgetExhausted);
+                }
+            }
             self.execute(host, at, global, line.op)
                 .with_context(|| format!("YST {}:{}", self.current.last, self.current.line))?;
-            if self.coverage.pending() || self.bitmap.is_some() || self.seed.is_some() {
+            self.civil_sample = None;
+            if self.coverage.pending()
+                || self.bitmap.is_some()
+                || self.seed.is_some()
+                || self.text.reveal.is_some()
+            {
                 return Ok(VmYield::BudgetExhausted);
             }
             if self.halt || self.current.done {
@@ -2653,7 +2840,10 @@ impl VmAdapter for Runtime {
         Err(Error::Unsupported("standalone YST restore"))
     }
     fn diagnostics(&self) -> Vec<u8> {
-        serde_json::to_vec(&json!({"scope":"yst_loose","path":self.current.last,"line":self.current.line,"dialogue":self.text.content,
+        let visible = self.text.reveal.map_or(self.text.content.len(), |r| {
+            glyph_prefix(&self.text.content, &mut (r.before + r.visible))
+        });
+        serde_json::to_vec(&json!({"scope":"yst_loose","path":self.current.last,"line":self.current.line,"dialogue":&self.text.content[..visible],"text_revealing":self.text.reveal.is_some(),
             "pc":self.current.pc,"coverage_pending":self.coverage.pending(),"waiting_for_input":self.current.click,"halted":self.halt,"loops":self.current.repeats.len()})).unwrap_or_default()
     }
 }
@@ -2661,6 +2851,25 @@ impl VmAdapter for Runtime {
 #[cfg(test)]
 mod branch_tests {
     use super::*;
+
+    #[test]
+    fn local_clock_uses_authored_index_fields_not_deterministic_frame_time() {
+        let sample = CivilTime::from_unix_ms(ClientId(1), 23_402_123, -8 * 3600).unwrap();
+        assert_eq!(
+            [
+                sample.month,
+                sample.day,
+                sample.hour,
+                sample.minute,
+                sample.second
+            ],
+            [12, 31, 22, 30, 2]
+        );
+        for (index, expected) in [(1, 12), (2, 31), (4, 22), (5, 30), (6, 2)] {
+            assert_eq!(Runtime::civil_field(sample, index).unwrap(), expected);
+        }
+        assert!(Runtime::civil_field(sample, 8).is_err());
+    }
 
     #[test]
     fn native_transition_zero_precision_uses_a_fade_not_rule_coverage() {
