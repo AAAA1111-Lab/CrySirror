@@ -68,3 +68,23 @@ and retained-input behavior rather than copying the upstream presentation
 loop. Thirteen focused release tests passed. System-menu CALL_PUSH/CALL_POP
 is not reported as synchronized: it would also need to snapshot and restore
 the host-owned presentation, not just clone the VM state.
+
+The final media/window follow-up covers WMV and OMV empty EOF, MPEG/WMV
+completion against both tracks, video clock fallback after audio EOF, and
+closed message window state across save/load. Forty-four focused macOS
+release checks passed. Browser-target behavior was checked at the shared
+logic boundary, not with a browser build or a game.
+
+The 0288930 RealLiveMax voice follow-up uses the native shared audio worker to
+shorten eligible authored mono PCM while retaining its sample rate and
+pitch. Short and stereo inputs are not shortened. Manual, auto and replay
+modes select the cue's settings when the cue starts, and script waits
+observe the actual mixer completion. Nine focused release checks passed,
+including the existing Siglus audio transform regression. Hardware audio
+was not tested.
+
+The remaining differences include RealLive system-menu scene snapshots and
+some historical wait/settings persistence, and Siglus controller remapping,
+platform screens/thumbnail behavior and achievements. They are not claimed
+as synchronized. Standalone README, launcher and packaging are deliberately
+not copied into CrySirror.
