@@ -11,22 +11,29 @@ use std::sync::Arc;
 #[derive(Default)]
 pub(super) struct Pointer {
     pub point: [i32; 2],
-    pub previous: bool,
+    previous: u64,
     pub left: i32,
+    pub right: i32,
 }
 
 impl Pointer {
     pub fn sample(&mut self, input: InputFrame, enabled: bool) {
         self.point = [input.pointer_x, input.pointer_y];
-        let down = enabled && input.buttons_down & buttons::MOUSE_LEFT != 0;
-        let tap = enabled && input.buttons_pressed & buttons::MOUSE_LEFT != 0;
-        self.left = match (down || tap, self.previous) {
+        let current = if enabled {
+            (input.buttons_down | input.buttons_pressed)
+                & (buttons::MOUSE_LEFT | buttons::MOUSE_RIGHT)
+        } else {
+            0
+        };
+        let next = |mask, count: i32| match (current & mask != 0, self.previous & mask != 0) {
             (true, false) => 1,
-            (true, true) => self.left.max(1).saturating_add(1),
+            (true, true) => count.max(1).saturating_add(1),
             (false, true) => -1,
             (false, false) => 0,
         };
-        self.previous = down || tap;
+        self.left = next(buttons::MOUSE_LEFT, self.left);
+        self.right = next(buttons::MOUSE_RIGHT, self.right);
+        self.previous = current;
     }
 }
 

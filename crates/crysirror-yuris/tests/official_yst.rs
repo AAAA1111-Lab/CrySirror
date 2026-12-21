@@ -304,3 +304,61 @@ fn official_standalone_text_analysis_task_updates_counter_icon_and_completes() {
     }
     assert_eq!(state(&rt)["halted"], true, "{}", state(&rt));
 }
+
+#[test]
+#[ignore = "set CRYSIRROR_YST_0276_BUNDLE to the original 11-demo directory"]
+fn official_standalone_right_click_restores_original_script_position() {
+    let save = tempfile::tempdir().unwrap();
+    let mut rt = boot(&bundle().join("sample_004"), save.path());
+    let background = |r: &Runtime| {
+        r.inspect()["engine"]["layers"]["clients"]["1"]["1"]["paint"]["asset"]
+            .as_str()
+            .map(str::to_owned)
+    };
+    until(&mut rt, |r| state(r)["waiting_for_input"] == true);
+    assert_eq!(background(&rt).as_deref(), Some("cg/back2.jpg"));
+    let intro = state(&rt)["dialogue"].as_str().unwrap().to_owned();
+    assert!(intro.contains("セーブロード"));
+    for _ in 0..12 {
+        if background(&rt).as_deref() == Some("cg/back3.jpg") {
+            break;
+        }
+        tick(&mut rt, true);
+    }
+    assert_eq!(background(&rt).as_deref(), Some("cg/back3.jpg"));
+    assert!(
+        state(&rt)["dialogue"]
+            .as_str()
+            .unwrap()
+            .contains("あいうえお")
+    );
+
+    // Use real right-button input, not script state mutation or a host save API.
+    for frame in 0..4 {
+        rt.tick(
+            17,
+            InputFrame {
+                buttons_down: buttons::MOUSE_RIGHT,
+                buttons_pressed: if frame == 0 { buttons::MOUSE_RIGHT } else { 0 },
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    }
+    tick(&mut rt, false); // release the button
+    until(&mut rt, |r| {
+        state(r)["waiting_for_input"] == true && background(r).as_deref() == Some("cg/back2.jpg")
+    });
+    assert_eq!(state(&rt)["dialogue"], intro);
+
+    let mut third = false;
+    for _ in 0..30 {
+        if state(&rt)["halted"] == true {
+            break;
+        }
+        third |= background(&rt).as_deref() == Some("cg/back4.jpg");
+        tick(&mut rt, true);
+    }
+    assert!(third, "the third original background never appeared");
+    assert_eq!(state(&rt)["halted"], true, "{}", state(&rt));
+}

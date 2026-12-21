@@ -161,7 +161,7 @@ impl Menus {
 }
 
 pub(super) struct Dialog {
-    pub from_task: Option<String>,
+    pub from_task: Option<super::yst::TaskId>,
     pub destination: Option<String>,
     pub yes_no: bool,
 }

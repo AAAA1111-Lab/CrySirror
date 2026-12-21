@@ -163,7 +163,28 @@ confirm the following application behavior:
 
 These are native application captures, not a Win32 pixel-parity comparison.
 002's macro-driven demonstration after the first page was not validated.
-A separate real desktop 004 probe now advances past its initial `G_STR`
-but stops on the original `TASK[NO=1 #=SAVETASK]` at `script/sample.yst:11`.
-Numeric task IDs and the later task-query/script-position operations remain
-outside the verified implementation.
+At this revision a separate desktop 004 probe advanced past its initial
+`G_STR` but stopped on the original `TASK[NO=1 #=SAVETASK]` at
+`script/sample.yst:11`. That boundary is superseded below.
+
+## Original task position rewind
+
+The 004 sample starts numbered task 1, stores SYSTEM's script position in
+an original global string slot, and lets the numbered task restore that
+position when the shared right-button state is positive. CrySirror keeps
+the saved data opaque in the string slot; it restores the next script
+operation and its call/loop context, and releases the target fiber's
+outstanding wait. Plain text cannot be supplied as a program counter or
+used to print a position.
+
+This is in-memory script-position restoration, not a whole-game snapshot.
+It does not overwrite variables, layers, the host save mount, or other
+tasks. The original script reexecutes the commands that restore its
+background and dialogue. Serialization, compatibility with original
+disk saves, and other `TASKINFO` query modes are outside this test.
+
+The release Runtime test used untouched 004 input: it reached the second
+original background, held and released the actual right button, verified
+that the introductory dialogue and first background returned, then went
+forward again through the third background and the authored `END[]`.
+All five original Runtime routes passed with this change.

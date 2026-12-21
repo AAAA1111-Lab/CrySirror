@@ -331,11 +331,29 @@ impl Default for Text {
     }
 }
 
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub(super) enum TaskId {
+    Number(i32),
+    Name(String),
+}
+
+/// Native position data is intentionally opaque to script text operations.
+#[derive(Clone)]
+struct ScriptPosition {
+    pc: usize,
+    repeats: Vec<Repeat>,
+    calls: Vec<usize>,
+}
+enum ScriptString {
+    Text(String),
+    Position(ScriptPosition),
+}
+
 #[derive(Default)]
 struct Fiber {
     pc: usize,
     nums: BTreeMap<String, (f64, bool)>,
-    strings: BTreeMap<String, String>,
+    strings: BTreeMap<String, ScriptString>,
     repeats: Vec<Repeat>,
     calls: Vec<usize>,
     last: String,
@@ -354,10 +372,11 @@ struct Runtime {
     program: Option<Program>,
     init: usize,
     globals: BTreeMap<String, (f64, bool)>,
-    shared_strings: BTreeMap<String, String>,
+    shared_strings: BTreeMap<String, ScriptString>,
     current: Fiber,
-    current_id: Option<String>,
-    tasks: BTreeMap<String, Fiber>,
+    current_id: Option<TaskId>,
+    suspended_system: Option<Fiber>,
+    tasks: BTreeMap<TaskId, Fiber>,
     menus: Menus,
     menu_code: i32,
     dialog: Option<Dialog>,
@@ -368,6 +387,7 @@ struct Runtime {
     text: Text,
     fps: u32,
     input: u64,
+    mouse_enabled: bool,
     pointer: Pointer,
     coverage: Coverage,
     halt: bool,
@@ -390,6 +410,7 @@ impl Runtime {
                 ..Default::default()
             },
             current_id: None,
+            suspended_system: None,
             tasks: BTreeMap::new(),
             menus: Menus::default(),
             menu_code: 0,
@@ -401,6 +422,7 @@ impl Runtime {
             text: Text::default(),
             fps: 60,
             input: ADVANCE,
+            mouse_enabled: true,
             pointer: Pointer::default(),
             coverage: Coverage::default(),
             halt: false,
@@ -444,6 +466,7 @@ impl Runtime {
                 ("_MOUSE_X", None) => Ok((f64::from(self.pointer.point[0]), false)),
                 ("_MOUSE_Y", None) => Ok((f64::from(self.pointer.point[1]), false)),
                 ("_MOUSE_L", None) => Ok((f64::from(self.pointer.left), false)),
+                ("_MOUSE_R", None) => Ok((f64::from(self.pointer.right), false)),
                 ("_MENUCODE", None) => Ok((f64::from(self.menu_code), false)),
                 ("_PAI", None) => Ok((std::f64::consts::PI, true)),
                 ("_LC", None) => Ok((
@@ -568,6 +591,13 @@ impl Runtime {
         );
         Ok(var.to_ascii_uppercase())
     }
+    fn read_string(&self, name: &str) -> Result<&ScriptString> {
+        self.current
+            .strings
+            .get(name)
+            .or_else(|| self.shared_strings.get(name))
+            .with_context(|| format!("unbound YST string ${name}"))
+    }
     fn string_expr(&self, raw: &str) -> Result<String> {
         let mut out = String::new();
         let mut quote = false;
@@ -598,12 +628,9 @@ impl Runtime {
                 if name == "_TEXT" {
                     out.push_str(&self.text.source_text);
                 } else {
-                    let text = self
-                        .current
-                        .strings
-                        .get(&name)
-                        .or_else(|| self.shared_strings.get(&name))
-                        .with_context(|| format!("unbound YST string variable ${name}"))?;
+                    let ScriptString::Text(text) = self.read_string(&name)? else {
+                        bail!("YST script position is not displayable text");
+                    };
                     out.push_str(text);
                 }
             }
@@ -613,9 +640,18 @@ impl Runtime {
         Ok(out)
     }
     fn put_string(&mut self, raw: &str, text: String, declare: bool, global: bool) -> Result<()> {
+        self.put_string_value(raw, ScriptString::Text(text), declare, global)
+    }
+    fn put_string_value(
+        &mut self,
+        raw: &str,
+        value: ScriptString,
+        declare: bool,
+        global: bool,
+    ) -> Result<()> {
         let name = Self::string_name(raw)?;
         ensure!(
-            !name.starts_with('_') && text.len() <= 8192,
+            !name.starts_with('_') && !matches!(&value, ScriptString::Text(s) if s.len() > 8192),
             "YST string assignment budget"
         );
         let dest = if global
@@ -631,7 +667,7 @@ impl Runtime {
             dest.contains_key(&name) || (declare && dest.len() < 256),
             "unbound YST string ${name}"
         );
-        dest.insert(name, text);
+        dest.insert(name, value);
         Ok(())
     }
     fn assign_string(&mut self, raw: &str, declare: bool, global: bool) -> Result<()> {
@@ -1016,6 +1052,9 @@ impl Runtime {
             };
             self.write(dest, f64::from(alpha), None, false)?;
         }
+        if !resuming_coverage {
+            self.pointer.sample(input, self.mouse_enabled);
+        }
         let mut order = self
             .tasks
             .iter()
@@ -1030,21 +1069,21 @@ impl Runtime {
         let mut next = VmYield::WaitForInput;
         for (_, id) in order {
             let result = if let Some(id) = id {
-                let Some(task) = self.tasks.get_mut(&id) else {
+                let Some(task) = self.tasks.remove(&id) else {
                     continue;
                 };
-                std::mem::swap(&mut self.current, task);
+                self.suspended_system = Some(std::mem::replace(&mut self.current, task));
                 self.current_id = Some(id.clone());
-                let result = self.run_fiber(host, InputFrame::default(), share, false);
-                let task = self.tasks.get_mut(&id).unwrap();
-                std::mem::swap(&mut self.current, task);
+                let result = self.run_fiber(host, InputFrame::default(), share);
+                let task =
+                    std::mem::replace(&mut self.current, self.suspended_system.take().unwrap());
                 self.current_id = None;
-                if task.done {
-                    self.tasks.remove(&id);
+                if !task.done {
+                    self.tasks.insert(id, task);
                 }
                 result?
             } else {
-                self.run_fiber(host, input, share, resuming_coverage)?
+                self.run_fiber(host, input, share)?
             };
             next = match (next, result) {
                 (VmYield::BudgetExhausted, _) | (_, VmYield::BudgetExhausted) => {
@@ -1063,9 +1102,12 @@ impl Runtime {
             VmYield::Halted
         } else if self.dialog.is_some() {
             VmYield::WaitForInput
-        } else if self.tasks.values().any(|f| !f.click && f.wait_us.is_none()) {
+        } else if std::iter::once(&self.current)
+            .chain(self.tasks.values())
+            .any(|f| !f.click && f.wait_us.is_none())
+        {
             // A task created during this pass was not in its priority list.
-            // Run another tick even if SYSTEM is already waiting for input.
+            // A position write can also wake a fiber that already ran.
             VmYield::BudgetExhausted
         } else {
             next
@@ -1076,7 +1118,6 @@ impl Runtime {
         host: &mut dyn HostServices,
         input: InputFrame,
         budget: u32,
-        resuming_coverage: bool,
     ) -> Result<VmYield> {
         if self.current.click {
             if input.buttons_pressed & self.input == 0 {
@@ -1091,10 +1132,6 @@ impl Runtime {
             }
             self.current.wait_us = None;
             self.current.wait_cursor_us = Some(at);
-        }
-        if self.current_id.is_none() && !resuming_coverage {
-            self.pointer
-                .sample(input, self.input & buttons::MOUSE_LEFT != 0);
         }
         for _ in 0..budget.min(2048) {
             let p = self.program.as_ref().unwrap();
@@ -1135,17 +1172,85 @@ impl Runtime {
         }
         Ok(VmYield::BudgetExhausted)
     }
+    fn task_id(&self, a: &syn::Args) -> Result<Option<TaskId>> {
+        Ok(match (a.get("ID"), a.get("NO")) {
+            (Some(name), None) => {
+                let id = syn::value(name).to_ascii_uppercase();
+                ensure!(
+                    !id.is_empty() && id.len() <= 128 && !id.chars().any(char::is_control),
+                    "invalid YST task ID"
+                );
+                (id != "SYSTEM").then_some(TaskId::Name(id))
+            }
+            (None, Some(v)) => {
+                let no = self.integer(v, 0, 16_777_215)?;
+                (no != 0).then_some(TaskId::Number(no))
+            }
+            (None, None) => self.current_id.clone(),
+            (Some(_), Some(_)) => bail!("YST task accepts one of ID or NO"),
+        })
+    }
+    fn task(&self, id: &Option<TaskId>) -> Result<&Fiber> {
+        if id == &self.current_id {
+            return Ok(&self.current);
+        }
+        match id {
+            Some(id) => self.tasks.get(id),
+            None => self.suspended_system.as_ref(),
+        }
+        .context("missing YST position target task")
+    }
+    fn task_mut(&mut self, id: &Option<TaskId>) -> Result<&mut Fiber> {
+        if id == &self.current_id {
+            return Ok(&mut self.current);
+        }
+        match id {
+            Some(id) => self.tasks.get_mut(id),
+            None => self.suspended_system.as_mut(),
+        }
+        .context("missing YST position target task")
+    }
+    fn task_info(&mut self, raw: &str) -> Result<()> {
+        let a = syn::args(raw)?;
+        only(&a, &["ID", "NO", "SCRIPTPOS", "LET"])?;
+        self.arg(&a, "SCRIPTPOS", 1, 1)?;
+        let task = self.task(&self.task_id(&a)?)?;
+        // pc has advanced past TASKINFO already: restoring it must resume
+        // at the next operation, not repeatedly execute the position query.
+        let position = ScriptPosition {
+            pc: task.pc,
+            repeats: task.repeats.clone(),
+            calls: task.calls.clone(),
+        };
+        self.put_string_value(
+            a.get("LET").context("missing YST TASKINFO output")?,
+            ScriptString::Position(position),
+            false,
+            false,
+        )
+    }
     fn start_task(&mut self, raw: &str) -> Result<()> {
         let a = syn::args(raw)?;
-        only(&a, &["ID", "#", "Z"])?;
-        let id =
-            syn::value(a.get("ID").context("missing YST task identifier")?).to_ascii_uppercase();
+        let id = self.task_id(&a)?;
+        if let Some(var) = a.get("SCRIPTPOS") {
+            only(&a, &["ID", "NO", "SCRIPTPOS"])?;
+            let ScriptString::Position(pos) = self.read_string(&Self::string_name(var)?)? else {
+                bail!("YST SCRIPTPOS needs saved position data");
+            };
+            let pos = pos.clone();
+            let target = self.task_mut(&id)?;
+            target.pc = pos.pc;
+            target.repeats = pos.repeats;
+            target.calls = pos.calls;
+            target.click = false;
+            target.wait_us = None;
+            target.wait_cursor_us = None;
+            return Ok(());
+        }
+        only(&a, &["ID", "NO", "#", "Z"])?;
+        let id = id.context("cannot create the YST SYSTEM task")?;
         ensure!(
-            !id.is_empty()
-                && id.len() <= 128
-                && id != "SYSTEM"
-                && !id.chars().any(char::is_control)
-                && self.tasks.len() < 16
+            self.tasks.len() + usize::from(self.current_id.is_some()) < 16
                 && self.current_id.as_ref() != Some(&id)
                 && !self.tasks.contains_key(&id),
             "YST task admission denied"
@@ -1368,6 +1473,7 @@ impl Runtime {
                         )?;
                     }
                     "TASK" => self.start_task(&raw)?,
+                    "TASKINFO" => self.task_info(&raw)?,
                     "MENU" => self.menu(&raw)?,
                     "WINDOW" => {
                         let a = syn::args(&raw)?;
@@ -1534,7 +1640,8 @@ impl Runtime {
                         let a = syn::args(&raw)?;
                         only(&a, &["PAD", "MOUSE", "KEY"])?;
                         self.input = 0;
-                        if self.arg(&a, "MOUSE", 0, 1)? != 0 {
+                        self.mouse_enabled = self.arg(&a, "MOUSE", 0, 1)? != 0;
+                        if self.mouse_enabled {
                             self.input |= buttons::MOUSE_LEFT;
                         }
                         if self.arg(&a, "KEY", 0, 1)? != 0 {
