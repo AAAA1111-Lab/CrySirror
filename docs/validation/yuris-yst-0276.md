@@ -27,14 +27,13 @@ the original Japanese first page remained until input, its second page
 advanced into the 150-iteration scale loop, and the same script continued
 through rotation, opacity, the interpolated benchmark text and its authored
 `END[]`. Host layer admission resolved the sample's original JPEG. This
-validates one route and not the other ten demos; it is not a pixel-parity
-comparison with original YU-RIS.
+validates the scale/rotation route, not pixel parity with original YU-RIS.
 
 The profile does not implement general native YST: original save/snapshot
-formats, custom text macros, arbitrary string or array opcodes, concurrent
-tasks, movie/Flash or native cursor/window behavior are out of scope. The
-supported text path uses the project's default font and a host-owned advance
-wait; native glyph pacing and original Win32 text-layout parity are unverified.
+formats, custom text macros, arrays, task-position transfer, movie/Flash
+and general native cursor/window behavior are out of scope. The supported
+text path uses an authorized host font and host-owned advance wait; native
+glyph pacing and original Win32 text-layout parity are unverified.
 Script frame waits use the CrySirror simulation clock. Benchmark timings are
 not comparable to the original Windows measurements. Unsupported executed
 commands and unsupported project options fail visibly. Recognition alone is
@@ -99,18 +98,52 @@ remained 240 × 180 and both pairwise visual equality checks were exact RGB
 equality. This is native pointer/alpha/render evidence, not a Windows
 pixel-parity comparison.
 
-## Same-line statements in the other original demos
+## Historical source-link checkpoint (`f920a243`)
 
 The original 002 and 007 scripts now pass source linking and execute their
 boot instructions. The tokenizer separates a scalar or string assignment
 from the following native command, including semicolon-separated assignments
 and trailing `IFEND[]`, without confusing quoted text or array subscripts.
-This does not add string or array execution. In the untouched originals,
-002 now stops explicitly at `MENU` in `sub_menubar.yst`; 007 stops at
-`TASK` in `sample.yst`. Neither demo is runnable beyond those frontiers.
+This checkpoint did not yet add string or array execution. At that revision,
+002 stopped at `MENU` in `sub_menubar.yst` and 007 stopped at `TASK` in
+`sample.yst`. The subsequent task/menu implementation below supersedes
+those frontiers.
 
-Set `CRYSIRROR_YST_0276_BUNDLE` to the full official demo directory for the
-frontier test. With all three fixture variables set, the release Runtime
-suite passed 3/3: the two completed interaction tests and the single
-expected-failure frontier test covering both 002 and 007. The release
-unit suite passed 13/13, including the new tokenizer test.
+At the checkpoint, the release Runtime suite passed 3/3 (two interaction
+tests and the expected-failure test covering 002 and 007), and release unit
+tests passed 13/13 including the tokenizer.
+
+## Original menu and text-analysis tasks
+
+The [official TASK reference](https://yu-ris.net/manual/yu-ris/html/basic/task.html)
+defines cooperative execution with higher priorities first and SYSTEM at
+priority 100. The new adapter runs bounded owner-thread fibers, keeping
+individual script positions, loop/call stacks, variables and timer waits.
+The main scenario can wait for input while other tasks run. Equal priorities
+use a stable CrySirror tie-break; there is no claim about original tie order.
+The [official menu documentation](https://yu-ris.net/manual/yu-ris/html/menu/menu.html)
+defines hierarchy, checked/disabled state and activation codes. CrySirror
+retains the authored menu tree, binds it through `WINDOW MENUID`, dispatches
+owner-scoped events to `_MENUCODE`, and owns modal rendering/input. Its
+dialog result resumes the waiting task, not the main dialogue.
+
+The macOS arm64 release Runtime tests, run on untouched official data, verify:
+
+| Demo | Verified | Not established |
+| --- | --- | --- |
+| 002 | Original introduction; authored menu item traversal to Help / About; exposed original About modal; closing it did not advance the script; original Exit / Yes caused the menu task to reach `END[]` | Main demonstration after the introductory page, including macro-driven choice, imagery and shake |
+| 007 | Original text pages; separate running analysis task counted visible characters, updated its transparent overlay through shared layers, advanced the sample's own icon images during the main input wait and reached the authored ending | Win32 glyph pacing, original long/wrapping text layout and platform parity |
+
+The independent body of the 007 analyzer uses the source script's own strings
+and operations. Short-line cursor positions come from the same scoped font
+metrics as rendering; no hardcoded character count, image positions or
+source rewrites are used.
+
+```sh
+CRYSIRROR_YST_0276_REFERENCE=/path/to/official-bundle/sample_005 CRYSIRROR_YST_0276_DRAG_REFERENCE=/path/to/official-bundle/sample_006 CRYSIRROR_YST_0276_BUNDLE=/path/to/official-bundle   cargo test --locked --release -p crysirror-yuris --test official_yst -- --ignored
+```
+
+On hosts without the macOS system-font candidates, set
+`CRYSIRROR_YST_TEST_FONT` to an installed CJK font for the bare Runtime
+text-metric test. No title assets or fonts are bundled. The Runtime suite
+passed all four original behavior routes, including 005/006 regression.

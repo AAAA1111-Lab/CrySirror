@@ -9,6 +9,7 @@ mod vm;
 mod yst;
 mod yst_pointer;
 mod yst_syntax;
+mod yst_ui;
 
 use anyhow::{Result, ensure};
 use crysirror_core::{state::ClientId, vm::VmAdapter};

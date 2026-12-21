@@ -4,6 +4,7 @@ use super::{
     source,
     yst_pointer::{Coverage, Pointer},
     yst_syntax as syn,
+    yst_ui::{Dialog, MenuDecl, Menus},
 };
 use anyhow::{Context, Result, bail, ensure};
 use crysirror_core::{
@@ -278,6 +279,7 @@ struct Layer {
     shown: bool,
     rotate_deg: f64,
     clip_rotation: bool,
+    text: Option<(String, String, i32)>,
 }
 impl Layer {
     fn new(order: i32) -> Self {
@@ -289,6 +291,7 @@ impl Layer {
             shown: true,
             rotate_deg: 0.,
             clip_rotation: false,
+            text: None,
         }
     }
 }
@@ -310,6 +313,7 @@ struct Text {
     auto_return: bool,
     clear_next: bool,
     content: String,
+    source_text: String,
 }
 impl Default for Text {
     fn default() -> Self {
@@ -322,8 +326,25 @@ impl Default for Text {
             auto_return: false,
             clear_next: false,
             content: String::new(),
+            source_text: String::new(),
         }
     }
+}
+
+#[derive(Default)]
+struct Fiber {
+    pc: usize,
+    nums: BTreeMap<String, (f64, bool)>,
+    strings: BTreeMap<String, String>,
+    repeats: Vec<Repeat>,
+    calls: Vec<usize>,
+    last: String,
+    line: usize,
+    wait_us: Option<u64>,
+    wait_cursor_us: Option<u64>,
+    click: bool,
+    done: bool,
+    priority: i32,
 }
 
 struct Runtime {
@@ -331,25 +352,24 @@ struct Runtime {
     config: YstConfig,
     boot: Option<mpsc::Receiver<Result<Program>>>,
     program: Option<Program>,
-    pc: usize,
     init: usize,
-    nums: BTreeMap<String, (f64, bool)>,
+    globals: BTreeMap<String, (f64, bool)>,
+    shared_strings: BTreeMap<String, String>,
+    current: Fiber,
+    current_id: Option<String>,
+    tasks: BTreeMap<String, Fiber>,
+    menus: Menus,
+    menu_code: i32,
+    dialog: Option<Dialog>,
     ids: BTreeMap<String, u32>,
     layers: BTreeMap<u32, Layer>,
     published: BTreeSet<u32>,
     dirty: BTreeSet<u32>,
     text: Text,
-    repeats: Vec<Repeat>,
-    calls: Vec<usize>,
-    last: String,
-    line: usize,
     fps: u32,
     input: u64,
     pointer: Pointer,
     coverage: Coverage,
-    wait_us: Option<u64>,
-    wait_cursor_us: Option<u64>,
-    click: bool,
     halt: bool,
     start_ms: Option<u64>,
     now: u64,
@@ -362,25 +382,27 @@ impl Runtime {
             config,
             boot: None,
             program: None,
-            pc: 0,
             init: 0,
-            nums: BTreeMap::new(),
+            globals: BTreeMap::new(),
+            shared_strings: BTreeMap::new(),
+            current: Fiber {
+                priority: 100,
+                ..Default::default()
+            },
+            current_id: None,
+            tasks: BTreeMap::new(),
+            menus: Menus::default(),
+            menu_code: 0,
+            dialog: None,
             ids: BTreeMap::new(),
             layers: BTreeMap::new(),
             published: BTreeSet::new(),
             dirty: BTreeSet::new(),
             text: Text::default(),
-            repeats: Vec::new(),
-            calls: Vec::new(),
-            last: String::new(),
-            line: 0,
             fps: 60,
             input: ADVANCE,
             pointer: Pointer::default(),
             coverage: Coverage::default(),
-            wait_us: None,
-            wait_cursor_us: None,
-            click: false,
             halt: false,
             start_ms: None,
             now: 0,
@@ -391,7 +413,7 @@ impl Runtime {
             match receiver.try_recv() {
                 Ok(found) => {
                     let p = found?;
-                    self.pc = p.labels["SYSTEM_START"];
+                    self.current.pc = p.labels["SYSTEM_START"];
                     self.program = Some(p);
                     self.boot = None;
                 }
@@ -422,10 +444,12 @@ impl Runtime {
                 ("_MOUSE_X", None) => Ok((f64::from(self.pointer.point[0]), false)),
                 ("_MOUSE_Y", None) => Ok((f64::from(self.pointer.point[1]), false)),
                 ("_MOUSE_L", None) => Ok((f64::from(self.pointer.left), false)),
+                ("_MENUCODE", None) => Ok((f64::from(self.menu_code), false)),
                 ("_PAI", None) => Ok((std::f64::consts::PI, true)),
                 ("_LC", None) => Ok((
                     f64::from(
-                        self.repeats
+                        self.current
+                            .repeats
                             .last()
                             .context("YST @_LC outside loop")?
                             .counter,
@@ -437,8 +461,10 @@ impl Runtime {
                     false,
                 )),
                 (_, None) => self
+                    .current
                     .nums
                     .get(name)
+                    .or_else(|| self.globals.get(name))
                     .copied()
                     .with_context(|| format!("unbound YST variable @{name}")),
                 _ => bail!("unsupported YST indexed variable @{name}"),
@@ -470,23 +496,45 @@ impl Runtime {
         );
         Ok(var.to_ascii_uppercase())
     }
-    fn write(&mut self, variable: String, value: f64, hint: Option<bool>) -> Result<()> {
+    fn write(
+        &mut self,
+        variable: String,
+        value: f64,
+        hint: Option<bool>,
+        global: bool,
+    ) -> Result<()> {
+        if variable == "_MENUCODE" {
+            ensure!(
+                hint.is_none() && value == 0.,
+                "YST may only clear the pending menu code"
+            );
+            self.menu_code = 0;
+            return Ok(());
+        }
+        let dest = if global
+            || (hint.is_none()
+                && !self.current.nums.contains_key(&variable)
+                && self.globals.contains_key(&variable))
+        {
+            &mut self.globals
+        } else {
+            &mut self.current.nums
+        };
         let float = hint
-            .or_else(|| self.nums.get(&variable).map(|v| v.1))
+            .or_else(|| dest.get(&variable).map(|v| v.1))
             .context("YST assignment to undeclared variable")?;
         ensure!(
             value.is_finite()
                 && value.abs() <= 9_007_199_254_740_992.
-                && (self.nums.len() < 512 || self.nums.contains_key(&variable)),
+                && (dest.len() < 512 || dest.contains_key(&variable)),
             "YST variable budget"
         );
-        self.nums
-            .insert(variable, (if float { value } else { value.trunc() }, float));
+        dest.insert(variable, (if float { value } else { value.trunc() }, float));
         Ok(())
     }
-    fn assign(&mut self, raw: &str, declare: Option<bool>) -> Result<()> {
+    fn assign(&mut self, raw: &str, declare: Option<bool>, global: bool) -> Result<()> {
         let Some((left, rhs)) = raw.split_once('=') else {
-            return self.write(Self::variable(raw)?, 0., declare);
+            return self.write(Self::variable(raw)?, 0., declare, global);
         };
         let (left, math) = left
             .trim_end()
@@ -494,24 +542,117 @@ impl Runtime {
             .map(|l| (l, 1.))
             .or_else(|| left.trim_end().strip_suffix('-').map(|l| (l, -1.)))
             .unwrap_or((left, 0.));
-        let name = Self::variable(left)?;
+        let name = if left.trim().eq_ignore_ascii_case("@_MENUCODE") {
+            "_MENUCODE".into()
+        } else {
+            Self::variable(left)?
+        };
         let value = self.n(rhs)?;
         let next = if math == 0. {
             value
         } else {
-            self.nums
-                .get(&name)
-                .with_context(|| format!("unbound YST variable @{name}"))?
-                .0
-                + math * value
+            self.n(left)? + math * value
         };
-        self.write(name, next, declare)
+        self.write(name, next, declare, global)
+    }
+    fn string_name(raw: &str) -> Result<String> {
+        let var = raw
+            .trim()
+            .strip_prefix('$')
+            .context("expected YST string variable")?;
+        ensure!(
+            !var.is_empty()
+                && var.len() <= 64
+                && var.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_'),
+            "unsupported YST string variable {raw}"
+        );
+        Ok(var.to_ascii_uppercase())
+    }
+    fn string_expr(&self, raw: &str) -> Result<String> {
+        let mut out = String::new();
+        let mut quote = false;
+        let mut start = 0;
+        let plus = raw
+            .char_indices()
+            .filter_map(|(i, c)| {
+                if c == '"' {
+                    quote = !quote;
+                }
+                (c == '+' && !quote).then_some(i)
+            })
+            .chain(std::iter::once(raw.len()));
+        for i in plus {
+            let piece = raw[start..i].trim();
+            if piece.starts_with('"') {
+                let text = piece
+                    .strip_prefix('"')
+                    .and_then(|p| p.strip_suffix('"'))
+                    .context("unsupported YST string literal")?;
+                ensure!(
+                    !text.contains('"'),
+                    "unexpected quote inside YST string literal"
+                );
+                out.push_str(text);
+            } else {
+                let name = Self::string_name(piece)?;
+                if name == "_TEXT" {
+                    out.push_str(&self.text.source_text);
+                } else {
+                    let text = self
+                        .current
+                        .strings
+                        .get(&name)
+                        .or_else(|| self.shared_strings.get(&name))
+                        .with_context(|| format!("unbound YST string variable ${name}"))?;
+                    out.push_str(text);
+                }
+            }
+            ensure!(out.len() <= 8192, "YST string budget");
+            start = i + 1;
+        }
+        Ok(out)
+    }
+    fn put_string(&mut self, raw: &str, text: String, declare: bool, global: bool) -> Result<()> {
+        let name = Self::string_name(raw)?;
+        ensure!(
+            !name.starts_with('_') && text.len() <= 8192,
+            "YST string assignment budget"
+        );
+        let dest = if global
+            || (!declare
+                && !self.current.strings.contains_key(&name)
+                && self.shared_strings.contains_key(&name))
+        {
+            &mut self.shared_strings
+        } else {
+            &mut self.current.strings
+        };
+        ensure!(
+            dest.contains_key(&name) || (declare && dest.len() < 256),
+            "unbound YST string ${name}"
+        );
+        dest.insert(name, text);
+        Ok(())
+    }
+    fn assign_string(&mut self, raw: &str, declare: bool, global: bool) -> Result<()> {
+        if let Some((name, rhs)) = raw.split_once('=') {
+            let text = self.string_expr(rhs)?;
+            self.put_string(name, text, declare, global)
+        } else {
+            ensure!(declare, "missing YST string assignment value");
+            self.put_string(raw, String::new(), true, global)
+        }
     }
     fn layer_id(&mut self, args: &syn::Args, index: &str, name: &str) -> Result<u32> {
         match (args.get(index), args.get(name)) {
             (Some(no), None) => Ok(self.integer(no, 1, 16_777_215)? as u32),
-            (None, Some(id)) => {
-                let id = syn::value(id).to_ascii_uppercase();
+            (no, Some(id)) => {
+                let mut id = syn::value(id).to_ascii_uppercase();
+                ensure!(!id.chars().any(char::is_control), "invalid YST layer name");
+                if let Some(no) = no {
+                    id.push('\0');
+                    id.push_str(&self.integer(no, 1, 16_777_215)?.to_string());
+                }
                 ensure!(!id.is_empty() && id.len() <= 128, "YST invalid named layer");
                 if let Some(no) = self.ids.get(&id) {
                     return Ok(*no);
@@ -560,6 +701,8 @@ impl Runtime {
             };
             let paint = if id == self.text.layer && !self.text.content.is_empty() {
                 json!({"kind":"text","text":self.text.content,"font":self.text.font,"size":self.text.size,"color":[255,255,255,255]})
+            } else if let Some((text, font, size)) = &l.text {
+                json!({"kind":"text","text":text,"font":font,"size":size,"color":[255,255,255,255]})
             } else if let Some(asset) = &l.asset {
                 json!({"kind":"image","asset":asset})
             } else {
@@ -603,6 +746,7 @@ impl Runtime {
             }
             l.rotate_deg = 0.;
             l.clip_rotation = false;
+            l.text = None;
         }
         for (k, v) in a {
             match k.as_str() {
@@ -632,11 +776,11 @@ impl Runtime {
         ) {
             (true, false, false) => {
                 self.arg(&a, "SX", 1, 1)?;
-                self.write(dest, f64::from(l.rect[2]), None)?;
+                self.write(dest, f64::from(l.rect[2]), None, false)?;
             }
             (false, true, false) => {
                 self.arg(&a, "SY", 1, 1)?;
-                self.write(dest, f64::from(l.rect[3]), None)?;
+                self.write(dest, f64::from(l.rect[3]), None, false)?;
             }
             (false, false, true) => {
                 self.arg(&a, "ONMOUSE2", 1, 1)?;
@@ -648,7 +792,7 @@ impl Runtime {
                 let y = self.pointer.point[1].saturating_sub(l.rect[1]);
                 let asset = l.asset.as_ref().context("YST CGINFO has no source image")?;
                 if x < 0 || y < 0 || x >= l.rect[2] || y >= l.rect[3] {
-                    self.write(dest, 0., None)?;
+                    self.write(dest, 0., None, false)?;
                 } else {
                     let size = host.image_size(self.id, asset)?;
                     ensure!(
@@ -659,7 +803,7 @@ impl Runtime {
                         self.coverage
                             .query(host, self.id, asset, dest, [x as u32, y as u32])?
                     {
-                        self.write(dest, f64::from(a), None)?;
+                        self.write(dest, f64::from(a), None, false)?;
                     }
                 }
             }
@@ -688,6 +832,20 @@ impl Runtime {
                 .cloned()
                 .unwrap_or_else(|| Layer::new(dst as i32))
         };
+        if a.contains_key("TEXT") {
+            only(&a, &["ID", "NO", "TEXT", "SETSTR"])?;
+            self.arg(&a, "TEXT", 1, 1)?;
+            ensure!(
+                src.asset.is_none(),
+                "YST CGACT TEXT over an image is not supported"
+            );
+            l.text = Some((
+                self.string_expr(a.get("SETSTR").context("missing YST CGACT text")?)?,
+                self.text.font.clone(),
+                self.text.size,
+            ));
+            return self.insert(dst, l);
+        }
         match (
             a.contains_key("SIZE"),
             a.contains_key("ROTATION"),
@@ -771,6 +929,7 @@ impl Runtime {
             }
         }
         self.text.content.push_str(&s);
+        self.text.source_text = self.text.content.clone();
         if self.text.auto_return {
             self.text.content.push('\n');
         }
@@ -784,8 +943,10 @@ impl Runtime {
         );
         self.dirty.insert(self.text.layer);
         if self.text.auto_click {
-            self.click = true;
+            self.current.click = true;
             self.text.clear_next = self.text.auto_page;
+        } else {
+            self.current.wait_us = Some(self.now.saturating_mul(1000).saturating_add(1));
         }
         Ok(())
     }
@@ -816,7 +977,7 @@ impl Runtime {
     fn run(
         &mut self,
         host: &mut dyn HostServices,
-        input: InputFrame,
+        mut input: InputFrame,
         budget: u32,
     ) -> Result<VmYield> {
         self.now = host.now_ms();
@@ -824,35 +985,121 @@ impl Runtime {
         if self.halt {
             return Ok(VmYield::Halted);
         }
-        if self.click {
-            if input.buttons_pressed & self.input == 0 {
+        if let Some(dialog) = &self.dialog {
+            let Some(result) = dialog.poll(host, self.id)? else {
                 return Ok(VmYield::WaitForInput);
+            };
+            let dialog = self.dialog.take().unwrap();
+            if let Some(var) = dialog.destination {
+                if let Some(id) = dialog.from_task {
+                    let task = self.tasks.get_mut(&id).context("missing YST dialog task")?;
+                    std::mem::swap(&mut self.current, task);
+                    let res = self.write(var, f64::from(result), None, false);
+                    let task = self.tasks.get_mut(&id).unwrap();
+                    std::mem::swap(&mut self.current, task);
+                    res?;
+                } else {
+                    self.write(var, f64::from(result), None, false)?;
+                }
             }
-            self.click = false;
-            self.wait_cursor_us = None;
+            // A modal result consumed this input edge.
+            input.buttons_pressed = 0;
         }
-        if let Some(at) = self.wait_us {
-            if self.now.saturating_mul(1000) < at {
-                return Ok(VmYield::WaitUntil(at.div_ceil(1000)));
-            }
-            self.wait_us = None;
-            self.wait_cursor_us = Some(at);
+        self.menus.poll(host, self.id)?;
+        if self.menu_code == 0 {
+            self.menu_code = self.menus.next().unwrap_or(0);
         }
-        if self.coverage.pending() {
+        let resuming_coverage = self.coverage.pending();
+        if resuming_coverage {
             let Some((dest, alpha)) = self.coverage.poll()? else {
                 return Ok(VmYield::BudgetExhausted);
             };
-            self.write(dest, f64::from(alpha), None)?;
-            // Resume the source instruction stream with the input associated
-            // with the original CGINFO query, not a newer pointer position.
+            self.write(dest, f64::from(alpha), None, false)?;
+        }
+        let mut order = self
+            .tasks
+            .iter()
+            .map(|(k, f)| (f.priority, Some(k.clone())))
+            .collect::<Vec<_>>();
+        order.push((100, None));
+        order.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        let share = budget.min(2048) / order.len() as u32;
+        if share == 0 {
+            return Ok(VmYield::BudgetExhausted);
+        }
+        let mut next = VmYield::WaitForInput;
+        for (_, id) in order {
+            let result = if let Some(id) = id {
+                let Some(task) = self.tasks.get_mut(&id) else {
+                    continue;
+                };
+                std::mem::swap(&mut self.current, task);
+                self.current_id = Some(id.clone());
+                let result = self.run_fiber(host, InputFrame::default(), share, false);
+                let task = self.tasks.get_mut(&id).unwrap();
+                std::mem::swap(&mut self.current, task);
+                self.current_id = None;
+                if task.done {
+                    self.tasks.remove(&id);
+                }
+                result?
+            } else {
+                self.run_fiber(host, input, share, resuming_coverage)?
+            };
+            next = match (next, result) {
+                (VmYield::BudgetExhausted, _) | (_, VmYield::BudgetExhausted) => {
+                    VmYield::BudgetExhausted
+                }
+                (VmYield::WaitUntil(a), VmYield::WaitUntil(b)) => VmYield::WaitUntil(a.min(b)),
+                (VmYield::WaitUntil(a), _) | (_, VmYield::WaitUntil(a)) => VmYield::WaitUntil(a),
+                _ => VmYield::WaitForInput,
+            };
+            if self.halt || self.dialog.is_some() || self.coverage.pending() {
+                break;
+            }
+        }
+        self.publish(host)?;
+        Ok(if self.halt {
+            VmYield::Halted
+        } else if self.dialog.is_some() {
+            VmYield::WaitForInput
+        } else if self.tasks.values().any(|f| !f.click && f.wait_us.is_none()) {
+            // A task created during this pass was not in its priority list.
+            // Run another tick even if SYSTEM is already waiting for input.
+            VmYield::BudgetExhausted
         } else {
+            next
+        })
+    }
+    fn run_fiber(
+        &mut self,
+        host: &mut dyn HostServices,
+        input: InputFrame,
+        budget: u32,
+        resuming_coverage: bool,
+    ) -> Result<VmYield> {
+        if self.current.click {
+            if input.buttons_pressed & self.input == 0 {
+                return Ok(VmYield::WaitForInput);
+            }
+            self.current.click = false;
+            self.current.wait_cursor_us = None;
+        }
+        if let Some(at) = self.current.wait_us {
+            if self.now.saturating_mul(1000) < at {
+                return Ok(VmYield::WaitUntil(at.div_ceil(1000)));
+            }
+            self.current.wait_us = None;
+            self.current.wait_cursor_us = Some(at);
+        }
+        if self.current_id.is_none() && !resuming_coverage {
             self.pointer
                 .sample(input, self.input & buttons::MOUSE_LEFT != 0);
         }
         for _ in 0..budget.min(2048) {
             let p = self.program.as_ref().unwrap();
-            let global = self.init < p.globals.len();
-            let at = self.pc;
+            let global = self.current_id.is_none() && self.init < p.globals.len();
+            let at = self.current.pc;
             let line = if global {
                 let line = p.globals[self.init].clone();
                 self.init += 1;
@@ -863,33 +1110,124 @@ impl Runtime {
                     .get(at)
                     .context("YST reached script end without END")?
                     .clone();
-                self.pc += 1;
+                self.current.pc += 1;
                 line
             };
-            self.last = line.path;
-            self.line = line.number;
+            self.current.last = line.path;
+            self.current.line = line.number;
             self.execute(host, at, global, line.op)
-                .with_context(|| format!("YST {}:{}", self.last, self.line))?;
+                .with_context(|| format!("YST {}:{}", self.current.last, self.current.line))?;
             if self.coverage.pending() {
-                self.publish(host)?;
                 return Ok(VmYield::BudgetExhausted);
             }
-            if self.halt {
-                self.publish(host)?;
+            if self.halt || self.current.done {
                 return Ok(VmYield::Halted);
             }
-            if self.click {
-                self.publish(host)?;
+            if self.dialog.is_some() {
                 return Ok(VmYield::WaitForInput);
             }
-            if let Some(at) = self.wait_us {
-                self.publish(host)?;
+            if self.current.click {
+                return Ok(VmYield::WaitForInput);
+            }
+            if let Some(at) = self.current.wait_us {
                 return Ok(VmYield::WaitUntil(at.div_ceil(1000)));
             }
         }
-        self.publish(host)?;
         Ok(VmYield::BudgetExhausted)
     }
+    fn start_task(&mut self, raw: &str) -> Result<()> {
+        let a = syn::args(raw)?;
+        only(&a, &["ID", "#", "Z"])?;
+        let id =
+            syn::value(a.get("ID").context("missing YST task identifier")?).to_ascii_uppercase();
+        ensure!(
+            !id.is_empty()
+                && id.len() <= 128
+                && id != "SYSTEM"
+                && !id.chars().any(char::is_control)
+                && self.tasks.len() < 16
+                && self.current_id.as_ref() != Some(&id)
+                && !self.tasks.contains_key(&id),
+            "YST task admission denied"
+        );
+        let label = syn::value(a.get("#").context("missing YST task label")?).to_ascii_uppercase();
+        let pc = *self
+            .program
+            .as_ref()
+            .unwrap()
+            .labels
+            .get(&label)
+            .with_context(|| format!("missing YST task label {label}"))?;
+        let priority = a
+            .get("Z")
+            .map(|n| self.integer(n, -10000, 10000))
+            .transpose()?
+            .unwrap_or(1);
+        self.tasks.insert(
+            id,
+            Fiber {
+                pc,
+                priority,
+                ..Default::default()
+            },
+        );
+        Ok(())
+    }
+    fn menu(&mut self, raw: &str) -> Result<()> {
+        let a = syn::args(raw)?;
+        only(&a, &["ID", "NAME", "E", "A", "Z", "CODE", "CHECK"])?;
+        let get = |key: &str, default: i32, min: i32, max: i32| -> Result<i32> {
+            a.get(key)
+                .map(|v| self.integer(v, min, max))
+                .transpose()
+                .map(|v| v.unwrap_or(default))
+        };
+        let d = MenuDecl {
+            id: syn::value(a.get("ID").context("missing YST MENU id")?).into(),
+            label: self.string_expr(a.get("NAME").context("missing YST MENU name")?)?,
+            enabled: get("A", 256, 0, 256)? != 0,
+            visible: get("E", 1, 0, 1)? != 0,
+            checked: get("CHECK", 0, 0, 1)? != 0,
+            order: get("Z", 0, -10000, 10000)?,
+            code: a
+                .get("CODE")
+                .map(|v| self.integer(v, 1, i32::MAX))
+                .transpose()?,
+        };
+        self.menus.define(d)
+    }
+    fn dialog(&mut self, raw: &str, host: &mut dyn HostServices) -> Result<()> {
+        let a = syn::args(raw)?;
+        only(&a, &["STR", "CAPTION", "YESNO", "LET", "DEFBUTTON"])?;
+        let message = self.string_expr(a.get("STR").context("missing YST dialog text")?)?;
+        let caption = a
+            .get("CAPTION")
+            .map(|s| self.string_expr(s))
+            .transpose()?
+            .unwrap_or_default();
+        let yes_no = a
+            .get("YESNO")
+            .map(|v| self.integer(v, 0, 1))
+            .transpose()?
+            .unwrap_or(0)
+            != 0;
+        let default = a
+            .get("DEFBUTTON")
+            .map(|v| self.integer(v, 1, if yes_no { 2 } else { 1 }))
+            .transpose()?
+            .unwrap_or(1) as u32;
+        let destination = a.get("LET").map(|v| Self::variable(v)).transpose()?;
+        let dialog = Dialog {
+            from_task: self.current_id.clone(),
+            destination,
+            yes_no,
+        };
+        ensure!(self.dialog.is_none(), "YST dialog already open");
+        dialog.open(host, self.id, &caption, &message, &self.text.font, default)?;
+        self.dialog = Some(dialog);
+        Ok(())
+    }
+
     fn execute(
         &mut self,
         host: &mut dyn HostServices,
@@ -900,21 +1238,30 @@ impl Runtime {
         match op {
             Op::Label => {}
             Op::Assign(s) => {
-                ensure!(!s.starts_with('$'), "unsupported YST string assignment");
-                self.assign(&s, None)?;
+                if s.starts_with('$') {
+                    self.assign_string(&s, false, false)?;
+                } else {
+                    self.assign(&s, None, false)?;
+                }
             }
             Op::Text(s) => self.say(&s)?,
             Op::Native(name, raw) => {
                 if global {
                     ensure!(
-                        matches!(name.as_str(), "G_INT" | "G_FLT"),
+                        matches!(name.as_str(), "G_INT" | "G_FLT" | "G_STR"),
                         "unsupported YST global declaration {name}"
                     );
                 }
                 match name.as_str() {
                     "CG" => self.canvas_layer(&raw, host)?,
                     "CGACT" => self.canvas_edit(&raw)?,
-                    "CGINFO" => self.canvas_info(&raw, host)?,
+                    "CGINFO" => {
+                        ensure!(
+                            self.current_id.is_none(),
+                            "YST CGINFO in a background task is not supported"
+                        );
+                        self.canvas_info(&raw, host)?;
+                    }
                     "CGEND" => {
                         let a = syn::args(&raw)?;
                         only(&a, &["ID", "NO"])?;
@@ -944,17 +1291,103 @@ impl Runtime {
                             }
                         }
                     }
-                    "INT" | "G_INT" => self.assign(&raw, Some(false))?,
-                    "FLT" | "G_FLT" => self.assign(&raw, Some(true))?,
-                    "LET" => self.assign(&raw, None)?,
+                    "INT" | "G_INT" => self.assign(&raw, Some(false), global)?,
+                    "FLT" | "G_FLT" => self.assign(&raw, Some(true), global)?,
+                    "STR" | "G_STR" => self.assign_string(&raw, true, global)?,
+                    "LET" => {
+                        if raw.starts_with('$') {
+                            self.assign_string(&raw, false, false)?;
+                        } else {
+                            self.assign(&raw, None, false)?;
+                        }
+                    }
+                    "VARINFO" => {
+                        let a = syn::args(&raw)?;
+                        only(&a, &["LENGTH", "SET", "LET"])?;
+                        self.arg(&a, "LENGTH", 1, 1)?;
+                        let n = self
+                            .string_expr(a.get("SET").context("missing YST VARINFO string")?)?
+                            .chars()
+                            .count();
+                        self.write(
+                            Self::variable(a.get("LET").context("missing YST VARINFO output")?)?,
+                            n as f64,
+                            None,
+                            false,
+                        )?;
+                    }
+                    "VARACT" => {
+                        let a = syn::args(&raw)?;
+                        only(&a, &["TYPE", "SET", "LET"])?;
+                        self.arg(&a, "TYPE", 1, 1)?;
+                        let text = self
+                            .n(a.get("SET").context("missing YST VARACT numeric source")?)?
+                            .to_string();
+                        self.put_string(
+                            a.get("LET").context("missing YST VARACT output")?,
+                            text,
+                            false,
+                            false,
+                        )?;
+                    }
+                    "TEXTINFO" => {
+                        let a = syn::args(&raw)?;
+                        only(&a, &["CX", "CY", "LET"])?;
+                        let axis = match (a.contains_key("CX"), a.contains_key("CY")) {
+                            (true, false) => {
+                                self.arg(&a, "CX", 1, 1)?;
+                                0
+                            }
+                            (false, true) => {
+                                self.arg(&a, "CY", 1, 1)?;
+                                1
+                            }
+                            _ => bail!("unsupported YST TEXTINFO mode"),
+                        };
+                        // Compute the cursor only when the script asks for
+                        // it. Use the same scoped face and advances as the
+                        // shared simple text painter, before auto-return.
+                        let page = &self.text.source_text;
+                        let line = page.rsplit('\n').next().unwrap_or_default();
+                        let metrics = host.text_measurement(self.id)?.measure_simple(
+                            &self.text.font,
+                            self.text.size as f32,
+                            line,
+                        )?;
+                        let value = if axis == 0 {
+                            metrics.advance
+                        } else {
+                            metrics.line_height
+                                * page.bytes().filter(|c| *c == b'\n').count() as f32
+                        };
+                        self.write(
+                            Self::variable(a.get("LET").context("missing YST TEXTINFO output")?)?,
+                            f64::from(value.round()),
+                            None,
+                            false,
+                        )?;
+                    }
+                    "TASK" => self.start_task(&raw)?,
+                    "MENU" => self.menu(&raw)?,
+                    "WINDOW" => {
+                        let a = syn::args(&raw)?;
+                        only(&a, &["NO", "MENUID"])?;
+                        self.arg(&a, "NO", 0, 0)?;
+                        ensure!(
+                            syn::value(a.get("MENUID").context("missing YST MENUID")?) == ":/M0",
+                            "unsupported YST menu bank"
+                        );
+                        self.menus
+                            .show(host, self.id, self.config.canvas, &self.text.font)?;
+                    }
                     "IF" => {
                         if self.n(&raw)? == 0. {
-                            self.pc = self.program.as_ref().unwrap().pairs[&at];
+                            self.current.pc = self.program.as_ref().unwrap().pairs[&at];
                         }
                     }
                     "ELSE" => {
                         ensure!(raw.is_empty(), "unexpected YST ELSE arguments");
-                        self.pc = self.program.as_ref().unwrap().pairs[&at];
+                        self.current.pc = self.program.as_ref().unwrap().pairs[&at];
                     }
                     "IFEND" => ensure!(raw.is_empty(), "unexpected YST IFEND arguments"),
                     "GO" | "GOSUB" => {
@@ -970,20 +1403,27 @@ impl Runtime {
                             .get(&target)
                             .with_context(|| format!("unknown YST label {target}"))?;
                         if name == "GOSUB" {
-                            ensure!(self.calls.len() < 32, "YST call nesting");
-                            self.calls.push(self.pc);
+                            ensure!(self.current.calls.len() < 32, "YST call nesting");
+                            self.current.calls.push(self.current.pc);
                         } else if self
+                            .current
                             .repeats
                             .last()
                             .is_some_and(|r| pc < r.start || pc > r.end)
                         {
                             bail!("YST GO outside current loop is not supported");
                         }
-                        self.pc = pc;
+                        self.current.pc = pc;
                     }
                     "RETURN" => {
                         ensure!(raw.is_empty(), "unexpected YST RETURN arguments");
-                        self.pc = self.calls.pop().context("YST RETURN outside GOSUB")?;
+                        if let Some(pc) = self.current.calls.pop() {
+                            self.current.pc = pc;
+                        } else if self.current_id.is_some() {
+                            self.current.done = true;
+                        } else {
+                            bail!("YST RETURN outside GOSUB");
+                        }
                     }
                     "LOOP" => {
                         let a = syn::args(&raw)?;
@@ -995,10 +1435,10 @@ impl Runtime {
                             .transpose()?
                             .map(|n| n as u32);
                         if count == Some(0) {
-                            self.pc = end + 1;
+                            self.current.pc = end + 1;
                         } else {
-                            ensure!(self.repeats.len() < 16, "YST loop nesting");
-                            self.repeats.push(Repeat {
+                            ensure!(self.current.repeats.len() < 16, "YST loop nesting");
+                            self.current.repeats.push(Repeat {
                                 start: at,
                                 end,
                                 counter: 1,
@@ -1008,18 +1448,19 @@ impl Runtime {
                     }
                     "LOOPEND" => {
                         let r = self
+                            .current
                             .repeats
                             .last_mut()
                             .context("YST LOOPEND outside active loop")?;
                         ensure!(r.end == at && raw.is_empty(), "invalid YST LOOPEND");
                         if r.count == Some(r.counter) {
-                            self.repeats.pop();
+                            self.current.repeats.pop();
                         } else {
                             r.counter = r
                                 .counter
                                 .checked_add(1)
                                 .context("YST loop counter overflow")?;
-                            self.pc = r.start + 1;
+                            self.current.pc = r.start + 1;
                         }
                     }
                     "LOOPBREAK" => {
@@ -1030,10 +1471,13 @@ impl Runtime {
                             .map(|n| self.integer(n, 1, 16))
                             .transpose()?
                             .unwrap_or(1) as usize;
-                        ensure!(self.repeats.len() >= n, "YST LOOPBREAK outside active loop");
-                        let len = self.repeats.len() - n;
-                        self.pc = self.repeats[len].end + 1;
-                        self.repeats.truncate(len);
+                        ensure!(
+                            self.current.repeats.len() >= n,
+                            "YST LOOPBREAK outside active loop"
+                        );
+                        let len = self.current.repeats.len() - n;
+                        self.current.pc = self.current.repeats[len].end + 1;
+                        self.current.repeats.truncate(len);
                     }
                     "MATH" => {
                         let a = syn::args(&raw)?;
@@ -1046,6 +1490,7 @@ impl Runtime {
                             self.n(a.get("SET").context("missing YST MATH value")?)?
                                 .sin(),
                             None,
+                            false,
                         )?;
                     }
                     "WAIT" => {
@@ -1057,10 +1502,11 @@ impl Runtime {
                             // Carry sub-tick phase across consecutive WAITs
                             // instead of rounding every 60 Hz frame to 17 ms.
                             let base = self
+                                .current
                                 .wait_cursor_us
                                 .filter(|p| now.saturating_sub(*p) <= 100_000)
                                 .unwrap_or(now);
-                            self.wait_us = Some(
+                            self.current.wait_us = Some(
                                 base.saturating_add((n * 1_000_000).div_ceil(u64::from(self.fps))),
                             );
                         }
@@ -1069,7 +1515,7 @@ impl Runtime {
                         let a = syn::args(&raw)?;
                         only(&a, &["SET", "SKIP"])?;
                         self.fps = self.arg(&a, "SET", 1, 1000)? as u32;
-                        self.wait_cursor_us = None;
+                        self.current.wait_cursor_us = None;
                         if let Some(s) = a.get("SKIP") {
                             self.integer(s, 0, 1)?;
                         }
@@ -1096,14 +1542,7 @@ impl Runtime {
                         }
                         self.arg(&a, "PAD", 0, 1)?;
                     }
-                    "DIALOG" => {
-                        let a = syn::args(&raw)?;
-                        only(&a, &["STR"])?;
-                        bail!(
-                            "YST reported: {}",
-                            syn::value(a.get("STR").context("missing YST dialog text")?)
-                        );
-                    }
+                    "DIALOG" => self.dialog(&raw, host)?,
                     "END" => {
                         ensure!(raw.is_empty(), "unexpected YST END arguments");
                         self.halt = true;
@@ -1157,7 +1596,7 @@ impl VmAdapter for Runtime {
         Err(Error::Unsupported("standalone YST restore"))
     }
     fn diagnostics(&self) -> Vec<u8> {
-        serde_json::to_vec(&json!({"scope":"yst_loose","path":self.last,"line":self.line,"dialogue":self.text.content,
-            "pc":self.pc,"coverage_pending":self.coverage.pending(),"waiting_for_input":self.click,"halted":self.halt,"loops":self.repeats.len()})).unwrap_or_default()
+        serde_json::to_vec(&json!({"scope":"yst_loose","path":self.current.last,"line":self.current.line,"dialogue":self.text.content,
+            "pc":self.current.pc,"coverage_pending":self.coverage.pending(),"waiting_for_input":self.current.click,"halted":self.halt,"loops":self.current.repeats.len()})).unwrap_or_default()
     }
 }

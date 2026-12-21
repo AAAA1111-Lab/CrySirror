@@ -158,33 +158,149 @@ fn official_standalone_drag_obeys_source_alpha_and_release() {
     assert_eq!(rect(&rt), Some(json!([40., 30., 240., 180.])));
 }
 
+fn bundle() -> std::path::PathBuf {
+    std::path::PathBuf::from(std::env::var_os("CRYSIRROR_YST_0276_BUNDLE").unwrap())
+}
+
+fn until(rt: &mut Runtime, predicate: impl Fn(&Runtime) -> bool) {
+    for _ in 0..400 {
+        if predicate(rt) {
+            return;
+        }
+        tick(rt, false);
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    panic!("unexpected YST state: {}", state(rt));
+}
+
+fn click(rt: &mut Runtime, [x, y]: [i32; 2]) {
+    rt.tick(
+        17,
+        InputFrame {
+            pointer_x: x,
+            pointer_y: y,
+            buttons_down: buttons::MOUSE_LEFT,
+            buttons_pressed: buttons::MOUSE_LEFT,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    rt.tick(
+        17,
+        InputFrame {
+            pointer_x: x,
+            pointer_y: y,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+}
+
 #[test]
 #[ignore = "set CRYSIRROR_YST_0276_BUNDLE to the original 11-demo directory"]
-fn official_inline_assignments_advance_two_boot_frontiers() {
-    let base = std::path::PathBuf::from(std::env::var_os("CRYSIRROR_YST_0276_BUNDLE").unwrap());
-    for (sample, path, op) in [
-        ("sample_002", "sub_menubar.yst", "MENU"),
-        ("sample_007", "sample.yst", "TASK"),
-    ] {
-        let save = tempfile::tempdir().unwrap();
-        let mut rt = boot(&base.join(sample), save.path());
-        let mut failure = None;
-        for _ in 0..400 {
-            if let Err(err) = rt.tick(17, InputFrame::default()) {
-                failure = Some(format!("{err:#}"));
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(1));
-        }
-        let error = failure.expect("expected an explicit unsupported command");
-        assert!(
-            error.contains(&format!("unsupported standalone YST command {op}")),
-            "{error}"
-        );
-        assert!(
-            state(&rt)["path"].as_str().unwrap().ends_with(path),
-            "{}",
-            state(&rt)
-        );
+fn official_standalone_original_menu_codes_reach_original_modal_actions() {
+    let save = tempfile::tempdir().unwrap();
+    let mut rt = boot(&bundle().join("sample_002"), save.path());
+    until(&mut rt, |r| state(r)["waiting_for_input"] == true);
+    let intro = state(&rt)["dialogue"].as_str().unwrap().to_owned();
+    assert!(intro.contains("簡易ＡＤＶスクリプトサンプル"));
+    let engine = rt.inspect()["engine"].to_string();
+    assert!(engine.contains("階層テスト") && engine.contains("バージョン情報"));
+    click(&mut rt, [240, 12]);
+    click(&mut rt, [240, 35]);
+    until(&mut rt, |r| {
+        r.inspect()["engine"]["ui"]["dialogs"]
+            .to_string()
+            .contains("YU-RIS サンプル２")
+    });
+    tick(&mut rt, true);
+    until(&mut rt, |r| {
+        !r.inspect()["engine"]["ui"]["dialogs"]
+            .to_string()
+            .contains("YU-RIS サンプル２")
+    });
+    assert_eq!(state(&rt)["dialogue"], intro);
+    click(&mut rt, [40, 12]);
+    click(&mut rt, [40, 35]);
+    until(&mut rt, |r| {
+        r.inspect()["engine"]["ui"]["dialogs"]
+            .to_string()
+            .contains("宜しいですか")
+    });
+    // The authored yes branch terminates the application from its task.
+    tick(&mut rt, true);
+    until(&mut rt, |r| state(r)["halted"] == true);
+}
+
+#[test]
+#[ignore = "set CRYSIRROR_YST_0276_BUNDLE to the original 11-demo directory"]
+fn official_standalone_text_analysis_task_updates_counter_icon_and_completes() {
+    let save = tempfile::tempdir().unwrap();
+    let mut rt = boot(&bundle().join("sample_007"), save.path());
+    // The desktop host loads this fallback before ticking. A bare Runtime
+    // test must provide the same font service when exercising TEXTINFO.
+    let font = std::env::var_os("CRYSIRROR_YST_TEST_FONT")
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            [
+                "/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc",
+                "/System/Library/Fonts/Hiragino Sans GB.ttc",
+            ]
+            .into_iter()
+            .map(std::path::PathBuf::from)
+            .find(|p| p.is_file())
+        })
+        .expect("set CRYSIRROR_YST_TEST_FONT to a local CJK font");
+    rt.host
+        .text
+        .add_font("default", std::fs::read(font).unwrap())
+        .unwrap();
+    let layers = |r: &Runtime| r.inspect()["engine"]["layers"]["clients"]["1"].clone();
+    let visible_icon = |r: &Runtime| {
+        layers(r)
+            .as_object()
+            .into_iter()
+            .flat_map(|l| l.values())
+            .find(|l| {
+                l["opacity"] == 255
+                    && l["paint"]["asset"]
+                        .as_str()
+                        .is_some_and(|p| p.starts_with("cg/icon"))
+            })
+            .map(|l| l["paint"]["asset"].as_str().unwrap().to_owned())
+    };
+    until(&mut rt, |r| {
+        state(r)["waiting_for_input"] == true && visible_icon(r).is_some()
+    });
+    let first = state(&rt)["dialogue"]
+        .as_str()
+        .unwrap()
+        .trim_end()
+        .to_owned();
+    assert_eq!(first, "ユーリスの世界へようこそ。");
+    assert!(layers(&rt).to_string().contains(&format!(
+        "今処理しているテキストは{}文字です。",
+        first.chars().count()
+    )));
+    let icon = visible_icon(&rt).unwrap();
+    for _ in 0..18 {
+        tick(&mut rt, false);
     }
+    assert_ne!(visible_icon(&rt), Some(icon));
+    assert!(state(&rt)["dialogue"].as_str().unwrap().contains(&first));
+    tick(&mut rt, true); // あいうえお
+    tick(&mut rt, false);
+    until(&mut rt, |r| {
+        layers(r)
+            .to_string()
+            .contains("今処理しているテキストは5文字です。")
+    });
+    for _ in 0..8 {
+        if state(&rt)["halted"] == true {
+            break;
+        }
+        tick(&mut rt, true);
+        tick(&mut rt, false);
+    }
+    assert_eq!(state(&rt)["halted"], true, "{}", state(&rt));
 }
