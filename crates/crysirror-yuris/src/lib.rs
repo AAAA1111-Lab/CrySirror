@@ -5,6 +5,8 @@ mod design;
 mod legacy;
 mod source;
 mod vm;
+mod yst;
+mod yst_syntax;
 
 use anyhow::{Result, ensure};
 use crysirror_core::{state::ClientId, vm::VmAdapter};
@@ -13,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
 pub use source::{bootstrap_profile, is_eris_bootstrap, project_folder};
+pub use yst::{YST_ENGINE_ID, YST_PROJECT_CONFIG, YST_SYSTEM_SOURCE, YstConfig, yst_project_settings};
 pub const ENGINE_ID: &str = "yuris";
 pub const CANVAS: [u32; 2] = [800, 600];
 
@@ -92,5 +95,6 @@ impl VmFactory for Factory {
     }
 }
 pub fn register(registry: &mut AdapterRegistry) -> Result<()> {
-    registry.register(ENGINE_ID, Arc::new(Factory))
+    registry.register(ENGINE_ID, Arc::new(Factory))?;
+    registry.register(YST_ENGINE_ID, Arc::new(yst::Factory))
 }

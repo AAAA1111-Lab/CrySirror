@@ -1,0 +1,95 @@
+// SPDX-License-Identifier: MPL-2.0
+//! The original loose fixture is external and is not redistributed.
+use crysirror_core::service::{InputFrame, buttons};
+use crysirror_runtime::{AdapterRegistry, Project, Runtime};
+use crysirror_yuris::{
+    YST_ENGINE_ID, YST_PROJECT_CONFIG, YST_SYSTEM_SOURCE, YstConfig, yst_project_settings,
+};
+use serde_json::{Value, json};
+use std::path::Path;
+
+fn boot(root: &Path, save: &Path) -> Runtime {
+    let (canvas, sound) = yst_project_settings(
+        &std::fs::read(root.join(YST_PROJECT_CONFIG)).unwrap(),
+        &std::fs::read(root.join(YST_SYSTEM_SOURCE)).unwrap(),
+    )
+    .unwrap()
+    .unwrap();
+    let mut scripts = vec![];
+    for p in std::fs::read_dir(root.join("script")).unwrap() {
+        let p = p.unwrap();
+        let name = p.file_name().into_string().unwrap();
+        if p.file_type().unwrap().is_file() && name.to_ascii_lowercase().ends_with(".yst") {
+            scripts.push(format!("script/{name}"));
+        }
+    }
+    scripts.sort();
+    let p: Project = serde_json::from_value(
+        json!({"schema":2,"name":"YU-RIS standalone sample","content_revision":"1",
+        "assets":"game","canvas":canvas,"clients":[{"name":"game","game":"yst-original",
+        "adapter":YST_ENGINE_ID,"config":YstConfig{scripts,canvas,sound}}]}),
+    )
+    .unwrap();
+    let mut registry = AdapterRegistry::default();
+    crysirror_yuris::register(&mut registry).unwrap();
+    Runtime::with_asset_root(p, root, save, registry).unwrap()
+}
+fn state(rt: &Runtime) -> Value {
+    rt.inspect()["sessions"][0]["native"].clone()
+}
+fn tick(rt: &mut Runtime, click: bool) {
+    rt.tick(
+        17,
+        InputFrame {
+            buttons_pressed: if click { buttons::ENTER } else { 0 },
+            ..Default::default()
+        },
+    )
+    .unwrap();
+}
+
+#[test]
+#[ignore = "set CRYSIRROR_YST_0276_REFERENCE to the original sample_005 directory"]
+fn official_standalone_scale_rotate_and_halt() {
+    let root = std::path::PathBuf::from(std::env::var_os("CRYSIRROR_YST_0276_REFERENCE").unwrap());
+    let save = tempfile::tempdir().unwrap();
+    let mut rt = boot(&root, save.path());
+    for _ in 0..500 {
+        tick(&mut rt, false);
+        if state(&rt)["waiting_for_input"] == true {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert_eq!(state(&rt)["dialogue"], "拡大縮小のサンプルです。\n");
+    tick(&mut rt, false);
+    assert_eq!(state(&rt)["dialogue"], "拡大縮小のサンプルです。\n");
+    tick(&mut rt, true);
+    assert_eq!(
+        state(&rt)["dialogue"],
+        "Ｓｉｎの値を使ってゆらゆら拡大縮小させてみます。\n"
+    );
+    tick(&mut rt, true);
+    assert_eq!(state(&rt)["loops"], 1);
+    assert!(rt.inspect()["engine"].to_string().contains("cg/cg.jpg"));
+    for _ in 0..35 {
+        tick(&mut rt, false);
+    }
+    assert_eq!(state(&rt)["loops"], 1);
+    let mut observed_rotation = false;
+    let mut observed_benchmark = false;
+    for _ in 0..2200 {
+        let s = state(&rt);
+        if s["halted"] == true {
+            break;
+        }
+        let dialogue = s["dialogue"].as_str().unwrap();
+        observed_rotation |= dialogue.contains("通常の回転");
+        observed_benchmark |= dialogue.contains("ミリ秒");
+        tick(&mut rt, s["waiting_for_input"] == true);
+    }
+    let final_state = state(&rt);
+    assert!(observed_rotation && observed_benchmark);
+    assert_eq!(final_state["halted"], true, "{final_state}");
+    assert_eq!(final_state["dialogue"], "ｍ（＿　＿）ｍ\n");
+}

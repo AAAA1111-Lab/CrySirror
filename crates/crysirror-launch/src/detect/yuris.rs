@@ -18,10 +18,11 @@ fn bounded(root: &SourcePath, name: &str) -> Result<Vec<u8>> {
     Ok(data)
 }
 
-fn collect_scenarios(
+fn collect_sources(
     root: &SourcePath,
     current: &str,
     depth: usize,
+    extension: &str,
     entries: &mut usize,
     paths: &mut Vec<String>,
 ) -> Result<()> {
@@ -37,8 +38,8 @@ fn collect_scenarios(
         let relative = format!("{current}/{filename}");
         let path = root.join(&relative);
         if path.is_dir() {
-            collect_scenarios(root, &relative, depth + 1, entries, paths)?;
-        } else if filename.to_ascii_lowercase().ends_with(".txt") && path.is_file() {
+            collect_sources(root, &relative, depth + 1, extension, entries, paths)?;
+        } else if filename.to_ascii_lowercase().ends_with(extension) && path.is_file() {
             ensure!(
                 path.canonicalize()?.starts_with(root.canonicalize()?),
                 "YU-RIS scenario file escapes game root"
@@ -55,7 +56,7 @@ pub(super) fn detect(dir: &SourcePath, name: &str) -> Result<Option<Plan>> {
     // are not proof of a supported profile.
     let cfg = "system/ysconfig.txt";
     if !dir.join(cfg).is_file() {
-        return Ok(None);
+        return detect_yst(dir, name);
     }
     let root = yuris::project_folder(&bounded(dir, cfg)?)?;
     let start = format!("{root}/script/system_start.yst");
@@ -74,7 +75,7 @@ pub(super) fn detect(dir: &SourcePath, name: &str) -> Result<Option<Plan>> {
     }
     let mut paths = Vec::new();
     let mut entries = 0;
-    collect_scenarios(dir, &scripts, 0, &mut entries, &mut paths)?;
+    collect_sources(dir, &scripts, 0, ".txt", &mut entries, &mut paths)?;
     paths.sort();
     let config = Config {
         root,
@@ -106,9 +107,86 @@ pub(super) fn detect(dir: &SourcePath, name: &str) -> Result<Option<Plan>> {
     }))
 }
 
+fn detect_yst(dir: &SourcePath, name: &str) -> Result<Option<Plan>> {
+    let cfg = yuris::YST_PROJECT_CONFIG;
+    let start = yuris::YST_SYSTEM_SOURCE;
+    if !dir.join(cfg).is_file() || !dir.join(start).is_file() {
+        return Ok(None);
+    }
+    let Some((canvas, sound)) =
+        yuris::yst_project_settings(&bounded(dir, cfg)?, &bounded(dir, start)?)?
+    else {
+        return Ok(None);
+    };
+    let mut scripts = Vec::new();
+    let mut entries = 0;
+    collect_sources(dir, "script", 0, ".yst", &mut entries, &mut scripts)?;
+    scripts.sort();
+    let config = yuris::YstConfig {
+        scripts,
+        canvas,
+        sound,
+    };
+    config.validate()?;
+    Ok(Some(Plan {
+        engine: "YU-RIS (standalone loose YST)",
+        project: project(
+            name,
+            canvas,
+            yuris::YST_ENGINE_ID,
+            serde_json::to_value(config)?,
+        ),
+        evidence: [cfg, start]
+            .into_iter()
+            .map(|path| FileEvidence {
+                path: path.into(),
+                identity: None,
+            })
+            .collect(),
+        profiles: Default::default(),
+        mounts: vec![],
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn standalone_yst_uses_plain_bootstrap_and_native_canvas() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = tmp.path();
+        std::fs::create_dir(p.join("config")).unwrap();
+        std::fs::create_dir(p.join("script")).unwrap();
+        std::fs::write(
+            p.join(yuris::YST_PROJECT_CONFIG),
+            b"SYSTEMMODE[RX=640 RY=480]
+SYSTEMMODE[SOUND=1]",
+        )
+        .unwrap();
+        let root = SourcePath::local(p);
+        std::fs::write(
+            p.join(yuris::YST_SYSTEM_SOURCE),
+            b"#SOMETHING_ELSE
+",
+        )
+        .unwrap();
+        assert!(detect(&root, "sample").unwrap().is_none());
+        std::fs::write(
+            p.join(yuris::YST_SYSTEM_SOURCE),
+            b"#SYSTEM_START
+END[]",
+        )
+        .unwrap();
+        let plan = detect(&root, "sample").unwrap().unwrap();
+        assert_eq!(plan.project["clients"][0]["adapter"], yuris::YST_ENGINE_ID);
+        assert_eq!(plan.project["canvas"], serde_json::json!([640, 480]));
+        assert_eq!(
+            plan.project["clients"][0]["config"]["scripts"],
+            serde_json::json!(["script/system.yst"])
+        );
+        assert!(plan.mounts.is_empty());
+    }
 
     #[test]
     fn loose_profile_requires_original_markers() {

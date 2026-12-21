@@ -1,0 +1,1066 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Native standalone loose YST subset. ERIS is a separate profile.
+use super::{source, yst_syntax as syn};
+use anyhow::{Context, Result, bail, ensure};
+use crysirror_core::{
+    Error,
+    path::{Mount, VfsPath},
+    service::{ClientStorage, HostServices, InputFrame, buttons},
+    state::ClientId,
+    vm::{VmAdapter, VmYield},
+};
+use crysirror_runtime::{model::ClientSpec, runtime::VmFactory};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::mpsc,
+};
+
+pub const YST_ENGINE_ID: &str = "yuris-yst";
+pub const YST_PROJECT_CONFIG: &str = "config/projectconfig.txt";
+pub const YST_SYSTEM_SOURCE: &str = "script/system.yst";
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct YstConfig {
+    pub scripts: Vec<String>,
+    pub canvas: [u32; 2],
+    pub sound: bool,
+}
+
+impl YstConfig {
+    pub fn validate(&self) -> Result<()> {
+        ensure!((1..=128).contains(&self.scripts.len()), "YST script count");
+        ensure!(
+            self.canvas.iter().all(|v| (1..=8192).contains(v)),
+            "YST canvas bounds"
+        );
+        let mut seen = BTreeSet::new();
+        for path in &self.scripts {
+            source::relative(path)?;
+            ensure!(
+                path.starts_with("script/")
+                    && path.to_ascii_lowercase().ends_with(".yst")
+                    && path.split('/').count() <= 8
+                    && seen.insert(path.to_ascii_lowercase()),
+                "duplicate or unsupported YST script path"
+            );
+        }
+        ensure!(
+            seen.contains(YST_SYSTEM_SOURCE),
+            "missing YST system source"
+        );
+        Ok(())
+    }
+}
+
+pub fn yst_project_settings(config: &[u8], system: &[u8]) -> Result<Option<([u32; 2], bool)>> {
+    let code = source::decode(system)?;
+    if !code
+        .lines()
+        .map(source::line_code)
+        .map(str::trim)
+        .any(|s| s.eq_ignore_ascii_case("#SYSTEM_START"))
+    {
+        return Ok(None);
+    }
+    let mut canvas = None;
+    let mut sound = None;
+    for line in source::decode(config)?
+        .lines()
+        .map(source::line_code)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let (name, args, rest) = syn::command(line)?.context("YST SYSTEMMODE declaration")?;
+        ensure!(
+            name.eq_ignore_ascii_case("SYSTEMMODE") && rest.is_empty(),
+            "expected YST SYSTEMMODE declaration"
+        );
+        let args = syn::args(args)?;
+        for (k, v) in &args {
+            match k.as_str() {
+                "RX" => {
+                    let w = v.parse::<u32>()?;
+                    let h = args
+                        .get("RY")
+                        .context("YST canvas height")?
+                        .parse::<u32>()?;
+                    ensure!(
+                        (1..=8192).contains(&w) && (1..=8192).contains(&h),
+                        "unsupported YST canvas ({w}, {h})"
+                    );
+                    ensure!(canvas.replace([w, h]).is_none(), "duplicate YST canvas");
+                }
+                "RY" => ensure!(args.contains_key("RX"), "YST canvas width"),
+                "SOUND" => {
+                    ensure!(
+                        matches!(v.as_str(), "0" | "1"),
+                        "unsupported YST audio option"
+                    );
+                    ensure!(
+                        sound.replace(v == "1").is_none(),
+                        "duplicate YST audio option"
+                    );
+                }
+                // Authoring/thread configuration or native window title. The
+                // CrySirror launcher still owns threading and window admission.
+                "DEBUGMODE" | "TITLEBAR" | "THREAD" => {}
+                _ => bail!("unsupported YST project option {k}"),
+            }
+        }
+    }
+    Ok(canvas.map(|size| (size, sound.unwrap_or(true))))
+}
+
+pub(super) struct Factory;
+impl VmFactory for Factory {
+    fn create(&self, client: ClientId, spec: &ClientSpec) -> Result<Box<dyn VmAdapter>> {
+        ensure!(
+            spec.program.is_empty(),
+            "YST opens only original loose source"
+        );
+        let config: YstConfig = serde_json::from_value(spec.config.clone())?;
+        config.validate()?;
+        Ok(Box::new(Runtime::new(client, config)))
+    }
+}
+
+#[derive(Clone)]
+struct Line {
+    path: String,
+    number: usize,
+    op: Op,
+}
+
+#[derive(Clone)]
+enum Op {
+    Label,
+    Native(String, String),
+    Assign(String),
+    Text(String),
+}
+
+#[derive(Default)]
+struct Program {
+    code: Vec<Line>,
+    labels: BTreeMap<String, usize>,
+    pairs: BTreeMap<usize, usize>,
+    loop_end: BTreeMap<usize, usize>,
+    globals: Vec<Line>,
+}
+
+impl Program {
+    fn load(storage: &dyn ClientStorage, config: &YstConfig) -> Result<Self> {
+        let mut p = Self::default();
+        let mut bytes_left = 2 * 1024 * 1024;
+        for path in &config.scripts {
+            let reader = storage.open_asset(&VfsPath::new(Mount::Asset, path)?)?;
+            let n = usize::try_from(reader.len()?)?;
+            ensure!(n <= bytes_left.min(256 * 1024), "YST source size budget");
+            bytes_left -= n;
+            let mut bytes = vec![0; n];
+            let mut read = 0;
+            while read < n {
+                let got = reader.read_at(read as u64, &mut bytes[read..])?;
+                ensure!(got > 0 && got <= n - read, "incomplete YST source read");
+                read += got;
+            }
+            let text = source::decode(&bytes).with_context(|| format!("YST source {path}"))?;
+            p.add(path, &text)?;
+        }
+        p.link()?;
+        Ok(p)
+    }
+    fn add(&mut self, path: &str, text: &str) -> Result<()> {
+        // A macro table is data, not executable script. Invocation is
+        // explicitly rejected by this subset rather than executing it.
+        if path.eq_ignore_ascii_case("script/macro.yst") {
+            return Ok(());
+        }
+        let global = path.eq_ignore_ascii_case("script/global.yst");
+        for (idx, source) in text.lines().enumerate() {
+            let mut source = super::source::line_code(source).trim();
+            while !source.is_empty() {
+                ensure!(
+                    self.code.len() + self.globals.len() <= 32768,
+                    "YST line budget"
+                );
+                let op;
+                if let Some(label) = source.strip_prefix('#') {
+                    let label = label.trim_start_matches('=').trim();
+                    ensure!(
+                        !label.is_empty() && label.chars().count() <= 128 && !global,
+                        "invalid YST label"
+                    );
+                    let label = syn::value(label).to_ascii_uppercase();
+                    ensure!(
+                        self.labels.insert(label.clone(), self.code.len()).is_none(),
+                        "duplicate YST label {label}"
+                    );
+                    op = Op::Label;
+                    source = "";
+                } else if let Some((name, args, tail)) = syn::command(source)? {
+                    op = Op::Native(name.to_ascii_uppercase(), args.into());
+                    source = tail;
+                } else if source.starts_with('@') {
+                    op = Op::Assign(source.into());
+                    source = "";
+                } else {
+                    op = Op::Text(source.into());
+                    source = "";
+                }
+                let line = Line {
+                    path: path.into(),
+                    number: idx + 1,
+                    op,
+                };
+                if global {
+                    self.globals.push(line);
+                } else {
+                    self.code.push(line);
+                }
+            }
+        }
+        Ok(())
+    }
+    fn link(&mut self) -> Result<()> {
+        ensure!(
+            self.labels.contains_key("SYSTEM_START"),
+            "missing YST #SYSTEM_START label"
+        );
+        let mut open_if = Vec::new();
+        let mut loops = Vec::new();
+        for (pc, line) in self.code.iter().enumerate() {
+            // SOMETIMES subsection labels are placed in loops, so only the
+            // original block boundaries, not labels, terminate scoping here.
+            let Op::Native(name, _) = &line.op else {
+                continue;
+            };
+            match name.as_str() {
+                "IF" => open_if.push((pc, false)),
+                "ELSE" => {
+                    let (previous, already_else) = open_if.pop().context("YST ELSE outside IF")?;
+                    ensure!(!already_else, "repeated YST ELSE");
+                    self.pairs.insert(previous, pc + 1);
+                    open_if.push((pc, true));
+                }
+                "IFEND" => {
+                    let (previous, _) = open_if.pop().context("YST IFEND outside IF")?;
+                    self.pairs.insert(previous, pc + 1);
+                }
+                "LOOP" => loops.push(pc),
+                "LOOPEND" => {
+                    let start = loops.pop().context("YST LOOPEND outside LOOP")?;
+                    self.pairs.insert(pc, start);
+                    self.loop_end.insert(start, pc);
+                }
+                _ => {}
+            }
+        }
+        ensure!(open_if.is_empty() && loops.is_empty(), "unclosed YST block");
+        Ok(())
+    }
+}
+
+#[derive(Clone)]
+struct Layer {
+    asset: Option<String>,
+    rect: [i32; 4],
+    order: i32,
+    opacity: u16,
+    shown: bool,
+    rotate_deg: f64,
+    clip_rotation: bool,
+}
+impl Layer {
+    fn new(order: i32) -> Self {
+        Self {
+            asset: None,
+            rect: [0, 0, 1, 1],
+            order,
+            opacity: 256,
+            shown: true,
+            rotate_deg: 0.,
+            clip_rotation: false,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Repeat {
+    start: usize,
+    end: usize,
+    counter: u32,
+    count: Option<u32>,
+}
+
+struct Text {
+    layer: u32,
+    size: i32,
+    auto_click: bool,
+    auto_page: bool,
+    auto_return: bool,
+    clear_next: bool,
+    content: String,
+}
+impl Default for Text {
+    fn default() -> Self {
+        Self {
+            layer: 0,
+            size: 24,
+            auto_click: false,
+            auto_page: false,
+            auto_return: false,
+            clear_next: false,
+            content: String::new(),
+        }
+    }
+}
+
+struct Runtime {
+    id: ClientId,
+    config: YstConfig,
+    boot: Option<mpsc::Receiver<Result<Program>>>,
+    program: Option<Program>,
+    pc: usize,
+    init: usize,
+    nums: BTreeMap<String, (f64, bool)>,
+    ids: BTreeMap<String, u32>,
+    layers: BTreeMap<u32, Layer>,
+    published: BTreeSet<u32>,
+    dirty: BTreeSet<u32>,
+    text: Text,
+    repeats: Vec<Repeat>,
+    calls: Vec<usize>,
+    last: String,
+    line: usize,
+    fps: u32,
+    input: u64,
+    wait_us: Option<u64>,
+    wait_cursor_us: Option<u64>,
+    click: bool,
+    halt: bool,
+    start_ms: Option<u64>,
+    now: u64,
+}
+
+impl Runtime {
+    fn new(id: ClientId, config: YstConfig) -> Self {
+        Self {
+            id,
+            config,
+            boot: None,
+            program: None,
+            pc: 0,
+            init: 0,
+            nums: BTreeMap::new(),
+            ids: BTreeMap::new(),
+            layers: BTreeMap::new(),
+            published: BTreeSet::new(),
+            dirty: BTreeSet::new(),
+            text: Text::default(),
+            repeats: Vec::new(),
+            calls: Vec::new(),
+            last: String::new(),
+            line: 0,
+            fps: 60,
+            input: ADVANCE,
+            wait_us: None,
+            wait_cursor_us: None,
+            click: false,
+            halt: false,
+            start_ms: None,
+            now: 0,
+        }
+    }
+    fn boot(&mut self, host: &mut dyn HostServices) -> Result<()> {
+        if let Some(receiver) = &self.boot {
+            match receiver.try_recv() {
+                Ok(found) => {
+                    let p = found?;
+                    self.pc = p.labels["SYSTEM_START"];
+                    self.program = Some(p);
+                    self.boot = None;
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+                Err(mpsc::TryRecvError::Disconnected) => bail!("YST source worker stopped"),
+            }
+        } else {
+            let storage = host.storage(self.id)?;
+            let cfg = self.config.clone();
+            let (tx, rx) = mpsc::sync_channel(1);
+            std::thread::Builder::new()
+                .name("crysirror-yst-source".into())
+                .spawn(move || {
+                    let _ = tx.send(Program::load(storage.as_ref(), &cfg));
+                })?;
+            self.boot = Some(rx);
+        }
+        Ok(())
+    }
+    fn expr(&self, raw: &str) -> Result<(f64, bool)> {
+        syn::expr(raw, |name, index| {
+            // These describe CrySirror's virtual canvas, per-project sound
+            // admission and writable save capability, not Windows APIs.
+            match (name, index) {
+                ("_SCREEN_COLOR", None) => Ok((32., false)),
+                ("_OS_SOUND", None) => Ok((f64::from(u8::from(self.config.sound)), false)),
+                ("_MEDIA_READONLY", None) => Ok((0., false)),
+                ("_PAI", None) => Ok((std::f64::consts::PI, true)),
+                ("_LC", None) => Ok((
+                    f64::from(
+                        self.repeats
+                            .last()
+                            .context("YST @_LC outside loop")?
+                            .counter,
+                    ),
+                    false,
+                )),
+                ("_OS_TIME", Some(0)) => Ok((
+                    self.now.saturating_sub(self.start_ms.unwrap_or(self.now)) as f64,
+                    false,
+                )),
+                (_, None) => self
+                    .nums
+                    .get(name)
+                    .copied()
+                    .with_context(|| format!("unbound YST variable @{name}")),
+                _ => bail!("unsupported YST indexed variable @{name}"),
+            }
+        })
+    }
+    fn n(&self, raw: &str) -> Result<f64> {
+        Ok(self.expr(raw)?.0)
+    }
+    fn integer(&self, raw: &str, min: i32, max: i32) -> Result<i32> {
+        let x = self.n(raw)?.trunc();
+        ensure!(
+            (f64::from(min)..=f64::from(max)).contains(&x),
+            "YST argument out of range: {raw}"
+        );
+        Ok(x as i32)
+    }
+    fn variable(raw: &str) -> Result<String> {
+        let var = raw
+            .trim()
+            .strip_prefix('@')
+            .context("expected YST numeric variable")?;
+        ensure!(
+            !var.is_empty()
+                && var.len() <= 64
+                && !var.starts_with('_')
+                && var.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_'),
+            "unsupported YST numeric variable {raw}"
+        );
+        Ok(var.to_ascii_uppercase())
+    }
+    fn write(&mut self, variable: String, value: f64, hint: Option<bool>) -> Result<()> {
+        let float = hint
+            .or_else(|| self.nums.get(&variable).map(|v| v.1))
+            .context("YST assignment to undeclared variable")?;
+        ensure!(
+            value.is_finite()
+                && value.abs() <= 9_007_199_254_740_992.
+                && (self.nums.len() < 512 || self.nums.contains_key(&variable)),
+            "YST variable budget"
+        );
+        self.nums
+            .insert(variable, (if float { value } else { value.trunc() }, float));
+        Ok(())
+    }
+    fn assign(&mut self, raw: &str, declare: Option<bool>) -> Result<()> {
+        let Some((left, rhs)) = raw.split_once('=') else {
+            return self.write(Self::variable(raw)?, 0., declare);
+        };
+        let (left, math) = left
+            .trim_end()
+            .strip_suffix('+')
+            .map(|l| (l, 1.))
+            .or_else(|| left.trim_end().strip_suffix('-').map(|l| (l, -1.)))
+            .unwrap_or((left, 0.));
+        let name = Self::variable(left)?;
+        let value = self.n(rhs)?;
+        let next = if math == 0. {
+            value
+        } else {
+            self.nums
+                .get(&name)
+                .with_context(|| format!("unbound YST variable @{name}"))?
+                .0
+                + math * value
+        };
+        self.write(name, next, declare)
+    }
+    fn layer_id(&mut self, args: &syn::Args, index: &str, name: &str) -> Result<u32> {
+        match (args.get(index), args.get(name)) {
+            (Some(no), None) => Ok(self.integer(no, 1, 16_777_215)? as u32),
+            (None, Some(id)) => {
+                let id = syn::value(id).to_ascii_uppercase();
+                ensure!(!id.is_empty() && id.len() <= 128, "YST invalid named layer");
+                if let Some(no) = self.ids.get(&id) {
+                    return Ok(*no);
+                }
+                ensure!(self.ids.len() < 512, "YST named layer budget");
+                let no = 16_777_216 + self.ids.len() as u32;
+                self.ids.insert(id, no);
+                Ok(no)
+            }
+            _ => bail!("YST expects exactly one {index} or {name}"),
+        }
+    }
+    fn asset(&self, host: &mut dyn HostServices, name: &str) -> Result<(String, [i32; 2])> {
+        source::relative(name)?;
+        let storage = host.storage(self.id)?;
+        for ext in ["", ".png", ".jpg", ".bmp", ".gif"] {
+            let key = format!("{name}{ext}");
+            if storage.metadata(Mount::Asset, &key)?.is_some() {
+                let size = host.image_size(self.id, &key)?;
+                ensure!(
+                    size.iter().all(|v| (1..=8192).contains(v)),
+                    "YST image bounds"
+                );
+                return Ok((key, size.map(|v| v as i32)));
+            }
+        }
+        bail!("missing YST image: {name}")
+    }
+    fn insert(&mut self, id: u32, l: Layer) -> Result<()> {
+        ensure!(
+            self.layers.len() < 512 || self.layers.contains_key(&id),
+            "YST live layer budget"
+        );
+        self.layers.insert(id, l);
+        self.dirty.insert(id);
+        Ok(())
+    }
+    fn publish(&mut self, host: &mut dyn HostServices) -> Result<()> {
+        let mut ops = vec![];
+        for id in std::mem::take(&mut self.dirty) {
+            let Some(l) = self.layers.get(&id) else {
+                if self.published.remove(&id) {
+                    ops.push(json!({"op":"remove","id":id}));
+                }
+                continue;
+            };
+            let paint = if id == self.text.layer && !self.text.content.is_empty() {
+                json!({"kind":"text","text":self.text.content,"font":"default","size":self.text.size,"color":[255,255,255,255]})
+            } else if let Some(asset) = &l.asset {
+                json!({"kind":"image","asset":asset})
+            } else {
+                if self.published.remove(&id) {
+                    ops.push(json!({"op":"remove","id":id}));
+                }
+                continue;
+            };
+            let opacity = u32::from(l.opacity) * 255 / 256;
+            let mut layer = json!({"id":id,"rect":l.rect,"order":[l.order,0],"paint":paint,"visible":l.shown,"opacity":opacity});
+            if l.rotate_deg != 0. {
+                layer["transform"] = json!({"pivot_x":l.rect[2] as f64/2.,"pivot_y":l.rect[3] as f64/2.,"rotate":l.rotate_deg.to_radians()});
+                if l.clip_rotation {
+                    layer["viewport_clip"] = json!(l.rect);
+                }
+            }
+            ops.push(json!({"op":"put","layer":layer}));
+            self.published.insert(id);
+        }
+        if !ops.is_empty() {
+            host.submit_engine(self.id, 1, &serde_json::to_vec(&json!({"layers":ops}))?)?;
+        }
+        Ok(())
+    }
+    fn canvas_layer(&mut self, raw: &str, host: &mut dyn HostServices) -> Result<()> {
+        let a = syn::args(raw)?;
+        let id = self.layer_id(&a, "NO", "ID")?;
+        let mut l = self
+            .layers
+            .get(&id)
+            .cloned()
+            .unwrap_or_else(|| Layer::new(id.min(i32::MAX as u32) as i32));
+        if let Some(file) = a.get("FILE") {
+            let file = syn::value(file);
+            if file.is_empty() {
+                l.asset = None;
+            } else {
+                let (path, size) = self.asset(host, file)?;
+                l.asset = Some(path);
+                l.rect[2..].copy_from_slice(&size);
+            }
+            l.rotate_deg = 0.;
+            l.clip_rotation = false;
+        }
+        for (k, v) in a {
+            match k.as_str() {
+                "NO" | "ID" | "FILE" => {}
+                "X" => l.rect[0] = self.integer(&v, -8192, 8192)?,
+                "Y" => l.rect[1] = self.integer(&v, -8192, 8192)?,
+                "SX" => l.rect[2] = self.integer(&v, 1, 8192)?,
+                "SY" => l.rect[3] = self.integer(&v, 1, 8192)?,
+                "Z" => l.order = self.integer(&v, -16_777_216, 16_777_216)?,
+                "A" => l.opacity = self.integer(&v, 0, 256)? as u16,
+                "E" => l.shown = self.integer(&v, 0, 1)? != 0,
+                _ => bail!("unsupported YST CG option {k}"),
+            }
+        }
+        self.insert(id, l)
+    }
+    fn canvas_edit(&mut self, raw: &str) -> Result<()> {
+        let a = syn::args(raw)?;
+        let id = self.layer_id(&a, "NO", "ID")?;
+        let src = self
+            .layers
+            .get(&id)
+            .cloned()
+            .context("unbound YST CG source")?;
+        let dst = if a.contains_key("NO2") || a.contains_key("ID2") {
+            self.layer_id(&a, "NO2", "ID2")?
+        } else {
+            id
+        };
+        let mut l = if dst == id {
+            src.clone()
+        } else {
+            self.layers
+                .get(&dst)
+                .cloned()
+                .unwrap_or_else(|| Layer::new(dst as i32))
+        };
+        match (
+            a.contains_key("SIZE"),
+            a.contains_key("ROTATION"),
+            a.contains_key("RECTPAINT2"),
+        ) {
+            (true, false, false) => {
+                only(&a, &["NO", "NO2", "ID", "ID2", "SIZE", "SX", "SY"])?;
+                ensure!(
+                    self.arg(&a, "SIZE", 1, 1)? == 1,
+                    "unsupported YST SIZE mode"
+                );
+                l.asset = src.asset;
+                l.rect[2] = self.arg(&a, "SX", 1, 8192)?;
+                l.rect[3] = self.arg(&a, "SY", 1, 8192)?;
+                l.rotate_deg = 0.;
+                l.clip_rotation = false;
+            }
+            (false, true, false) => {
+                only(&a, &["NO", "NO2", "ID", "ID2", "ROTATION", "SET"])?;
+                ensure!(
+                    self.arg(&a, "ROTATION", 1, 1)? == 1
+                        && src.asset.is_some()
+                        && (dst == id || src.rotate_deg == 0.),
+                    "unsupported YST ROTATION mode or source"
+                );
+                l.asset = src.asset;
+                l.rect[2..].copy_from_slice(&src.rect[2..]);
+                l.rotate_deg = self
+                    .n(a.get("SET").context("missing YST angle")?)?
+                    .rem_euclid(360.);
+                l.clip_rotation = true;
+            }
+            (false, false, true) => {
+                only(&a, &["NO", "ID", "RECTPAINT2", "SET"])?;
+                ensure!(
+                    self.arg(&a, "RECTPAINT2", 1, 1)? == 1
+                        && self.arg(&a, "SET", 0, 0)? == 0
+                        && src.asset.is_none(),
+                    "unsupported alpha fill on YST layer"
+                );
+                // Empty transparent surfaces have no drawable backing.
+            }
+            _ => bail!("unsupported YST CGACT mode"),
+        }
+        self.insert(dst, l)
+    }
+    fn arg(&self, args: &syn::Args, key: &str, min: i32, max: i32) -> Result<i32> {
+        self.integer(
+            args.get(key)
+                .with_context(|| format!("missing YST argument {key}"))?,
+            min,
+            max,
+        )
+    }
+    fn say(&mut self, line: &str) -> Result<()> {
+        if self.text.clear_next {
+            self.text.content.clear();
+            self.text.clear_next = false;
+        }
+        let mut tail = line;
+        let mut s = String::new();
+        loop {
+            let next = tail.find(r"_[").into_iter().chain(tail.find('\\')).min();
+            let Some(i) = next else {
+                s.push_str(tail);
+                break;
+            };
+            s.push_str(&tail[..i]);
+            tail = &tail[i..];
+            if let Some(after) = tail.strip_prefix(r"\r") {
+                s.push('\n');
+                tail = after;
+            } else if let Some(after) = tail.strip_prefix("_[") {
+                let (expr, after) = after
+                    .split_once(']')
+                    .context("unclosed YST numeric interpolation")?;
+                s.push_str(&self.n(expr)?.to_string());
+                tail = after;
+            } else {
+                bail!("unsupported YST inline text command {tail}");
+            }
+        }
+        self.text.content.push_str(&s);
+        if self.text.auto_return {
+            self.text.content.push('\n');
+        }
+        ensure!(
+            self.text.content.chars().count() <= 1024,
+            "YST text page budget"
+        );
+        ensure!(
+            self.layers.contains_key(&self.text.layer),
+            "YST text target is missing"
+        );
+        self.dirty.insert(self.text.layer);
+        if self.text.auto_click {
+            self.click = true;
+            self.text.clear_next = self.text.auto_page;
+        }
+        Ok(())
+    }
+    fn text_mode(&mut self, raw: &str) -> Result<()> {
+        let a = syn::args(raw)?;
+        if a.contains_key("NO") || a.contains_key("ID") {
+            self.text.layer = self.layer_id(&a, "NO", "ID")?;
+        }
+        for (key, val) in a {
+            match key.as_str() {
+                "ID" | "NO" => {}
+                "AUTOCLICK" => self.text.auto_click = self.integer(&val, 0, 1)? != 0,
+                "AUTOPAGE" => self.text.auto_page = self.integer(&val, 0, 1)? != 0,
+                "AUTORETURN" => self.text.auto_return = self.integer(&val, 0, 1)? != 0,
+                "OUTPUTMODE" => {
+                    self.integer(&val, 1, 1)?;
+                }
+                "WAIT" => {
+                    // Legacy glyph pacing is not yet connected to the shared
+                    // glyph clock; the native wait for user advance is preserved.
+                    self.integer(&val, 0, 1000)?;
+                }
+                _ => bail!("unsupported YST TEXT option {key}"),
+            }
+        }
+        Ok(())
+    }
+    fn run(
+        &mut self,
+        host: &mut dyn HostServices,
+        input: InputFrame,
+        budget: u32,
+    ) -> Result<VmYield> {
+        self.now = host.now_ms();
+        self.start_ms.get_or_insert(self.now);
+        if self.halt {
+            return Ok(VmYield::Halted);
+        }
+        if self.click {
+            if input.buttons_pressed & self.input == 0 {
+                return Ok(VmYield::WaitForInput);
+            }
+            self.click = false;
+            self.wait_cursor_us = None;
+        }
+        if let Some(at) = self.wait_us {
+            if self.now.saturating_mul(1000) < at {
+                return Ok(VmYield::WaitUntil(at.div_ceil(1000)));
+            }
+            self.wait_us = None;
+            self.wait_cursor_us = Some(at);
+        }
+        for _ in 0..budget.min(2048) {
+            let p = self.program.as_ref().unwrap();
+            let global = self.init < p.globals.len();
+            let at = self.pc;
+            let line = if global {
+                let line = p.globals[self.init].clone();
+                self.init += 1;
+                line
+            } else {
+                let line = p
+                    .code
+                    .get(at)
+                    .context("YST reached script end without END")?
+                    .clone();
+                self.pc += 1;
+                line
+            };
+            self.last = line.path;
+            self.line = line.number;
+            self.execute(host, at, global, line.op)
+                .with_context(|| format!("YST {}:{}", self.last, self.line))?;
+            if self.halt {
+                self.publish(host)?;
+                return Ok(VmYield::Halted);
+            }
+            if self.click {
+                self.publish(host)?;
+                return Ok(VmYield::WaitForInput);
+            }
+            if let Some(at) = self.wait_us {
+                self.publish(host)?;
+                return Ok(VmYield::WaitUntil(at.div_ceil(1000)));
+            }
+        }
+        self.publish(host)?;
+        Ok(VmYield::BudgetExhausted)
+    }
+    fn execute(
+        &mut self,
+        host: &mut dyn HostServices,
+        at: usize,
+        global: bool,
+        op: Op,
+    ) -> Result<()> {
+        match op {
+            Op::Label => {}
+            Op::Assign(s) => self.assign(&s, None)?,
+            Op::Text(s) => self.say(&s)?,
+            Op::Native(name, raw) => {
+                if global {
+                    ensure!(
+                        matches!(name.as_str(), "G_INT" | "G_FLT"),
+                        "unsupported YST global declaration {name}"
+                    );
+                }
+                match name.as_str() {
+                    "CG" => self.canvas_layer(&raw, host)?,
+                    "CGACT" => self.canvas_edit(&raw)?,
+                    "CGEND" => {
+                        let a = syn::args(&raw)?;
+                        only(&a, &["ID", "NO"])?;
+                        let id = self.layer_id(&a, "NO", "ID")?;
+                        self.layers.remove(&id);
+                        self.dirty.insert(id);
+                    }
+                    "TEXT" => self.text_mode(&raw)?,
+                    "FONT" => {
+                        let a = syn::args(&raw)?;
+                        only(&a, &["SIZE"])?;
+                        self.text.size = self.arg(&a, "SIZE", 1, 128)?;
+                    }
+                    "INT" | "G_INT" => self.assign(&raw, Some(false))?,
+                    "FLT" | "G_FLT" => self.assign(&raw, Some(true))?,
+                    "LET" => self.assign(&raw, None)?,
+                    "IF" => {
+                        if self.n(&raw)? == 0. {
+                            self.pc = self.program.as_ref().unwrap().pairs[&at];
+                        }
+                    }
+                    "ELSE" => {
+                        ensure!(raw.is_empty(), "unexpected YST ELSE arguments");
+                        self.pc = self.program.as_ref().unwrap().pairs[&at];
+                    }
+                    "IFEND" => ensure!(raw.is_empty(), "unexpected YST IFEND arguments"),
+                    "GO" | "GOSUB" => {
+                        let a = syn::args(&raw)?;
+                        only(&a, &["#"])?;
+                        let target = syn::value(a.get("#").context("missing YST label")?)
+                            .to_ascii_uppercase();
+                        let pc = *self
+                            .program
+                            .as_ref()
+                            .unwrap()
+                            .labels
+                            .get(&target)
+                            .with_context(|| format!("unknown YST label {target}"))?;
+                        if name == "GOSUB" {
+                            ensure!(self.calls.len() < 32, "YST call nesting");
+                            self.calls.push(self.pc);
+                        } else if self
+                            .repeats
+                            .last()
+                            .is_some_and(|r| pc < r.start || pc > r.end)
+                        {
+                            bail!("YST GO outside current loop is not supported");
+                        }
+                        self.pc = pc;
+                    }
+                    "RETURN" => {
+                        ensure!(raw.is_empty(), "unexpected YST RETURN arguments");
+                        self.pc = self.calls.pop().context("YST RETURN outside GOSUB")?;
+                    }
+                    "LOOP" => {
+                        let a = syn::args(&raw)?;
+                        only(&a, &["SET"])?;
+                        let end = self.program.as_ref().unwrap().loop_end[&at];
+                        let count = a
+                            .get("SET")
+                            .map(|n| self.integer(n, 0, 65_535))
+                            .transpose()?
+                            .map(|n| n as u32);
+                        if count == Some(0) {
+                            self.pc = end + 1;
+                        } else {
+                            ensure!(self.repeats.len() < 16, "YST loop nesting");
+                            self.repeats.push(Repeat {
+                                start: at,
+                                end,
+                                counter: 1,
+                                count,
+                            });
+                        }
+                    }
+                    "LOOPEND" => {
+                        let r = self
+                            .repeats
+                            .last_mut()
+                            .context("YST LOOPEND outside active loop")?;
+                        ensure!(r.end == at && raw.is_empty(), "invalid YST LOOPEND");
+                        if r.count == Some(r.counter) {
+                            self.repeats.pop();
+                        } else {
+                            r.counter = r
+                                .counter
+                                .checked_add(1)
+                                .context("YST loop counter overflow")?;
+                            self.pc = r.start + 1;
+                        }
+                    }
+                    "LOOPBREAK" => {
+                        let a = syn::args(&raw)?;
+                        only(&a, &["LV"])?;
+                        let n = a
+                            .get("LV")
+                            .map(|n| self.integer(n, 1, 16))
+                            .transpose()?
+                            .unwrap_or(1) as usize;
+                        ensure!(self.repeats.len() >= n, "YST LOOPBREAK outside active loop");
+                        let len = self.repeats.len() - n;
+                        self.pc = self.repeats[len].end + 1;
+                        self.repeats.truncate(len);
+                    }
+                    "MATH" => {
+                        let a = syn::args(&raw)?;
+                        only(&a, &["SIN", "LET", "SET"])?;
+                        ensure!(self.arg(&a, "SIN", 1, 1)? == 1, "unsupported YST MATH mode");
+                        let name =
+                            Self::variable(a.get("LET").context("missing YST MATH destination")?)?;
+                        self.write(
+                            name,
+                            self.n(a.get("SET").context("missing YST MATH value")?)?
+                                .sin(),
+                            None,
+                        )?;
+                    }
+                    "WAIT" => {
+                        let a = syn::args(&raw)?;
+                        only(&a, &["FRAME"])?;
+                        let n = self.arg(&a, "FRAME", 0, 65_535)? as u64;
+                        if n > 0 {
+                            let now = self.now.saturating_mul(1000);
+                            // Carry sub-tick phase across consecutive WAITs
+                            // instead of rounding every 60 Hz frame to 17 ms.
+                            let base = self
+                                .wait_cursor_us
+                                .filter(|p| now.saturating_sub(*p) <= 100_000)
+                                .unwrap_or(now);
+                            self.wait_us = Some(
+                                base.saturating_add((n * 1_000_000).div_ceil(u64::from(self.fps))),
+                            );
+                        }
+                    }
+                    "FPS" => {
+                        let a = syn::args(&raw)?;
+                        only(&a, &["SET", "SKIP"])?;
+                        self.fps = self.arg(&a, "SET", 1, 1000)? as u32;
+                        self.wait_cursor_us = None;
+                        if let Some(s) = a.get("SKIP") {
+                            self.integer(s, 0, 1)?;
+                        }
+                    }
+                    "MOUSE" => {
+                        let a = syn::args(&raw)?;
+                        only(&a, &["MODE", "TIME"])?;
+                        // MODE=1 permits the desktop-controlled pointer. Cursor
+                        // modes which would require changing its visibility fail.
+                        self.arg(&a, "MODE", 1, 1)?;
+                        if let Some(t) = a.get("TIME") {
+                            self.integer(t, 0, 60_000)?;
+                        }
+                    }
+                    "INPUT" => {
+                        let a = syn::args(&raw)?;
+                        only(&a, &["PAD", "MOUSE", "KEY"])?;
+                        self.input = 0;
+                        if self.arg(&a, "MOUSE", 0, 1)? != 0 {
+                            self.input |= buttons::MOUSE_LEFT;
+                        }
+                        if self.arg(&a, "KEY", 0, 1)? != 0 {
+                            self.input |= buttons::ENTER | buttons::SPACE;
+                        }
+                        self.arg(&a, "PAD", 0, 1)?;
+                    }
+                    "DIALOG" => {
+                        let a = syn::args(&raw)?;
+                        only(&a, &["STR"])?;
+                        bail!(
+                            "YST reported: {}",
+                            syn::value(a.get("STR").context("missing YST dialog text")?)
+                        );
+                    }
+                    "END" => {
+                        ensure!(raw.is_empty(), "unexpected YST END arguments");
+                        self.halt = true;
+                    }
+                    _ => bail!("unsupported standalone YST command {name}"),
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn only(fields: &syn::Args, valid: &[&str]) -> Result<()> {
+    if let Some(k) = fields.keys().find(|k| !valid.contains(&k.as_str())) {
+        bail!("unsupported YST argument {k}");
+    }
+    Ok(())
+}
+const ADVANCE: u64 = buttons::MOUSE_LEFT | buttons::ENTER | buttons::SPACE;
+
+fn error(e: anyhow::Error) -> Error {
+    Error::Io(format!("{e:#}"))
+}
+
+impl VmAdapter for Runtime {
+    fn engine_id(&self) -> &'static str {
+        YST_ENGINE_ID
+    }
+    fn snapshot_schema(&self) -> u32 {
+        1
+    }
+    fn preparation_pending(&self) -> bool {
+        self.program.is_none()
+    }
+    fn step(
+        &mut self,
+        h: &mut dyn HostServices,
+        i: InputFrame,
+        b: u32,
+    ) -> crysirror_core::Result<VmYield> {
+        if self.program.is_none() {
+            self.boot(h).map_err(error)?;
+            return Ok(VmYield::BudgetExhausted);
+        }
+        self.run(h, i, b).map_err(error)
+    }
+    fn snapshot(&self) -> crysirror_core::Result<Vec<u8>> {
+        Err(Error::Unsupported("standalone YST snapshot"))
+    }
+    fn restore(&mut self, _: &[u8]) -> crysirror_core::Result<()> {
+        Err(Error::Unsupported("standalone YST restore"))
+    }
+    fn diagnostics(&self) -> Vec<u8> {
+        serde_json::to_vec(&json!({"scope":"yst_loose","path":self.last,"line":self.line,"dialogue":self.text.content,
+            "pc":self.pc,"waiting_for_input":self.click,"halted":self.halt,"loops":self.repeats.len()})).unwrap_or_default()
+    }
+}
