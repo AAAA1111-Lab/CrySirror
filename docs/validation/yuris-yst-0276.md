@@ -419,3 +419,14 @@ eleven stock release Runtime tests pass. This is bounded whole-image
 behaviour, not a claim for subrectangle operations or exact Win32
 luma coefficients and quantization. The later bitmap operations start
 with the unimplemented `MONO` at `script/sample.yst:498`.
+
+The `4ddc5871` release desktop captured seven 640 × 480 Metal frames,
+from the copy at frame 1200 to inversion at 1440, with normal advance
+input. On the unobstructed 640 × 260 image crop, mean RGB chroma changed
+from 60.514 to 30.252 and 90.503 for the two saturation settings. Both
+brightness renderings, packed RGB lightness, and inversion matched the
+implemented RGB byte transforms exactly over that crop. At the continued
+probe the previous five generated images had retired (one image and no
+retired or reserved resources) and the original `MONO` was the observed
+frontier at frame 1450. This is native-renderer comparison against the
+copied original input, not comparison against Windows output.
