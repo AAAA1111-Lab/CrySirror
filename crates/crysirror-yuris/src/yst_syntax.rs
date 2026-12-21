@@ -8,16 +8,24 @@ pub(super) type Args = BTreeMap<String, String>;
 /// Read space-separated KEY=VALUE arguments without cutting quoted strings
 /// or expressions which contain spaces or parentheses.
 pub(super) fn args(source: &str) -> Result<Args> {
+    let key_name = |c: &u8| c.is_ascii_alphanumeric() || *c == b'_' || *c == b'#';
+    let key_len = |text: &str| {
+        let name = text.bytes().take_while(key_name).count();
+        name + usize::from(
+            name > 0
+                && text
+                    .as_bytes()
+                    .get(name)
+                    .is_some_and(|c| matches!(c, b'+' | b'-')),
+        )
+    };
     let mut fields = Args::new();
     let mut source = source.trim();
     while !source.is_empty() {
         let equal = source.find('=').context("YST expected a named argument")?;
         let key = source[..equal].trim();
         ensure!(
-            !key.is_empty()
-                && key
-                    .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'#'),
+            !key.is_empty() && key_len(key) == key.len(),
             "invalid YST argument key {key}"
         );
         let rest = source[equal + 1..].trim_start();
@@ -33,10 +41,7 @@ pub(super) fn args(source: &str) -> Result<Args> {
                     ')' => parens -= 1,
                     c if c.is_whitespace() && parens == 0 => {
                         let following = rest[idx..].trim_start();
-                        let k = following
-                            .bytes()
-                            .take_while(|c| c.is_ascii_alphanumeric() || *c == b'_' || *c == b'#')
-                            .count();
+                        let k = key_len(following);
                         if k > 0 && following[k..].trim_start().starts_with('=') {
                             end = idx;
                             break;

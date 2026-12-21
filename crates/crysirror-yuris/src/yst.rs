@@ -2,7 +2,7 @@
 //! Native standalone loose YST subset. ERIS is a separate profile.
 use super::{
     source,
-    yst_pointer::{Coverage, Pointer},
+    yst_pointer::{Coverage, HitValue, Pointer},
     yst_syntax as syn,
     yst_ui::{Dialog, MenuDecl, Menus},
 };
@@ -276,6 +276,7 @@ struct Layer {
     rect: [i32; 4],
     order: i32,
     opacity: u16,
+    blend: &'static str,
     shown: bool,
     rotate_deg: f64,
     clip_rotation: bool,
@@ -288,6 +289,7 @@ impl Layer {
             rect: [0, 0, 1, 1],
             order,
             opacity: 256,
+            blend: "normal",
             shown: true,
             rotate_deg: 0.,
             clip_rotation: false,
@@ -349,10 +351,16 @@ enum ScriptString {
     Position(ScriptPosition),
 }
 
+struct NumericArray {
+    values: Vec<f64>,
+    float: bool,
+}
+
 #[derive(Default)]
 struct Fiber {
     pc: usize,
     nums: BTreeMap<String, (f64, bool)>,
+    arrays: BTreeMap<String, NumericArray>,
     strings: BTreeMap<String, ScriptString>,
     repeats: Vec<Repeat>,
     calls: Vec<usize>,
@@ -372,6 +380,7 @@ struct Runtime {
     program: Option<Program>,
     init: usize,
     globals: BTreeMap<String, (f64, bool)>,
+    global_arrays: BTreeMap<String, NumericArray>,
     shared_strings: BTreeMap<String, ScriptString>,
     current: Fiber,
     current_id: Option<TaskId>,
@@ -404,6 +413,7 @@ impl Runtime {
             program: None,
             init: 0,
             globals: BTreeMap::new(),
+            global_arrays: BTreeMap::new(),
             shared_strings: BTreeMap::new(),
             current: Fiber {
                 priority: 100,
@@ -490,7 +500,18 @@ impl Runtime {
                     .or_else(|| self.globals.get(name))
                     .copied()
                     .with_context(|| format!("unbound YST variable @{name}")),
-                _ => bail!("unsupported YST indexed variable @{name}"),
+                (_, Some(index)) => {
+                    let array = self
+                        .current
+                        .arrays
+                        .get(name)
+                        .or_else(|| self.global_arrays.get(name))
+                        .with_context(|| format!("unbound YST array @{name}"))?;
+                    let value = array.values.get(usize::try_from(index)?).with_context(|| {
+                        format!("YST array index out of bounds: @{name}({index})")
+                    })?;
+                    Ok((*value, array.float))
+                }
             }
         })
     }
@@ -555,8 +576,70 @@ impl Runtime {
         dest.insert(variable, (if float { value } else { value.trunc() }, float));
         Ok(())
     }
+    fn assign_array(
+        &mut self,
+        left: &str,
+        rhs: Option<&str>,
+        arithmetic: f64,
+        declare: Option<bool>,
+        global: bool,
+    ) -> Result<()> {
+        let (name, selector) = left.trim().split_once('(').unwrap();
+        let selector = selector
+            .strip_suffix(')')
+            .context("unclosed YST array selector")?;
+        let name = Self::variable(name)?;
+        let mut value = rhs.map(|v| self.n(v)).transpose()?.unwrap_or(0.);
+        let index = self.integer(selector, 0, 4096)? as usize;
+        if arithmetic != 0. {
+            ensure!(declare.is_none(), "YST compound array declaration");
+            value = self.n(left)? + arithmetic * value;
+        }
+        ensure!(
+            value.is_finite() && value.abs() <= 9_007_199_254_740_992.,
+            "YST array value range"
+        );
+        let dest = if global
+            || (declare.is_none()
+                && !self.current.arrays.contains_key(&name)
+                && self.global_arrays.contains_key(&name))
+        {
+            &mut self.global_arrays
+        } else {
+            &mut self.current.arrays
+        };
+        if let Some(float) = declare {
+            let prior = dest.get(&name).map_or(0, |a| a.values.len());
+            let allocated = dest.values().map(|a| a.values.len()).sum::<usize>() - prior;
+            ensure!(
+                index > 0 && allocated + index <= 4096,
+                "YST array allocation budget"
+            );
+            dest.insert(
+                name,
+                NumericArray {
+                    values: vec![if float { value } else { value.trunc() }; index],
+                    float,
+                },
+            );
+        } else {
+            ensure!(rhs.is_some(), "missing YST array assignment value");
+            let array = dest
+                .get_mut(&name)
+                .with_context(|| format!("unbound YST array @{name}"))?;
+            let slot = array
+                .values
+                .get_mut(index)
+                .with_context(|| format!("YST array index out of bounds: @{name}({index})"))?;
+            *slot = if array.float { value } else { value.trunc() };
+        }
+        Ok(())
+    }
     fn assign(&mut self, raw: &str, declare: Option<bool>, global: bool) -> Result<()> {
         let Some((left, rhs)) = raw.split_once('=') else {
+            if raw.contains('(') {
+                return self.assign_array(raw, None, 0., declare, global);
+            }
             return self.write(Self::variable(raw)?, 0., declare, global);
         };
         let (left, math) = left
@@ -565,6 +648,9 @@ impl Runtime {
             .map(|l| (l, 1.))
             .or_else(|| left.trim_end().strip_suffix('-').map(|l| (l, -1.)))
             .unwrap_or((left, 0.));
+        if left.contains('(') {
+            return self.assign_array(left, Some(rhs), math, declare, global);
+        }
         let name = if left.trim().eq_ignore_ascii_case("@_MENUCODE") {
             "_MENUCODE".into()
         } else {
@@ -748,7 +834,7 @@ impl Runtime {
                 continue;
             };
             let opacity = u32::from(l.opacity) * 255 / 256;
-            let mut layer = json!({"id":id,"rect":l.rect,"order":[l.order,0],"paint":paint,"visible":l.shown,"opacity":opacity});
+            let mut layer = json!({"id":id,"rect":l.rect,"order":[l.order,0],"paint":paint,"blend":l.blend,"visible":l.shown,"opacity":opacity});
             if l.rotate_deg != 0. {
                 layer["transform"] = json!({"pivot_x":l.rect[2] as f64/2.,"pivot_y":l.rect[3] as f64/2.,"rotate":l.rotate_deg.to_radians()});
                 if l.clip_rotation {
@@ -789,6 +875,27 @@ impl Runtime {
                 "NO" | "ID" | "FILE" => {}
                 "X" => l.rect[0] = self.integer(&v, -8192, 8192)?,
                 "Y" => l.rect[1] = self.integer(&v, -8192, 8192)?,
+                "X+" | "X-" | "Y+" | "Y-" => {
+                    let component = usize::from(k.starts_with('Y'));
+                    let delta = self.integer(&v, -8192, 8192)?;
+                    let sign = if k.ends_with('+') { 1 } else { -1 };
+                    let next = l.rect[component] + sign * delta;
+                    ensure!(
+                        (-8192..=8192).contains(&next),
+                        "YST relative layer position range"
+                    );
+                    l.rect[component] = next;
+                }
+                "MODE" => {
+                    l.blend = match self.integer(&v, 0, 5)? {
+                        0 => "normal",
+                        1 => "add",
+                        2 => "subtract",
+                        3 => "multiply",
+                        5 => "screen",
+                        _ => bail!("unsupported YST CG blend mode {v}"),
+                    }
+                }
                 "SX" => l.rect[2] = self.integer(&v, 1, 8192)?,
                 "SY" => l.rect[3] = self.integer(&v, 1, 8192)?,
                 "Z" => l.order = self.integer(&v, -16_777_216, 16_777_216)?,
@@ -801,49 +908,60 @@ impl Runtime {
     }
     fn canvas_info(&mut self, raw: &str, host: &mut dyn HostServices) -> Result<()> {
         let a = syn::args(raw)?;
-        only(&a, &["NO", "ID", "SX", "SY", "ONMOUSE2", "LET"])?;
+        only(
+            &a,
+            &[
+                "NO", "ID", "SX", "SY", "ONMOUSE", "ONMOUSE2", "SET", "SET2", "LET",
+            ],
+        )?;
         let dest = Self::variable(a.get("LET").context("missing YST CGINFO destination")?)?;
         let id = self.layer_id(&a, "NO", "ID")?;
         let l = self.layers.get(&id).context("missing YST CGINFO layer")?;
-        match (
-            a.contains_key("SX"),
-            a.contains_key("SY"),
-            a.contains_key("ONMOUSE2"),
-        ) {
-            (true, false, false) => {
-                self.arg(&a, "SX", 1, 1)?;
-                self.write(dest, f64::from(l.rect[2]), None, false)?;
+        let mut modes = ["SX", "SY", "ONMOUSE", "ONMOUSE2"]
+            .into_iter()
+            .filter(|k| a.contains_key(*k));
+        let mode = modes.next().context("missing YST CGINFO mode")?;
+        ensure!(modes.next().is_none(), "multiple YST CGINFO modes");
+        self.arg(&a, mode, 1, 1)?;
+        if let "SX" | "SY" = mode {
+            ensure!(
+                !a.contains_key("SET") && !a.contains_key("SET2"),
+                "unexpected YST coordinate"
+            );
+            let component = if mode == "SX" { 2 } else { 3 };
+            return self.write(dest, f64::from(l.rect[component]), None, false);
+        }
+        let [x, y] = match (a.get("SET"), a.get("SET2")) {
+            (Some(x), Some(y)) => [
+                self.integer(x, -16_777_216, 16_777_216)?,
+                self.integer(y, -16_777_216, 16_777_216)?,
+            ],
+            (None, None) => self.pointer.point,
+            _ => bail!("incomplete YST CGINFO point"),
+        };
+        ensure!(l.rotate_deg == 0., "YST CGINFO coverage on rotated layers");
+        let x = x.saturating_sub(l.rect[0]);
+        let y = y.saturating_sub(l.rect[1]);
+        let asset = l.asset.as_ref().context("YST CGINFO has no source image")?;
+        let kind = if mode == "ONMOUSE" {
+            HitValue::Color
+        } else {
+            HitValue::Alpha
+        };
+        if x < 0 || y < 0 || x >= l.rect[2] || y >= l.rect[3] {
+            self.write(dest, -1., None, false)?;
+        } else {
+            let size = host.image_size(self.id, asset)?;
+            ensure!(
+                size == [l.rect[2] as u32, l.rect[3] as u32],
+                "YST CGINFO coverage on resized layers"
+            );
+            if let Some((dest, result)) =
+                self.coverage
+                    .query(host, self.id, asset, dest, [x as u32, y as u32], kind)?
+            {
+                self.write(dest, f64::from(result), None, false)?;
             }
-            (false, true, false) => {
-                self.arg(&a, "SY", 1, 1)?;
-                self.write(dest, f64::from(l.rect[3]), None, false)?;
-            }
-            (false, false, true) => {
-                self.arg(&a, "ONMOUSE2", 1, 1)?;
-                ensure!(
-                    l.rotate_deg == 0.,
-                    "YST CGINFO alpha on rotated layers is not supported"
-                );
-                let x = self.pointer.point[0].saturating_sub(l.rect[0]);
-                let y = self.pointer.point[1].saturating_sub(l.rect[1]);
-                let asset = l.asset.as_ref().context("YST CGINFO has no source image")?;
-                if x < 0 || y < 0 || x >= l.rect[2] || y >= l.rect[3] {
-                    self.write(dest, 0., None, false)?;
-                } else {
-                    let size = host.image_size(self.id, asset)?;
-                    ensure!(
-                        size == [l.rect[2] as u32, l.rect[3] as u32],
-                        "YST CGINFO alpha on resized layers is not supported"
-                    );
-                    if let Some((dest, a)) =
-                        self.coverage
-                            .query(host, self.id, asset, dest, [x as u32, y as u32])?
-                    {
-                        self.write(dest, f64::from(a), None, false)?;
-                    }
-                }
-            }
-            _ => bail!("unsupported YST CGINFO mode"),
         }
         Ok(())
     }
@@ -1629,9 +1747,14 @@ impl Runtime {
                     "MOUSE" => {
                         let a = syn::args(&raw)?;
                         only(&a, &["MODE", "TIME"])?;
-                        // MODE=1 permits the desktop-controlled pointer. Cursor
-                        // modes which would require changing its visibility fail.
-                        self.arg(&a, "MODE", 1, 1)?;
+                        let mode = self.arg(&a, "MODE", 0, 2)?;
+                        host.submit_engine(
+                            self.id,
+                            1,
+                            &serde_json::to_vec(&json!({
+                                "ui": [{"op":"set_cursor_visible", "visible": mode != 0}],
+                            }))?,
+                        )?;
                         if let Some(t) = a.get("TIME") {
                             self.integer(t, 0, 60_000)?;
                         }

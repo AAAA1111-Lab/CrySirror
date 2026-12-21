@@ -29,9 +29,9 @@ through rotation, opacity, the interpolated benchmark text and its authored
 `END[]`. Host layer admission resolved the sample's original JPEG. This
 validates the scale/rotation route, not pixel parity with original YU-RIS.
 
-The profile does not implement general native YST: original save/snapshot
-formats, custom text macros, arrays, task-position transfer, movie/Flash
-and general native cursor/window behavior are out of scope. The supported
+The profile does not implement general native YST: original disk save/snapshot
+formats, custom text macros, movie/Flash and general native cursor/window
+behavior remain outside the verified scope. The supported
 text path uses an authorized host font and host-owned advance wait; native
 glyph pacing and original Win32 text-layout parity are unverified.
 Script frame waits use the CrySirror simulation clock. Benchmark timings are
@@ -169,7 +169,8 @@ At this revision a separate desktop 004 probe advanced past its initial
 
 ## Original task position rewind
 
-The 004 sample starts numbered task 1, stores SYSTEM's script position in
+The [official TASK semantics](https://yu-ris.net/manual/yu-ris/html/control/task.html)
+allow a task to set another task’s saved script position. The 004 sample starts numbered task 1, stores SYSTEM's script position in
 an original global string slot, and lets the numbered task restore that
 position when the shared right-button state is positive. CrySirror keeps
 the saved data opaque in the string slot; it restores the next script
@@ -196,3 +197,22 @@ Five 640 × 480 captures at frames 40, 95, 140, 230 and 310 show the initial
 the ending respectively. The initial and restored PNGs were byte-identical
 and the final native receipt reports halt. This compares the CrySirror
 frames on either side of the rewind, not with a Win32 rendering.
+
+## Original mouse maze
+
+The 008 route uses its original two 17-element, zero-based integer arrays.
+Their 16 authored offset pairs determine actual colors in the stage and
+the alpha-covered area of the goal. The shared image loader decodes the
+original GIFs, while the native layer compositor applies the script's
+multiply mode. The visible/hidden cursor commands publish real owner-scoped
+UI state; mode 1's historical inactivity timeout remains outside the scope.
+
+The release Runtime test confirmed that the transparent start corner did
+not admit play. A visible start pixel did; on a stage location with a
+nonwhite center but white pixels under the bottom row of probes, the
+original loss animation shook the layer and returned to ready. After
+restarting, the pass reached a goal edge where only the (+6, 0) probe is
+opaque, shook the layer again, and halted through the original script.
+No geometry or success condition was substituted for the source script.
+All six original Runtime routes passed. Multidimensional arrays and the
+003 shooter's complete gameplay remain unverified.

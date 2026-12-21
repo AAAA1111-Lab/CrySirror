@@ -6,7 +6,7 @@ use crysirror_core::{
     service::{HostServices, InputFrame, buttons},
     state::ClientId,
 };
-use std::sync::Arc;
+use std::{collections::VecDeque, sync::Arc};
 
 #[derive(Default)]
 pub(super) struct Pointer {
@@ -37,16 +37,36 @@ impl Pointer {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum HitValue {
+    Alpha,
+    Color,
+}
+
+impl HitValue {
+    fn read(self, pixel: Option<[u8; 4]>) -> i32 {
+        let Some([r, g, b, a]) = pixel else {
+            return -1;
+        };
+        match self {
+            Self::Alpha => i32::from(a),
+            Self::Color if a == 0 => -1,
+            Self::Color => i32::from_be_bytes([0, r, g, b]),
+        }
+    }
+}
+
 pub(super) struct PendingHit {
     key: String,
     dest: String,
     point: [u32; 2],
     job: ImageJob,
+    kind: HitValue,
 }
 
 #[derive(Default)]
 pub(super) struct Coverage {
-    recent: Option<(String, Arc<dyn ImageResource>)>,
+    recent: VecDeque<(String, Arc<dyn ImageResource>)>,
     pending: Option<PendingHit>,
 }
 impl Coverage {
@@ -64,12 +84,13 @@ impl Coverage {
         key: &str,
         destination: String,
         point: [u32; 2],
-    ) -> Result<Option<(String, u8)>> {
-        if let Some((last, pixels)) = &self.recent
-            && last == key
-        {
-            let alpha = pixels.pixel_at(point)?.map_or(0, |rgba| rgba[3]);
-            return Ok(Some((destination, alpha)));
+        kind: HitValue,
+    ) -> Result<Option<(String, i32)>> {
+        if let Some(index) = self.recent.iter().position(|(cached, _)| cached == key) {
+            let entry = self.recent.remove(index).unwrap();
+            let result = kind.read(entry.1.pixel_at(point)?);
+            self.recent.push_back(entry);
+            return Ok(Some((destination, result)));
         }
         ensure!(
             self.pending.is_none(),
@@ -95,10 +116,11 @@ impl Coverage {
             dest: destination,
             point,
             job,
+            kind,
         });
         Ok(None)
     }
-    pub fn poll(&mut self) -> Result<Option<(String, u8)>> {
+    pub fn poll(&mut self) -> Result<Option<(String, i32)>> {
         let Some(pending) = &mut self.pending else {
             return Ok(None);
         };
@@ -107,9 +129,14 @@ impl Coverage {
             ImageProcessState::Failed(error) => bail!("YST coverage: {error}"),
             ImageProcessState::Ready(image) => {
                 let finished = self.pending.take().unwrap();
-                let alpha = image.pixel_at(finished.point)?.map_or(0, |rgba| rgba[3]);
-                self.recent = Some((finished.key, image));
-                Ok(Some((finished.dest, alpha)))
+                let result = finished.kind.read(image.pixel_at(finished.point)?);
+                // A game can inspect the stage and a goal sprite repeatedly
+                // in the same VM tick. Keep a bounded shared decode cache.
+                if self.recent.len() == 4 {
+                    self.recent.pop_front();
+                }
+                self.recent.push_back((finished.key, image));
+                Ok(Some((finished.dest, result)))
             }
         }
     }

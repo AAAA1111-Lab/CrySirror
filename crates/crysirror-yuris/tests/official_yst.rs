@@ -362,3 +362,61 @@ fn official_standalone_right_click_restores_original_script_position() {
     assert!(third, "the third original background never appeared");
     assert_eq!(state(&rt)["halted"], true, "{}", state(&rt));
 }
+
+#[test]
+#[ignore = "set CRYSIRROR_YST_0276_BUNDLE to the original 11-demo directory"]
+fn official_standalone_maze_obeys_transparent_pixels_and_authored_probe_offsets() {
+    let save = tempfile::tempdir().unwrap();
+    let mut rt = boot(&bundle().join("sample_008"), save.path());
+    let layer = |r: &Runtime, id: &str| r.inspect()["engine"]["layers"]["clients"]["1"][id].clone();
+    let pointer = |r: &mut Runtime, [x, y]: [i32; 2], frames: usize| {
+        for _ in 0..frames {
+            r.tick(
+                17,
+                InputFrame {
+                    pointer_x: x,
+                    pointer_y: y,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    };
+    until(&mut rt, |r| layer(r, "10")["opacity"] == 255);
+    assert_eq!(layer(&rt, "5")["blend"], "multiply");
+    pointer(&mut rt, [10, 10], 25); // transparent corner, inside the start sprite's rect
+    assert_eq!(layer(&rt, "10")["opacity"], 255);
+    assert_eq!(layer(&rt, "50")["opacity"], 0);
+    pointer(&mut rt, [30, 30], 25); // visible cyan start pixels, on the black path
+    assert_eq!(layer(&rt, "10")["opacity"], 0);
+    assert_eq!(layer(&rt, "20")["opacity"], 255);
+    assert_eq!(layer(&rt, "50")["rect"], json!([30., 30., 7., 7.]));
+    pointer(&mut rt, [40, 81], 3); // center is safe, bottom-row probes overlap white
+    let mut shake = false;
+    let mut reset = false;
+    for _ in 0..100 {
+        shake |= layer(&rt, "5")["rect"] == json!([20., 20., 800., 600.]);
+        if layer(&rt, "10")["opacity"] == 255 {
+            reset = true;
+            break;
+        }
+        tick(&mut rt, false);
+    }
+    assert!(shake && reset);
+    assert_eq!(layer(&rt, "20")["opacity"], 0);
+    pointer(&mut rt, [30, 30], 20);
+    // Center and most other probes hit transparent pixels; only +(6, 0)
+    // is opaque in the original goal. All probes are on nonwhite stage pixels.
+    pointer(&mut rt, [461, 337], 25);
+    let mut win_shake = false;
+    for _ in 0..100 {
+        win_shake |= layer(&rt, "5")["rect"] == json!([5., 0., 800., 600.]);
+        if state(&rt)["halted"] == true {
+            break;
+        }
+        pointer(&mut rt, [461, 337], 1);
+    }
+    assert!(win_shake);
+    assert_eq!(state(&rt)["halted"], true, "{}", state(&rt));
+}
