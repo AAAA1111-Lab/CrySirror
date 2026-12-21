@@ -326,3 +326,13 @@ original game loop rather than forcing its starting label. The release
 suite passed all nine original route tests across eight different demos.
 No full shooter run, loss/restart, enemy wave/collision parity, or
 native Win32 framebuffer comparison was established by this route.
+
+The `ddcbe956` desktop release took six 640 × 480 Metal captures of the
+same untouched 003 project via CrySirror's normal input track. Frames 49/66
+show the off/on phases of the original blinking prompt. Enter initiates
+the play screen by frame 115. Right+Up moves the player (80, 220) →
+(158, 142) by frame 148. The original score tiles change and the background
+scrolls independently. The single Z press shows the original shot move
+from (216, 156) to (336, 156) at frames 165/177, with no second shot active.
+These are native rendered gameplay frames; the check does not establish
+a complete play/lose/restart or exact Windows input/RNG behavior.
