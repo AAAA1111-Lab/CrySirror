@@ -323,9 +323,14 @@ background and score sprites. A held Right+Up moves the ship off its
 original (80, 220) point, and one actual Z press produces one original
 screen-blended shot that moves to the right. This passes through the
 original game loop rather than forcing its starting label. The release
-suite passed all nine original route tests across eight different demos.
-No full shooter run, loss/restart, enemy wave/collision parity, or
-native Win32 framebuffer comparison was established by this route.
+test was later extended to follow a visible spawned enemy using only
+ordinary steering. The stock collision branch shows the original
+Game Over asset at Y=200. Enter goes back to the title, clears the
+old background and hides all enemy/player projectile slots, and starts
+a fresh round at (80, 220) on a second Enter. The focused macOS release
+route passed five additional process runs with independent session seeds.
+This does not establish the enemy scoring or sustained wave balance, or
+compare the native Win32 framebuffer.
 
 The `ddcbe956` desktop release took six 640 × 480 Metal captures of the
 same untouched 003 project via CrySirror's normal input track. Frames 49/66
@@ -334,8 +339,9 @@ the play screen by frame 115. Right+Up moves the player (80, 220) →
 (158, 142) by frame 148. The original score tiles change and the background
 scrolls independently. The single Z press shows the original shot move
 from (216, 156) to (336, 156) at frames 165/177, with no second shot active.
-These are native rendered gameplay frames; the check does not establish
-a complete play/lose/restart or exact Windows input/RNG behavior.
+These are native rendered gameplay frames of the earlier title/start and
+firing checkpoint. The later loss/restart checks use Runtime layer state,
+not a new Metal capture or exact Windows input/RNG comparison.
 
 ## Original ADV tutorial: author-defined style and image macros
 

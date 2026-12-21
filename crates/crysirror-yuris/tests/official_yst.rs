@@ -828,6 +828,82 @@ fn official_standalone_shooter_starts_moves_and_fires_from_keyboard() {
     }
     assert!(x(&rt, "100001") > first);
     assert_eq!(layer(&rt, "100002")["visible"], false);
+
+    // Steer into an original enemy by following its visible position.
+    // This does not depend on the operating system's random seed.
+    let mut saw_enemy = false;
+    for _ in 0..1800 {
+        if layer(&rt, "200000")["visible"] == true {
+            break;
+        }
+        let target = (60001..=60010)
+            .map(|id| layer(&rt, &id.to_string()))
+            .filter(|l| l["visible"] == true)
+            .filter_map(|l| Some((l["rect"][0].as_f64()?, l["rect"][1].as_f64()?)))
+            .filter(|(ex, _)| *ex >= 0.)
+            .min_by(|(ax, _), (bx, _)| ax.total_cmp(bx));
+        let mut movement = 0;
+        if let Some((ex, ey)) = target {
+            saw_enemy = true;
+            let px = x(&rt, "50001");
+            let py = y(&rt, "50001");
+            if ey > py + 6. {
+                movement |= buttons::DOWN;
+            } else if ey < py - 6. {
+                movement |= buttons::UP;
+            }
+            if ex < px - 10. {
+                movement |= buttons::LEFT;
+            } else if ex < px + 96. && ex > px + 12. {
+                movement |= buttons::RIGHT;
+            }
+        }
+        frame(&mut rt, movement, 0);
+        if !saw_enemy {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+    assert!(saw_enemy, "original spawn did not show an enemy");
+    let game_over = layer(&rt, "200000");
+    assert_eq!(
+        game_over["visible"], true,
+        "stock collision never ended play"
+    );
+    assert_eq!(game_over["paint"]["asset"], "cg/gameover.jpg");
+    assert_eq!(game_over["rect"][1], 200.);
+    for _ in 0..4 {
+        frame(&mut rt, 0, 0);
+    }
+
+    frame(&mut rt, buttons::ENTER, buttons::ENTER);
+    for _ in 0..120 {
+        frame(&mut rt, 0, 0);
+        if layer(&rt, "11001")["visible"] == true {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert_eq!(layer(&rt, "11001")["visible"], true);
+    assert!(layer(&rt, "200000").is_null());
+    assert!(layer(&rt, "10001").is_null());
+    for id in (60001..=60010).chain(100001..=100020).chain(110001..=110100) {
+        assert_eq!(
+            layer(&rt, &id.to_string())["visible"], false,
+            "stale sprite {id}"
+        );
+    }
+
+    frame(&mut rt, buttons::ENTER, buttons::ENTER);
+    for _ in 0..120 {
+        frame(&mut rt, 0, 0);
+        if layer(&rt, "50001")["visible"] == true {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert_eq!(layer(&rt, "50001")["visible"], true);
+    assert_eq!([x(&rt, "50001"), y(&rt, "50001")], [80., 220.]);
+    assert!(layer(&rt, "200000").is_null());
 }
 
 #[test]
@@ -1204,4 +1280,57 @@ fn authored_stop_movie() -> Vec<u8> {
     let len = file.len() as u32;
     file[4..8].copy_from_slice(&len.to_le_bytes());
     file
+}
+
+
+#[test]
+fn authored_pre_0203_cgcolor_reuses_native_color_probe() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir(root.path().join("script")).unwrap();
+    std::fs::write(
+        root.path().join("script/system.yst"),
+        r#"#SYSTEM_START
+CG[ID=ABC Z=100 X=10 Y=20 SX=12 SY=12 FILE=""]
+CGACT[ID=ABC RECTPAINT=1 SET=0x123456]
+INT[@OLD]
+INT[@NEW]
+INT[@OUT]
+CGCOLOR[ID=ABC MODE=1 RGB=1 LET=@OLD X=11 Y=21]
+CGINFO[ID=ABC ONMOUSE=1 LET=@NEW SET=11 SET2=21]
+CGCOLOR[ID=ABC MODE=1 RGB=1 LET=@OUT X=9 Y=21]
+IF[@OLD==0x123456 && @OLD==@NEW && @OUT==-1]
+    CGACT[ID=ABC RECTPAINT=1 SET=0x225511]
+IFEND[]
+END[]
+"#,
+    )
+    .unwrap();
+    let save = tempfile::tempdir().unwrap();
+    let project = serde_json::from_value(json!({
+        "schema":2, "name":"authored older CGCOLOR fixture", "content_revision":"1",
+        "assets":"game", "canvas":[160,120],
+        "clients":[{"name":"game","game":"local","adapter":YST_ENGINE_ID,
+            "config":{"scripts":["script/system.yst"],"canvas":[160,120],"sound":false}}]
+    }))
+    .unwrap();
+    let mut registry = AdapterRegistry::default();
+    crysirror_yuris::register(&mut registry).unwrap();
+    let mut rt = Runtime::with_asset_root(project, root.path(), save.path(), registry).unwrap();
+    for _ in 0..250 {
+        tick(&mut rt, false);
+        if state(&rt)["halted"] == true {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert_eq!(state(&rt)["halted"], true);
+    let snapshot = rt.inspect();
+    let layers = snapshot["engine"]["layers"]["clients"]["1"]
+        .as_object()
+        .unwrap();
+    assert!(
+        layers
+            .values()
+            .any(|layer| layer["paint"]["color"] == json!([34, 85, 17, 255]))
+    );
 }

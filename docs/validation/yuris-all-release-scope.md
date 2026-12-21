@@ -8,6 +8,17 @@ the historical heading did not give one. Some engine labels recur on
 different dates; the dated rows preserve that distinction. Changelog entries
 are not evidence of available binary distributions or support.
 
+## Pre-0.203 source compatibility
+
+The author's [0.203 release notice](https://yu-ris.net/forum/yu-risbbslog/yu-risbbslog.cgi?mode=allread&no=412&page=0)
+documents the old `CGCOLOR` RGB coordinate probe being absorbed by
+`CGINFO`. The native loose-source adapter now accepts the documented
+`MODE=1 RGB=1` form with explicit X and Y, and uses the same CrySirror
+layer color query as the newer command. No unrelated selectors are
+accepted. The authored test compares both forms and checks an
+out-of-bounds point. This is single-command evidence, not a run of a
+pre-0.203 original distribution.
+
 ## Publication is independent of sample acquisition
 
 The [β1 changelog](https://yu-ris.net/history/index_b1.html) records the
@@ -24,6 +35,18 @@ author plans to write them later; these entries do not establish whether
 an artifact was publicly distributed. The separate
 [0.207/0.07 announcement](https://yu-ris.net/forum/yu-risbbslog/yu-risbbslog.cgi?mode=msgview&no=439&oya=412&page=0&reno=412)
 does affirm release, but no reference sample was obtained in this audit.
+Two contemporary reports establish that at least some public drops included
+loose authoring samples: the [0.200 report](https://yu-ris.net/forum/yu-risbbslog/yu-risbbslog.cgi?mode=allread&no=381&page=120)
+gives the environment version as 0200 and reports an extracted sample
+running; the author explicitly corrected the poster that 0.200 was not
+yet β2. The [0.207/0.07 report](https://yu-ris.net/forum/yu-risbbslog/yu-risbbslog.cgi?mode=allread&no=443&page=0)
+uses the download label `0207_007` and names
+`script/eris/eris_lib/system/es_opeffect.yst`. The author's separate
+release post for 0.209/0.09 announces save/load and three new sample
+buttons. These are leads for locating exact original distributions,
+not results from running those versions in CrySirror. No usable archive
+for any of these three revisions was obtained in this pass.
+
 None of these publication observations implies runtime compatibility.
 
 The [official β1 changelog](https://yu-ris.net/history/index_b1.html)
@@ -45,7 +68,7 @@ describes the verified native routes separately.
 | Evidence | Results |
 | --- | --- |
 | Official ERIS authoring distributions with Metal title and dialogue | 4 (β3 0.292/0.92, β4.5 0.466/0.19, β4.7 0.479/0.14, β4.8 0.495/0.32) |
-| Additional official 0.276 plain YST demo bundle | 11 demos in the bundle; eleven distinct stock demo routes verified with native Runtime or CrySirror Metal evidence: 001 tutorial through its authored ending, including numbered-save persistence and actual Z/alpha-gated click, 002 authored menu/Exit, all three branches, and Park playthrough through the ending, 003 keyboard title-to-game movement and firing, 004 right-click script-position rewind and ending, 005 scale/rotation through the ending, 006 pixel-alpha drag, 007 concurrent text analysis through the ending, and 008 mouse maze loss/retry and ending, and 010 real monitor-sized native window with four moving sprites, logical Metal readback and original pointer exit (no swapchain presentation in the background session) plus 009 SWF and 011 SWF/FLV with author-supplied test media ([details](yuris-yst-0276.md)). These passes are scoped to the listed behavior. |
+| Additional official 0.276 plain YST demo bundle | 11 demos in the bundle; eleven distinct stock demo routes verified with native Runtime or CrySirror Metal evidence: 001 tutorial through its authored ending, including numbered-save persistence and actual Z/alpha-gated click, 002 authored menu/Exit, all three branches, and Park playthrough through the ending, 003 keyboard title-to-game movement and firing, spawned-enemy collision, return to title and fresh round, 004 right-click script-position rewind and ending, 005 scale/rotation through the ending, 006 pixel-alpha drag, 007 concurrent text analysis through the ending, and 008 mouse maze loss/retry and ending, and 010 real monitor-sized native window with four moving sprites, logical Metal readback and original pointer exit (no swapchain presentation in the background session) plus 009 SWF and 011 SWF/FLV with author-supplied test media ([details](yuris-yst-0276.md)). These passes are scoped to the listed behavior. |
 | Other dated entries without a reference sample identified in this audit | 416 |
 | Verified loose compiled YBN / unprotected packaged YPF | 0 / 0 |
 

@@ -1645,8 +1645,30 @@ impl Runtime {
         }
         self.insert(id, l)
     }
-    fn canvas_info(&mut self, raw: &str, host: &mut dyn HostServices) -> Result<()> {
-        let a = syn::args(raw)?;
+    fn canvas_info(
+        &mut self,
+        mut a: syn::Args,
+        legacy: bool,
+        host: &mut dyn HostServices,
+    ) -> Result<()> {
+        if legacy {
+            // The 0.203 release notice documents only the old RGB=1/MODE=1
+            // query as equivalent to the new CGINFO ONMOUSE color probe.
+            only(&a, &["NO", "ID", "MODE", "RGB", "X", "Y", "LET"])?;
+            ensure!(
+                a.contains_key("MODE") && a.contains_key("RGB"),
+                "missing YST CGCOLOR mode or RGB selector"
+            );
+            self.arg(&a, "MODE", 1, 1)?;
+            self.arg(&a, "RGB", 1, 1)?;
+            a.remove("MODE");
+            a.remove("RGB");
+            let x = a.remove("X").context("missing YST CGCOLOR X")?;
+            let y = a.remove("Y").context("missing YST CGCOLOR Y")?;
+            a.insert("ONMOUSE".to_owned(), "1".to_owned());
+            a.insert("SET".to_owned(), x);
+            a.insert("SET2".to_owned(), y);
+        }
         only(
             &a,
             &[
@@ -2852,12 +2874,12 @@ impl Runtime {
                     "FLASH" | "FLASHINFO" | "FLASHEND" => self.flash_command(&name, &raw, host)?,
                     "CG" => self.canvas_layer(&raw, host)?,
                     "CGACT" => self.canvas_edit(&raw, host, at)?,
-                    "CGINFO" => {
+                    "CGINFO" | "CGCOLOR" => {
                         ensure!(
                             self.current_id.is_none(),
-                            "YST CGINFO in a background task is not supported"
+                            "YST {name} in a background task is not supported"
                         );
-                        self.canvas_info(&raw, host)?;
+                        self.canvas_info(syn::args(&raw)?, name == "CGCOLOR", host)?;
                     }
                     "CGEND" => {
                         let a = syn::args(&raw)?;
