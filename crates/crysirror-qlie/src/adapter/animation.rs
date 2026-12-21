@@ -598,7 +598,10 @@ impl Values {
             0x10000200..=0x1000021f => {
                 bail!("QLIE animation generator value bank is not installed: {n:#x}")
             }
-            n if n >= 0x10000000 => bail!("QLIE unknown animation value selector {n:#x}"),
+            // Native 59D50C / 59EC34 initialize the result to `n` and only
+            // substitute the three bank ranges above; any other integer
+            // `>= 0x10000000` falls through directly to the +-0xFFFFFF clamp
+            // without erroring.
             n => n as f32,
         }
         .clamp(-16777215., 16777215.))
@@ -979,5 +982,27 @@ mod tests {
             .err()
             .expect("corrupt depth rejected");
         assert!(err.to_string().contains("ABMP viewport depth"), "{err:#}");
+    }
+
+    #[test]
+    fn unrecognized_high_value_selectors_fall_through_to_native_clamp() {
+        let mut external = [0.; 32];
+        external[3] = 42.5;
+        let values = Values {
+            external,
+            elapsed: 100,
+            size: [1920, 1080],
+            canvas: [1920, 1080],
+        };
+        assert_eq!(values.number(0x10000003, 0, 0, 0).unwrap(), 42.5);
+        assert_eq!(values.number(0x10000107, 0, 0, 0).unwrap(), 1921.0);
+        assert_eq!(values.number(0x10000108, 0, 0, 0).unwrap(), 1081.0);
+        assert!(values.number(0x10000200, 0, 0, 0).is_err());
+        // Native 59D50C / 59EC34 leave unrecognized selectors >= 0x10000000 as
+        // their numeric value and clamp them to +-0xFFFFFF without erroring.
+        assert_eq!(values.number(0x15000107, 0, 0, 0).unwrap(), 16_777_215.0);
+        assert_eq!(values.number(0x15000108, 0, 0, 0).unwrap(), 16_777_215.0);
+        assert_eq!(values.number(i32::MAX, 0, 0, 0).unwrap(), 16_777_215.0);
+        assert_eq!(values.number(-20_000_000, 0, 0, 0).unwrap(), -16_777_215.0);
     }
 }

@@ -1413,7 +1413,7 @@ impl Traversal<'_> {
             //5A4350. Child canvas depth affects scaling, not the anchor.
             let zanchor=0.;
             let pivot_z=-((if sample.snap_anchor{queue_integer(zanchor)?as f32}else{zanchor})+image_offset[2]);
-            let scale=if matches!(sample.kind,1|14){sample.scale}
+            let mut scale=if matches!(sample.kind,1|14){sample.scale}
                 else if sample.kind==2{[1.,1.]}
                 else if absolute{std::array::from_fn(|i|if size[i]>0.{sample.scale[i]/size[i]}else{1.})}
                 else if nested.is_some(){std::array::from_fn(|i|sample.scale[i]/100.*if size[i]>0.{reference[i]/size[i]}else{1.})}
@@ -1463,11 +1463,31 @@ impl Traversal<'_> {
             // owns a transform for its children; Layers do not clip this
             // transparent container, so a unit backing rectangle preserves
             // the original zero reference/pivot without invalid geometry.
-            let node_size = if nested.is_some() {
+            let mut node_size = if nested.is_some() {
                 size.map(|v| v.max(1.))
             } else {
                 size
             };
+            if matches!(sample.kind, 1 | 14) {
+                // Solid fill layers store pixel width/height in `scale` on a
+                // unit quad, whereas `crysirror-scene` caps rect and transform
+                // scalars at 1_000_000. Factor oversized native extents (up to
+                // 0xFFFFFF from 59D50C) by powers of two into `node_size` and
+                // `pivot` so the transformed quad matches the exact native
+                // extent without violating `SpriteTransform::validate`.
+                for axis in 0..2 {
+                    while scale[axis].abs() > 1_000_000.
+                        && node_size[axis] <= 500_000.
+                        && (pivot[axis] * 2.).abs() <= 1_000_000.
+                        && (sample.position[axis] - pivot[axis] * 2.).abs() <= 1_000_000.
+                    {
+                        node_size[axis] *= 2.;
+                        pivot[axis] *= 2.;
+                        scale[axis] *= 0.5;
+                    }
+                    scale[axis] = scale[axis].clamp(-1_000_000., 1_000_000.);
+                }
+            }
             if nested.is_some() {
                 paint["tint"]=json!([tint[0],tint[1],tint[2],255]);
                 paint["add"]=json!(sample.add);
@@ -3278,6 +3298,108 @@ mod tests {
             super::update(&mut vm, &mut host).unwrap();
             assert_eq!(vm.objects["alias_obj"].published_children[1]["rect"][0], 0.0);
         }
+    }
+
+    #[test]
+    fn oversized_solid_fill_from_unrecognized_selector_validates_in_scene() {
+        let mut vm = vm();
+        vm.config.canvas = [1920, 1080];
+        vm.random = Some(animation_clock::RandomTable::new(1));
+
+        let mut f0 = [0i32; 115];
+        f0[0] = 0;
+        f0[1] = 1; // solid fill rect
+        f0[36] = 0x10000107; // internal viewport width
+        f0[37] = 0x10000108; // internal viewport height
+        f0[38] = 100;
+        f0[48] = 0xffffff;
+        f0[49] = 255;
+
+        let mut f1 = f0;
+        f1[0] = 120;
+        f1[28] = 50; // centered anchor to verify pivot scaling
+        f1[29] = 50;
+        f1[33] = 960;
+        f1[34] = 540;
+        f1[36] = 0x15000107; // unrecognized selector >= 0x10000000 -> clamps to 0xFFFFFF
+        f1[37] = 0x15000108;
+
+        let bundle = resources::Bundle {
+            id: 99,
+            animation: Arc::new(animation::Animation {
+                size: [1920, 1080],
+                depth: 0,
+                motions: vec![animation::Motion {
+                    name: "m0".into(),
+                    duration_ms: 500,
+                    layers: vec![animation::Track {
+                        name: "fill".into(),
+                        enabled: true,
+                        channel: 0,
+                        frames: vec![f0, f1],
+                    }],
+                }],
+                capture_both: false,
+                external: [0.; 32],
+                external_scale: [1.; 32],
+                external_aliases: Vec::new(),
+                memo: String::new(),
+            }),
+            images: Vec::new(),
+            sounds: Vec::new(),
+        };
+
+        vm.objects.insert(
+            "flash".into(),
+            Object {
+                kind: "img".into(),
+                layer: 50,
+                thread: ThreadKind::Game,
+                created: true,
+                visible: true,
+                gain: 1.,
+                bundle: Some(bundle),
+                ..Default::default()
+            },
+        );
+
+        let mut host = Host {
+            image_lookups: 0,
+            now: 0,
+            change: None,
+            ..Default::default()
+        };
+        let validate_child = |raw: &serde_json::Value| -> crysirror_scene::layer::LayerSpec {
+            let mut spec: crysirror_scene::layer::LayerSpec =
+                serde_json::from_value(raw.clone()).unwrap();
+            spec.parent = None;
+            spec.paint.validate().expect("paint valid");
+            spec.transform.validate().expect("transform valid");
+            assert!(
+                spec.rect.iter().all(|v| v.is_finite() && v.abs() <= 1_000_000.)
+                    && spec.rect[2] > 0.
+                    && spec.rect[3] > 0.,
+                "rect valid: {:?}",
+                spec.rect
+            );
+            spec
+        };
+
+        // Frame 0 also samples frame 1 as the lookahead key; must not fail.
+        super::update(&mut vm, &mut host).unwrap();
+        let child0 = validate_child(&vm.objects["flash"].published_children[0]);
+        assert_eq!(child0.rect[2] * child0.transform.scale_x, 1921.0);
+        assert_eq!(child0.rect[3] * child0.transform.scale_y, 1081.0);
+
+        // Frame 1 activates the 0xFFFFFF-clamped solid fill; factored quad must
+        // pass crysirror-scene validation and preserve exact native dimensions.
+        host.now = 150;
+        super::update(&mut vm, &mut host).unwrap();
+        let child1 = validate_child(&vm.objects["flash"].published_children[0]);
+        assert_eq!(child1.rect[2] * child1.transform.scale_x, 16_777_215.0);
+        assert_eq!(child1.rect[3] * child1.transform.scale_y, 16_777_215.0);
+        assert_eq!(child1.rect[0] + child1.transform.pivot_x, 960.0);
+        assert_eq!(child1.rect[1] + child1.transform.pivot_y, 540.0);
     }
 
     #[test]
