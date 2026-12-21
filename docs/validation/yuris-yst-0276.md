@@ -140,10 +140,30 @@ metrics as rendering; no hardcoded character count, image positions or
 source rewrites are used.
 
 ```sh
-CRYSIRROR_YST_0276_REFERENCE=/path/to/official-bundle/sample_005 CRYSIRROR_YST_0276_DRAG_REFERENCE=/path/to/official-bundle/sample_006 CRYSIRROR_YST_0276_BUNDLE=/path/to/official-bundle   cargo test --locked --release -p crysirror-yuris --test official_yst -- --ignored
+CRYSIRROR_YST_0276_REFERENCE=/path/to/official-bundle/sample_005 \
+CRYSIRROR_YST_0276_DRAG_REFERENCE=/path/to/official-bundle/sample_006 \
+CRYSIRROR_YST_0276_BUNDLE=/path/to/official-bundle \
+  cargo test --locked --release -p crysirror-yuris --test official_yst -- --ignored
 ```
 
 On hosts without the macOS system-font candidates, set
 `CRYSIRROR_YST_TEST_FONT` to an installed CJK font for the bare Runtime
 text-metric test. No title assets or fonts are bundled. The Runtime suite
 passed all four original behavior routes, including 005/006 regression.
+
+The desktop release at `086af1b4` was then launched independently on Apple
+M4 Max/Metal via `crysirror play --headless`, with offline input replay and
+the engine's retained menu enabled for the capture. Eight 640 × 480 captures
+confirm the following application behavior:
+
+| Demo | Frames and observed state |
+| --- | --- |
+| 002 | 55: original introduction and menu; 90: original About dialog; 140: original Yes/No exit confirmation; 175: halted after choosing Yes from the original dialog. |
+| 007 | 25: original first page counted 13 characters, indicator icon 03; 47: same page and count, icon 05; 95: second page `あいうえお`, count 5; 140: ending page and native halt. |
+
+These are native application captures, not a Win32 pixel-parity comparison.
+002's macro-driven demonstration after the first page was not validated.
+A separate real desktop 004 probe now advances past its initial `G_STR`
+but stops on the original `TASK[NO=1 #=SAVETASK]` at `script/sample.yst:11`.
+Numeric task IDs and the later task-query/script-position operations remain
+outside the verified implementation.
