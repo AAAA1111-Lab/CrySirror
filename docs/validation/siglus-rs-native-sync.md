@@ -30,3 +30,29 @@ installed game or full platform compatibility evidence.
 - Default Siglus: all eight focused MPEG tests passed. The new cases cover a
   short audio stream with pending video, video completion with either track
   longer, and EOF before the first image versus an unfinished decode.
+
+## AVG32 host differences retained
+
+The 779b469 animation, INI and scenario-menu changes match the upstream
+implementation after local module-path imports; flags and scene parsing are
+identical. Scenario bytecode differs at the host boundary: CrySirror obtains
+resource bytes and image buffers from its own VFS and bitmap surfaces.
+The disc/configuration exceptions above are intentional. The upstream
+launcher IME request is represented here by a CrySirror desktop capability,
+separate from the per-client text session that owns committed characters.
+The two desktop launchers are not copied between repositories.
+
+## Follow-up VM behavior
+
+- RealLive/Max (0288930): native selection decoding recognizes ordinary and
+  cancelable forms, accepts mixed labels and produces -1 for Escape/right
+  click only for cancelable choices. Max H/I/J flag banks use bounded
+  transient storage and retain the native savepoint restriction. Nine
+  focused tests passed, including the real retained UI bridge and existing
+  child-object selection cases. The child-object support from 265ea55
+  was already present; it was checked, not ported again.
+- Integrated Siglus (f512952/6e015cb): ported the native G00BUF collection,
+  MASK/SCREEN/STAGE values and event starts, effect aliases, wheel/flick
+  input, and owner-aware EXCALL COPY_FROM. Nine targeted release tests
+  passed. Other upstream host, platform and integration changes are not
+  represented by these receipts.
