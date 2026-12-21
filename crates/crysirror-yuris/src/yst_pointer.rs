@@ -14,6 +14,7 @@ pub(super) struct Pointer {
     previous: u64,
     pub left: i32,
     pub right: i32,
+    pub last_button: i32,
 }
 
 impl Pointer {
@@ -21,7 +22,7 @@ impl Pointer {
         self.point = [input.pointer_x, input.pointer_y];
         let current = if enabled {
             (input.buttons_down | input.buttons_pressed)
-                & (buttons::MOUSE_LEFT | buttons::MOUSE_RIGHT)
+                & (buttons::MOUSE_LEFT | buttons::MOUSE_RIGHT | buttons::MOUSE_MIDDLE)
         } else {
             0
         };
@@ -33,6 +34,12 @@ impl Pointer {
         };
         self.left = next(buttons::MOUSE_LEFT, self.left);
         self.right = next(buttons::MOUSE_RIGHT, self.right);
+        let pressed = (current & !self.previous) | (input.buttons_pressed & current);
+        if let Some(code) = [1, 2, 4].into_iter().find(|&code| {
+            buttons::windows_virtual_key(code).is_some_and(|mask| pressed & mask != 0)
+        }) {
+            self.last_button = code as i32;
+        }
         self.previous = current;
     }
 }

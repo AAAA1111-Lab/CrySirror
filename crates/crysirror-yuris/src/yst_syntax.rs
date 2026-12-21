@@ -215,7 +215,7 @@ impl<F: Fn(&str, &[i64]) -> Result<(f64, bool)>> Expr<'_, F> {
             let len = self
                 .rest
                 .bytes()
-                .take_while(|c| c.is_ascii_alphanumeric() || *c == b'_')
+                .take_while(|c| c.is_ascii_alphanumeric() || matches!(*c, b'_' | b'.'))
                 .count();
             ensure!(len > 0, "missing YST variable name");
             let name = self.rest[..len].to_ascii_uppercase();
@@ -401,6 +401,15 @@ impl Macros {
                     }
                 })
             });
+            if let Some(alias) = a.get("NAME2").map(|v| value(v)).filter(|v| {
+                !v.is_empty()
+                    && v.len() < 64
+                    && v.bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.'))
+            }) {
+                self.0
+                    .insert(format!("_{alias}"), (body.to_owned(), defaults.clone()));
+            }
             self.0.insert(key.to_owned(), (body.to_owned(), defaults));
         }
         Ok(())
@@ -421,12 +430,13 @@ impl Macros {
         };
         let size = src
             .bytes()
-            .take_while(|c| c.is_ascii_alphanumeric() || *c == b'_')
+            .take_while(|c| c.is_ascii_alphanumeric() || matches!(*c, b'_' | b'.'))
             .count();
         let Some((body, defaults)) = self.0.get(&src[..size]) else {
             return Ok(None);
         };
         let tail = src[size..].trim_start();
+        let mut suffix = "";
         let mut args = Vec::new();
         if let Some(inner) = tail.strip_prefix('(') {
             let mut depth = 0;
@@ -461,10 +471,18 @@ impl Macros {
                 ensure!(depth <= 32, "YST macro nesting budget");
             }
             let end = end.context("unclosed YST macro invocation")?;
-            ensure!(
-                inner[end + 1..].trim().is_empty(),
-                "unsupported YST trailing macro source"
-            );
+            let after = inner[end + 1..].trim();
+            if !after.is_empty() {
+                if let Some(separated) = after.strip_prefix(';') {
+                    suffix = separated.trim_start();
+                } else {
+                    ensure!(
+                        command(after)?.is_some(),
+                        "unsupported YST trailing macro source"
+                    );
+                    suffix = after;
+                }
+            }
         } else if !tail.is_empty() {
             // As in the original tutorial's "\r<text>", a single
             // character text-control macro can be the first token of a
@@ -494,6 +512,10 @@ impl Macros {
             ensure!(out.len() <= 8192, "YST expanded macro budget");
         }
         out.push_str(rest);
+        if !suffix.is_empty() {
+            out.push(';');
+            out.push_str(suffix);
+        }
         ensure!(out.len() <= 8192, "YST expanded macro budget");
         Ok(Some(out))
     }

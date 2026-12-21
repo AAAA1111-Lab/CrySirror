@@ -33,7 +33,8 @@ fn boot(root: &Path, save: &Path) -> Runtime {
     scripts.sort();
     let p: Project = serde_json::from_value(
         json!({"schema":2,"name":"YU-RIS standalone sample","content_revision":"1",
-        "assets":"game","canvas":canvas,"clients":[{"name":"game","game":"yst-original",
+        "assets":"game","canvas":if canvas == [0,0] { [1,1] } else { canvas },
+        "clients":[{"name":"game","game":"yst-original",
         "adapter":YST_ENGINE_ID,"config":YstConfig{scripts,canvas,sound}}]}),
     )
     .unwrap();
@@ -1074,4 +1075,31 @@ fn official_standalone_tutorial_persists_counter_and_finishes_original_input_rou
         tick(&mut rt, true);
         assert_eq!(state(&rt)["halted"], true);
     }
+}
+
+#[test]
+#[ignore = "set CRYSIRROR_YST_0276_BUNDLE to the original 11-demo directory"]
+fn official_monitor_profile_requires_a_real_native_window() {
+    let save = tempfile::tempdir().unwrap();
+    let mut rt = boot(&bundle().join("sample_010"), save.path());
+    assert!(rt.native_monitor_boot_requested());
+    assert_eq!(rt.project.canvas, [1, 1]);
+    for _ in 0..300 {
+        match rt.tick(16, InputFrame::default()) {
+            Ok(()) => std::thread::sleep(std::time::Duration::from_millis(1)),
+            Err(error) => {
+                assert!(
+                    format!("{error:#}").contains("native single-client monitor-sized game window"),
+                    "{error:#}"
+                );
+                assert_eq!(
+                    rt.project.canvas,
+                    [1, 1],
+                    "missing host must not admit a guessed canvas"
+                );
+                return;
+            }
+        }
+    }
+    panic!("original 010 did not reach its native window capability check");
 }

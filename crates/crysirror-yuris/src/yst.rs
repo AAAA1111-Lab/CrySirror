@@ -45,7 +45,7 @@ impl YstConfig {
     pub fn validate(&self) -> Result<()> {
         ensure!((1..=128).contains(&self.scripts.len()), "YST script count");
         ensure!(
-            self.canvas.iter().all(|v| (1..=8192).contains(v)),
+            self.canvas == [0, 0] || self.canvas.iter().all(|v| (1..=8192).contains(v)),
             "YST canvas bounds"
         );
         let mut seen = BTreeSet::new();
@@ -100,7 +100,7 @@ pub fn yst_project_settings(config: &[u8], system: &[u8]) -> Result<Option<([u32
                         .context("YST canvas height")?
                         .parse::<u32>()?;
                     ensure!(
-                        (1..=8192).contains(&w) && (1..=8192).contains(&h),
+                        (w == 0 && h == 0) || ((1..=8192).contains(&w) && (1..=8192).contains(&h)),
                         "unsupported YST canvas ({w}, {h})"
                     );
                     ensure!(canvas.replace([w, h]).is_none(), "duplicate YST canvas");
@@ -152,6 +152,7 @@ enum Op {
     Native(String, String),
     Assign(String),
     Text(String),
+    SourceEnd,
 }
 
 #[derive(Default)]
@@ -185,7 +186,11 @@ impl Program {
                 read += got;
             }
             let text = source::decode(&bytes).with_context(|| format!("YST source {path}"))?;
-            if path.eq_ignore_ascii_case("script/macro.yst") {
+            if path
+                .rsplit('/')
+                .next()
+                .is_some_and(|name| name.eq_ignore_ascii_case("macro.yst"))
+            {
                 p.add(path, &text)?;
             } else {
                 sources.push((path, text));
@@ -193,12 +198,23 @@ impl Program {
         }
         for (path, text) in sources {
             p.add(path, &text)?;
+            if config.canvas == [0, 0] && !path.eq_ignore_ascii_case("script/global.yst") {
+                p.code.push(Line {
+                    path: path.to_owned(),
+                    number: text.lines().count(),
+                    op: Op::SourceEnd,
+                });
+            }
         }
         p.link()?;
         Ok(p)
     }
     fn add(&mut self, path: &str, text: &str) -> Result<()> {
-        if path.eq_ignore_ascii_case("script/macro.yst") {
+        if path
+            .rsplit('/')
+            .next()
+            .is_some_and(|name| name.eq_ignore_ascii_case("macro.yst"))
+        {
             self.macros.read(text)?;
             self.inline_click = self.macros.is_click();
             return Ok(());
@@ -206,6 +222,11 @@ impl Program {
         let global = path.eq_ignore_ascii_case("script/global.yst");
         for (idx, source) in text.lines().enumerate() {
             let original = super::source::line_code(source).trim();
+            // Standalone source-level braces delimit structured authoring
+            // blocks; the YST IF/LOOP opcodes still determine execution.
+            if matches!(original, "{" | "}") {
+                continue;
+            }
             let expanded = self
                 .macros
                 .expand(original)
@@ -232,7 +253,7 @@ impl Program {
                     source = "";
                 } else if let Some((name, args, tail)) = syn::command(source)? {
                     op = Op::Native(name.to_ascii_uppercase(), args.into());
-                    source = tail;
+                    source = tail.strip_prefix(';').map(str::trim_start).unwrap_or(tail);
                 } else if source.starts_with(['@', '$']) {
                     let (assignment, tail) = syn::assignment(source)?;
                     op = Op::Assign(assignment.into());
@@ -496,6 +517,7 @@ struct Fiber {
     arrays: BTreeMap<String, NumericArray>,
     strings: BTreeMap<String, ScriptString>,
     returns: [Option<String>; 8],
+    return_ints: [Option<i32>; 8],
     repeats: Vec<Repeat>,
     calls: Vec<CallFrame>,
     last: String,
@@ -546,6 +568,8 @@ struct Runtime {
     owned_bitmaps: BTreeSet<String>,
     save_write: Option<Box<dyn StorageWrite>>,
     host_os: Option<String>,
+    monitor_window: bool,
+    monitor_immediate_close: bool,
     halt: bool,
     start_ms: Option<u64>,
     now: u64,
@@ -594,6 +618,8 @@ impl Runtime {
             owned_bitmaps: BTreeSet::new(),
             save_write: None,
             host_os: None,
+            monitor_window: false,
+            monitor_immediate_close: false,
             halt: false,
             start_ms: None,
             now: 0,
@@ -654,6 +680,13 @@ impl Runtime {
                         .ints[*index as usize - 1],
                     false,
                 )),
+                ("_RINT", [index @ 1..=8]) => Ok((
+                    f64::from(
+                        self.current.return_ints[*index as usize - 1]
+                            .context("unbound YST result integer")?,
+                    ),
+                    false,
+                )),
                 ("_SCREEN_COLOR", []) => Ok((32., false)),
                 ("_OS_SOUND", []) => Ok((f64::from(u8::from(self.config.sound)), false)),
                 ("_OS_VERSION", []) => {
@@ -661,8 +694,8 @@ impl Runtime {
                     ensure!(os != "windows", "YST Windows OS version not attested");
                     // None of the pre-Vista Windows variants queried by this
                     // legacy script applies to an identified non-Windows host.
-                    // Use the legacy unknown/non-matching enum, never spoof XP.
-                    Ok((0., false))
+                    // Official @_OS_VERSION uses 255 for other systems.
+                    Ok((255., false))
                 }
 
                 ("_MEDIA_READONLY", []) => Ok((0., false)),
@@ -670,6 +703,9 @@ impl Runtime {
                 ("_MOUSE_Y", []) => Ok((f64::from(self.pointer.point[1]), false)),
                 ("_MOUSE_L", []) => Ok((f64::from(self.pointer.left), false)),
                 ("_MOUSE_R", []) => Ok((f64::from(self.pointer.right), false)),
+                ("_MOUSELAST", []) => Ok((f64::from(self.pointer.last_button), false)),
+                ("_KEYLAST", []) => Ok((f64::from(self.controls.last_key()), false)),
+
                 ("_MENUCODE", []) => Ok((f64::from(self.menu_code), false)),
                 ("_PAI", []) => Ok((std::f64::consts::PI, true)),
                 ("_LC", []) => Ok((
@@ -762,7 +798,9 @@ impl Runtime {
             !var.is_empty()
                 && var.len() <= 64
                 && !var.starts_with('_')
-                && var.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_'),
+                && var.split('.').all(|part| {
+                    !part.is_empty() && part.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+                }),
             "unsupported YST numeric variable {raw}"
         );
         Ok(var.to_ascii_uppercase())
@@ -1431,17 +1469,12 @@ impl Runtime {
                 "NO", "ID", "SX", "SY", "EXIST", "ONMOUSE", "ONMOUSE2", "SET", "SET2", "LET",
             ],
         )?;
-        let dest = Self::variable(a.get("LET").context("missing YST CGINFO destination")?)?;
+        let dest = a.get("LET").context("missing YST CGINFO destination")?;
         let id = self.layer_id(&a, "NO", "ID")?;
         if a.contains_key("EXIST") {
             only(&a, &["NO", "ID", "EXIST", "LET"])?;
             self.arg(&a, "EXIST", 1, 1)?;
-            return self.write(
-                dest,
-                f64::from(u8::from(self.layers.contains_key(&id))),
-                None,
-                false,
-            );
+            return self.write_value(dest, f64::from(u8::from(self.layers.contains_key(&id))));
         }
         let l = self.layers.get(&id).context("missing YST CGINFO layer")?;
         let mut modes = ["SX", "SY", "ONMOUSE", "ONMOUSE2"]
@@ -1456,7 +1489,7 @@ impl Runtime {
                 "unexpected YST coordinate"
             );
             let component = if mode == "SX" { 2 } else { 3 };
-            return self.write(dest, f64::from(l.rect[component]), None, false);
+            return self.write_value(dest, f64::from(l.rect[component]));
         }
         let [x, y] = match (a.get("SET"), a.get("SET2")) {
             (Some(x), Some(y)) => [
@@ -1475,7 +1508,7 @@ impl Runtime {
             HitValue::Alpha
         };
         if x < 0 || y < 0 || x >= l.rect[2] || y >= l.rect[3] {
-            self.write(dest, -1., None, false)?;
+            self.write_value(dest, -1.)?;
         } else if let Some([r, g, b, alpha]) = l.solid {
             let sample = if mode == "ONMOUSE2" {
                 i32::from(alpha)
@@ -1484,7 +1517,7 @@ impl Runtime {
             } else {
                 i32::from_be_bytes([0, r, g, b])
             };
-            self.write(dest, f64::from(sample), None, false)?;
+            self.write_value(dest, f64::from(sample))?;
         } else {
             let asset = l.asset.as_ref().context("YST CGINFO has no source image")?;
             let size = host.image_size(self.id, asset)?;
@@ -1492,11 +1525,15 @@ impl Runtime {
                 size == [l.rect[2] as u32, l.rect[3] as u32],
                 "YST CGINFO coverage on resized layers"
             );
-            if let Some((dest, result)) =
-                self.coverage
-                    .query(host, self.id, asset, dest, [x as u32, y as u32], kind)?
-            {
-                self.write(dest, f64::from(result), None, false)?;
+            if let Some((dest, result)) = self.coverage.query(
+                host,
+                self.id,
+                asset,
+                dest.to_owned(),
+                [x as u32, y as u32],
+                kind,
+            )? {
+                self.write_value(&dest, f64::from(result))?;
             }
         }
         Ok(())
@@ -1672,16 +1709,18 @@ impl Runtime {
             return self.insert(dst, l);
         }
         match (
-            a.contains_key("SIZE"),
+            a.contains_key("SIZE") || a.contains_key("SIZE2"),
             a.contains_key("ROTATION"),
             a.contains_key("RECTPAINT2"),
         ) {
             (true, false, false) => {
-                only(&a, &["NO", "NO2", "ID", "ID2", "SIZE", "SX", "SY"])?;
-                ensure!(
-                    self.arg(&a, "SIZE", 1, 1)? == 1,
-                    "unsupported YST SIZE mode"
-                );
+                let mode = if a.contains_key("SIZE2") {
+                    "SIZE2"
+                } else {
+                    "SIZE"
+                };
+                only(&a, &["NO", "NO2", "ID", "ID2", mode, "SX", "SY"])?;
+                self.arg(&a, mode, 1, 1)?;
                 l.asset = src.asset;
                 l.rect[2] = self.arg(&a, "SX", 1, 8192)?;
                 l.rect[3] = self.arg(&a, "SY", 1, 8192)?;
@@ -2146,7 +2185,7 @@ impl Runtime {
             let Some((dest, alpha)) = self.coverage.poll()? else {
                 return Ok(VmYield::BudgetExhausted);
             };
-            self.write(dest, f64::from(alpha), None, false)?;
+            self.write_value(&dest, f64::from(alpha))?;
         }
         if !resuming_coverage {
             self.pointer.sample(input, self.mouse_enabled);
@@ -2592,6 +2631,17 @@ impl Runtime {
                 }
             }
             Op::Text(s) => self.say(&s)?,
+            Op::SourceEnd => {
+                ensure!(
+                    self.monitor_window
+                        && self.current_id.is_none()
+                        && self.current.calls.is_empty()
+                        && self.current.repeats.is_empty(),
+                    "YST unterminated structured source"
+                );
+                self.halt = true;
+            }
+
             Op::Native(name, raw) => {
                 if global {
                     ensure!(
@@ -2728,6 +2778,25 @@ impl Runtime {
                     "MENU" => self.menu(&raw)?,
                     "WINDOW" => {
                         let a = syn::args(&raw)?;
+                        if self.monitor_window && a.contains_key("Z") {
+                            only(&a, &["NO", "Z"])?;
+                            self.arg(&a, "NO", 0, 0)?;
+                            host.request_game_window_topmost(
+                                self.id,
+                                self.arg(&a, "Z", 0, 1)? == 1,
+                            )?;
+                            return Ok(());
+                        }
+                        if self.monitor_window && a.contains_key("CLOSEMODE") {
+                            only(&a, &["NO", "CLOSEMODE"])?;
+                            self.arg(&a, "NO", 0, 0)?;
+                            self.arg(&a, "CLOSEMODE", 2, 2)?;
+                            self.monitor_immediate_close = true;
+                            // This standalone VM does not claim platform close
+                            // requests: the existing native owner closes without
+                            // creating a game-confirmation prompt.
+                            return Ok(());
+                        }
                         only(&a, &["NO", "MENUID"])?;
                         self.arg(&a, "NO", 0, 0)?;
                         ensure!(
@@ -2736,6 +2805,32 @@ impl Runtime {
                         );
                         self.menus
                             .show(host, self.id, self.config.canvas, &self.text.font)?;
+                    }
+                    "WINDOWINFO" => {
+                        ensure!(
+                            self.monitor_window,
+                            "YST WINDOWINFO requires a native monitor profile"
+                        );
+                        let a = syn::args(&raw)?;
+                        only(&a, &["NO", "SX", "SY", "LET"])?;
+                        self.arg(&a, "NO", 0, 0)?;
+                        let edge = match (a.contains_key("SX"), a.contains_key("SY")) {
+                            (true, false) => {
+                                self.arg(&a, "SX", 1, 1)?;
+                                0
+                            }
+                            (false, true) => {
+                                self.arg(&a, "SY", 1, 1)?;
+                                1
+                            }
+                            _ => bail!("unsupported YST window geometry request"),
+                        };
+                        self.write(
+                            Self::variable(a.get("LET").context("missing YST WINDOWINFO output")?)?,
+                            f64::from(self.config.canvas[edge]),
+                            None,
+                            false,
+                        )?;
                     }
                     "IF" => {
                         if self.n(&raw)? == 0. {
@@ -2801,23 +2896,38 @@ impl Runtime {
                     "RETURN" => {
                         let a = syn::args(&raw)?;
                         let mut returned = [const { None }; 8];
+                        let mut returned_int = [None; 8];
                         for (key, value) in &a {
-                            let slot = key
+                            let (slot, string) = key
                                 .strip_prefix("RSTR")
+                                .map(|v| (v, true))
+                                .or_else(|| key.strip_prefix("RINT").map(|v| (v, false)))
                                 .context("unsupported YST RETURN value")?;
                             let slot = if slot.is_empty() {
                                 1
                             } else {
                                 slot.parse::<usize>()?
                             };
-                            ensure!(
-                                (1..=8).contains(&slot) && returned[slot - 1].is_none(),
-                                "duplicate or unsupported YST result slot"
-                            );
-                            returned[slot - 1] = Some(self.string_expr(value)?);
+                            ensure!((1..=8).contains(&slot), "unsupported YST result slot");
+                            let index = slot - 1;
+                            if string {
+                                ensure!(
+                                    returned[index].is_none(),
+                                    "duplicate YST string result slot"
+                                );
+                                returned[index] = Some(self.string_expr(value)?);
+                            } else {
+                                ensure!(
+                                    returned_int[index].is_none(),
+                                    "duplicate YST numeric result slot"
+                                );
+                                returned_int[index] =
+                                    Some(self.integer(value, i32::MIN, i32::MAX)?);
+                            }
                         }
                         if let Some(frame) = self.current.calls.pop() {
                             self.current.returns = returned;
+                            self.current.return_ints = returned_int;
                             self.current
                                 .repeats
                                 .retain(|r| r.call_depth <= self.current.calls.len());
@@ -2980,6 +3090,9 @@ impl VmAdapter for Runtime {
     fn snapshot_schema(&self) -> u32 {
         1
     }
+    fn native_monitor_boot_requested(&self) -> bool {
+        self.config.canvas == [0, 0] || self.monitor_window
+    }
     fn preparation_pending(&self) -> bool {
         self.program.is_none()
     }
@@ -2991,6 +3104,13 @@ impl VmAdapter for Runtime {
     ) -> crysirror_core::Result<VmYield> {
         if self.program.is_none() {
             self.boot(h).map_err(error)?;
+            return Ok(VmYield::BudgetExhausted);
+        }
+        if self.config.canvas == [0, 0] {
+            self.config.canvas = h.request_monitor_sized_canvas(self.id)?;
+            self.monitor_window = true;
+            // Request commits at the runtime frame boundary, before any script
+            // consumes logical geometry or renders the first frame.
             return Ok(VmYield::BudgetExhausted);
         }
         self.run(h, i, b).map_err(error)
@@ -3005,7 +3125,8 @@ impl VmAdapter for Runtime {
         let visible = self.text.reveal.map_or(self.text.content.len(), |r| {
             glyph_prefix(&self.text.content, &mut (r.before + r.visible))
         });
-        serde_json::to_vec(&json!({"scope":"yst_loose","path":self.current.last,"line":self.current.line,"dialogue":&self.text.content[..visible],"text_revealing":self.text.reveal.is_some(),
+        serde_json::to_vec(&json!({"scope":"yst_loose","path":self.current.last,"line":self.current.line,"dialogue":&self.text.content[..visible],"text_revealing":self.text.reveal.is_some(),"canvas":self.config.canvas,
+            "native_monitor_window":self.monitor_window,"native_immediate_close":self.monitor_immediate_close,
             "pc":self.current.pc,"coverage_pending":self.coverage.pending(),"waiting_for_input":self.current.click,"halted":self.halt,"loops":self.current.repeats.len()})).unwrap_or_default()
     }
 }

@@ -450,9 +450,9 @@ advance at frame 1490 stops on the original unimplemented `MOSAIC`
 command at `script/sample.yst:511`. These frames do not establish
 Win32 pixel parity.
 
-### Separate 010 screensaver blocker
+### Historical 010 screensaver frontier
 
-The unchanged 010 project still fails detection at authored
+The unchanged 010 project failed initial detection at authored
 `SYSTEMMODE[RX=0 RY=0]`: no monitor-sized YST profile is admitted.
 The desktop presenter does publish actual monitor pixel dimensions and
 the shared runtime can resize a single-client logical canvas. Those
@@ -460,7 +460,8 @@ capabilities are not a substitute for 010's requested physical window
 lifecycle. Before the authored `WINDOWINFO` calls the script demands an
 always-on-top window and a particular close mode. The current scoped
 window policy does not expose those controls. No synthetic canvas size
-or ignored window command was used to call 010 supported.
+or ignored window command was used in that earlier check. The later
+native-desktop-only result is recorded below.
 
 ## Original tutorial: spatial bitmap effects
 
@@ -586,3 +587,33 @@ the VM. A second launch on the same save capability reaches the Z gate
 again and writes value 2 to slot 1. These four 640 × 480 captures used
 1 ms wall pacing to accommodate the asynchronous storage acknowledgement
 without changing game-frame time or the input track.
+
+## Original 010: native monitor-sized game window
+
+The original `RX=0 RY=0` marker now requires a sole client's real
+native desktop window. The 1 × 1 launcher allocation is only an internal
+bootstrap, never a reported size or a fallback. A virtual or unavailable
+display is refused. The active macOS game-window owner provided its actual
+monitor resolution (3456 × 2234); the VM resized its logical canvas to that
+size, queried it with the original `WINDOWINFO`, requested the game's
+native topmost level and preserved the original no-confirmation close
+policy. It does not create or register a system screensaver.
+
+The unedited 010 script calls its own nested standard-library random
+subroutine, reads character bounds with indexed geometry queries, and
+moves both player/enemy pairs from the stock PNGs. The bounded native
+Metal replay observed all four original sprites moving at the authored
+speed, a 2976 × 2234 bilinear background on the actual logical target,
+and a full 3456 × 2234 Metal readback. Normal pointer movement advanced
+the original exit condition and halted at source completion (simulation
+tick 109 in the verifier). The presenter applied the native topmost setter.
+
+The background WindowServer admitted a 3456 × 1932 physical inner
+surface but delivered zero swapchain presentations in this run; unchanged
+005 also did not present a swapchain frame under the same session.
+The attached image is a native Metal logical-canvas readback from the
+actual monitored window session, not an on-screen screenshot or proof
+of unoccluded presentation. This is a scoped macOS route, not native OS
+screensaver interoperability or Windows parity. The exact release suite
+passed 13/13 stock tests (including 010's intentional headless refusal)
+and 19/19 units.

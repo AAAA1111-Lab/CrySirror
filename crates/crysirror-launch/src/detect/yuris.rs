@@ -132,7 +132,10 @@ fn detect_yst(dir: &SourcePath, name: &str) -> Result<Option<Plan>> {
         engine: "YU-RIS (standalone loose YST)",
         project: project(
             name,
-            canvas,
+            // Runtime requires an initial nonempty render target. The
+            // monitor-sized VM does not execute or present until that
+            // bootstrap target is replaced by admitted physical dimensions.
+            if canvas == [0, 0] { [1, 1] } else { canvas },
             yuris::YST_ENGINE_ID,
             serde_json::to_value(config)?,
         ),

@@ -47,6 +47,7 @@ impl Counter {
 pub(super) struct Controls {
     keys: [Counter; 9],
     pads: Vec<(u32, [Counter; 21])>,
+    last_key: i32,
     available: bool,
 }
 
@@ -61,6 +62,16 @@ impl Controls {
     ) {
         let (keys, extra) = source.map_or((fallback, 0), |s| (s.keyboard_pointer, s.extended_keys));
         let keyboard = keyboard && !consumed;
+        if keyboard && keys.buttons_pressed != 0 {
+            // This boxed profile receives owner-admitted normalized keys, not
+            // an ambient system key logger. Preserve the represented VK code.
+            if let Some(code) = (8..=0x7b).find(|&code| {
+                buttons::windows_virtual_key(code)
+                    .is_some_and(|mask| keys.buttons_pressed & mask != 0)
+            }) {
+                self.last_key = code as i32;
+            }
+        }
         for (i, mask) in KEY_MASKS.into_iter().enumerate() {
             self.keys[i].observe(
                 keyboard && keys.buttons_down & mask != 0,
@@ -115,6 +126,9 @@ impl Controls {
         }
     }
 
+    pub fn last_key(&self) -> i32 {
+        self.last_key
+    }
     pub fn key(&self, name: &str) -> Option<i32> {
         let i = match name {
             "_KEY_ENTER" => 0,

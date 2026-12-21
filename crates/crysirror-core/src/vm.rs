@@ -57,6 +57,11 @@ pub trait VmAdapter {
     /// not execute normal game instructions after it becomes ready. Offline
     /// hosts can settle this dependency without replaying other clients/input
     /// or advancing simulated time. Window hosts keep polling normally.
+    /// The sole native game window should start at actual monitor pixel size.
+    /// This is a window-owner capability, not permission to synthesize a display.
+    fn native_monitor_boot_requested(&self) -> bool {
+        false
+    }
     fn preparation_pending(&self) -> bool {
         false
     }

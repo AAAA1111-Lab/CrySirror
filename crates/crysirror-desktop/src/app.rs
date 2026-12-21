@@ -260,6 +260,7 @@ pub struct App {
     text_input: crate::text_input::Presenter,
     frame_clock: FrameClock,
     presented: u64,
+    native_monitor_frames: Vec<serde_json::Value>,
     replay_tick: u32,
     error: Option<anyhow::Error>,
     /// OS menu bar mirroring engine menu bars (default; opt out with
@@ -481,6 +482,7 @@ impl App {
             text_input: Default::default(),
             frame_clock,
             presented: 0,
+            native_monitor_frames: Vec::new(),
             replay_tick: 0,
             native_menu: None,
             #[cfg(any(target_os="macos",target_os="windows",target_os="linux"))]
@@ -509,6 +511,19 @@ impl App {
                 .and_then(|m| m.remove("cpu_trace"))
                 .unwrap_or_else(|| app.core.rt().profiler.chrome_trace());
             trace["engine_profile"] = report;
+            if !app.native_monitor_frames.is_empty() {
+                trace["native_monitor_frames"] = serde_json::Value::Array(
+                    std::mem::take(&mut app.native_monitor_frames));
+                let rt = app.core.rt();
+                let state = rt.inspect();
+                trace["native_monitor_final"] = serde_json::json!({
+                    "presented": app.presented,
+                    "simulation_tick": app.replay_tick,
+                    "logical_canvas": rt.project.canvas,
+                    "sessions": state["sessions"],
+                    "layers": state["engine"]["layers"]["clients"],
+                });
+            }
             if let Some(parent) = path.parent() {
                 if !parent.as_os_str().is_empty() {
                     std::fs::create_dir_all(parent)?;
@@ -566,7 +581,15 @@ impl App {
             .all(|client| client.adapter == "crysirror-script-v1");
         self.core.rt().assets.set_nonblocking(progressive);
         self.core.rt().set_audio_nonblocking(true);
-        let canvas = self.core.rt().project.canvas;
+        let canvas = if self.core.rt().native_monitor_boot_requested() {
+            let monitor = el.primary_monitor().context("native game requires a physical monitor")?;
+            let size = monitor.size();
+            ensure!((1..=8192).contains(&size.width) && (1..=8192).contains(&size.height),
+                "native monitor dimensions exceed the game canvas limit");
+            [size.width, size.height]
+        } else {
+            self.core.rt().project.canvas
+        };
         let window = Arc::new(
             el.create_window(
                 Window::default_attributes()
@@ -605,6 +628,8 @@ impl App {
                 });
             }
         }
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        self.core.rt().admit_native_game_window();
         // Engine menu bars are presented by the OS menu bar, outside the
         // game canvas. CRYSIRROR_ENGINE_MENU=1 keeps the engine-drawn bar
         // inside the window (debugging).
@@ -809,9 +834,17 @@ impl App {
             }
             self.core.rt().host.publish_input_sources(sources)?;
             self.core.rt().host.presentation_clock_ms = presentation_ms;
+            // A monitor-sized native game can start its normal script
+            // cadence as soon as its real window exists, even when AppKit
+            // is still withholding the first drawable from a background run.
+            let first_tick = if self.core.rt().native_monitor_boot_requested() {
+                self.replay_tick == 0
+            } else {
+                self.presented == 0
+            };
             self.core.begin_tick(
                 &mut self.audio,
-                if self.presented == 0 { 0 } else { ms },
+                if first_tick { 0 } else { ms },
                 frame_input,
             )?;
             self.replay_tick=self.replay_tick.saturating_add(1);
@@ -893,6 +926,11 @@ impl App {
                 w.window_policy = Some(next);
             }
         }
+        if let Some((_, topmost)) = self.core.rt().host.engine.ui.window_requests.topmost.take() {
+            use winit::window::WindowLevel;
+            w.window.set_window_level(if topmost { WindowLevel::AlwaysOnTop } else { WindowLevel::Normal });
+            log::debug!("applied native game window topmost={topmost}");
+        }
         // The window owner applies shared logical requests after fullscreen and
         // decoration changes. Native VMs never own a winit window or DPI state.
         if let Some((_,size))=self.core.rt().host.engine.ui.window_requests.size.take(){
@@ -936,6 +974,39 @@ impl App {
             }
         }
         let rt = self.core.rt();
+        // A profile with explicit finite replay is a simulation diagnostic.
+        // Some background WindowServer sessions create the physical window
+        // but never deliver a drawable (ordinary fixed-size games are also
+        // affected). Keep this monitor-only readback bounded by the requested
+        // input ticks and label presented frames independently.
+        if self.options.profile_path.is_some() && self.options.frames.is_some()
+            && self.options.window_track.is_some() && rt.native_monitor_boot_requested()
+        {
+            if (self.replay_tick % 15 == 0 || rt.vm_sessions_halted())
+                && self.native_monitor_frames.len() < 12
+                && self.native_monitor_frames.last().and_then(|f| f["simulation_tick"].as_u64())
+                    != Some(u64::from(self.replay_tick))
+            {
+                let state = rt.inspect();
+                self.native_monitor_frames.push(serde_json::json!({
+                    "presented": self.presented,
+                    "simulation_tick": self.replay_tick,
+                    "logical_canvas": rt.project.canvas,
+                    "surface": [w.config.width,w.config.height],
+                    "sessions": state["sessions"],
+                    "layers": state["engine"]["layers"]["clients"],
+                }));
+            }
+            if self.options.frames.is_some_and(|limit| u64::from(self.replay_tick) >= limit)
+                || rt.vm_sessions_halted()
+            {
+                if let Some(path) = &self.options.capture {
+                    capture_existing(&mut w.renderer, rt, self.options.font.as_deref(), path)?;
+                }
+                el.exit();
+                return Ok(());
+            }
+        }
         if w.snapshot_store != rt.assets.store_id() || w.snapshot_restored != rt.restored {
             w.pending_snapshot = None;
             w.render_snapshot = None;
