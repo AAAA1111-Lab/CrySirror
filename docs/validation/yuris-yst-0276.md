@@ -247,3 +247,16 @@ original background and frame images, explicit layer movement and removal,
 and timed movement to X = −200 followed by the original fade-out and
 fade-in. The seven stock Runtime routes passed. The later 001 conditional
 examples and mask transitions are not claimed by this introductory route.
+
+The `464d501f` CrySirror release separately reproduced this path through
+real input replay on Apple M4 Max/Metal. Eleven 640 × 480 captures show the
+initial page, the split and continued line (frames 68 and 83), translated
+layer (+150, +50), timed movement through X = −96 to X = −200, dip and
+restored fade, and the original two-image crossfade (frames 500 and 542).
+The initial layer is fully transparent at the end of that crossfade and
+the original `back2.jpg` remains visible underneath. A separate continuation
+attempt progressed into the transition explanation and stopped exactly at
+`script/sample.yst:248: unsupported YST CG option T`. The chained ELSE
+selector and malformed-chain rejection independently passed the release
+unit tests; no later original tutorial branches or Win32 pixel parity are
+implied by these runs.
