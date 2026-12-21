@@ -649,3 +649,12 @@ eight frames and queried X coordinate matched; frame 8 stopped through
 its real AVM1 Stop action. The YST script then removed the movie and its
 texture and exposed its post-movie background color. No stock Flash clip,
 physical audio or interactive SWF input is claimed.
+
+The rebuilt CrySirror desktop player also detected the authored loose YST
+folder and rendered the layer through `play --headless --capture` on M4
+Max Metal. In the 160 × 120 image at tick 140, pixels outside and inside
+the SWF rectangle were respectively (17,68,34,255) and (32,96,240,255).
+At tick 400 both were the authored final (34,85,17,255), and the VM had
+halted after removing the layer. The bounded replay used a 10 ms wall
+pause between simulated ticks to let the asynchronous GPU worker start
+and render. These are offscreen readbacks, not on-screen presentation.
