@@ -7499,7 +7499,7 @@ impl CommandContext {
                     }
                     if close_after {
                         let old_open = m.open;
-                        m.open = false;
+                        m.set_open(false);
                         sg_mwnd_state_trace_runtime(
                             &trace_scene,
                             &trace_scene_no,
@@ -7587,7 +7587,7 @@ impl CommandContext {
                     }
                     if close_after {
                         let old_open = m.open;
-                        m.open = false;
+                        m.set_open(false);
                         sg_mwnd_state_trace_runtime(
                             &trace_scene,
                             &trace_scene_no,
@@ -12441,24 +12441,9 @@ fn sync_movie_object_recursive(
             obj.movie.just_looped = false;
 
             if let Some(id) = obj.movie.audio_id {
-                if let Some(position_ms) = movie_mgr.audio_playback_position_ms(id) {
-                    obj.movie.timer_ms = position_ms;
-                    if movie_mgr.audio_playback_finished(id) {
-                        obj.movie.audio_id = None;
-                        if !obj.movie.loop_flag {
-                            if let Some(total_ms) = obj.movie.total_ms {
-                                obj.movie.timer_ms = total_ms;
-                            }
-                            obj.movie.playing = false;
-                            obj.movie.just_finished = true;
-                        }
-                    }
-                } else {
-                    // Keep object-movie video alive if only its streaming audio
-                    // decoder failed.  This mirrors GLOBAL.MOV handling above.
-                    obj.movie.audio_id = None;
-                    obj.movie.audio_started_once = true;
-                }
+                let position = movie_mgr.audio_playback_position_ms(id);
+                let ended = position.is_some() && movie_mgr.audio_playback_finished(id);
+                obj.movie.update_audio_clock(position, ended);
             }
 
             // Pause/resume is edge-triggered by the OBJECT commands in
@@ -12610,14 +12595,15 @@ fn sync_movie_object_recursive(
             // entire background audio decode.  When audio becomes available,
             // start it at the current movie time; from then on the audio handle
             // becomes the master clock through audio_playback_position_ms().
-            if obj.movie.playing && obj.movie.audio_id.is_none() {
+            if obj.movie.playing
+                && obj.movie.audio_id.is_none()
+                && !obj.movie.audio_started_once
+            {
                 if let Some(track) = polled.audio.as_ref() {
-                    if let Ok(id) =
-                        movie_mgr.start_audio(audio, track, obj.movie.timer_ms, obj.movie.loop_flag)
-                    {
-                        obj.movie.audio_id = Some(id);
-                        obj.movie.audio_started_once = true;
-                    }
+                    obj.movie.audio_id = movie_mgr
+                        .start_audio(audio, track, obj.movie.timer_ms, obj.movie.loop_flag)
+                        .ok();
+                    obj.movie.audio_started_once = true;
                 } else if polled.audio_ready {
                     // No soundtrack (or audio decode failed): do not retry a
                     // completed probe forever, and never hold video at t=0.

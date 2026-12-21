@@ -14788,7 +14788,7 @@ fn start_mwnd_auto_message(ctx: &mut CommandContext, m: &mut MwndState) {
     m.key_icon_mode = 0;
     if !m.open {
         let old_open = m.open;
-        m.open = true;
+        m.set_open(true);
         mwnd_state_trace_event(
             ctx,
             "AUTO_MESSAGE_OPEN",
@@ -15239,7 +15239,7 @@ fn dispatch_mwnd_item_op(
         }
         MwndOpKind::OpenWait | MwndOpKind::OpenNowait => {
             let old_open = m.open;
-            m.open = true;
+            m.set_open(true);
             mwnd_state_trace_event(
                 ctx,
                 if matches!(k, MwndOpKind::OpenWait) {
@@ -15274,7 +15274,7 @@ fn dispatch_mwnd_item_op(
 
             mwnd_commit_read_flags(ctx, m);
             let old_open = m.open;
-            m.open = false;
+            m.set_open(false);
             mwnd_state_trace_event(
                 ctx,
                 if matches!(k, MwndOpKind::CloseWait) {
@@ -15519,7 +15519,7 @@ fn dispatch_mwnd_item_op(
             let close_mwnd = matches!(k, MwndOpKind::Sel | MwndOpKind::SelCancel);
 
             let old_open = m.open;
-            m.open = true;
+            m.set_open(true);
             mwnd_state_trace_event(
                 ctx,
                 "MWND_SELECTION_OPEN",

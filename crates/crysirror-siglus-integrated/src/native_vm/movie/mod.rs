@@ -153,13 +153,32 @@ impl MovieInfo {
         if let Some(ms) = self.audio_duration_ms {
             return Some(ms);
         }
-        let fps = self.fps?;
-        let frames = self.decoded_frames?;
-        if fps <= 0.0 || frames == 0 {
-            return None;
-        }
-        Some(((frames as f64) * 1000.0 / (fps as f64)).round() as u64)
+        frame_count_duration_ms(self.decoded_frames?, self.fps?)
     }
+}
+
+fn frame_count_duration_ms(frames: usize, fps: f32) -> Option<u64> {
+    (fps.is_finite() && fps > 0.0 && frames > 0)
+        .then(|| (frames as f64 * 1000.0 / f64::from(fps)).round().max(1.0) as u64)
+}
+
+fn completed_movie_duration_ms(video_ms: Option<u64>, audio: Option<&MovieAudio>) -> Option<u64> {
+    video_ms.max(audio.map(MovieAudio::end_ms)).filter(|ms| *ms > 0)
+}
+
+// Independent track decoders can finish opening in either order. Without a
+// known video length or EOF, an audio-only duration is not safe for MOV_WAIT;
+// if audio probing is still running, video alone cannot establish the end.
+fn stream_duration_ms(
+    video_ms: Option<u64>,
+    audio: Option<&MovieAudio>,
+    video_done: bool,
+    audio_ready: bool,
+) -> Option<u64> {
+    if !audio_ready || (video_ms.is_none_or(|ms| ms == 0) && !video_done) {
+        return None;
+    }
+    completed_movie_duration_ms(video_ms, audio)
 }
 
 #[derive(Debug, Clone)]
@@ -281,6 +300,21 @@ struct WmvStreamState {
     /// Engine frames since this stream was last polled (Vita eviction).
     #[cfg(target_os = "vita")]
     idle_frames: u32,
+}
+
+impl WmvStreamState {
+    fn video_duration_ms(&self) -> Option<u64> {
+        let origin = self.timeline_origin_ms?;
+        let observed_end = if self.done {
+            self.last_video_source_pts_ms.map(|last| {
+                last.saturating_sub(origin)
+                    .saturating_add(self.last_frame_delta_ms.unwrap_or(1))
+            })
+        } else {
+            None
+        };
+        self.total_ms_hint.max(observed_end).filter(|ms| *ms > 0)
+    }
 }
 
 impl Drop for WmvStreamState {
@@ -847,7 +881,7 @@ impl MovieManager {
             None => return Ok(None),
         };
         if asset.frames.is_empty() {
-            return Ok(None);
+            bail!("movie decoder produced no frames: {}", asset.info.path.display());
         }
 
         let fps = asset.info.fps.unwrap_or_else(|| {
@@ -958,12 +992,7 @@ impl MovieManager {
         } else {
             None
         };
-        // An already-finished (or shorter) audio track cannot end active video.
-        let total_ms = if state.done {
-            video_total_ms.max(state.audio.as_ref().map(MovieAudio::end_ms))
-        } else {
-            video_total_ms
-        };
+        let total_ms = stream_duration_ms(video_total_ms, state.audio.as_ref(), state.done, audio_ready);
 
         let audio = state
             .audio
@@ -1053,26 +1082,12 @@ impl MovieManager {
         }
 
         let duration_hint = self.wmv_streams.get(&path).and_then(|state| {
-            let video_total = state.total_ms_hint.or_else(|| {
-                if state.done {
-                    match (state.timeline_origin_ms, state.last_video_source_pts_ms) {
-                        (Some(origin), Some(last)) => Some(
-                            last.saturating_sub(origin)
-                                .saturating_add(state.last_frame_delta_ms.unwrap_or(0)),
-                        ),
-                        _ => None,
-                    }
-                } else {
-                    None
-                }
-            });
-            let audio_total = state.audio.as_ref().map(MovieAudio::end_ms);
-            match (video_total, audio_total) {
-                (Some(v), Some(a)) => Some(v.max(a)),
-                (Some(v), None) => Some(v),
-                (None, Some(a)) => Some(a),
-                (None, None) => None,
-            }
+            stream_duration_ms(
+                state.video_duration_ms(),
+                state.audio.as_ref(),
+                state.done,
+                audio_ready,
+            )
         });
 
         // Video presentation is always driven by the movie clock. Audio probing/decoding
@@ -1129,6 +1144,9 @@ impl MovieManager {
                 .and_then(|total| wmv_rebase_duration_ms(total, origin));
         }
         let Some(origin_ms) = state.timeline_origin_ms else {
+            if state.done && state.decoded_frames == 0 {
+                bail!("wmv decoder produced no frames: {}", path.display());
+            }
             return Ok(None);
         };
         let presentation_pts_ms = origin_ms.saturating_add(effective_timer_ms);
@@ -1142,23 +1160,12 @@ impl MovieManager {
             return Ok(None);
         };
 
-        let video_total_ms = state.total_ms_hint.or_else(|| {
-            if state.done {
-                state.last_video_source_pts_ms.map(|last| {
-                    last.saturating_sub(origin_ms)
-                        .saturating_add(state.last_frame_delta_ms.unwrap_or(0))
-                })
-            } else {
-                None
-            }
-        });
-        let audio_total_ms = state.audio.as_ref().map(MovieAudio::end_ms);
-        let total_ms = match (audio_total_ms, video_total_ms) {
-            (Some(a), Some(v)) => Some(a.max(v)),
-            (Some(a), None) => Some(a),
-            (None, Some(v)) => Some(v),
-            (None, None) => None,
-        };
+        let total_ms = stream_duration_ms(
+            state.video_duration_ms(),
+            state.audio.as_ref(),
+            state.done,
+            audio_ready,
+        );
         let audio = state
             .audio
             .as_ref()
@@ -1320,6 +1327,11 @@ impl MovieManager {
 
         let has_loop_head = loop_flag && !state.loop_head_frames.is_empty();
         if state.frames.is_empty() && !has_loop_head {
+            // Indexed rewinds can temporarily clear queued frames. Only EOF
+            // before any decoded picture is a terminal failure.
+            if state.done && state.decoded_frames == 0 {
+                bail!("omv decoder produced no frames: {}", path.display());
+            }
             return Ok(None);
         }
 
@@ -3106,11 +3118,10 @@ fn drain_omv_stream_state(
     if !retain_from_start {
         if let Some(target) = target_frame_idx {
             let keep_from = target.saturating_sub(2);
-            while state
-                .frames
-                .front()
-                .map(|(idx, _)| *idx < keep_from)
-                .unwrap_or(false)
+            // Retain the most recent picture while catching up, including at
+            // EOF if the requested timer overshot the last presentation.
+            while state.frames.len() > 1
+                && state.frames.front().is_some_and(|(idx, _)| *idx < keep_from)
             {
                 state.frames.pop_front();
             }
@@ -3987,7 +3998,8 @@ fn decode_mpeg2_asset_from_bytes(path: &Path, bytes: Vec<u8>) -> Result<MovieAss
     }
     let audio =
         build_movie_audio_from_parts(path, audio_samples, audio_channels, audio_sample_rate)?;
-    let audio_duration_ms = audio.as_ref().and_then(|a| a.duration_ms);
+    let video_duration_ms = fps.and_then(|rate| frame_count_duration_ms(frames.len(), rate));
+    let audio_duration_ms = completed_movie_duration_ms(video_duration_ms, audio.as_ref());
     let first = frames.first().expect("frames not empty");
     let info = MovieInfo {
         path: path.to_path_buf(),
@@ -4033,13 +4045,7 @@ fn decode_wmv_asset_from_bytes(path: &Path, bytes: Vec<u8>) -> Result<MovieAsset
         .last()
         .copied()
         .map(|last| last.saturating_add(wmv_frame_duration_ms(&pts).unwrap_or(0)));
-    let audio_duration_ms = audio.as_ref().map(MovieAudio::end_ms);
-    let total_ms = match (audio_duration_ms, video_duration_ms) {
-        (Some(a), Some(v)) => Some(a.max(v)),
-        (Some(a), None) => Some(a),
-        (None, Some(v)) => Some(v),
-        (None, None) => None,
-    };
+    let total_ms = completed_movie_duration_ms(video_duration_ms, audio.as_ref());
     let info = MovieInfo {
         path: path.to_path_buf(),
         width: (stream_info.width > 0).then_some(stream_info.width),
@@ -4119,10 +4125,7 @@ fn decode_omv_asset_from_bytes(path: &Path, bytes: Vec<u8>) -> Result<MovieAsset
     let frame_time_ms = omv_frame_duration_ms(header.as_ref(), fps);
     let video_duration_ms =
         frame_time_ms.map(|ms| ((frames.len() as f64) * ms).round().max(1.0) as u64);
-    let audio_duration_ms = audio
-        .as_ref()
-        .and_then(|a| a.duration_ms)
-        .or(video_duration_ms);
+    let audio_duration_ms = completed_movie_duration_ms(video_duration_ms, audio.as_ref());
     let info = MovieInfo {
         path: path.to_path_buf(),
         width: Some(width),
@@ -6093,7 +6096,51 @@ mod omv_loop_rewind_tests {
             last_served_frame_idx: 100,
             last_effective_timer_ms: 0,
             held_frame: None,
+            #[cfg(target_os = "vita")]
+            idle_frames: 0,
         }
+    }
+
+    #[test]
+    fn omv_empty_eof_releases_movie_wait_without_hiding_warmup() {
+        let (tx, rx) = mpsc::channel();
+        let mut stream = state();
+        stream.rx = rx;
+        stream.frames.clear();
+        stream.loop_head_frames.clear();
+        stream.decoded_frames = 0;
+        stream.last_served_frame_idx = 0;
+        stream.done = false;
+        let path = std::path::PathBuf::from("authored-empty.omv");
+        let mut player = super::MovieManager::new(std::env::temp_dir());
+        player.omv_streams.insert(path.clone(), stream);
+        player.path_cache.insert((String::new(), "test".to_string()), path);
+
+        assert!(player.poll_global_movie_frame("test", 0).unwrap().is_none());
+        tx.send(Ok(OmvStreamEvent::Done)).unwrap();
+        assert!(player.poll_global_movie_frame("test", 0).unwrap_err().to_string().contains("produced no frames"));
+    }
+
+    #[test]
+    fn omv_video_only_keeps_last_picture_and_duration_after_timer_overshoot() {
+        let (tx, rx) = mpsc::channel();
+        let mut stream = state();
+        stream.rx = rx;
+        stream.done = false;
+        stream.loop_head_frames.clear();
+        stream.total_ms_hint = None;
+        stream.total_frames_hint = None;
+        let path = std::path::PathBuf::from("authored-overshoot.omv");
+        let mut player = super::MovieManager::new(std::env::temp_dir());
+        player.omv_streams.insert(path.clone(), stream);
+        player.path_cache.insert((String::new(), "test".to_string()), path);
+        tx.send(Ok(OmvStreamEvent::Done)).unwrap();
+
+        let movie = player.poll_global_movie_frame("test", 5_000).unwrap().unwrap();
+        assert_eq!(movie.frame_idx, 101);
+        assert_eq!(movie.frame.rgba[0], 101);
+        assert_eq!(movie.total_ms, Some(3_400));
+        assert!(movie.audio.is_none());
     }
 
     #[test]
@@ -6171,6 +6218,133 @@ mod wmv_movie_adapter_tests {
                 rgba: vec![0, 0, 0, 255],
             }),
         }
+    }
+
+    fn authored_wmv() -> (super::MovieManager, std::path::PathBuf, std::sync::mpsc::Sender<Result<super::WmvStreamEvent, String>>) {
+        let path = std::path::PathBuf::from("authored.wmv");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut player = super::MovieManager::new(std::env::temp_dir());
+        player.wmv_streams.insert(path.clone(), super::WmvStreamState {
+            rx,
+            frames: VecDeque::new(),
+            width: None,
+            height: None,
+            fps: None,
+            decoded_frames: 0,
+            timeline_origin_ms: None,
+            last_video_source_pts_ms: None,
+            last_frame_delta_ms: None,
+            total_ms_hint: None,
+            last_effective_timer_ms: 0,
+            done: false,
+            audio: None,
+            decoded_any_this_poll: false,
+            request_ms: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            #[cfg(target_os = "vita")]
+            idle_frames: 0,
+        });
+        player.path_cache.insert((String::new(), "test".to_string()), path.clone());
+        (player, path, tx)
+    }
+
+    fn track(start_ms: u64, duration_ms: u64) -> super::MovieAudio {
+        super::MovieAudio {
+            samples: Arc::new(Vec::new()),
+            mpeg_stream: None,
+            wmv_stream: None,
+            channels: 2,
+            sample_rate: 44_100,
+            start_ms,
+            duration_ms: Some(duration_ms),
+        }
+    }
+
+    #[test]
+    fn wmv_audio_eof_cannot_end_unfinished_video_or_wrap_its_clock() {
+        let (mut player, path, tx) = authored_wmv();
+        player.wmv_audio_cache.insert(path.clone(), Some(track(0, 20)));
+        for (frame_idx, source_pts_ms) in [(0, 3_000), (1, 3_040), (2, 3_080)] {
+            tx.send(Ok(super::WmvStreamEvent::Video {
+                frame_idx,
+                source_pts_ms,
+                frame: frame(frame_idx, source_pts_ms).frame,
+            })).unwrap();
+        }
+        let movie = player.poll_global_movie_frame_with_loop("test", 80, true).unwrap().unwrap();
+        assert_eq!(movie.frame_idx, 2);
+        assert_eq!(movie.clamped_timer_ms, Some(80));
+        assert_eq!(movie.total_ms, None);
+
+        tx.send(Ok(super::WmvStreamEvent::Done)).unwrap();
+        let movie = player.poll_global_movie_frame("test", 80).unwrap().unwrap();
+        assert_eq!(movie.total_ms, Some(120));
+        assert!(movie.audio.is_none());
+
+        player.wmv_audio_cache.insert(path, Some(track(25, 180)));
+        let movie = player.poll_global_movie_frame("test", 140).unwrap().unwrap();
+        assert_eq!(movie.frame_idx, 2);
+        assert_eq!(movie.total_ms, Some(205));
+        assert!(movie.audio.is_some());
+    }
+
+    #[test]
+    fn wmv_video_eof_waits_for_audio_probe_before_publishing_the_end() {
+        let (mut player, path, tx) = authored_wmv();
+        let (audio_tx, audio_rx) = std::sync::mpsc::channel();
+        player.wmv_audio_tasks.insert(path, super::WmvAudioTask {
+            rx: audio_rx,
+            cancel: Arc::default(),
+        });
+        tx.send(Ok(super::WmvStreamEvent::Video {
+            frame_idx: 0,
+            source_pts_ms: 3_000,
+            frame: frame(0, 3_000).frame,
+        })).unwrap();
+        tx.send(Ok(super::WmvStreamEvent::Done)).unwrap();
+        let pending = player.poll_global_movie_frame("test", 100).unwrap().unwrap();
+        assert!(!pending.audio_ready);
+        assert_eq!(pending.total_ms, None);
+
+        audio_tx.send(Ok(Some(track(0, 200)))).unwrap();
+        let ready = player.poll_global_movie_frame("test", 100).unwrap().unwrap();
+        assert!(ready.audio_ready);
+        assert_eq!(ready.total_ms, Some(200));
+    }
+
+    #[test]
+    fn wmv_empty_eof_is_not_decoder_warmup() {
+        let (mut player, path, tx) = authored_wmv();
+        player.wmv_audio_cache.insert(path, None);
+        assert!(player.poll_global_movie_frame("test", 0).unwrap().is_none());
+        tx.send(Ok(super::WmvStreamEvent::Done)).unwrap();
+        assert!(player.poll_global_movie_frame("test", 0).unwrap_err().to_string().contains("produced no frames"));
+    }
+
+    #[test]
+    fn cached_movie_uses_longer_track_and_rejects_zero_frames() {
+        let mut player = super::MovieManager::new(std::env::temp_dir());
+        let path = std::path::PathBuf::from("authored-cached.omv");
+        let frames = (0..3).map(|idx| frame(idx, 0).frame).collect::<Vec<_>>();
+        for (audio, expected_total) in [(track(0, 80), 120), (track(15, 130), 145)] {
+            let length = super::frame_count_duration_ms(frames.len(), 25.0);
+            player.cache.insert(path.clone(), super::MovieAsset {
+                info: super::MovieInfo {
+                    path: path.clone(),
+                    width: Some(1),
+                    height: Some(1),
+                    fps: Some(25.0),
+                    decoded_frames: Some(frames.len()),
+                    audio_duration_ms: super::completed_movie_duration_ms(length, Some(&audio)),
+                },
+                frames: frames.clone(),
+                audio: Some(audio),
+            });
+            let movie = player.poll_cached_movie_frame_for_path(path.clone(), 100).unwrap().unwrap();
+            assert_eq!(movie.frame_idx, 2);
+            assert_eq!(movie.total_ms, Some(expected_total));
+        }
+        player.cache.get_mut(&path).unwrap().frames.clear();
+        assert!(player.poll_cached_movie_frame_for_path(path, 0).unwrap_err().to_string().contains("produced no frames"));
     }
 
     #[test]

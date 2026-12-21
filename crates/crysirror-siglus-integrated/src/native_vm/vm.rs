@@ -10614,7 +10614,7 @@ impl<'a> SceneVm<'a> {
         w.push_i32(Self::save_i32(m.time));
         w.push_bool(m.msg_block_started);
         w.push_bool(m.auto_proc_ready);
-        w.push_bool(m.window_appear || m.open);
+        w.push_bool(m.open);
         w.push_bool(m.name_appear);
         w.push_bool(m.clear_ready);
         w.push_i32(Self::save_i32(m.auto_mode_end_moji_cnt));
@@ -10690,8 +10690,7 @@ impl<'a> SceneVm<'a> {
         m.time = rd.i32()? as i64;
         m.msg_block_started = rd.bool()?;
         m.auto_proc_ready = rd.bool()?;
-        m.window_appear = rd.bool()?;
-        m.open = m.window_appear;
+        m.set_open(rd.bool()?);
         m.name_appear = rd.bool()?;
         m.clear_ready = rd.bool()?;
         m.auto_mode_end_moji_cnt = rd.i32()? as i64;
@@ -16558,6 +16557,41 @@ mod command_dispatch_tests {
             object.button.group_element,
             [form as i32, ELM_ARRAY, 2, STAGE_ELM_OBJBTNGROUP, ELM_ARRAY, 0]
         );
+    }
+
+    #[test]
+    fn closed_mwnd_stays_closed_after_native_save_load() {
+        use crate::native_vm::original_save::{OriginalStreamReader, OriginalStreamWriter};
+        use runtime::forms::codes::{
+            ELM_GLOBAL_FRONT, ELM_MWND_CLOSE_NOWAIT, ELM_MWND_OPEN_NOWAIT, ELM_STAGE_MWND,
+        };
+
+        let mut vm = test_vm();
+        let base = [ELM_GLOBAL_FRONT, ELM_STAGE_MWND, ELM_ARRAY, 0];
+        let form = runtime::forms::stage::normal_stage_form_id(&vm.ctx);
+        for (operation, open) in [(ELM_MWND_OPEN_NOWAIT, true), (ELM_MWND_CLOSE_NOWAIT, false)] {
+            vm.exec_command(
+                [base.as_slice(), &[operation]].concat(),
+                0,
+                vm.cfg.fm_void,
+                &mut vec![],
+            )
+            .unwrap();
+            let mwnd = &vm.ctx.globals.stage_forms[&form].mwnd_lists[&1][0];
+            assert_eq!((mwnd.open, mwnd.window_appear), (open, open));
+
+            // The live flag is authoritative for a previously loaded window even
+            // if some older state still contains the stale saved flag.
+            let mut mwnd = mwnd.clone();
+            mwnd.window_appear = true;
+            let mut writer = OriginalStreamWriter::new();
+            vm.write_cpp_mwnd(&mut writer, &mwnd, 1);
+            let bytes = writer.into_inner();
+            let mut r = OriginalStreamReader::new(&bytes);
+            let restored = SceneVm::read_cpp_mwnd(&mut r).unwrap();
+            assert!(r.remaining().is_empty());
+            assert_eq!((restored.open, restored.window_appear), (open, open));
+        }
     }
 
     #[test]
