@@ -216,3 +216,18 @@ opaque, shook the layer again, and halted through the original script.
 No geometry or success condition was substituted for the source script.
 All six original Runtime routes passed. Multidimensional arrays and the
 003 shooter's complete gameplay remain unverified.
+
+The `f3650021` CrySirror desktop release separately ran the original maze
+on Apple M4 Max/Metal. Five 800 × 600 captures at frames 45, 75, 180, 530 and
+875 show ready, active, reset, traversal and the authored ending. The
+input track sampled 270 checkpoints along a contiguous 2,151-point safe
+route computed from the unmodified stage and its authored footprint. The
+ready/reset captures have identical RGB pixels; the observed host cursor
+state switched shown → hidden → shown → hidden. At the ending the player
+was (461, 337) and the native receipt reported halt. This is source-driven
+gameplay and native rendering, not a comparison with original Win32 pixels.
+
+A separate 003 desktop probe on that binary passes array/layer setup but
+stops before rendering a frame at the original title input expression,
+`script/sample.yst:109: unbound YST variable @_KEY_ENTER`. No shooter
+route is inferred from the array implementation.
