@@ -950,7 +950,7 @@ impl QlieVm {
                 o.started = h.now_ms();
             }
             self.media_ids.remove(&media);
-            h.media_request(self.client, MediaRequest::Stop { id: media })?;
+            h.media_request(self.client, MediaRequest::Remove { id: media })?;
             return Ok(true);
         }
         if info.size.is_none() || info.published_frames == 0 {

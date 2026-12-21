@@ -24,7 +24,7 @@ use std::{
     io::{self, Read, Seek, SeekFrom},
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{
-        Arc, Mutex, OnceLock,
+        Arc, Condvar, Mutex, OnceLock,
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
         mpsc::{self, Receiver, TryRecvError},
     },
@@ -34,7 +34,7 @@ pub const MAX_MEDIA_RESOURCES: usize = 32;
 pub const MAX_MEDIA_PER_CLIENT: usize = 16;
 pub const VIDEO_QUEUE_FRAMES: usize = 4;
 pub const MAX_ENCODED_BYTES: u64 = 1024 * 1024 * 1024;
-pub const MAX_QUEUED_VIDEO_BYTES: usize = 128 * 1024 * 1024;
+pub const MAX_QUEUED_VIDEO_BYTES: usize = 256 * 1024 * 1024;
 pub const MAX_AUDIO_SAMPLES: usize = 16 * 1024 * 1024;
 pub const MAX_RETAINED_AUDIO_BYTES: usize = 128 * 1024 * 1024;
 
@@ -213,13 +213,27 @@ impl Seek for AssetCursor {
 struct ByteBudget {
     used: AtomicUsize,
     limit: usize,
+    wait_lock: Mutex<()>,
+    freed: Condvar,
 }
 impl ByteBudget {
     fn new(limit: usize) -> Arc<Self> {
         Arc::new(Self {
             used: AtomicUsize::new(0),
             limit,
+            wait_lock: Mutex::new(()),
+            freed: Condvar::new(),
         })
+    }
+    fn notify_all(&self) {
+        let _guard = self.wait_lock.lock().unwrap_or_else(|e| e.into_inner());
+        self.freed.notify_all();
+    }
+    fn release(&self, bytes: usize) {
+        if bytes > 0 {
+            self.used.fetch_sub(bytes, Ordering::AcqRel);
+            self.notify_all();
+        }
     }
     fn acquire(&self, bytes: usize) -> Result<()> {
         self.used
@@ -235,6 +249,41 @@ impl ByteBudget {
             budget: self.clone(),
             bytes,
         })
+    }
+    /// Wait for `bytes` of shared decoder budget while `!stop`, failing
+    /// immediately only when a single allocation exceeds the total budget cap.
+    fn reserve_wait(
+        self: &Arc<Self>,
+        bytes: usize,
+        stop: &AtomicBool,
+    ) -> Result<Option<Reservation>> {
+        if bytes > self.limit {
+            return Err(anyhow!("media retained decoder memory budget exceeded"));
+        }
+        loop {
+            if stop.load(Ordering::Acquire) {
+                return Ok(None);
+            }
+            if self.acquire(bytes).is_ok() {
+                return Ok(Some(Reservation {
+                    budget: self.clone(),
+                    bytes,
+                }));
+            }
+            let guard = self.wait_lock.lock().unwrap_or_else(|e| e.into_inner());
+            if stop.load(Ordering::Acquire) {
+                return Ok(None);
+            }
+            if self.acquire(bytes).is_ok() {
+                return Ok(Some(Reservation {
+                    budget: self.clone(),
+                    bytes,
+                }));
+            }
+            let _ = self
+                .freed
+                .wait_timeout(guard, std::time::Duration::from_millis(10));
+        }
     }
 }
 struct Reservation {
@@ -253,14 +302,14 @@ impl Reservation {
     }
     fn shrink_to(&mut self, bytes: usize) {
         if bytes < self.bytes {
-            self.budget.used.fetch_sub(self.bytes - bytes, Ordering::AcqRel);
+            self.budget.release(self.bytes - bytes);
             self.bytes = bytes;
         }
     }
 }
 impl Drop for Reservation {
     fn drop(&mut self) {
-        self.budget.used.fetch_sub(self.bytes, Ordering::AcqRel);
+        self.budget.release(self.bytes);
     }
 }
 struct QueuedFrame {
@@ -378,6 +427,7 @@ struct Workers {
     video: Receiver<QueuedFrame>,
     audio: Option<Receiver<Option<AudioTrack>>>,
     cancel: Arc<AtomicBool>,
+    video_budget: Arc<ByteBudget>,
     journal: Arc<Mutex<Journal>>,
     decoded: Arc<AtomicUsize>,
     frame_ms: Arc<AtomicU64>,
@@ -386,6 +436,7 @@ struct Workers {
 impl Drop for Workers {
     fn drop(&mut self) {
         self.cancel.store(true, Ordering::Release);
+        self.video_budget.notify_all();
     }
 }
 impl Workers {
@@ -429,6 +480,7 @@ impl Workers {
         let metadata = Arc::new(Mutex::new(None));
         let stream_metadata = metadata.clone();
         let mgv_source = source.clone();
+        let workers_video_budget = video_budget.clone();
         std::thread::Builder::new()
             .name("crysirror-media-video".into())
             .spawn(move || {
@@ -458,11 +510,18 @@ impl Workers {
                         if stop.load(Ordering::Acquire) {
                             return Ok(false);
                         }
-                        // Include source/output overlap if shrinking reallocates.
-                        let reservation = video_budget.reserve(frame.rgba.capacity() + if packed_alpha { frame.rgba.len()/2 } else {0})?;
+                        // Include source/output overlap if shrinking reallocates;
+                        // backpressure when concurrent streams fill the shared
+                        // video queue budget rather than failing the stream.
+                        let needed = frame.rgba.capacity()
+                            + if packed_alpha { frame.rgba.len() / 2 } else { 0 };
+                        let Some(mut reservation) = video_budget.reserve_wait(needed, &stop)? else {
+                            return Ok(false);
+                        };
                         if packed_alpha {
                             unpack_alpha_picture(&mut frame)?;
                             frame.rgba.shrink_to_fit();
+                            reservation.shrink_to(frame.rgba.capacity());
                         }
                         counter.fetch_add(1, Ordering::Relaxed);
                         Ok(video_tx
@@ -580,6 +639,7 @@ impl Workers {
             video: video_rx,
             audio: None,
             cancel,
+            video_budget: workers_video_budget,
             journal,
             decoded,
             frame_ms,
@@ -1378,14 +1438,28 @@ impl MediaManager {
                 slot.catching_up = behind;
                 !behind
             });
-            if let Some(frame) = presented {
+            if let Some(mut frame) = presented {
                 slot.status.published_frames += 1;
-                let lease=self.video_budget.reserve(frame.frame.rgba.len())?;
-                let mut retained=crysirror_core::service::MediaFrame::new(
-                    [frame.frame.width,frame.frame.height],frame.frame.rgba.clone(),
-                    slot.status.published_frames,frame.frame.pts_ms).map_err(|e|anyhow!("{e}"))?;
-                retained.retain_storage(Arc::new(lease));
-                slot.current=Some(retained);
+                // Drop the previous retained picture before transferring the
+                // queued frame's existing budget lease so presentation never
+                // double-charges or fails the tick when the shared video budget
+                // is saturated by concurrent streams.
+                slot.current = None;
+                let exact = frame.frame.rgba.len();
+                if frame._reservation.bytes > exact {
+                    frame._reservation.shrink_to(exact);
+                } else if frame._reservation.bytes < exact {
+                    frame._reservation.grow(exact - frame._reservation.bytes)?;
+                }
+                let mut retained = crysirror_core::service::MediaFrame::new(
+                    [frame.frame.width, frame.frame.height],
+                    frame.frame.rgba.clone(),
+                    slot.status.published_frames,
+                    frame.frame.pts_ms,
+                )
+                .map_err(|e| anyhow!("{e}"))?;
+                retained.retain_storage(Arc::new(frame._reservation));
+                slot.current = Some(retained);
                 updates.frames.push(MediaFrameUpdate {
                     client: *client,
                     id: *id,
@@ -2201,6 +2275,7 @@ mod tests {
                 video: rx,
                 audio: None,
                 cancel: Arc::new(AtomicBool::new(false)),
+                video_budget: manager.video_budget.clone(),
                 journal: Arc::new(Mutex::new(Journal::default())),
                 decoded: Arc::new(AtomicUsize::new(1)),
                 frame_ms: Arc::new(AtomicU64::new(34)),
@@ -2610,6 +2685,106 @@ mod tests {
                 Instant::now() < deadline,
                 "decoder states did not settle: {broken:?} / {healthy:?}"
             );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn presenting_frame_transfers_reservation_without_tripping_full_budget() {
+        let mut manager = MediaManager::default();
+        // Exact budget for 2 frames: one currently retained and one queued.
+        // Previously tick() reserved a third lease before dropping the old
+        // current frame or the queued frame's reservation, aborting the tick.
+        manager.video_budget = ByteBudget::new(8);
+        let (tx, rx) = mpsc::sync_channel(2);
+        for (pts_ms, pixel) in [(0, [255, 0, 0, 255]), (33, [0, 255, 0, 255])] {
+            tx.send(QueuedFrame {
+                frame: VideoFrame {
+                    pts_ms,
+                    width: 1,
+                    height: 1,
+                    rgba: pixel.to_vec(),
+                },
+                _reservation: manager.video_budget.reserve(4).unwrap(),
+                decode_ms: 0,
+            })
+            .unwrap();
+        }
+        assert_eq!(manager.video_budget.used.load(Ordering::Acquire), 8);
+        let workers = Workers {
+            indexed: None,
+            video: rx,
+            audio: None,
+            cancel: Arc::new(AtomicBool::new(false)),
+            video_budget: manager.video_budget.clone(),
+            journal: Arc::new(Mutex::new(Journal::default())),
+            decoded: Arc::new(AtomicUsize::new(2)),
+            frame_ms: Arc::new(AtomicU64::new(33)),
+            metadata: Arc::new(Mutex::new(None)),
+        };
+        let input = Arc::new(MediaInput {
+            source: MediaSource::Asset {
+                storage: fixture(),
+                path: path(),
+            },
+            reader: OnceLock::new(),
+        });
+        let slot = Slot::new(input, options(), workers, None);
+        manager.slots.insert((ClientId(1), 1), slot);
+
+        // Present frame 0 while frame 1 still occupies the remaining 4 bytes.
+        let first = manager.tick(0).expect("frame 0 must reuse queued lease");
+        assert_eq!(first.frames.len(), 1);
+        assert_eq!(manager.video_budget.used.load(Ordering::Acquire), 8);
+
+        // Present frame 1 with 0 free bytes: old current is dropped and frame 1
+        // transfers its lease cleanly.
+        let second = manager.tick(40).expect("frame 1 must not exceed budget");
+        assert_eq!(second.frames.len(), 1);
+        assert_eq!(manager.status(ClientId(1), 1).unwrap().published_frames, 2);
+        assert_eq!(manager.video_budget.used.load(Ordering::Acquire), 4);
+        drop(tx);
+    }
+
+    #[test]
+    fn concurrent_video_workers_backpressure_under_tight_budget_and_cancel_cleanly() {
+        let mut manager = MediaManager::default();
+        // red_blue.mpg is 64x48 (12,288 RGBA bytes/frame). A 3-frame total budget
+        // is far smaller than 2 streams * (VIDEO_QUEUE_FRAMES + 1) = 10 frames;
+        // workers must wait for consumption instead of failing either stream.
+        const FRAME_BYTES: usize = 64 * 48 * 4;
+        const TIGHT_BUDGET: usize = 3 * FRAME_BYTES;
+        manager.video_budget = ByteBudget::new(TIGHT_BUDGET);
+        let c = ClientId(1);
+        manager.play(c, 1, fixture(), &path(), options(), 0).unwrap();
+        manager.play(c, 2, fixture(), &path(), options(), 0).unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut now_ms = 0u64;
+        loop {
+            manager
+                .tick(now_ms)
+                .expect("tight video budget must not abort tick");
+            assert!(manager.video_budget.used.load(Ordering::Acquire) <= TIGHT_BUDGET);
+            let s1 = manager.status(c, 1).unwrap();
+            let s2 = manager.status(c, 2).unwrap();
+            assert_ne!(s1.state, MediaState::Failed, "stream 1 failed: {:?}", s1.error);
+            assert_ne!(s2.state, MediaState::Failed, "stream 2 failed: {:?}", s2.error);
+            if s1.published_frames >= 4 && s2.published_frames >= 4 {
+                break;
+            }
+            assert!(Instant::now() < deadline, "streams stalled: {s1:?} / {s2:?}");
+            now_ms += 40;
+            std::thread::sleep(Duration::from_millis(1));
+        }
+
+        // Stopping must promptly wake any worker waiting on reserve_wait and
+        // release every retained byte.
+        manager.stop(c, 1).unwrap();
+        manager.stop(c, 2).unwrap();
+        let cancel_deadline = Instant::now() + Duration::from_secs(2);
+        while manager.video_budget.used.load(Ordering::Acquire) > 0 {
+            assert!(Instant::now() < cancel_deadline, "budget not released after stop");
             std::thread::sleep(Duration::from_millis(1));
         }
     }
