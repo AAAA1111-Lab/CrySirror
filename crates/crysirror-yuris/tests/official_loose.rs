@@ -343,4 +343,47 @@ fn official_legacy_sprite_movement_and_fade() {
     assert_eq!(sprite(&rt)["opacity"], 96);
     advance(&mut rt, &|s| has_text(s, "これで完全に消えました"));
     assert!(sprite(&rt).is_null());
+
+    advance(&mut rt, &waiting); // Original second image fades in.
+    until(&mut rt, |s| has_text(s, "次は、スプライトを動かしながら"));
+    assert_eq!(sprite(&rt)["paint"]["asset"], "sample/cg/tip/ev040.jpg");
+    advance(&mut rt, &|s| has_text(s, "ひつじが１０匹"));
+    let running_x = sprite(&rt)["rect"][0].as_f64().unwrap();
+    assert!(running_x > 20. && running_x < 540.);
+    press(&mut rt, buttons::ENTER);
+    assert!(waiting(&state(&rt)));
+    for _ in 0..90 {
+        if !waiting(&state(&rt)) {
+            break;
+        }
+        rt.tick(250, InputFrame::default()).unwrap();
+    }
+    assert!(has_text(&state(&rt), "数えました"));
+    assert_eq!(sprite(&rt)["rect"][0], 540.);
+
+    advance(&mut rt, &|s| has_text(s, "普通はこういう"));
+    assert_eq!(sprite(&rt)["blend"], "normal");
+    advance(&mut rt, &|s| has_text(s, "こういう風に合成したり…"));
+    assert_eq!(sprite(&rt)["blend"], "add");
+    advance(&mut rt, &|s| has_text(s, "こういう風に合成したりできます"));
+    assert_eq!(sprite(&rt)["blend"], "subtract");
+
+    advance(&mut rt, &waiting);
+    until(&mut rt, |s| has_text(s, "私が見えないですね"));
+    assert_eq!(sprite(&rt)["rect"], json!([100., 75., 600., 450.]));
+    advance(&mut rt, &|s| has_text(s, "ちょっとずらしますね"));
+    press(&mut rt, buttons::ENTER);
+    assert!(waiting(&state(&rt)));
+    until(&mut rt, |s| has_text(s, "ちっちゃくなりながら"));
+    assert_eq!(sprite(&rt)["rect"], json!([-20., 210., 240., 180.]));
+    press(&mut rt, buttons::ENTER);
+    for _ in 0..25 {
+        rt.tick(16, InputFrame::default()).unwrap();
+    }
+    let shrunk = sprite(&rt)["rect"].clone();
+    let halfway_width = shrunk[2].as_f64().unwrap();
+    assert!((110. ..130.).contains(&halfway_width));
+    assert!((shrunk[0].as_f64().unwrap() + halfway_width * 0.5 - 100.).abs() < 0.01);
+    until(&mut rt, |s| has_text(s, "次はレイヤのアニメーション"));
+    assert!(sprite(&rt).is_null());
 }

@@ -60,21 +60,31 @@ impl<const N: usize> LspTrack<N> {
     }
 }
 
+struct LspArt {
+    path: String,
+    size: [i32; 2],
+    blend: &'static str,
+}
+
 #[derive(Default)]
 struct LegacySprite {
-    pending_art: Option<(String, [i32; 2])>,
-    pending_xy: Option<LspTrack<2>>,
+    pending_art: Option<LspArt>,
+    pending_xy: Option<(LspTrack<2>, bool)>,
     pending_alpha: Option<LspTrack<1>>,
+    pending_zoom: Option<LspTrack<1>>,
     xy: Option<(u64, LspTrack<2>)>,
+    centered: bool,
     alpha: Option<(u64, LspTrack<1>)>,
-    art: Option<(String, [i32; 2])>,
-    shown: Option<([f32; 4], u8)>,
+    zoom: Option<(u64, LspTrack<1>)>,
+    art: Option<LspArt>,
+    shown: Option<([f32; 4], u8, bool)>,
 }
 impl LegacySprite {
     fn end(&self) -> u64 {
         self.xy
             .map_or(0, |(t, v)| t.saturating_add(v.ms))
             .max(self.alpha.map_or(0, |(t, v)| t.saturating_add(v.ms)))
+            .max(self.zoom.map_or(0, |(t, v)| t.saturating_add(v.ms)))
     }
 }
 
@@ -962,7 +972,7 @@ impl Runtime {
     fn tick_legacy_sprites(&mut self, h: &mut dyn HostServices, now: u64) -> Result<()> {
         let mut ops = Vec::new();
         for (&slot, sprite) in &mut self.legacy_sprites {
-            let Some((path, [w, height])) = &sprite.art else {
+            let Some(art) = &sprite.art else {
                 continue;
             };
             let [x, y] = sprite
@@ -972,22 +982,39 @@ impl Runtime {
                 .alpha
                 .map_or([256.], |(t, v)| v.sample(now.saturating_sub(t)));
             let opacity = (alpha * (255. / 256.)).round() as u8;
-            let rect = [x, y, *w as f32, *height as f32];
+            let [zoom] = sprite
+                .zoom
+                .map_or([100.], |(t, v)| v.sample(now.saturating_sub(t)));
+            let [w, height] = art.size.map(|n| n as f32 * zoom / 100.);
+            let anchor = if sprite.centered { 0.5 } else { 0. };
+            let visible = zoom > 0.;
+            // The shared layer API requires positive rectangles. Zero zoom
+            // hides the owned drawable instead of submitting invalid geometry.
+            let rect = [
+                x - w * anchor,
+                y - height * anchor,
+                w.max(1.),
+                height.max(1.),
+            ];
             let id = LEGACY_SPRITE + slot - 1;
-            if let Some((old_rect, old_alpha)) = sprite.shown {
+            if let Some((old_rect, old_alpha, old_visible)) = sprite.shown {
                 if old_rect != rect {
                     ops.push(json!({"op":"set_rect","id":id,"rect":rect}));
                 }
                 if old_alpha != opacity {
                     ops.push(json!({"op":"set_opacity","id":id,"opacity":opacity}));
                 }
+                if old_visible != visible {
+                    ops.push(json!({"op":"set_visible","id":id,"visible":visible}));
+                }
             } else {
                 ops.push(
                     json!({"op":"put","layer":{"id":id,"rect":rect,"opacity":opacity,
-                    "order":[600+slot as i32,0],"paint":{"kind":"image","asset":path}}}),
+                    "order":[600+slot as i32,0],"visible":visible,"blend":art.blend,
+                    "paint":{"kind":"image","asset":art.path}}}),
                 );
             }
-            sprite.shown = Some((rect, opacity));
+            sprite.shown = Some((rect, opacity, visible));
         }
         self.submit(h, ops)
     }
@@ -1006,7 +1033,13 @@ impl Runtime {
         );
         let now = h.now_ms();
         match (name, args) {
-            ("LSP.CG", [art] | [art, "0"]) => {
+            ("LSP.CG", [art] | [art, _]) => {
+                let blend = match args.get(1).copied().unwrap_or("0") {
+                    "0" => "normal",
+                    "1" => "add",
+                    "2" => "subtract",
+                    value => bail!("unsupported ERIS β3 sprite blend {value}"),
+                };
                 let path = self.asset(h, "cg", string(art), &[".png", ".jpg"])?;
                 let size = h.image_size(self.client, &path)?.map(i32::try_from);
                 let [w, height] = size;
@@ -1015,9 +1048,10 @@ impl Runtime {
                     size.into_iter().all(|v| (1..=8192).contains(&v)),
                     "ERIS LSP image bounds"
                 );
-                self.legacy_sprites.entry(slot).or_default().pending_art = Some((path, size));
+                self.legacy_sprites.entry(slot).or_default().pending_art =
+                    Some(LspArt { path, size, blend });
             }
-            ("LSP.XYL", [x0, y0, x1, y1, _]) => {
+            ("LSP.XYL" | "LSP.XYC", [x0, y0, x1, y1, _]) => {
                 let [x0, y0, x1, y1] = [num(x0)?, num(y0)?, num(x1)?, num(y1)?];
                 ensure!(
                     [x0, y0, x1, y1]
@@ -1025,11 +1059,14 @@ impl Runtime {
                         .all(|v| (-8192..=8192).contains(&v)),
                     "ERIS LSP coordinates"
                 );
-                self.legacy_sprites.entry(slot).or_default().pending_xy = Some(LspTrack {
-                    from: [x0, y0],
-                    to: [x1, y1],
-                    ms: Self::duration(args.get(4))?,
-                });
+                self.legacy_sprites.entry(slot).or_default().pending_xy = Some((
+                    LspTrack {
+                        from: [x0, y0],
+                        to: [x1, y1],
+                        ms: Self::duration(args.get(4))?,
+                    },
+                    name == "LSP.XYC",
+                ));
             }
             ("LSP.A", [from, to, _]) => {
                 let (from, to) = (num(from)?, num(to)?);
@@ -1038,6 +1075,18 @@ impl Runtime {
                     "ERIS LSP opacity"
                 );
                 self.legacy_sprites.entry(slot).or_default().pending_alpha = Some(LspTrack {
+                    from: [from],
+                    to: [to],
+                    ms: Self::duration(args.get(2))?,
+                });
+            }
+            ("LSP.ZOOM", [from, to, _]) => {
+                let (from, to) = (num(from)?, num(to)?);
+                ensure!(
+                    (0..=1000).contains(&from) && (0..=1000).contains(&to),
+                    "ERIS LSP zoom"
+                );
+                self.legacy_sprites.entry(slot).or_default().pending_zoom = Some(LspTrack {
                     from: [from],
                     to: [to],
                     ms: Self::duration(args.get(2))?,
@@ -1053,8 +1102,12 @@ impl Runtime {
                     s.shown = None;
                 }
                 ensure!(s.art.is_some(), "ERIS LSP START without artwork");
-                if let Some(track) = s.pending_xy.take() {
+                if let Some((track, centered)) = s.pending_xy.take() {
                     s.xy = Some((now, track));
+                    s.centered = centered;
+                }
+                if let Some(track) = s.pending_zoom.take() {
+                    s.zoom = Some((now, track));
                 }
                 if let Some(track) = s.pending_alpha.take() {
                     s.alpha = Some((now, track));

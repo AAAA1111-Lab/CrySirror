@@ -119,9 +119,15 @@ two-second move, a non-skippable wait, half opacity, fully transparent
 but still live, reappearance, concurrent position and opacity tracks,
 and explicit deletion. macOS arm64 release passed 3/3 on each of
 0.285 and 0.292 and 1/1 each across β4.5, β4.7, and β4.8 (9/9).
-This does not establish pixel or original save
-parity. Non-normal blending, centered zoom, frame animation, and
-skip-mode controls remain outside this checkpoint.
+The same test now also exercises the stock 20-second motion across
+dialogue advances, the subsequent wait, normal/add/subtract modes,
+and centered zoom from 100% to 250%. It checks a separate centered
+shift with zoom, then verifies the image shrinks about the scripted
+center before deletion. Both β3 originals reached the first line
+of the frame-animation section. The shared compositor is used for
+blend and geometry; these are layer receipts, not pixel captures
+or original save parity. Frame animation, additional blend modes,
+and skip-mode controls remain outside this checkpoint.
 
 ## Remaining distinctions
 
