@@ -3,6 +3,7 @@
 // License, v. 2.0. A copy is available at https://mozilla.org/MPL/2.0/.
 //! Shared capability read-at to standard cursor bridge, without codecs/devices.
 #![forbid(unsafe_code)]
+pub mod flv;
 use anyhow::Result;
 use crysirror_core::service::AssetReader;
 use std::{

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Engine video service (ADR 0020): one frame API over the decoders vendored
 //! with siglus_rs: Siglus OMV and plain Ogg/Theora, MPEG-1/2 program and
-//! elementary streams, ASF/WMV (WMV2, WMV3, VC-1) and WebM/VP8. Frames are RGBA8 with
+//! elementary streams, ASF/WMV (WMV2, WMV3, VC-1), WebM/VP8, and FLV/Sorenson Spark. Frames are RGBA8 with
 //! presentation times. The crate never opens a window, GPU or audio device;
 //! renderers upload frames as textures and audio is handed to the mixer.
 #![forbid(unsafe_code)]
@@ -17,6 +17,8 @@ pub mod omv;
 pub mod asf;
 pub mod theora;
 pub mod webm;
+pub mod flv;
+mod i420;
 use anyhow::{Context, Result, bail, ensure};
 use std::io::{Cursor, Read, Seek, SeekFrom};
 
@@ -41,6 +43,8 @@ pub enum Container {
     Cmv,
     /// WebM (Matroska) with a VP8 video track.
     WebM,
+    /// Flash Video (FLV v1, Sorenson Spark video).
+    Flv,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -90,6 +94,9 @@ pub fn sniff(bytes: &[u8]) -> Result<Container> {
     if bytes.starts_with(&[0x1A, 0x45, 0xDF, 0xA3]) && bytes[..bytes.len().min(64)].windows(4).any(|w| w == b"webm") {
         return Ok(Container::WebM);
     }
+    if bytes.starts_with(b"FLV") {
+        return Ok(Container::Flv);
+    }
     if isobmff::is_mp4(bytes) {
         return Ok(Container::Mp4);
     }
@@ -138,6 +145,7 @@ pub fn open(bytes: Vec<u8>) -> Result<Box<dyn VideoStream>> {
         }
         Container::ImoAvi => Box::new(imoavi::Movie::new(Cursor::new(bytes))?),
         Container::Cmv => Box::new(cmv::Movie::new(Cursor::new(bytes))?),
+        Container::Flv => Box::new(flv::FlvStream::new(Cursor::new(bytes), || false)?),
         Container::WebM => Box::new(webm::WebmStream::new(bytes)?),
     })
 }

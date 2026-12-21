@@ -52,7 +52,8 @@ describes the verified native routes separately.
 The 0.276 developer demos are separate from the later 0.292 ERIS route. Native loose YST now has a bounded self-contained SWF bridge over
 the existing Ruffle backend, separate from those nine stock routes. 009's
 referenced SWF and 011's required companion FLV are absent from the stock
-bundle; 011 also needs a restricted companion-video service and decoder.
+bundle; 011 also needs a restricted companion binding in the SWF worker.
+[Shared FLV support](shared-flv.md) is separate from that binding.
 Do not assume support for native YST demos, or for other dated versions,
 from an ERIS title and dialogue pass.
 

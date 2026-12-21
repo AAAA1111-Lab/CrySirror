@@ -15,7 +15,7 @@ use crysirror_core::{
 };
 use crysirror_video::mgv;
 use crysirror_video::{
-    amv, asf, avi, cmv, imoavi, isobmff, theora, webm,
+    amv, asf, avi, cmv, flv, imoavi, isobmff, theora, webm,
     mpeg::{self, VideoFrame},
 };
 use serde::{Deserialize, Serialize};
@@ -524,6 +524,19 @@ impl Workers {
                         while let Some(frame) = movie.next_picture(|| stop.load(Ordering::Acquire))? {
                             if !publish(frame)? { break; }
                         }
+                    } else if flv::is_input(&mut video_reader)? {
+                        let mut stream = flv::FlvStream::new(video_reader, || stop.load(Ordering::Acquire))?;
+                        publish_metadata(stream.metadata())?;
+                        while let Some(frame) = stream.next_picture(|| stop.load(Ordering::Acquire))? {
+                            if !publish(VideoFrame {
+                                pts_ms: i64::try_from(frame.pts_ms)?,
+                                width: frame.width,
+                                height: frame.height,
+                                rgba: frame.rgba,
+                            })? {
+                                break;
+                            }
+                        }
                     } else if webm::is_input(&mut video_reader)? {
                         webm::decode_video_with_metadata(video_reader,
                             ||stop.load(Ordering::Acquire), publish_metadata, publish)?;
@@ -641,6 +654,12 @@ impl Workers {
                         };
                         if let Some(container) = container {
                             crysirror_audio::movie_audio::decode(source.reader()?, container, || stop.load(Ordering::Acquire), |c| accept(c.pts_ms, c.sample_rate, c.channels, DecodedSamples::F32(c.samples)))?;
+                        } else if flv::is_input(&mut reader)? {
+                            crysirror_audio::movie_audio::decode_flv(
+                                reader,
+                                || stop.load(Ordering::Acquire),
+                                |c| accept(c.pts_ms, c.sample_rate, c.channels, DecodedSamples::F32(c.samples)),
+                            )?;
                         } else if mgv::is_input(&mut reader)? {
                             if let Some((offset, length)) = mgv::Layout::read(&mut reader)?.audio {
                                 let range = crysirror_resource::subrange(source.reader()?, offset, length)?;
@@ -1566,6 +1585,48 @@ mod tests {
             assert!(published > 0);
             assert_eq!(manager.status(ClientId(4), 9).unwrap().decoded_frames, 5);
             assert!(manager.take_audio().is_empty());
+        }
+    }
+
+    #[test]
+    fn flv_uses_scoped_shared_probe_and_media_players() {
+        for (id, bytes) in [
+            (13, &include_bytes!("../../crysirror-video/tests/fixtures/flv1_mp3.flv")[..]),
+            (14, &include_bytes!("../../crysirror-video/tests/fixtures/flv1_aac.flv")[..]),
+        ] {
+            use crysirror_core::service::MemoryAssetReader;
+            let owner = ClientId(4);
+            let probe = probe::probe_reader(owner, Arc::new(MemoryAssetReader(bytes.into()))).unwrap();
+            assert_eq!(probe.container, "flv");
+            assert_eq!(probe.video_decoder, "sorenson-spark");
+            assert_eq!(probe.size, [48, 32]);
+            assert_eq!(probe.has_audio, Some(true));
+            let mut manager = MediaManager::default();
+            // Dispatch depends on content, not the intentionally mismatched .mpg name.
+            manager.play(owner, id, Arc::new(Storage(bytes.to_vec())), &path(), MediaOptions::default(), 0).unwrap();
+            assert!(manager.status(ClientId(5), id).is_none());
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let (mut sound, mut video, mut now) = (false, false, 0);
+            loop {
+                now += 5;
+                let updates = manager.tick(now).unwrap();
+                sound |= updates.audio.iter().any(|u| matches!(&u.request,
+                    AudioRequest::PlayPcm { .. }));
+                for frame in &updates.frames {
+                    assert_eq!((frame.client, frame.id), (owner, id));
+                    assert_eq!((frame.frame.width, frame.frame.height), (48, 32));
+                    video = true;
+                }
+                let status = manager.status(owner, id).unwrap();
+                assert!(status.error.is_none(), "{id}: {:?}", status.error);
+                if status.state == MediaState::Ended {
+                    assert_eq!(status.decoded_frames, 4);
+                    break;
+                }
+                assert!(Instant::now() < deadline, "{id} never reached EOF: {status:?}");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert!(sound && video, "{id} sound={sound} video={video}");
         }
     }
 

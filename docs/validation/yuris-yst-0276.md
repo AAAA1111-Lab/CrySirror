@@ -633,7 +633,9 @@ Ruffle. Ending the movie removes the layer and releases its surface.
 This path is not a 009 or 011 playback result. Original 009 references an
 absent SWF. Original 011 supplies a small SWF wrapper but its authoring
 notes require an independently supplied, matching FLV. Companion-resource
-playback and a video decoder are not wired into this embedded service.
+playback is not wired into this embedded service. The separate shared
+[FLV reader and media worker](shared-flv.md) do not change embedded
+Ruffle resource permissions or establish 011 playback.
 It does not fall back to filesystem paths or substitute another asset.
 
 The self-authored offscreen Runtime check is self-contained:
