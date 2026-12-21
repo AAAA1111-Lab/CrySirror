@@ -56,3 +56,15 @@ The two desktop launchers are not copied between repositories.
   input, and owner-aware EXCALL COPY_FROM. Nine targeted release tests
   passed. Other upstream host, platform and integration changes are not
   represented by these receipts.
+
+The follow-up 03c74a6 port keeps the exact button group reference across
+original-format saves, resolves relative indices in their owning stage,
+and projects speaker-window visibility and frame sizing independently.
+Fifteen targeted release tests passed. This does not replace the main
+message-window animation or change the backlog schema.
+
+The RealLive owner/return/key-wait follow-up ports script automatic timing
+and retained-input behavior rather than copying the upstream presentation
+loop. Thirteen focused release tests passed. System-menu CALL_PUSH/CALL_POP
+is not reported as synchronized: it would also need to snapshot and restore
+the host-owned presentation, not just clone the VM state.
