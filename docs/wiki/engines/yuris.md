@@ -3,9 +3,11 @@
 [Engine Wiki](../README.md) · Adapter IDs: `yuris` (ERIS), `yuris-yst` (standalone loose YST) · Mode: `adopt`
 
 Support is scoped to **unprotected loose-source** authoring witnesses from
-the four listed YU-RIS release packages, not commercial distributions or
-compiled script packs. The original runtime is not embedded or called.
+four ERIS releases and the separate 0.276 standalone YST demo bundle.
+Commercial distributions and compiled or packaged scripts are not validated.
+The original runtime is not embedded or called.
 
+- [history and per-release coverage inventory](../../validation/yuris-all-release-scope.md)
 - [adapter setup and limitations](../../../crates/crysirror-yuris/README.md)
 - [native source contracts](../../native-api/yuris.md)
 - [stock loose-project verification matrix](../../validation/yuris-eris-release-matrix.md)
