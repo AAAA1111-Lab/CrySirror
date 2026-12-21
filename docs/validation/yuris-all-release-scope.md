@@ -16,7 +16,7 @@ describes the verified native routes separately.
 | Evidence | Results |
 | --- | --- |
 | Official ERIS authoring distributions with Metal title and dialogue | 4 (β3 0.292/0.92, β4.5 0.466/0.19, β4.7 0.479/0.14, β4.8 0.495/0.32) |
-| Additional official 0.276 plain YST demo bundle | 11 demos in the bundle. 0 recognized at `a1b35c03`; standalone native Runtime now runs `sample_005` to its authored ending ([details](yuris-yst-0276.md)) |
+| Additional official 0.276 plain YST demo bundle | 11 demos in the bundle. 0 recognized at `a1b35c03`; standalone native Runtime verifies the `sample_005` scale/rotation and `sample_006` pointer-drag routes ([details](yuris-yst-0276.md)) |
 | Other dated entries without a reference sample identified in this audit | 416 |
 | Verified loose compiled YBN / unprotected packaged YPF | 0 / 0 |
 
@@ -31,3 +31,7 @@ describes encryption in YPF. [The author also notes](https://yu-ris.net/forum/yu
 revisions to the YPF/YBN formats; a future test on a confirmed unprotected
 sample applies only to its verified format revision. The inventory does not
 claim a YBN/YPF loader or process protected data.
+
+The [E-mote bridge](yuris-eris-emote.md) uses the existing native Eluna
+backend and has separate author-created plaintext-model evidence. It does not
+change the official β4.8 E-mote model result or the compiled/package totals.
