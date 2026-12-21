@@ -587,3 +587,93 @@ fn official_standalone_tutorial_uses_original_independent_rule_transitions() {
     );
     assert_eq!(phase(&rt, "13"), 1.);
 }
+
+#[test]
+#[ignore = "set CRYSIRROR_YST_0276_BUNDLE to the original 11-demo directory"]
+fn official_standalone_shooter_starts_moves_and_fires_from_keyboard() {
+    let save = tempfile::tempdir().unwrap();
+    let mut rt = boot(&bundle().join("sample_003"), save.path());
+    let frame = |r: &mut Runtime, down, pressed| {
+        let f = InputFrame {
+            buttons_down: down,
+            buttons_pressed: pressed,
+            ..Default::default()
+        };
+        r.host
+            .publish_input_sources(crysirror_core::service::InputSourcesFrame {
+                keyboard_pointer: f,
+                ..Default::default()
+            })
+            .unwrap();
+        r.tick(17, f).unwrap();
+    };
+    let layer = |r: &Runtime, id: &str| r.inspect()["engine"]["layers"]["clients"]["1"][id].clone();
+    let x = |r: &Runtime, id: &str| layer(r, id)["rect"][0].as_f64().unwrap();
+    let y = |r: &Runtime, id: &str| layer(r, id)["rect"][1].as_f64().unwrap();
+
+    for _ in 0..400 {
+        frame(&mut rt, 0, 0);
+        if layer(&rt, "11001")["visible"] == true {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert_eq!(layer(&rt, "11001")["paint"]["asset"], "cg/title.jpg");
+    let mut visible = false;
+    let mut hidden = false;
+    for _ in 0..40 {
+        frame(&mut rt, 0, 0);
+        visible |= layer(&rt, "11002")["visible"] == true;
+        hidden |= layer(&rt, "11002")["visible"] == false;
+    }
+    assert!(visible && hidden);
+    assert_eq!(layer(&rt, "11001")["visible"], true);
+    assert_eq!(layer(&rt, "50001")["visible"], false);
+
+    // One real key edge, no script-state changes or forced play label.
+    frame(&mut rt, buttons::ENTER, buttons::ENTER);
+    for _ in 0..120 {
+        frame(&mut rt, 0, 0);
+        if layer(&rt, "50001")["visible"] == true {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert!(layer(&rt, "11001").is_null());
+    assert_eq!(layer(&rt, "50001")["paint"]["asset"], "cg/player.png");
+    assert_eq!([x(&rt, "50001"), y(&rt, "50001")], [80., 220.]);
+    assert_eq!(layer(&rt, "10001")["paint"]["asset"], "cg/bg.jpg");
+    let scrolling = x(&rt, "10001");
+
+    frame(
+        &mut rt,
+        buttons::RIGHT | buttons::UP,
+        buttons::RIGHT | buttons::UP,
+    );
+    for _ in 0..13 {
+        frame(&mut rt, buttons::RIGHT | buttons::UP, 0);
+    }
+    frame(&mut rt, 0, 0);
+    assert!(x(&rt, "50001") > 110. && y(&rt, "50001") < 200.);
+    assert!(x(&rt, "10001") < scrolling);
+    assert_eq!(layer(&rt, "20020")["paint"]["asset"], "cg/num_10.jpg");
+
+    frame(&mut rt, buttons::KEY_Z, buttons::KEY_Z);
+    let mut shot = None;
+    for _ in 0..12 {
+        frame(&mut rt, 0, 0);
+        if layer(&rt, "100001")["visible"] == true {
+            shot = Some(x(&rt, "100001"));
+            break;
+        }
+    }
+    let first = shot.expect("original shot sprite never appeared");
+    assert_eq!(layer(&rt, "100001")["paint"]["asset"], "cg/player_tama.jpg");
+    assert_eq!(layer(&rt, "100001")["blend"], "screen");
+    assert_eq!(layer(&rt, "100002")["visible"], false);
+    for _ in 0..6 {
+        frame(&mut rt, 0, 0);
+    }
+    assert!(x(&rt, "100001") > first);
+    assert_eq!(layer(&rt, "100002")["visible"], false);
+}

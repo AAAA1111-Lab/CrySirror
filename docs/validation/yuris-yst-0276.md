@@ -299,3 +299,30 @@ partial masks (0.922 and 0.422), and frame 1130 shows the original dialogue
 after all three rules finish. A further input replay leaves the completed
 transition section and reaches `script/sample.yst:381`, where `CGACT[COPY=1]`
 is not yet implemented. The release library suite passed 16/16.
+
+## Original scrolling shooter: keyboard entry and play
+
+The 003 launcher probe previously stopped at the title's first key query.
+The native input adapter now reads owner-admitted keyboard/controller
+samples, leaving a press latched until the next VM script tick so a short
+press is not lost across a 30 Hz script wait. It implements the original
+two-selector pad query syntax with CrySirror’s normalized controller
+order. An unconnected pad is reported as unpressed when the host actually
+provides an empty controller observation. Physical gamepad behavior and a
+specific Windows DirectInput numbering scheme are not claimed.
+
+The original score call copies each source digit image into its existing
+layer via image-only `COPY2`; signed loop jumps respect GOSUB boundaries.
+The original play routines use the engine’s bounded session-local seeded
+random stream and numeric destination operands. It does not claim the
+original Windows random sequence.
+
+The release Runtime test on the unchanged sample confirms the title's
+blinking prompt and actual Enter start, then the original scrolling
+background and score sprites. A held Right+Up moves the ship off its
+original (80, 220) point, and one actual Z press produces one original
+screen-blended shot that moves to the right. This passes through the
+original game loop rather than forcing its starting label. The release
+suite passed all nine original route tests across eight different demos.
+No full shooter run, loss/restart, enemy wave/collision parity, or
+native Win32 framebuffer comparison was established by this route.

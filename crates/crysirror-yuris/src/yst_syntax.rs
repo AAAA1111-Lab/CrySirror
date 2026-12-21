@@ -153,6 +153,8 @@ impl Num {
                 ensure!(b != 0., "YST remainder by zero");
                 a % b
             }
+            "||" => return Ok(Self(f64::from(u8::from(a != 0. || b != 0.)), false)),
+            "&&" => return Ok(Self(f64::from(u8::from(a != 0. && b != 0.)), false)),
             "==" => return Ok(Self(f64::from(u8::from(a == b)), false)),
             "!=" => return Ok(Self(f64::from(u8::from(a != b)), false)),
             "<=" => return Ok(Self(f64::from(u8::from(a <= b)), false)),
@@ -171,11 +173,11 @@ impl Num {
 
 pub(super) fn expr(
     source: &str,
-    var: impl Fn(&str, Option<i64>) -> Result<(f64, bool)>,
+    var: impl Fn(&str, &[i64]) -> Result<(f64, bool)>,
 ) -> Result<(f64, bool)> {
     ensure!(source.len() <= 384, "YST expression budget");
     let mut p = Expr { rest: source, var };
-    let n = p.parse(0, 0)?;
+    let n = p.parse(0, 0, true)?;
     ensure!(p.rest.trim().is_empty(), "invalid YST expression: {source}");
     Ok((n.0, n.1))
 }
@@ -184,7 +186,7 @@ struct Expr<'a, F> {
     rest: &'a str,
     var: F,
 }
-impl<F: Fn(&str, Option<i64>) -> Result<(f64, bool)>> Expr<'_, F> {
+impl<F: Fn(&str, &[i64]) -> Result<(f64, bool)>> Expr<'_, F> {
     fn take(&mut self, token: &str) -> bool {
         self.rest = self.rest.trim_start();
         if let Some(r) = self.rest.strip_prefix(token) {
@@ -194,17 +196,17 @@ impl<F: Fn(&str, Option<i64>) -> Result<(f64, bool)>> Expr<'_, F> {
             false
         }
     }
-    fn parse(&mut self, minimum: u8, depth: u8) -> Result<Num> {
+    fn parse(&mut self, minimum: u8, depth: u8, evaluate: bool) -> Result<Num> {
         ensure!(depth <= 32, "YST expression nesting budget");
         let mut lhs = if self.take("(") {
-            let n = self.parse(0, depth + 1)?;
+            let n = self.parse(0, depth + 1, evaluate)?;
             ensure!(self.take(")"), "unclosed YST parenthesis");
             n
         } else if self.take("-") {
-            let n = self.parse(4, depth + 1)?;
+            let n = self.parse(6, depth + 1, evaluate)?;
             Num(-n.0, n.1)
         } else if self.take("+") {
-            self.parse(4, depth + 1)?
+            self.parse(6, depth + 1, evaluate)?
         } else if self.take("@") {
             let len = self
                 .rest
@@ -214,15 +216,25 @@ impl<F: Fn(&str, Option<i64>) -> Result<(f64, bool)>> Expr<'_, F> {
             ensure!(len > 0, "missing YST variable name");
             let name = self.rest[..len].to_ascii_uppercase();
             self.rest = &self.rest[len..];
-            let index = if self.take("(") {
-                let n = self.parse(0, depth + 1)?;
+            let mut indices = [0i64; 2];
+            let mut count = 0;
+            if self.take("(") {
+                loop {
+                    ensure!(count < indices.len(), "YST variable selector budget");
+                    indices[count] = self.parse(0, depth + 1, evaluate)?.0 as i64;
+                    count += 1;
+                    if !self.take(",") {
+                        break;
+                    }
+                }
                 ensure!(self.take(")"), "unclosed YST variable index");
-                Some(n.0 as i64)
+            }
+            if evaluate {
+                let (value, float) = (self.var)(&name, &indices[..count])?;
+                Num(value, float)
             } else {
-                None
-            };
-            let (value, float) = (self.var)(&name, index)?;
-            Num(value, float)
+                Num(0., false)
+            }
         } else if self.take("0x") || self.take("0X") {
             let len = self.rest.bytes().take_while(u8::is_ascii_hexdigit).count();
             let value = u32::from_str_radix(&self.rest[..len], 16).context("YST hex literal")?;
@@ -246,17 +258,19 @@ impl<F: Fn(&str, Option<i64>) -> Result<(f64, bool)>> Expr<'_, F> {
         loop {
             self.rest = self.rest.trim_start();
             let Some((op, prec)) = [
-                ("==", 1),
-                ("!=", 1),
-                ("<=", 1),
-                (">=", 1),
-                ("<", 1),
-                (">", 1),
-                ("+", 2),
-                ("-", 2),
-                ("*", 3),
-                ("/", 3),
-                ("%", 3),
+                ("||", 1),
+                ("&&", 2),
+                ("==", 3),
+                ("!=", 3),
+                ("<=", 3),
+                (">=", 3),
+                ("<", 3),
+                (">", 3),
+                ("+", 4),
+                ("-", 4),
+                ("*", 5),
+                ("/", 5),
+                ("%", 5),
             ]
             .into_iter()
             .find(|(op, _)| self.rest.starts_with(op)) else {
@@ -266,7 +280,11 @@ impl<F: Fn(&str, Option<i64>) -> Result<(f64, bool)>> Expr<'_, F> {
                 break;
             }
             self.take(op);
-            lhs = lhs.binary(self.parse(prec + 1, depth + 1)?, op)?;
+            let short_circuit = (op == "||" && lhs.0 != 0.) || (op == "&&" && lhs.0 == 0.);
+            let rhs = self.parse(prec + 1, depth + 1, evaluate && !short_circuit)?;
+            if evaluate {
+                lhs = lhs.binary(rhs, op)?;
+            }
         }
         Ok(lhs)
     }
@@ -297,9 +315,9 @@ mod tests {
     }
     #[test]
     fn integer_promotion_comparison_and_index() {
-        let resolve = |name: &str, index: Option<i64>| match (name, index) {
-            ("REAL", None) => Ok((0.51, true)),
-            ("INDEXED", Some(2)) => Ok((2., false)),
+        let resolve = |name: &str, index: &[i64]| match (name, index) {
+            ("REAL", []) => Ok((0.51, true)),
+            ("INDEXED", [2]) => Ok((2., false)),
             _ => bail!("unknown test variable"),
         };
         assert_eq!(expr("7/3*4 == 8", resolve).unwrap(), (1., false));
@@ -307,5 +325,14 @@ mod tests {
         assert_eq!(expr("@INDEXED(1+1) - 0x4", resolve).unwrap(), (-2., false));
         assert!(expr("1/0", resolve).is_err());
         assert!(expr("2 .. 3", resolve).is_err());
+        assert_eq!(
+            expr("1 || 0 && @SKIPPED(0,2)", resolve).unwrap(),
+            (1., false)
+        );
+        assert_eq!(
+            expr("1 + 2 > 2 && 0 || @INDEXED(2) == 2", resolve).unwrap(),
+            (1., false)
+        );
+        assert_eq!(expr("0 && 1/0", resolve).unwrap(), (0., false));
     }
 }

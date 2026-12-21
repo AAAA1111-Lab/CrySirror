@@ -2,6 +2,7 @@
 //! Native standalone loose YST subset. ERIS is a separate profile.
 use super::{
     source,
+    yst_input::Controls,
     yst_pointer::{Coverage, HitValue, Pointer},
     yst_syntax as syn,
     yst_ui::{Dialog, MenuDecl, Menus},
@@ -10,7 +11,10 @@ use anyhow::{Context, Result, bail, ensure};
 use crysirror_core::{
     Error,
     path::{Mount, VfsPath},
-    service::{ClientStorage, HostServices, InputFrame, buttons},
+    service::{
+        ClientStorage, HostServices, InputFrame, SessionSeedQuery, SessionSeedSource,
+        SessionSeedState, buttons,
+    },
     state::ClientId,
     vm::{VmAdapter, VmYield},
 };
@@ -358,6 +362,7 @@ impl LayerTransition {
 struct Repeat {
     start: usize,
     end: usize,
+    call_depth: usize,
     counter: u32,
     count: Option<u32>,
 }
@@ -454,6 +459,12 @@ struct Runtime {
     fps: u32,
     input: u64,
     mouse_enabled: bool,
+    keyboard_enabled: bool,
+    controller_enabled: bool,
+    controls: Controls,
+    controls_next: bool,
+    seed: Option<Box<dyn SessionSeedQuery>>,
+    random: Option<u64>,
     pointer: Pointer,
     coverage: Coverage,
     halt: bool,
@@ -490,6 +501,12 @@ impl Runtime {
             fps: 60,
             input: ADVANCE,
             mouse_enabled: true,
+            keyboard_enabled: true,
+            controller_enabled: true,
+            controls: Controls::default(),
+            controls_next: true,
+            seed: None,
+            random: None,
             pointer: Pointer::default(),
             coverage: Coverage::default(),
             halt: false,
@@ -526,17 +543,33 @@ impl Runtime {
         syn::expr(raw, |name, index| {
             // These describe CrySirror's virtual canvas, per-project sound
             // admission and writable save capability, not Windows APIs.
+            let digital = |value: Option<i32>| {
+                value
+                    .map(|v| (f64::from(v), false))
+                    .with_context(|| format!("unsupported YST input variable @{name}"))
+            };
             match (name, index) {
-                ("_SCREEN_COLOR", None) => Ok((32., false)),
-                ("_OS_SOUND", None) => Ok((f64::from(u8::from(self.config.sound)), false)),
-                ("_MEDIA_READONLY", None) => Ok((0., false)),
-                ("_MOUSE_X", None) => Ok((f64::from(self.pointer.point[0]), false)),
-                ("_MOUSE_Y", None) => Ok((f64::from(self.pointer.point[1]), false)),
-                ("_MOUSE_L", None) => Ok((f64::from(self.pointer.left), false)),
-                ("_MOUSE_R", None) => Ok((f64::from(self.pointer.right), false)),
-                ("_MENUCODE", None) => Ok((f64::from(self.menu_code), false)),
-                ("_PAI", None) => Ok((std::f64::consts::PI, true)),
-                ("_LC", None) => Ok((
+                (name, []) if name.starts_with("_KEY_") => digital(self.controls.key(name)),
+                ("_PAD_UP", [n]) => digital(self.controls.pad(*n, 17)),
+                ("_PAD_DOWN", [n]) => digital(self.controls.pad(*n, 18)),
+                ("_PAD_LEFT", [n]) => digital(self.controls.pad(*n, 19)),
+                ("_PAD_RIGHT", [n]) => digital(self.controls.pad(*n, 20)),
+                ("_PAD_BUTTON", [n, m]) if (0..17).contains(m) => {
+                    digital(self.controls.pad(*n, *m as usize))
+                }
+                (name, _) if name.starts_with("_PAD_") => {
+                    bail!("unsupported YST pad selector @{name}")
+                }
+                ("_SCREEN_COLOR", []) => Ok((32., false)),
+                ("_OS_SOUND", []) => Ok((f64::from(u8::from(self.config.sound)), false)),
+                ("_MEDIA_READONLY", []) => Ok((0., false)),
+                ("_MOUSE_X", []) => Ok((f64::from(self.pointer.point[0]), false)),
+                ("_MOUSE_Y", []) => Ok((f64::from(self.pointer.point[1]), false)),
+                ("_MOUSE_L", []) => Ok((f64::from(self.pointer.left), false)),
+                ("_MOUSE_R", []) => Ok((f64::from(self.pointer.right), false)),
+                ("_MENUCODE", []) => Ok((f64::from(self.menu_code), false)),
+                ("_PAI", []) => Ok((std::f64::consts::PI, true)),
+                ("_LC", []) => Ok((
                     f64::from(
                         self.current
                             .repeats
@@ -546,29 +579,33 @@ impl Runtime {
                     ),
                     false,
                 )),
-                ("_OS_TIME", Some(0)) => Ok((
+                ("_OS_TIME", [0]) => Ok((
                     self.now.saturating_sub(self.start_ms.unwrap_or(self.now)) as f64,
                     false,
                 )),
-                (_, None) => self
+                (_, []) => self
                     .current
                     .nums
                     .get(name)
                     .or_else(|| self.globals.get(name))
                     .copied()
                     .with_context(|| format!("unbound YST variable @{name}")),
-                (_, Some(index)) => {
+                (_, [index]) => {
                     let array = self
                         .current
                         .arrays
                         .get(name)
                         .or_else(|| self.global_arrays.get(name))
                         .with_context(|| format!("unbound YST array @{name}"))?;
-                    let value = array.values.get(usize::try_from(index)?).with_context(|| {
-                        format!("YST array index out of bounds: @{name}({index})")
-                    })?;
+                    let value = array
+                        .values
+                        .get(usize::try_from(*index)?)
+                        .with_context(|| {
+                            format!("YST array index out of bounds: @{name}({index})")
+                        })?;
                     Ok((*value, array.float))
                 }
+                _ => bail!("unsupported multidimensional YST variable @{name}"),
             }
         })
     }
@@ -641,17 +678,46 @@ impl Runtime {
         declare: Option<bool>,
         global: bool,
     ) -> Result<()> {
-        let (name, selector) = left.trim().split_once('(').unwrap();
-        let selector = selector
-            .strip_suffix(')')
-            .context("unclosed YST array selector")?;
-        let name = Self::variable(name)?;
+        let (name, index) = self.array_target(left)?;
         let mut value = rhs.map(|v| self.n(v)).transpose()?.unwrap_or(0.);
-        let index = self.integer(selector, 0, 4096)? as usize;
         if arithmetic != 0. {
             ensure!(declare.is_none(), "YST compound array declaration");
             value = self.n(left)? + arithmetic * value;
         }
+        ensure!(
+            declare.is_some() || rhs.is_some(),
+            "missing YST array assignment value"
+        );
+        self.write_array(name, index, value, declare, global)
+    }
+    fn array_target(&self, raw: &str) -> Result<(String, usize)> {
+        let (name, selector) = raw
+            .trim()
+            .split_once('(')
+            .context("missing YST array selector")?;
+        let selector = selector
+            .strip_suffix(')')
+            .context("unclosed YST array selector")?;
+        let name = Self::variable(name)?;
+        let index = self.integer(selector, 0, 4096)? as usize;
+        Ok((name, index))
+    }
+    fn write_value(&mut self, raw: &str, value: f64) -> Result<()> {
+        if raw.contains('(') {
+            let (name, index) = self.array_target(raw)?;
+            self.write_array(name, index, value, None, false)
+        } else {
+            self.write(Self::variable(raw)?, value, None, false)
+        }
+    }
+    fn write_array(
+        &mut self,
+        name: String,
+        index: usize,
+        value: f64,
+        declare: Option<bool>,
+        global: bool,
+    ) -> Result<()> {
         ensure!(
             value.is_finite() && value.abs() <= 9_007_199_254_740_992.,
             "YST array value range"
@@ -680,7 +746,6 @@ impl Runtime {
                 },
             );
         } else {
-            ensure!(rhs.is_some(), "missing YST array assignment value");
             let array = dest
                 .get_mut(&name)
                 .with_context(|| format!("unbound YST array @{name}"))?;
@@ -1097,6 +1162,18 @@ impl Runtime {
                 .cloned()
                 .unwrap_or_else(|| Layer::new(dst as i32))
         };
+        if a.contains_key("COPY2") {
+            only(&a, &["NO", "ID", "NO2", "ID2", "COPY2"])?;
+            self.arg(&a, "COPY2", 1, 1)?;
+            ensure!(
+                src.text.is_none() && src.rotate_deg == 0.,
+                "YST COPY2 requires a plain image layer"
+            );
+            l.asset = src.asset;
+            l.rect[2..].copy_from_slice(&src.rect[2..]);
+            l.text = None;
+            return self.insert(dst, l);
+        }
         if a.contains_key("TEXT") {
             only(&a, &["ID", "NO", "TEXT", "SETSTR"])?;
             self.arg(&a, "TEXT", 1, 1)?;
@@ -1263,6 +1340,7 @@ impl Runtime {
         if self.halt {
             return Ok(VmYield::Halted);
         }
+        let mut consumed = host.ui_input_owned(self.id).unwrap_or(false);
         if let Some(dialog) = &self.dialog {
             let Some(result) = dialog.poll(host, self.id)? else {
                 return Ok(VmYield::WaitForInput);
@@ -1282,6 +1360,35 @@ impl Runtime {
             }
             // A modal result consumed this input edge.
             input.buttons_pressed = 0;
+            consumed = true;
+        }
+        let sources = match host.input_sources(self.id) {
+            Ok(o) => Some(o.sources),
+            Err(Error::Unsupported(_)) => None,
+            Err(e) => return Err(e.into()),
+        };
+        self.controls.observe(
+            input,
+            sources.as_ref(),
+            self.keyboard_enabled,
+            self.controller_enabled,
+            consumed,
+        );
+        if let Some(seed) = &mut self.seed {
+            match seed.poll()? {
+                SessionSeedState::Pending => return Ok(VmYield::BudgetExhausted),
+                SessionSeedState::Ready(material) => {
+                    ensure!(
+                        material.client == self.id && material.words.len() == 2,
+                        "wrong YST RNG seed"
+                    );
+                    self.random =
+                        Some(u64::from(material.words[0]) | u64::from(material.words[1]) << 32);
+                    self.seed = None;
+                }
+                SessionSeedState::Failed(msg) => bail!("YST RNG seed: {msg}"),
+                SessionSeedState::Cancelled => bail!("YST RNG seed cancelled"),
+            }
         }
         self.menus.poll(host, self.id)?;
         if self.menu_code == 0 {
@@ -1335,7 +1442,8 @@ impl Runtime {
                 (VmYield::WaitUntil(a), _) | (_, VmYield::WaitUntil(a)) => VmYield::WaitUntil(a),
                 _ => VmYield::WaitForInput,
             };
-            if self.halt || self.dialog.is_some() || self.coverage.pending() {
+            if self.halt || self.dialog.is_some() || self.coverage.pending() || self.seed.is_some()
+            {
                 break;
             }
         }
@@ -1375,6 +1483,10 @@ impl Runtime {
             self.current.wait_us = None;
             self.current.wait_cursor_us = Some(at);
         }
+        if self.current_id.is_none() && self.controls_next {
+            self.controls.advance();
+            self.controls_next = false;
+        }
         if let Some(tail) = self.current.text_tail.take() {
             self.say(&tail)
                 .with_context(|| format!("YST {}:{}", self.current.last, self.current.line))?;
@@ -1406,7 +1518,7 @@ impl Runtime {
             self.current.line = line.number;
             self.execute(host, at, global, line.op)
                 .with_context(|| format!("YST {}:{}", self.current.last, self.current.line))?;
-            if self.coverage.pending() {
+            if self.coverage.pending() || self.seed.is_some() {
                 return Ok(VmYield::BudgetExhausted);
             }
             if self.halt || self.current.done {
@@ -1599,6 +1711,66 @@ impl Runtime {
             test = p.branch_next[&test];
         }
     }
+    fn math(&mut self, host: &mut dyn HostServices, raw: &str, at: usize) -> Result<()> {
+        const OPS: [&str; 4] = ["SIN", "COS", "ATAN2", "RND"];
+        let a = syn::args(raw)?;
+        only(&a, &["SIN", "COS", "ATAN2", "RND", "LET", "SET", "SET2"])?;
+        let mut selected = OPS.into_iter().filter(|key| a.contains_key(*key));
+        let op = selected.next().context("missing YST MATH operation")?;
+        ensure!(selected.next().is_none(), "multiple YST MATH operations");
+        self.arg(&a, op, 1, 1)?;
+        let out = a.get("LET").context("missing YST MATH destination")?;
+        let first = a.get("SET").context("missing YST MATH value")?;
+        let second = a.get("SET2");
+        let value = match op {
+            "SIN" | "COS" => {
+                ensure!(second.is_none(), "unexpected YST trigonometric argument");
+                let angle = self.n(first)?;
+                if op == "SIN" {
+                    angle.sin()
+                } else {
+                    angle.cos()
+                }
+            }
+            "ATAN2" => self
+                .n(first)?
+                .atan2(self.n(second.context("missing YST ATAN2 denominator")?)?),
+            "RND" => {
+                let low = i64::from(self.integer(first, i32::MIN, i32::MAX)?);
+                let high = i64::from(self.integer(
+                    second.context("missing YST RND high bound")?,
+                    i32::MIN,
+                    i32::MAX,
+                )?);
+                ensure!(high >= low, "inverted YST random range");
+                let Some(state) = self.random.as_mut() else {
+                    self.seed =
+                        Some(host.begin_session_seed(self.id, SessionSeedSource::Os { words: 2 })?);
+                    self.current.pc = at;
+                    return Ok(());
+                };
+                let span = (high - low + 1) as u64;
+                let threshold = span.wrapping_neg() % span;
+                let mut word = None;
+                // Session-local game stream, not a Windows RNG equivalence claim.
+                for _ in 0..16 {
+                    *state = state.wrapping_add(0x9e3779b97f4a7c15);
+                    let mut mixed = *state;
+                    mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
+                    mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94d049bb133111eb);
+                    mixed ^= mixed >> 31;
+                    if mixed >= threshold {
+                        word = Some(mixed);
+                        break;
+                    }
+                }
+                (low + (word.context("YST RNG sampling budget")? % span) as i64) as f64
+            }
+            _ => unreachable!(),
+        };
+        self.write_value(out, value)
+    }
+
     fn execute(
         &mut self,
         host: &mut dyn HostServices,
@@ -1782,6 +1954,7 @@ impl Runtime {
                             .current
                             .repeats
                             .last()
+                            .filter(|r| r.call_depth == self.current.calls.len())
                             .is_some_and(|r| pc < r.start || pc > r.end)
                         {
                             bail!("YST GO outside current loop is not supported");
@@ -1791,6 +1964,9 @@ impl Runtime {
                     "RETURN" => {
                         ensure!(raw.is_empty(), "unexpected YST RETURN arguments");
                         if let Some(pc) = self.current.calls.pop() {
+                            self.current
+                                .repeats
+                                .retain(|r| r.call_depth <= self.current.calls.len());
                             self.current.pc = pc;
                         } else if self.current_id.is_some() {
                             self.current.done = true;
@@ -1814,6 +1990,7 @@ impl Runtime {
                             self.current.repeats.push(Repeat {
                                 start: at,
                                 end,
+                                call_depth: self.current.calls.len(),
                                 counter: 1,
                                 count,
                             });
@@ -1849,33 +2026,22 @@ impl Runtime {
                             "YST LOOPBREAK outside active loop"
                         );
                         let len = self.current.repeats.len() - n;
+                        ensure!(
+                            self.current.repeats[len].call_depth == self.current.calls.len(),
+                            "YST LOOPBREAK crosses a GOSUB boundary"
+                        );
                         self.current.pc = self.current.repeats[len].end + 1;
                         self.current.repeats.truncate(len);
                     }
-                    "MATH" => {
-                        let a = syn::args(&raw)?;
-                        only(&a, &["SIN", "COS", "LET", "SET"])?;
-                        let op = match (a.contains_key("SIN"), a.contains_key("COS")) {
-                            (true, false) => "SIN",
-                            (false, true) => "COS",
-                            _ => bail!("unsupported YST MATH mode"),
-                        };
-                        self.arg(&a, op, 1, 1)?;
-                        let name =
-                            Self::variable(a.get("LET").context("missing YST MATH destination")?)?;
-                        let angle = self.n(a.get("SET").context("missing YST MATH value")?)?;
-                        let value = if op == "SIN" {
-                            angle.sin()
-                        } else {
-                            angle.cos()
-                        };
-                        self.write(name, value, None, false)?;
-                    }
+                    "MATH" => self.math(host, &raw, at)?,
                     "WAIT" => {
                         let a = syn::args(&raw)?;
                         only(&a, &["FRAME"])?;
                         let n = self.arg(&a, "FRAME", 0, 65_535)? as u64;
                         if n > 0 {
+                            if self.current_id.is_none() {
+                                self.controls_next = true;
+                            }
                             let now = self.now.saturating_mul(1000);
                             // Carry sub-tick phase across consecutive WAITs
                             // instead of rounding every 60 Hz frame to 17 ms.
@@ -1921,10 +2087,11 @@ impl Runtime {
                         if self.mouse_enabled {
                             self.input |= buttons::MOUSE_LEFT;
                         }
-                        if self.arg(&a, "KEY", 0, 1)? != 0 {
+                        self.keyboard_enabled = self.arg(&a, "KEY", 0, 1)? != 0;
+                        if self.keyboard_enabled {
                             self.input |= buttons::ENTER | buttons::SPACE;
                         }
-                        self.arg(&a, "PAD", 0, 1)?;
+                        self.controller_enabled = self.arg(&a, "PAD", 0, 1)? != 0;
                     }
                     "DIALOG" => self.dialog(&raw, host)?,
                     "END" => {

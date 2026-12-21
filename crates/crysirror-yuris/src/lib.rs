@@ -7,6 +7,7 @@ mod legacy;
 mod source;
 mod vm;
 mod yst;
+mod yst_input;
 mod yst_pointer;
 mod yst_syntax;
 mod yst_ui;
