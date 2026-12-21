@@ -93,3 +93,60 @@ fn official_standalone_scale_rotate_and_halt() {
     assert_eq!(final_state["halted"], true, "{final_state}");
     assert_eq!(final_state["dialogue"], "ｍ（＿　＿）ｍ\n");
 }
+
+#[test]
+#[ignore = "set CRYSIRROR_YST_0276_DRAG_REFERENCE to the original sample_006 directory"]
+fn official_standalone_drag_obeys_source_alpha_and_release() {
+    let root =
+        std::path::PathBuf::from(std::env::var_os("CRYSIRROR_YST_0276_DRAG_REFERENCE").unwrap());
+    let save = tempfile::tempdir().unwrap();
+    let mut rt = boot(&root, save.path());
+    let rect = |r: &Runtime| {
+        r.inspect()["engine"]["layers"]["clients"]["1"]
+            .as_object()
+            .into_iter()
+            .flat_map(|layers| layers.values())
+            .find(|layer| layer["paint"]["asset"] == "cg/tip.png")
+            .map(|layer| layer["rect"].clone())
+    };
+    let sample = |rt: &mut Runtime, [x, y]: [i32; 2], held: bool, pressed: bool| {
+        rt.tick(
+            17,
+            InputFrame {
+                pointer_x: x,
+                pointer_y: y,
+                buttons_down: if held { buttons::MOUSE_LEFT } else { 0 },
+                buttons_pressed: if pressed { buttons::MOUSE_LEFT } else { 0 },
+            },
+        )
+        .unwrap();
+    };
+    for _ in 0..400 {
+        sample(&mut rt, [0, 0], false, false);
+        if rect(&rt).is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert_eq!(rect(&rt), Some(json!([0., 0., 240., 180.])));
+    // Top-left is transparent in the original image. Moving onto an opaque
+    // texel without pressing again must not start the drag.
+    sample(&mut rt, [0, 0], true, true);
+    for _ in 0..400 {
+        sample(&mut rt, [0, 0], true, false);
+        if state(&rt)["coverage_pending"] == false {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert_eq!(state(&rt)["coverage_pending"], false);
+    sample(&mut rt, [50, 50], true, false);
+    assert_eq!(rect(&rt), Some(json!([0., 0., 240., 180.])));
+    sample(&mut rt, [50, 50], false, false);
+    sample(&mut rt, [50, 50], true, true);
+    sample(&mut rt, [90, 80], true, false);
+    assert_eq!(rect(&rt), Some(json!([40., 30., 240., 180.])));
+    sample(&mut rt, [90, 80], false, false);
+    sample(&mut rt, [100, 100], false, false);
+    assert_eq!(rect(&rt), Some(json!([40., 30., 240., 180.])));
+}

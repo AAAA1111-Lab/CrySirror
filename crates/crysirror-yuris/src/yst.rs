@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Native standalone loose YST subset. ERIS is a separate profile.
-use super::{source, yst_syntax as syn};
+use super::{
+    source,
+    yst_pointer::{Coverage, Pointer},
+    yst_syntax as syn,
+};
 use anyhow::{Context, Result, bail, ensure};
 use crysirror_core::{
     Error,
@@ -299,6 +303,7 @@ struct Repeat {
 struct Text {
     layer: u32,
     size: i32,
+    font: String,
     auto_click: bool,
     auto_page: bool,
     auto_return: bool,
@@ -310,6 +315,7 @@ impl Default for Text {
         Self {
             layer: 0,
             size: 24,
+            font: "default".into(),
             auto_click: false,
             auto_page: false,
             auto_return: false,
@@ -338,6 +344,8 @@ struct Runtime {
     line: usize,
     fps: u32,
     input: u64,
+    pointer: Pointer,
+    coverage: Coverage,
     wait_us: Option<u64>,
     wait_cursor_us: Option<u64>,
     click: bool,
@@ -367,6 +375,8 @@ impl Runtime {
             line: 0,
             fps: 60,
             input: ADVANCE,
+            pointer: Pointer::default(),
+            coverage: Coverage::default(),
             wait_us: None,
             wait_cursor_us: None,
             click: false,
@@ -408,6 +418,9 @@ impl Runtime {
                 ("_SCREEN_COLOR", None) => Ok((32., false)),
                 ("_OS_SOUND", None) => Ok((f64::from(u8::from(self.config.sound)), false)),
                 ("_MEDIA_READONLY", None) => Ok((0., false)),
+                ("_MOUSE_X", None) => Ok((f64::from(self.pointer.point[0]), false)),
+                ("_MOUSE_Y", None) => Ok((f64::from(self.pointer.point[1]), false)),
+                ("_MOUSE_L", None) => Ok((f64::from(self.pointer.left), false)),
                 ("_PAI", None) => Ok((std::f64::consts::PI, true)),
                 ("_LC", None) => Ok((
                     f64::from(
@@ -545,7 +558,7 @@ impl Runtime {
                 continue;
             };
             let paint = if id == self.text.layer && !self.text.content.is_empty() {
-                json!({"kind":"text","text":self.text.content,"font":"default","size":self.text.size,"color":[255,255,255,255]})
+                json!({"kind":"text","text":self.text.content,"font":self.text.font,"size":self.text.size,"color":[255,255,255,255]})
             } else if let Some(asset) = &l.asset {
                 json!({"kind":"image","asset":asset})
             } else {
@@ -604,6 +617,54 @@ impl Runtime {
             }
         }
         self.insert(id, l)
+    }
+    fn canvas_info(&mut self, raw: &str, host: &mut dyn HostServices) -> Result<()> {
+        let a = syn::args(raw)?;
+        only(&a, &["NO", "ID", "SX", "SY", "ONMOUSE2", "LET"])?;
+        let dest = Self::variable(a.get("LET").context("missing YST CGINFO destination")?)?;
+        let id = self.layer_id(&a, "NO", "ID")?;
+        let l = self.layers.get(&id).context("missing YST CGINFO layer")?;
+        match (
+            a.contains_key("SX"),
+            a.contains_key("SY"),
+            a.contains_key("ONMOUSE2"),
+        ) {
+            (true, false, false) => {
+                self.arg(&a, "SX", 1, 1)?;
+                self.write(dest, f64::from(l.rect[2]), None)?;
+            }
+            (false, true, false) => {
+                self.arg(&a, "SY", 1, 1)?;
+                self.write(dest, f64::from(l.rect[3]), None)?;
+            }
+            (false, false, true) => {
+                self.arg(&a, "ONMOUSE2", 1, 1)?;
+                ensure!(
+                    l.rotate_deg == 0.,
+                    "YST CGINFO alpha on rotated layers is not supported"
+                );
+                let x = self.pointer.point[0].saturating_sub(l.rect[0]);
+                let y = self.pointer.point[1].saturating_sub(l.rect[1]);
+                let asset = l.asset.as_ref().context("YST CGINFO has no source image")?;
+                if x < 0 || y < 0 || x >= l.rect[2] || y >= l.rect[3] {
+                    self.write(dest, 0., None)?;
+                } else {
+                    let size = host.image_size(self.id, asset)?;
+                    ensure!(
+                        size == [l.rect[2] as u32, l.rect[3] as u32],
+                        "YST CGINFO alpha on resized layers is not supported"
+                    );
+                    if let Some((dest, a)) =
+                        self.coverage
+                            .query(host, self.id, asset, dest, [x as u32, y as u32])?
+                    {
+                        self.write(dest, f64::from(a), None)?;
+                    }
+                }
+            }
+            _ => bail!("unsupported YST CGINFO mode"),
+        }
+        Ok(())
     }
     fn canvas_edit(&mut self, raw: &str) -> Result<()> {
         let a = syn::args(raw)?;
@@ -776,6 +837,17 @@ impl Runtime {
             self.wait_us = None;
             self.wait_cursor_us = Some(at);
         }
+        if self.coverage.pending() {
+            let Some((dest, alpha)) = self.coverage.poll()? else {
+                return Ok(VmYield::BudgetExhausted);
+            };
+            self.write(dest, f64::from(alpha), None)?;
+            // Resume the source instruction stream with the input associated
+            // with the original CGINFO query, not a newer pointer position.
+        } else {
+            self.pointer
+                .sample(input, self.input & buttons::MOUSE_LEFT != 0);
+        }
         for _ in 0..budget.min(2048) {
             let p = self.program.as_ref().unwrap();
             let global = self.init < p.globals.len();
@@ -797,6 +869,10 @@ impl Runtime {
             self.line = line.number;
             self.execute(host, at, global, line.op)
                 .with_context(|| format!("YST {}:{}", self.last, self.line))?;
+            if self.coverage.pending() {
+                self.publish(host)?;
+                return Ok(VmYield::BudgetExhausted);
+            }
             if self.halt {
                 self.publish(host)?;
                 return Ok(VmYield::Halted);
@@ -834,6 +910,7 @@ impl Runtime {
                 match name.as_str() {
                     "CG" => self.canvas_layer(&raw, host)?,
                     "CGACT" => self.canvas_edit(&raw)?,
+                    "CGINFO" => self.canvas_info(&raw, host)?,
                     "CGEND" => {
                         let a = syn::args(&raw)?;
                         only(&a, &["ID", "NO"])?;
@@ -844,8 +921,24 @@ impl Runtime {
                     "TEXT" => self.text_mode(&raw)?,
                     "FONT" => {
                         let a = syn::args(&raw)?;
-                        only(&a, &["SIZE"])?;
-                        self.text.size = self.arg(&a, "SIZE", 1, 128)?;
+                        only(&a, &["SIZE", "NAME"])?;
+                        if a.contains_key("SIZE") {
+                            self.text.size = self.arg(&a, "SIZE", 1, 128)?;
+                        }
+                        if let Some(name) = a.get("NAME") {
+                            let name = syn::value(name);
+                            ensure!(
+                                !name.is_empty()
+                                    && name.len() <= 128
+                                    && !name.chars().any(char::is_control),
+                                "YST font name"
+                            );
+                            // Original FONT NAME leaves the current face alone
+                            // if that family is not installed.
+                            if let Some(alias) = host.font_library(self.id)?.resolve_alias(name)? {
+                                self.text.font = alias;
+                            }
+                        }
                     }
                     "INT" | "G_INT" => self.assign(&raw, Some(false))?,
                     "FLT" | "G_FLT" => self.assign(&raw, Some(true))?,
@@ -1061,6 +1154,6 @@ impl VmAdapter for Runtime {
     }
     fn diagnostics(&self) -> Vec<u8> {
         serde_json::to_vec(&json!({"scope":"yst_loose","path":self.last,"line":self.line,"dialogue":self.text.content,
-            "pc":self.pc,"waiting_for_input":self.click,"halted":self.halt,"loops":self.repeats.len()})).unwrap_or_default()
+            "pc":self.pc,"coverage_pending":self.coverage.pending(),"waiting_for_input":self.click,"halted":self.halt,"loops":self.repeats.len()})).unwrap_or_default()
     }
 }

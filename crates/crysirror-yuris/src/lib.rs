@@ -7,6 +7,7 @@ mod legacy;
 mod source;
 mod vm;
 mod yst;
+mod yst_pointer;
 mod yst_syntax;
 
 use anyhow::{Result, ensure};

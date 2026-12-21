@@ -39,3 +39,53 @@ Script frame waits use the CrySirror simulation clock. Benchmark timings are
 not comparable to the original Windows measurements. Unsupported executed
 commands and unsupported project options fail visibly. Recognition alone is
 not run compatibility.
+
+## Original bundle sweep and actual Metal captures
+
+December 21, 2026, macOS Apple M4 Max, CrySirror release desktop player from
+the first standalone implementation (`9e67ecc5`, before pointer support).
+The bounded no-input probes each requested 45 frames. Recognition is only
+bootstrap admission. Those that returned an error did not write a successful
+frame capture.
+
+| Demo | Detected | 45-frame no-input result |
+| --- | --- | --- |
+| 001 | Yes | Unimplemented conditional `ELSE[expr]` chain, source link |
+| 002 | Yes | Inline assignment and same-line block terminator not separated, source link |
+| 003 | Yes | `G_INT` indexed-array declaration |
+| 004 | Yes | `G_STR` declaration |
+| 005 | Yes | Original first page rendered, then waiting for advance |
+| 006 | Yes | `FONT[NAME=...]` not handled by this initial build |
+| 007 | Yes | Inline assignment and same-line block terminator not separated, source link |
+| 008 | Yes | `INT` indexed-array declaration |
+| 009 | Yes | Native `FLASH` command not implemented; no SWF shipped in this demo |
+| 010 | No | `RX=0 RY=0` requests monitor-sized startup; no such native profile yet |
+| 011 | Yes | Native `FLASH` command not implemented |
+
+Separate `crysirror play --headless --input-track ... --capture ...` runs of
+005 produced five 640 × 480 images on the Metal backend. The original first
+text page is visible at frame 90; scale frames 155 and 175 differ at 102,934
+RGB pixels, and rotation frames 380 and 400 differ at 73,591 RGB pixels inside
+the 320 × 240 clip at (160, 100). The differences establish native animated
+output, not parity with an original Windows rendering.
+
+## Standalone drag route
+
+A second release Runtime check passed on the original `sample_006`. It
+starts at the original YST text and image, opens the project's own PNG,
+and exercises its drag loop without rewriting that script. A press on the
+image's transparent corner does not acquire a drag, even after the pointer
+moves to an opaque pixel while still held. A fresh press at (50, 50),
+movement to (90, 80), and release left the shared image layer at
+(40, 30) with its original 240 × 180 extent. Moving the pointer afterward
+does not move the layer. The test reads already-decoded alpha via a scoped
+CrySirror resource job, not screen capture or placeholder collision geometry.
+The uninstalled author-selected Windows font leaves the fallback face active.
+
+```sh
+CRYSIRROR_YST_0276_REFERENCE=/path/to/sample_005 \
+CRYSIRROR_YST_0276_DRAG_REFERENCE=/path/to/sample_006 \
+  cargo test --locked --release -p crysirror-yuris --test official_yst -- --ignored
+```
+
+Both expected original routes passed in the same release Runtime suite.
