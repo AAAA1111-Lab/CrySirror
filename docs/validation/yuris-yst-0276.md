@@ -356,3 +356,14 @@ through the supplied parameters, and its second fade exposes both layers
 with the old image partially transparent before reaching the original
 second caption. All ten stock Runtime tests across eight demos passed.
 This is not a Win32 text-layout or a selection/ending compatibility claim.
+
+The `e21cbdf9` Metal release independently captured eight 640 × 480
+frames from the 002 main route using the original script and standard
+advance input. At frame 70 the unchanged 24-point header remains above
+the separately drawn 16-point blue line; frame 90 shows the cleared page
+and restored 24-point white. At frame 198 the original image fade shows
+`test2.jpg` below `test1.jpg` at opacity 119/255. The original second
+and third artwork/captions are on frames 225 and 285. Continuing with the
+same binary reaches `sub_select.yst:15` at frame 555, where the original
+`STR[$SELSTR(10)]` stops that revision. The release library suite also
+passed 18/18.
