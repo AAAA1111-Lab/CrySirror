@@ -218,3 +218,117 @@ fn malformed_native_table_lengths_and_signed_offsets_are_errors() {
         );
     }
 }
+
+#[test]
+fn upstream_string_search_positions_count_sjis_characters() {
+    for (opcode, key, expected) in [
+        (30, "a", 1),
+        (31, "a", 3),
+        (31, "夏", 2),
+        (30, "a夏", 1),
+        (30, "", -1),
+        (31, "", -1),
+    ] {
+        let code = command(
+            1,
+            10,
+            opcode,
+            &[
+                encode::quoted(&Nls::Sjis.encode("夏a夏a")),
+                encode::quoted(&Nls::Sjis.encode(key)),
+            ],
+        );
+        let mut vm = make(vec![(1, code)]);
+        assert!(matches!(vm.run_budget(8).unwrap(), RunResult::Halted));
+        assert_eq!(vm.store, expected, "{opcode} {key:?}");
+    }
+}
+
+#[test]
+fn upstream_string_search_range_endpoints_are_inclusive_and_untouched() {
+    use expr::bank::{STR_K, STR_M, STR_S};
+    use machine::StrTarget;
+
+    let cases = [
+        (32, "a夏", 4, 1, 2),
+        (33, "a夏", 1, 4, 4),
+        (33, "a夏", 1, 3, -1),
+        (32, "Ａ夏", 1, 4, -1),
+        (32, "A夏", 0, 0, 0),
+        (33, "", 0, 4, -1),
+    ];
+    for bank in [STR_S, STR_M, STR_K] {
+        for (opcode, needle, lo, hi, expected) in cases {
+            let code = command(
+                1,
+                10,
+                opcode,
+                &[
+                    encode::quoted(&Nls::Sjis.encode(needle)),
+                    encode::mem(bank, lo),
+                    encode::mem(bank, hi),
+                ],
+            );
+            let mut vm = make(vec![(1, code)]);
+            let sample = [(0, "a夏"), (2, "A夏"), (4, "a夏")];
+            for (index, value) in sample {
+                vm.write_string(StrTarget { bank, index }, value.into())
+                    .unwrap();
+            }
+            assert!(matches!(vm.run_budget(8).unwrap(), RunResult::Halted));
+            assert_eq!(vm.store, expected, "{bank} {opcode} {needle:?}");
+            for (index, value) in sample {
+                assert_eq!(vm.read_string(StrTarget { bank, index }).unwrap(), value);
+            }
+        }
+    }
+
+    let mut vm = make(vec![(
+        1,
+        command(
+            1,
+            10,
+            32,
+            &[
+                encode::quoted(b"x"),
+                encode::mem(STR_S, 0),
+                encode::mem(STR_M, 4),
+            ],
+        ),
+    )]);
+    vm.write_string(
+        StrTarget {
+            bank: STR_S,
+            index: 0,
+        },
+        "x".into(),
+    )
+    .unwrap();
+    assert!(matches!(vm.run_budget(8).unwrap(), RunResult::Halted));
+    assert_eq!(vm.store, -1);
+}
+
+#[test]
+fn upstream_string_buffers_use_full_payload_without_splitting_characters() {
+    use expr::bank::STR_S;
+    let value = Nls::Sjis.encode("A夏冬");
+    let dst = encode::mem(STR_S, 1);
+    let mut code = command(
+        1,
+        10,
+        40,
+        &[dst.clone(), encode::quoted(&value), encode::int(3)],
+    );
+    code.extend(command(1, 10, 41, &[dst, encode::int(2)]));
+    let mut vm = make(vec![(1, code)]);
+    assert!(matches!(
+        vm.run_budget(1).unwrap(),
+        RunResult::BudgetExhausted
+    ));
+    assert_eq!(vm.memory.local.str_s[1], "A夏");
+    assert!(matches!(vm.run_budget(8).unwrap(), RunResult::Halted));
+    assert_eq!(vm.memory.local.str_s[1], "A");
+    assert_eq!(Nls::Utf8.prefix_bytes("a夏b", 4), "a夏");
+    assert_eq!(Nls::Utf8.prefix_bytes("a夏b", 3), "a");
+    assert_eq!(Nls::Sjis.prefix_bytes("a\0b", 4), "a");
+}

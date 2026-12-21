@@ -121,6 +121,26 @@ impl Nls {
         self.encoding().encode(text).0.into_owned()
     }
 
+    /// Longest complete character prefix fitting an encoded payload.
+    pub(crate) fn prefix_bytes(self, text: &str, budget: usize) -> &str {
+        let mut left = budget;
+        for (pos, ch) in text.char_indices() {
+            if ch == '\0' || left == 0 {
+                return &text[..pos];
+            }
+            let n = if ch.is_ascii() {
+                1
+            } else {
+                self.encoding().encode(ch.encode_utf8(&mut [0; 4])).0.len()
+            };
+            if n > left {
+                return &text[..pos];
+            }
+            left -= n;
+        }
+        text
+    }
+
     /// Decodes a file name: this encoding when valid, otherwise Shift-JIS.
     pub fn decode_name(self, bytes: &[u8]) -> String {
         self.decode_strict(bytes)
