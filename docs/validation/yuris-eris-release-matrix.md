@@ -105,6 +105,24 @@ the vendor framebuffer's compositing or timing. Position keywords,
 body-only variants, the subsequent `LSP` tutorial, and the later
 minigame handoff are outside this checkpoint.
 
+## Legacy sprite movement and opacity checkpoint
+
+The adapter reads unchanged β3 tutorial commands and schedules simple
+sprites over owned CrySirror layers, above standing portraits and below
+the message window. `LSP.CG`, `LSP.XYL`, and `LSP.A` stage artwork,
+top-left motion, and 0–256 opacity. `LSP.START` publishes the staged
+values, `LSP.WAIT` blocks until the active tracks finish, and `LSP.DEL`
+removes the layer. Active show state is not currently snapshotable.
+
+The Runtime test covers the stock image placement, midpoint during the
+two-second move, a non-skippable wait, half opacity, fully transparent
+but still live, reappearance, concurrent position and opacity tracks,
+and explicit deletion. macOS arm64 release passed 3/3 on each of
+0.285 and 0.292 and 1/1 each across β4.5, β4.7, and β4.8 (9/9).
+This does not establish pixel or original save
+parity. Non-normal blending, centered zoom, frame animation, and
+skip-mode controls remain outside this checkpoint.
+
 ## Remaining distinctions
 
 - The stock archive downloads do not contain ready-to-run YBN/YPF witnesses.

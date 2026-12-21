@@ -37,6 +37,47 @@ const TITLE: u32 = 0x7920;
 const CHOICE: u32 = 0x7940;
 const LEGACY_PORTRAIT: u32 = 0x79c0;
 const LEGACY_PORTRAIT_LAYERS: u32 = 32;
+const LEGACY_SPRITE: u32 = 0x79e0;
+const LEGACY_SPRITE_SLOTS: u32 = 32;
+
+// β3 LSP descriptions are staged until START. Rendering stays in the
+// shared compositor; this records only the legacy command's timeline.
+#[derive(Clone, Copy)]
+struct LspTrack<const N: usize> {
+    from: [i32; N],
+    to: [i32; N],
+    ms: u64,
+}
+
+impl<const N: usize> LspTrack<N> {
+    fn sample(self, elapsed: u64) -> [f32; N] {
+        if elapsed >= self.ms {
+            return self.to.map(|v| v as f32);
+        }
+        let elapsed = (elapsed * 30 / 1000) as f32 * (1000. / 30.);
+        let rate = elapsed / self.ms as f32;
+        std::array::from_fn(|i| self.from[i] as f32 + (self.to[i] - self.from[i]) as f32 * rate)
+    }
+}
+
+#[derive(Default)]
+struct LegacySprite {
+    pending_art: Option<(String, [i32; 2])>,
+    pending_xy: Option<LspTrack<2>>,
+    pending_alpha: Option<LspTrack<1>>,
+    xy: Option<(u64, LspTrack<2>)>,
+    alpha: Option<(u64, LspTrack<1>)>,
+    art: Option<(String, [i32; 2])>,
+    shown: Option<([f32; 4], u8)>,
+}
+impl LegacySprite {
+    fn end(&self) -> u64 {
+        self.xy
+            .map_or(0, |(t, v)| t.saturating_add(v.ms))
+            .max(self.alpha.map_or(0, |(t, v)| t.saturating_add(v.ms)))
+    }
+}
+
 const ADVANCE: u64 = buttons::ENTER | buttons::SPACE | buttons::MOUSE_LEFT;
 const LIMIT: usize = 2 * 1024 * 1024;
 const MAX_SNAPSHOT: usize = 8 * 1024 * 1024;
@@ -323,6 +364,7 @@ pub(crate) struct Runtime {
     audio: Option<u64>,
     sprites: Sprites,
     pending_portraits: BTreeMap<u32, legacy::Portrait>,
+    legacy_sprites: BTreeMap<u32, LegacySprite>,
 }
 impl Runtime {
     pub(crate) fn new(client: ClientId, config: Config) -> Result<Self> {
@@ -338,6 +380,7 @@ impl Runtime {
             audio: None,
             sprites: Sprites::default(),
             pending_portraits: BTreeMap::new(),
+            legacy_sprites: BTreeMap::new(),
         })
     }
 
@@ -479,6 +522,7 @@ impl Runtime {
             ops.extend([BG, CURTAIN, TEXT, TEXT_BACK].into_iter().map(remove));
             ops.extend((0..24).map(|i| remove(TITLE + i)));
             ops.extend((0..LEGACY_PORTRAIT_LAYERS).map(|i| remove(LEGACY_PORTRAIT + i)));
+            ops.extend((0..LEGACY_SPRITE_SLOTS).map(|i| remove(LEGACY_SPRITE + i)));
         }
         let mut rects = Vec::new();
         for (i, item) in self.src().title.iter().enumerate() {
@@ -604,6 +648,7 @@ impl Runtime {
     fn boot_title(&mut self, h: &mut dyn HostServices, variable: Option<u16>) -> Result<()> {
         self.sprites.clear(h, self.client)?;
         self.pending_portraits.clear();
+        self.legacy_sprites.clear();
         let index = self
             .src()
             .title
@@ -914,6 +959,126 @@ impl Runtime {
         Ok(t)
     }
 
+    fn tick_legacy_sprites(&mut self, h: &mut dyn HostServices, now: u64) -> Result<()> {
+        let mut ops = Vec::new();
+        for (&slot, sprite) in &mut self.legacy_sprites {
+            let Some((path, [w, height])) = &sprite.art else {
+                continue;
+            };
+            let [x, y] = sprite
+                .xy
+                .map_or([0., 0.], |(t, v)| v.sample(now.saturating_sub(t)));
+            let [alpha] = sprite
+                .alpha
+                .map_or([256.], |(t, v)| v.sample(now.saturating_sub(t)));
+            let opacity = (alpha * (255. / 256.)).round() as u8;
+            let rect = [x, y, *w as f32, *height as f32];
+            let id = LEGACY_SPRITE + slot - 1;
+            if let Some((old_rect, old_alpha)) = sprite.shown {
+                if old_rect != rect {
+                    ops.push(json!({"op":"set_rect","id":id,"rect":rect}));
+                }
+                if old_alpha != opacity {
+                    ops.push(json!({"op":"set_opacity","id":id,"opacity":opacity}));
+                }
+            } else {
+                ops.push(
+                    json!({"op":"put","layer":{"id":id,"rect":rect,"opacity":opacity,
+                    "order":[600+slot as i32,0],"paint":{"kind":"image","asset":path}}}),
+                );
+            }
+            sprite.shown = Some((rect, opacity));
+        }
+        self.submit(h, ops)
+    }
+
+    fn legacy_sprite_command(
+        &mut self,
+        h: &mut dyn HostServices,
+        name: &str,
+        fields: &[&str],
+    ) -> Result<()> {
+        let (slot, args) = fields.split_first().context("ERIS LSP sprite number")?;
+        let slot: u32 = slot.parse()?;
+        ensure!(
+            (1..=LEGACY_SPRITE_SLOTS).contains(&slot),
+            "ERIS LSP slot bounds"
+        );
+        let now = h.now_ms();
+        match (name, args) {
+            ("LSP.CG", [art] | [art, "0"]) => {
+                let path = self.asset(h, "cg", string(art), &[".png", ".jpg"])?;
+                let size = h.image_size(self.client, &path)?.map(i32::try_from);
+                let [w, height] = size;
+                let size = [w?, height?];
+                ensure!(
+                    size.into_iter().all(|v| (1..=8192).contains(&v)),
+                    "ERIS LSP image bounds"
+                );
+                self.legacy_sprites.entry(slot).or_default().pending_art = Some((path, size));
+            }
+            ("LSP.XYL", [x0, y0, x1, y1, _]) => {
+                let [x0, y0, x1, y1] = [num(x0)?, num(y0)?, num(x1)?, num(y1)?];
+                ensure!(
+                    [x0, y0, x1, y1]
+                        .into_iter()
+                        .all(|v| (-8192..=8192).contains(&v)),
+                    "ERIS LSP coordinates"
+                );
+                self.legacy_sprites.entry(slot).or_default().pending_xy = Some(LspTrack {
+                    from: [x0, y0],
+                    to: [x1, y1],
+                    ms: Self::duration(args.get(4))?,
+                });
+            }
+            ("LSP.A", [from, to, _]) => {
+                let (from, to) = (num(from)?, num(to)?);
+                ensure!(
+                    (0..=256).contains(&from) && (0..=256).contains(&to),
+                    "ERIS LSP opacity"
+                );
+                self.legacy_sprites.entry(slot).or_default().pending_alpha = Some(LspTrack {
+                    from: [from],
+                    to: [to],
+                    ms: Self::duration(args.get(2))?,
+                });
+            }
+            ("LSP.START", []) => {
+                let s = self
+                    .legacy_sprites
+                    .get_mut(&slot)
+                    .context("ERIS LSP START without a sprite")?;
+                if let Some(art) = s.pending_art.take() {
+                    s.art = Some(art);
+                    s.shown = None;
+                }
+                ensure!(s.art.is_some(), "ERIS LSP START without artwork");
+                if let Some(track) = s.pending_xy.take() {
+                    s.xy = Some((now, track));
+                }
+                if let Some(track) = s.pending_alpha.take() {
+                    s.alpha = Some((now, track));
+                }
+                self.tick_legacy_sprites(h, now)?;
+            }
+            ("LSP.WAIT", []) => {
+                let until = self.legacy_sprites.get(&slot).map_or(0, LegacySprite::end);
+                if now < until {
+                    self.s_mut().wait = Wait::Delay {
+                        until,
+                        click: false,
+                    };
+                }
+            }
+            ("LSP.DEL", []) => {
+                self.legacy_sprites.remove(&slot);
+                self.submit(h, vec![remove(LEGACY_SPRITE + slot - 1)])?;
+            }
+            _ => bail!("unsupported ERIS β3 sprite command {name}"),
+        }
+        Ok(())
+    }
+
     fn execute(&mut self, h: &mut dyn HostServices, raw: &str) -> Result<()> {
         if raw.is_empty() {
             bail!("ERIS scenario reached file end without a transfer");
@@ -923,6 +1088,9 @@ impl Runtime {
         }
         let (name, a) = command(raw)?;
         let upper = name.to_ascii_uppercase();
+        if self.config.profile == Profile::Eris092 && upper.starts_with("LSP.") {
+            return self.legacy_sprite_command(h, &upper, &a);
+        }
         if self.config.profile == Profile::Eris092
             && let Some(pose) = self.src().portraits.resolve(name, &a)?
         {
@@ -1177,6 +1345,10 @@ impl Runtime {
         if !self.load_poll(h)? {
             return Ok(VmYield::BudgetExhausted);
         }
+        if !self.legacy_sprites.is_empty() {
+            let now = h.now_ms();
+            self.tick_legacy_sprites(h, now)?;
+        }
         if self.sprites.tick(h, self.client)? {
             return Ok(VmYield::BudgetExhausted);
         }
@@ -1336,7 +1508,7 @@ impl VmAdapter for Runtime {
         if self.audio.is_some() {
             return Err(Error::Unsupported("ERIS pending audio snapshot"));
         }
-        if self.sprites.live() {
+        if self.sprites.live() || !self.legacy_sprites.is_empty() {
             return Err(Error::Unsupported(
                 "ERIS snapshot with a live stand sprite or camera",
             ));
@@ -1363,7 +1535,11 @@ impl VmAdapter for Runtime {
         if saved.config != self.config {
             return Err(Error::Invalid("ERIS snapshot config mismatch"));
         }
-        if self.audio.is_some() || self.boot.is_some() || self.sprites.live() {
+        if self.audio.is_some()
+            || self.boot.is_some()
+            || self.sprites.live()
+            || !self.legacy_sprites.is_empty()
+        {
             return Err(Error::Unsupported(
                 "ERIS direct restore with pending workers or live sprites",
             ));

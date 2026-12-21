@@ -279,3 +279,68 @@ fn official_legacy_sprite_intro_uses_stock_body_and_expressions() {
     );
     assert!(rt.host.audio_playing(ClientId(1), 20).unwrap());
 }
+
+#[test]
+#[ignore = "set CRYSIRROR_YURIS_LEGACY_REFERENCE to the original β3 system directory"]
+fn official_legacy_sprite_movement_and_fade() {
+    let root =
+        std::path::PathBuf::from(std::env::var_os("CRYSIRROR_YURIS_LEGACY_REFERENCE").unwrap());
+    let save = tempfile::tempdir().unwrap();
+    let mut rt = boot(&root, save.path());
+    until(&mut rt, |s| s["wait"] == "LegacyTitle");
+    press(&mut rt, buttons::ENTER);
+    until(&mut rt, |s| choice_len(s, 4));
+    press(&mut rt, buttons::DOWN);
+    press(&mut rt, buttons::ENTER);
+    until(&mut rt, |s| s["wait"] == "Text");
+    let sprite = |rt: &Runtime| {
+        rt.inspect()["engine"]["layers"]["clients"]["1"][(0x79e0u32).to_string()].clone()
+    };
+    let advance = |rt: &mut Runtime, predicate: &dyn Fn(&Value) -> bool| {
+        for _ in 0..30 {
+            if predicate(&state(rt)) {
+                return;
+            }
+            press(rt, buttons::ENTER);
+            for _ in 0..16 {
+                if predicate(&state(rt)) {
+                    return;
+                }
+                rt.tick(16, InputFrame::default()).unwrap();
+            }
+        }
+        panic!("original LSP route stopped: {}", state(rt));
+    };
+    let has_text = |s: &Value, text: &str| {
+        s["wait"] == "Text" && s["dialogue"].as_str().is_some_and(|v| v.contains(text))
+    };
+    let waiting = |s: &Value| s["wait"]["Delay"]["click"] == false;
+    advance(&mut rt, &|s| has_text(s, "表示されました"));
+    assert_eq!(sprite(&rt)["paint"]["asset"], "sample/cg/tip/ev030.jpg");
+    assert_eq!(sprite(&rt)["rect"][0], 20.);
+    assert_eq!(sprite(&rt)["rect"][1], 150.);
+    advance(&mut rt, &waiting);
+    for _ in 0..60 {
+        press(&mut rt, buttons::ENTER);
+    }
+    assert!(waiting(&state(&rt)), "WAIT must ignore clicks");
+    let x = sprite(&rt)["rect"][0].as_f64().unwrap();
+    assert!((230. ..300.).contains(&x), "mid-slide x={x}");
+    until(&mut rt, |s| has_text(s, "動きました"));
+    assert_eq!(sprite(&rt)["rect"][0], 540.);
+    advance(&mut rt, &waiting);
+    until(&mut rt, |s| has_text(s, "半透明になりました"));
+    assert_eq!(sprite(&rt)["opacity"], 128);
+    advance(&mut rt, &waiting);
+    until(&mut rt, |s| has_text(s, "完全に透明になって"));
+    assert_eq!(sprite(&rt)["opacity"], 0);
+    advance(&mut rt, &waiting);
+    until(&mut rt, |s| has_text(s, "また出てきます"));
+    assert_eq!(sprite(&rt)["opacity"], 255);
+    advance(&mut rt, &waiting);
+    until(&mut rt, |s| has_text(s, "こんな感じです"));
+    assert_eq!(sprite(&rt)["rect"][1], 300.);
+    assert_eq!(sprite(&rt)["opacity"], 96);
+    advance(&mut rt, &|s| has_text(s, "これで完全に消えました"));
+    assert!(sprite(&rt).is_null());
+}
