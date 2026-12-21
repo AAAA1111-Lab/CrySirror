@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build a dated YU-RIS / ERIS release inventory from Firstia's public history."""
+"""Build a dated YU-RIS / ERIS historical inventory from Firstia's changelog."""
 
 import argparse
 import csv
@@ -75,7 +75,7 @@ def main():
         ))
         writer.writerows(rows)
     print(f"{len(rows)} dated entries; {len({(r[2], r[3]) for r in rows})} "
-          f"distinct version labels; {len({r[2] for r in rows})} distinct engine labels")
+          f"distinct historical identifier pairs; {len({r[2] for r in rows})} distinct engine labels")
     print(dict(Counter(row[4] for row in rows)))
 
 

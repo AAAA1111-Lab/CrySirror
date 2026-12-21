@@ -1,11 +1,30 @@
 # YU-RIS historical compatibility inventory
 
 The [official history](https://yu-ris.net/history/) records 421 dated entries
-from 2002-06-11 through 2026-09-30, with 403 distinct published YU-RIS/ERIS
-version labels and 348 distinct YU-RIS labels. A missing ERIS label means
+from 2002-06-11 through 2026-09-30, with 403 distinct historical YU-RIS/ERIS
+identifier pairs and 348 distinct first-column labels. Those counts do not
+represent publicly released or currently obtainable artifacts. A missing ERIS label means
 the historical heading did not give one. Some engine labels recur on
 different dates; the dated rows preserve that distinction. Changelog entries
 are not evidence of available binary distributions or support.
+
+## Publication is independent of sample acquisition
+
+The [β1 changelog](https://yu-ris.net/history/index_b1.html) records the
+start of free beta distribution at 0.090 on 2003-05-02. The inventory has
+107 earlier historical rows, including 18 entries before the changelog’s
+first YU-RIS 0.001 entry. The early rows do not establish public availability.
+The [β2 changelog](https://yu-ris.net/history/index_b2.html) similarly
+records free distribution at 0.203/0.01.
+
+The [official support-thread archive](https://yu-ris.net/forum/yu-risbbslog/yu-risbbslog.cgi?mode=allread&no=412&page=0)
+has incomplete entries, marked `(未)`, for 0.203/0.02, 0.203/0.03,
+0.204/0.04, 0.205/0.05, 0.206/0.06 and 0.208/0.08. Their bodies say the
+author plans to write them later; these entries do not establish whether
+an artifact was publicly distributed. The separate
+[0.207/0.07 announcement](https://yu-ris.net/forum/yu-risbbslog/yu-risbbslog.cgi?mode=msgview&no=439&oya=412&page=0&reno=412)
+does affirm release, but no reference sample was obtained in this audit.
+None of these publication observations implies runtime compatibility.
 
 The per-entry [inventory](yuris-release-inventory.csv) can be regenerated
 with `python3 tools/audit_yuris_releases.py docs/validation/yuris-release-inventory.csv`.
