@@ -991,3 +991,81 @@ fn official_standalone_adv_selects_original_park_branch_and_completes() {
     tick(&mut rt, true);
     assert_eq!(state(&rt)["halted"], true);
 }
+
+#[test]
+#[ignore = "set CRYSIRROR_YST_0276_BUNDLE to the original 11-demo directory"]
+fn official_standalone_tutorial_persists_counter_and_finishes_original_input_route() {
+    let save = tempfile::tempdir().unwrap();
+    let project = bundle().join("sample_001");
+    let layer =
+        |rt: &Runtime, id: &str| rt.inspect()["engine"]["layers"]["clients"]["1"][id].clone();
+    let input = |rt: &mut Runtime, point: [i32; 2], button| {
+        rt.tick(
+            17,
+            InputFrame {
+                pointer_x: point[0],
+                pointer_y: point[1],
+                buttons_down: button,
+                buttons_pressed: button,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    };
+    let until_auto_advance = |rt: &mut Runtime, predicate: &dyn Fn(&Runtime) -> bool| {
+        for _ in 0..3000 {
+            if predicate(rt) {
+                return;
+            }
+            let s = state(rt);
+            tick(rt, s["waiting_for_input"] == true);
+            if s["line"].as_u64().unwrap_or(0) >= 790 {
+                // The owner-controlled host civil/save and pixel workers
+                // run independently of deterministic game time.
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        }
+        panic!("unexpected stock tutorial state: {}", state(rt));
+    };
+    let dialogue =
+        |rt: &Runtime, needle: &str| state(rt)["dialogue"].as_str().unwrap().contains(needle);
+    for (expected, first) in [("今回初めての起動です", true), ("2回目の起動です", false)]
+    {
+        let mut rt = boot(&project, save.path());
+        add_cjk_test_font(&mut rt);
+        until_auto_advance(&mut rt, &|r| dialogue(r, expected));
+        assert!(dialogue(&rt, "不明"), "{}", state(&rt));
+        until_auto_advance(&mut rt, &|r| dialogue(r, "Ｚ"));
+        for _ in 0..5 {
+            tick(&mut rt, false);
+        }
+        assert!(dialogue(&rt, "Ｚ"));
+        if !first {
+            continue;
+        }
+        input(&mut rt, [1, 60], buttons::KEY_Z);
+        until_auto_advance(&mut rt, &|r| layer(r, "21")["opacity"] == 255);
+        assert_eq!(layer(&rt, "11")["opacity"], 255);
+        input(&mut rt, [1, 60], buttons::MOUSE_LEFT);
+        for _ in 0..5 {
+            input(&mut rt, [1, 60], 0);
+        }
+        assert_eq!(layer(&rt, "11")["opacity"], 255);
+        for _ in 0..10 {
+            input(&mut rt, [88, 60], 0);
+            if layer(&rt, "12")["opacity"] == 255 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert_eq!(layer(&rt, "12")["opacity"], 255);
+        assert_eq!(layer(&rt, "22")["opacity"], 255);
+        input(&mut rt, [88, 60], buttons::MOUSE_LEFT);
+        until_auto_advance(&mut rt, &|r| dialogue(r, "簡易サンプルを終わります"));
+        for id in ["11", "12", "13", "21", "22"] {
+            assert!(layer(&rt, id).is_null());
+        }
+        tick(&mut rt, true);
+        assert_eq!(state(&rt)["halted"], true);
+    }
+}

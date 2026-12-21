@@ -546,3 +546,25 @@ appeared in the unexposed region. The continued replay showed the correct
 admitted local civil instant (compared with the host clock), then stopped
 at the original OS-name helper's unsupported `@_OS_VERSION` on line 20
 (frame 2742). This was not a Windows OS-version equivalence check.
+
+## Stock tutorial OS helper, numbered save and input ending
+
+On the admitted non-Windows host, the original script's OS helper
+selects its own unknown-platform branch. No Windows version is spoofed.
+The original string return register, text interpolation and
+elapsed-session counter are evaluated by the native script VM.
+
+The numbered save/load commands use an explicit, bounded numeric
+schema inside the client's Save capability. No legacy `.sd` contents
+are opened, generated or imported. First and second launches use the
+original `FILEINFO`, save and load paths as script-level names, and
+foreign/unsupported filenames are rejected. The write acknowledges
+the host's atomic commit before the original script advances.
+
+The stock Runtime run reaches the original first-start message, writes the
+numbered integer, then detects the original Z key rather than substituting
+a button. It rejects a transparent click, changes both original map
+layers on opaque hover, admits an opaque left click, and reaches the
+original ending and `END`. A second launch on the same isolated save
+mount reads the prior value and prints the authored second-start
+message. All 12 stock release Runtime tests and 19 unit tests passed.

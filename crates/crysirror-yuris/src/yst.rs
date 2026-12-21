@@ -15,7 +15,8 @@ use crysirror_core::{
     path::{Mount, VfsPath},
     service::{
         CivilTime, CivilTimeQuery, CivilTimeState, ClientStorage, HostServices, InputFrame,
-        SessionSeedQuery, SessionSeedSource, SessionSeedState, buttons,
+        SessionSeedQuery, SessionSeedSource, SessionSeedState, StorageWrite, StorageWriteState,
+        buttons,
     },
     state::ClientId,
     vm::{VmAdapter, VmYield},
@@ -494,6 +495,7 @@ struct Fiber {
     nums: BTreeMap<String, (f64, bool)>,
     arrays: BTreeMap<String, NumericArray>,
     strings: BTreeMap<String, ScriptString>,
+    returns: [Option<String>; 8],
     repeats: Vec<Repeat>,
     calls: Vec<CallFrame>,
     last: String,
@@ -542,6 +544,8 @@ struct Runtime {
     coverage: Coverage,
     bitmap: Option<(u32, Layer, ImageJob)>,
     owned_bitmaps: BTreeSet<String>,
+    save_write: Option<Box<dyn StorageWrite>>,
+    host_os: Option<String>,
     halt: bool,
     start_ms: Option<u64>,
     now: u64,
@@ -588,6 +592,8 @@ impl Runtime {
             coverage: Coverage::default(),
             bitmap: None,
             owned_bitmaps: BTreeSet::new(),
+            save_write: None,
+            host_os: None,
             halt: false,
             start_ms: None,
             now: 0,
@@ -606,6 +612,7 @@ impl Runtime {
                 Err(mpsc::TryRecvError::Disconnected) => bail!("YST source worker stopped"),
             }
         } else {
+            self.host_os = host.host_information().ok().map(|info| info.os_name);
             let storage = host.storage(self.id)?;
             let cfg = self.config.clone();
             let (tx, rx) = mpsc::sync_channel(1);
@@ -649,6 +656,15 @@ impl Runtime {
                 )),
                 ("_SCREEN_COLOR", []) => Ok((32., false)),
                 ("_OS_SOUND", []) => Ok((f64::from(u8::from(self.config.sound)), false)),
+                ("_OS_VERSION", []) => {
+                    let os = self.host_os.as_deref().context("YST host OS unavailable")?;
+                    ensure!(os != "windows", "YST Windows OS version not attested");
+                    // None of the pre-Vista Windows variants queried by this
+                    // legacy script applies to an identified non-Windows host.
+                    // Use the legacy unknown/non-matching enum, never spoof XP.
+                    Ok((0., false))
+                }
+
                 ("_MEDIA_READONLY", []) => Ok((0., false)),
                 ("_MOUSE_X", []) => Ok((f64::from(self.pointer.point[0]), false)),
                 ("_MOUSE_Y", []) => Ok((f64::from(self.pointer.point[1]), false)),
@@ -949,6 +965,20 @@ impl Runtime {
                 );
                 out.push_str(text);
             } else {
+                if let Some(index) = piece
+                    .strip_prefix("$_RSTR(")
+                    .and_then(|s| s.strip_suffix(')'))
+                {
+                    let slot = self.integer(index, 1, 8)? as usize - 1;
+                    out.push_str(
+                        self.current.returns[slot]
+                            .as_deref()
+                            .context("unbound YST result string")?,
+                    );
+                    ensure!(out.len() <= 8192, "YST string budget");
+                    start = i + 1;
+                    continue;
+                }
                 if let Some(index) = piece
                     .strip_prefix("$_PSTR(")
                     .and_then(|s| s.strip_suffix(')'))
@@ -1805,7 +1835,11 @@ impl Runtime {
                 let (expr, after) = after
                     .split_once(']')
                     .context("unclosed YST numeric interpolation")?;
-                s.push_str(&self.n(expr)?.to_string());
+                if expr.trim_start().starts_with('$') {
+                    s.push_str(&self.string_expr(expr)?);
+                } else {
+                    s.push_str(&self.n(expr)?.to_string());
+                }
                 tail = after;
             } else {
                 bail!("unsupported YST inline text command {tail}");
@@ -1920,6 +1954,107 @@ impl Runtime {
         }
         Ok(())
     }
+    fn save_id(raw: &str) -> Result<VfsPath> {
+        let id = syn::value(raw);
+        ensure!(
+            !id.is_empty()
+                && id.len() <= 64
+                && id
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-'),
+            "YST save id"
+        );
+        // Native-only schema, deliberately isolated from legacy .sd blobs.
+        Ok(VfsPath::new(
+            Mount::Save,
+            &format!("crysirror-yst-numeric-v1-{}.json", id.to_ascii_lowercase()),
+        )?)
+    }
+    fn save_values(
+        storage: &dyn ClientStorage,
+        path: &VfsPath,
+    ) -> Result<Option<BTreeMap<u16, i32>>> {
+        let Some(meta) = storage.metadata(Mount::Save, path.relative())? else {
+            return Ok(None);
+        };
+        const MAX: u64 = 8192;
+        ensure!(
+            !meta.is_directory && meta.size.is_some_and(|n| (1..=MAX).contains(&n)),
+            "YST native save size"
+        );
+        let reader = storage.open_read(path)?;
+        let len = reader.len()?;
+        ensure!((1..=MAX).contains(&len), "YST native save stream limit");
+        let mut bytes = vec![0; len as usize];
+        let mut offset = 0;
+        while offset < bytes.len() {
+            let n = reader.read_at(offset as u64, &mut bytes[offset..])?;
+            ensure!(
+                n > 0 && n <= bytes.len() - offset,
+                "incomplete YST native save read"
+            );
+            offset += n;
+        }
+        let values: BTreeMap<u16, i32> = serde_json::from_slice(&bytes)?;
+        ensure!(
+            values.keys().all(|i| (1..=256).contains(i)),
+            "invalid YST native save index"
+        );
+        Ok(Some(values))
+    }
+    fn process_save(&mut self, name: &str, raw: &str, host: &mut dyn HostServices) -> Result<()> {
+        ensure!(
+            self.current_id.is_none(),
+            "YST native saves from a background task"
+        );
+        let a = syn::args(raw)?;
+        let file = a.get("FILE").context("missing YST save path")?;
+        let storage = host.storage(self.id)?;
+        if name == "FILEINFO" {
+            only(&a, &["FILE", "EXIST", "LET"])?;
+            self.arg(&a, "EXIST", 1, 1)?;
+            let id = syn::value(file)
+                .strip_prefix("save/")
+                .and_then(|v| v.strip_suffix(".sd"))
+                .context("YST FILEINFO outside native save index")?;
+            let path = Self::save_id(id)?;
+            let exists = storage
+                .metadata(Mount::Save, path.relative())?
+                .is_some_and(|v| !v.is_directory);
+            return self.write(
+                Self::variable(a.get("LET").context("missing YST FILEINFO destination")?)?,
+                f64::from(u8::from(exists)),
+                None,
+                false,
+            );
+        }
+        only(
+            &a,
+            if name == "SAVE" {
+                &["FILE", "DNO", "SET"]
+            } else {
+                &["FILE", "DNO", "LET"]
+            },
+        )?;
+        let path = Self::save_id(file)?;
+        let index = self.arg(&a, "DNO", 1, 256)? as u16;
+        let mut values = Self::save_values(storage.as_ref(), &path)?.unwrap_or_default();
+        if name == "SAVE" {
+            let value = self.arg(&a, "SET", i32::MIN, i32::MAX)?;
+            values.insert(index, value);
+            self.save_write =
+                Some(storage.begin_write_atomic(&path, serde_json::to_vec(&values)?.into())?);
+            Ok(())
+        } else {
+            let value = values.get(&index).context("missing YST native save slot")?;
+            self.write(
+                Self::variable(a.get("LET").context("missing YST LOAD destination")?)?,
+                f64::from(*value),
+                None,
+                false,
+            )
+        }
+    }
     fn run(
         &mut self,
         host: &mut dyn HostServices,
@@ -1979,6 +2114,13 @@ impl Runtime {
                 }
                 SessionSeedState::Failed(msg) => bail!("YST RNG seed: {msg}"),
                 SessionSeedState::Cancelled => bail!("YST RNG seed cancelled"),
+            }
+        }
+        if let Some(save) = &mut self.save_write {
+            match save.poll()? {
+                StorageWriteState::Pending => return Ok(VmYield::BudgetExhausted),
+                StorageWriteState::Ready => self.save_write = None,
+                StorageWriteState::Failed(error) => bail!("YST native save: {error}"),
             }
         }
         self.menus.poll(host, self.id)?;
@@ -2053,6 +2195,7 @@ impl Runtime {
                 || self.bitmap.is_some()
                 || self.seed.is_some()
                 || self.civil_request.is_some()
+                || self.save_write.is_some()
             {
                 break;
             }
@@ -2175,6 +2318,7 @@ impl Runtime {
                 || self.bitmap.is_some()
                 || self.seed.is_some()
                 || self.text.reveal.is_some()
+                || self.save_write.is_some()
             {
                 return Ok(VmYield::BudgetExhausted);
             }
@@ -2476,6 +2620,7 @@ impl Runtime {
                                 (layer.transition.rule == Some(id)).then_some(*other)
                             }));
                     }
+                    "FILEINFO" | "SAVE" | "LOAD" => self.process_save(&name, &raw, host)?,
                     "TEXT" => self.text_mode(&raw)?,
                     "FONT" => {
                         let a = syn::args(&raw)?;
@@ -2654,13 +2799,30 @@ impl Runtime {
                         self.current.pc = pc;
                     }
                     "RETURN" => {
-                        ensure!(raw.is_empty(), "unexpected YST RETURN arguments");
+                        let a = syn::args(&raw)?;
+                        let mut returned = [const { None }; 8];
+                        for (key, value) in &a {
+                            let slot = key
+                                .strip_prefix("RSTR")
+                                .context("unsupported YST RETURN value")?;
+                            let slot = if slot.is_empty() {
+                                1
+                            } else {
+                                slot.parse::<usize>()?
+                            };
+                            ensure!(
+                                (1..=8).contains(&slot) && returned[slot - 1].is_none(),
+                                "duplicate or unsupported YST result slot"
+                            );
+                            returned[slot - 1] = Some(self.string_expr(value)?);
+                        }
                         if let Some(frame) = self.current.calls.pop() {
+                            self.current.returns = returned;
                             self.current
                                 .repeats
                                 .retain(|r| r.call_depth <= self.current.calls.len());
                             self.current.pc = frame.return_pc;
-                        } else if self.current_id.is_some() {
+                        } else if self.current_id.is_some() && a.is_empty() {
                             self.current.done = true;
                         } else {
                             bail!("YST RETURN outside GOSUB");

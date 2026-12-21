@@ -78,7 +78,11 @@ pub(super) fn command(line: &str) -> Result<Option<(&str, &str, &str)>> {
         return Ok(None);
     };
     let opcode = &line[..open];
-    if opcode.is_empty() || !opcode.bytes().all(|c| c.is_ascii_alphabetic() || c == b'_') {
+    // The authored prose interpolation _[expr] may start the line.
+    if opcode.is_empty()
+        || opcode == "_"
+        || !opcode.bytes().all(|c| c.is_ascii_alphabetic() || c == b'_')
+    {
         return Ok(None);
     }
     let mut quoted = false;
