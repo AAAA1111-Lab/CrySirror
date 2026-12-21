@@ -2,6 +2,7 @@
 use super::{
     CANVAS, Config, ENGINE_ID, Profile,
     design::{self, Action, SoundBank},
+    emote::{Outcome, Sprites, StandRoutes, VOICE_CHANNEL, VoiceRoutes},
     legacy,
     source::*,
 };
@@ -10,8 +11,8 @@ use crysirror_core::{
     Error,
     path::{Mount, VfsPath},
     service::{
-        AudioAsset, AudioParameters, AudioPreparePhase, AudioRequest, ClientStorage, HostServices,
-        InputFrame, buttons,
+        AudioAsset, AudioParameters, AudioPreparePhase, AudioRequest, AudioSourceMeterSpec,
+        ClientStorage, HostServices, InputFrame, buttons,
     },
     state::ClientId,
     vm::{VmAdapter, VmYield},
@@ -47,6 +48,10 @@ struct SourceBundle {
     transitions: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     folders: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    voices: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    stands: Option<String>,
 }
 
 struct Sources {
@@ -57,6 +62,8 @@ struct Sources {
     title_bgm: Option<String>,
     rules: BTreeMap<u16, (String, u16)>,
     sound_folders: design::SoundFolders,
+    voice_routes: VoiceRoutes,
+    stand_routes: StandRoutes,
     identity: [u8; 32],
     bundle: SourceBundle,
 }
@@ -97,6 +104,18 @@ impl Sources {
             .metadata(Mount::Asset, &folders)?
             .map(|_| load(&folders))
             .transpose()?;
+        let mut optional_definition = |file: &str| -> Result<Option<String>> {
+            if cfg.profile == Profile::Eris092 {
+                return Ok(None);
+            }
+            let path = format!("{}/script/UserDefine/{file}", cfg.root);
+            storage
+                .metadata(Mount::Asset, &path)?
+                .map(|_| load(&path))
+                .transpose()
+        };
+        let voices = optional_definition("キャラ番号・音声定義.txt")?;
+        let stands = optional_definition("立ち絵定義.txt")?;
         Self::assemble(
             SourceBundle {
                 scripts: text,
@@ -107,6 +126,8 @@ impl Sources {
                     cfg.root
                 ))?,
                 folders,
+                voices,
+                stands,
             },
             cfg,
         )
@@ -124,6 +145,8 @@ impl Sources {
             .iter()
             .chain([&bundle.title, &bundle.selection, &bundle.transitions])
             .chain(bundle.folders.iter())
+            .chain(bundle.voices.iter())
+            .chain(bundle.stands.iter())
         {
             total = total
                 .checked_add(piece.len())
@@ -165,6 +188,8 @@ impl Sources {
         let rules = transition_rules(&bundle.transitions)
             .context("parse loose ERIS transition definition")?;
         let sound_folders = design::sound_folders(bundle.folders.as_deref())?;
+        let voice_routes = VoiceRoutes::parse(bundle.voices.as_deref())?;
+        let stand_routes = StandRoutes::parse(bundle.stands.as_deref())?;
         Ok(Self {
             code,
             title,
@@ -173,6 +198,8 @@ impl Sources {
             title_bgm,
             rules,
             sound_folders,
+            voice_routes,
+            stand_routes,
             identity: hash.finalize().into(),
             bundle,
         })
@@ -274,6 +301,7 @@ pub(crate) struct Runtime {
     title_rects: Vec<[i32; 4]>,
     choice_rects: Vec<[i32; 4]>,
     audio: Option<u64>,
+    sprites: Sprites,
 }
 impl Runtime {
     pub(crate) fn new(client: ClientId, config: Config) -> Result<Self> {
@@ -287,6 +315,7 @@ impl Runtime {
             title_rects: vec![],
             choice_rects: vec![],
             audio: None,
+            sprites: Sprites::default(),
         })
     }
 
@@ -329,6 +358,8 @@ impl Runtime {
             legacy_choice_mask: None,
             legacy_keep_text: false,
         });
+        self.sprites
+            .set_routes(data.voice_routes.clone(), data.stand_routes.clone());
         self.sources = Some(data);
         self.boot = None;
         Ok(true)
@@ -518,6 +549,7 @@ impl Runtime {
     }
 
     fn boot_title(&mut self, h: &mut dyn HostServices, variable: Option<u16>) -> Result<()> {
+        self.sprites.clear(h, self.client)?;
         let index = self
             .src()
             .title
@@ -836,7 +868,47 @@ impl Runtime {
             return self.dialogue(h, raw);
         }
         let (name, a) = command(raw)?;
-        match (name.to_ascii_uppercase().as_str(), a.as_slice()) {
+        let upper = name.to_ascii_uppercase();
+        if self.config.profile == Profile::Eris4 {
+            match self
+                .sprites
+                .command(h, self.client, &self.config.root, &upper, &a)?
+            {
+                Outcome::Unhandled => {}
+                Outcome::Continue => return Ok(()),
+                Outcome::Wait(until) => {
+                    if h.now_ms() < until {
+                        self.s_mut().wait = Wait::Delay {
+                            until,
+                            click: false,
+                        };
+                    }
+                    return Ok(());
+                }
+                Outcome::Voice(name) => {
+                    let path = self.asset(h, "voice", &name, &[".ogg", ".wav"])?;
+                    self.audio = Some(h.begin_metered_audio(
+                        self.client,
+                        AudioRequest::PlayAsset {
+                            channel: VOICE_CHANNEL,
+                            source: AudioAsset {
+                                path: VfsPath::new(Mount::Asset, &path)?,
+                                frame_limit: None,
+                            },
+                            intro: None,
+                            parameters: AudioParameters::default(),
+                        },
+                        AudioSourceMeterSpec {
+                            reference_rate: 60_000,
+                            window_frames: 1000,
+                            history_windows: 2,
+                        },
+                    )?);
+                    return Ok(());
+                }
+            }
+        }
+        match (upper.as_str(), a.as_slice()) {
             ("GO", [dest]) => self.jump(string(dest))?,
             ("GO.IF", [test, dest]) => {
                 let (l, r) = test
@@ -878,6 +950,7 @@ impl Runtime {
             }
             ("GO.TITLE", []) => self.jump("SCENARIO_TITLE")?,
             ("END", []) => {
+                self.sprites.clear(h, self.client)?;
                 self.s_mut().wait = Wait::End;
             }
             ("SEL.GO", targets) if !targets.is_empty() && targets.len() <= 12 => {
@@ -965,7 +1038,8 @@ impl Runtime {
                 let name = string(a[0]);
                 // The second native operand is camera depth, not a delay.
                 // Only the distributed sample's flat initial logo witness
-                // accepts depth 200; real 3D background projection is open.
+                // accepts depth 200, and the stock E-mote scene uses
+                // a flat 800×600 background at 150. Perspective is separate.
                 let depth = a
                     .get(1)
                     .filter(|s| !s.is_empty())
@@ -974,6 +1048,9 @@ impl Runtime {
                     .unwrap_or(-1);
                 ensure!(
                     matches!(depth, -1 | 0)
+                        || (depth == 150
+                            && name == "bg_040"
+                            && self.s().last_label.starts_with("EMOTE_"))
                         || (depth == 200
                             && name == "logo"
                             && self.s().last_label == "SCENARIO_START"),
@@ -1038,6 +1115,9 @@ impl Runtime {
         if !self.load_poll(h)? {
             return Ok(VmYield::BudgetExhausted);
         }
+        if self.sprites.tick(h, self.client)? {
+            return Ok(VmYield::BudgetExhausted);
+        }
         for _ in 0..budget.min(1024) {
             if let Some(y) = self.poll(h, &mut i)? {
                 return Ok(y);
@@ -1052,6 +1132,11 @@ impl Runtime {
             self.s_mut().pc += 1;
             self.execute(h, &line.source)
                 .with_context(|| format!("{}:{}", self.config.scripts[line.path], line.number))?;
+            // A freshly admitted stand load delays later commands; drawing is
+            // published on the next host tick once resources settle.
+            if self.sprites.loading() {
+                return Ok(VmYield::BudgetExhausted);
+            }
             // One edge cannot advance a wait created on the same tick.
             if self.s().wait != Wait::Run || self.audio.is_some() {
                 i.buttons_pressed = 0;
@@ -1184,6 +1269,11 @@ impl VmAdapter for Runtime {
         if self.audio.is_some() {
             return Err(Error::Unsupported("ERIS pending audio snapshot"));
         }
+        if self.sprites.live() {
+            return Err(Error::Unsupported(
+                "ERIS snapshot with a live stand sprite or camera",
+            ));
+        }
         Self::validate_state(s, src).map_err(error)?;
         let payload = serde_json::to_vec(&Snapshot {
             identity: src.identity,
@@ -1206,9 +1296,9 @@ impl VmAdapter for Runtime {
         if saved.config != self.config {
             return Err(Error::Invalid("ERIS snapshot config mismatch"));
         }
-        if self.audio.is_some() || self.boot.is_some() {
+        if self.audio.is_some() || self.boot.is_some() || self.sprites.live() {
             return Err(Error::Unsupported(
-                "ERIS direct restore with pending workers",
+                "ERIS direct restore with pending workers or live sprites",
             ));
         }
         // Framework restore deliberately provides no file access to the
@@ -1224,6 +1314,8 @@ impl VmAdapter for Runtime {
             return Err(Error::Invalid("ERIS snapshot source identity mismatch"));
         }
         Self::validate_state(&saved.state, &loaded).map_err(error)?;
+        self.sprites
+            .set_routes(loaded.voice_routes.clone(), loaded.stand_routes.clone());
         self.sources = Some(loaded);
         self.state = Some(saved.state);
         self.title_rects.clear();
@@ -1232,7 +1324,7 @@ impl VmAdapter for Runtime {
     }
     fn diagnostics(&self) -> Vec<u8> {
         self.state.as_ref().map(|s|serde_json::to_vec(&json!({"scenario":s.last_label,"pc":s.pc,
-            "wait":s.wait,"dialogue":s.transcript,"selected":s.selection,"scope":"eris-loose-source"})).unwrap_or_default()).unwrap_or_default()
+            "wait":s.wait,"dialogue":s.transcript,"selected":s.selection,"stand":self.sprites.diagnostics(),"scope":"eris-loose-source"})).unwrap_or_default()).unwrap_or_default()
     }
 }
 

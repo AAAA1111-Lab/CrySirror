@@ -4115,6 +4115,8 @@ version = "0.2.0"
 dependencies = [
  "anyhow",
  "crysirror-core",
+ "crysirror-puppet",
+ "crysirror-puppet-eluna",
  "crysirror-runtime",
  "encoding_rs",
  "serde",

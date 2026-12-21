@@ -2,6 +2,7 @@
 //! Bounded ERIS loose-source adapter using the native CrySirror host.
 #![forbid(unsafe_code)]
 mod design;
+mod emote;
 mod legacy;
 mod source;
 mod vm;
