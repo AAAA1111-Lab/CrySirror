@@ -60,10 +60,21 @@ impl<const N: usize> LspTrack<N> {
     }
 }
 
-struct LspArt {
+struct LspFrame {
     path: String,
     size: [i32; 2],
+}
+
+struct LspArt {
+    frames: Vec<LspFrame>,
     blend: &'static str,
+}
+
+struct LspShown {
+    rect: [f32; 4],
+    opacity: u8,
+    visible: bool,
+    frame: usize,
 }
 
 #[derive(Default)]
@@ -77,7 +88,11 @@ struct LegacySprite {
     alpha: Option<(u64, LspTrack<1>)>,
     zoom: Option<(u64, LspTrack<1>)>,
     art: Option<LspArt>,
-    shown: Option<([f32; 4], u8, bool)>,
+    shown: Option<LspShown>,
+    pending_animation: bool,
+    pending_frame_ms: Option<u64>,
+    animation: Option<(u64, u64)>,
+    frame_ms: Option<u64>,
 }
 impl LegacySprite {
     fn end(&self) -> u64 {
@@ -969,6 +984,26 @@ impl Runtime {
         Ok(t)
     }
 
+    fn lsp_frame(&self, h: &mut dyn HostServices, name: &str) -> Result<LspFrame> {
+        let path = self.asset(h, "cg", name, &[".png", ".jpg"])?;
+        let [w, height] = h.image_size(self.client, &path)?.map(i32::try_from);
+        let size = [w?, height?];
+        ensure!(
+            size.into_iter().all(|v| (1..=8192).contains(&v)),
+            "ERIS LSP image bounds"
+        );
+        Ok(LspFrame { path, size })
+    }
+
+    fn lsp_blend(mode: Option<&&str>) -> Result<&'static str> {
+        Ok(match mode.copied().unwrap_or("0") {
+            "0" => "normal",
+            "1" => "add",
+            "2" => "subtract",
+            value => bail!("unsupported ERIS β3 sprite blend {value}"),
+        })
+    }
+
     fn tick_legacy_sprites(&mut self, h: &mut dyn HostServices, now: u64) -> Result<()> {
         let mut ops = Vec::new();
         for (&slot, sprite) in &mut self.legacy_sprites {
@@ -985,7 +1020,11 @@ impl Runtime {
             let [zoom] = sprite
                 .zoom
                 .map_or([100.], |(t, v)| v.sample(now.saturating_sub(t)));
-            let [w, height] = art.size.map(|n| n as f32 * zoom / 100.);
+            let index = sprite.animation.map_or(0, |(since, frame_ms)| {
+                (now.saturating_sub(since) / frame_ms % art.frames.len() as u64) as usize
+            });
+            let frame = &art.frames[index];
+            let [w, height] = frame.size.map(|n| n as f32 * zoom / 100.);
             let anchor = if sprite.centered { 0.5 } else { 0. };
             let visible = zoom > 0.;
             // The shared layer API requires positive rectangles. Zero zoom
@@ -997,24 +1036,32 @@ impl Runtime {
                 height.max(1.),
             ];
             let id = LEGACY_SPRITE + slot - 1;
-            if let Some((old_rect, old_alpha, old_visible)) = sprite.shown {
-                if old_rect != rect {
+            if let Some(old) = &sprite.shown {
+                if old.frame != index {
+                    ops.push(json!({"op":"set_paint","id":id,"paint":{"kind":"image","asset":frame.path}}));
+                }
+                if old.rect != rect {
                     ops.push(json!({"op":"set_rect","id":id,"rect":rect}));
                 }
-                if old_alpha != opacity {
+                if old.opacity != opacity {
                     ops.push(json!({"op":"set_opacity","id":id,"opacity":opacity}));
                 }
-                if old_visible != visible {
+                if old.visible != visible {
                     ops.push(json!({"op":"set_visible","id":id,"visible":visible}));
                 }
             } else {
                 ops.push(
                     json!({"op":"put","layer":{"id":id,"rect":rect,"opacity":opacity,
                     "order":[600+slot as i32,0],"visible":visible,"blend":art.blend,
-                    "paint":{"kind":"image","asset":art.path}}}),
+                    "paint":{"kind":"image","asset":frame.path}}}),
                 );
             }
-            sprite.shown = Some((rect, opacity, visible));
+            sprite.shown = Some(LspShown {
+                rect,
+                opacity,
+                visible,
+                frame: index,
+            });
         }
         self.submit(h, ops)
     }
@@ -1034,22 +1081,36 @@ impl Runtime {
         let now = h.now_ms();
         match (name, args) {
             ("LSP.CG", [art] | [art, _]) => {
-                let blend = match args.get(1).copied().unwrap_or("0") {
-                    "0" => "normal",
-                    "1" => "add",
-                    "2" => "subtract",
-                    value => bail!("unsupported ERIS β3 sprite blend {value}"),
-                };
-                let path = self.asset(h, "cg", string(art), &[".png", ".jpg"])?;
-                let size = h.image_size(self.client, &path)?.map(i32::try_from);
-                let [w, height] = size;
-                let size = [w?, height?];
-                ensure!(
-                    size.into_iter().all(|v| (1..=8192).contains(&v)),
-                    "ERIS LSP image bounds"
-                );
+                let blend = Self::lsp_blend(args.get(1))?;
+                let frames = vec![self.lsp_frame(h, string(art))?];
                 self.legacy_sprites.entry(slot).or_default().pending_art =
-                    Some(LspArt { path, size, blend });
+                    Some(LspArt { frames, blend });
+            }
+            ("LSP.ANCG", [prefix, count] | [prefix, count, _]) => {
+                let blend = Self::lsp_blend(args.get(2))?;
+                let count: u8 = count.parse()?;
+                ensure!((1..=99).contains(&count), "ERIS LSP animation frame count");
+                let prefix = string(prefix);
+                relative(prefix)?;
+                let frames = (1..=count)
+                    .map(|index| self.lsp_frame(h, &format!("{prefix}{index:02}")))
+                    .collect::<Result<Vec<_>>>()?;
+                self.legacy_sprites.entry(slot).or_default().pending_art =
+                    Some(LspArt { frames, blend });
+            }
+            ("LSP.ANSP", [_]) => {
+                let ms = Self::duration(args.first())?;
+                ensure!(ms >= 10, "ERIS LSP minimum animation period");
+                self.legacy_sprites
+                    .entry(slot)
+                    .or_default()
+                    .pending_frame_ms = Some(ms);
+            }
+            ("LSP.ANSTART", []) => {
+                self.legacy_sprites
+                    .entry(slot)
+                    .or_default()
+                    .pending_animation = true;
             }
             ("LSP.XYL" | "LSP.XYC", [x0, y0, x1, y1, _]) => {
                 let [x0, y0, x1, y1] = [num(x0)?, num(y0)?, num(x1)?, num(y1)?];
@@ -1100,8 +1161,18 @@ impl Runtime {
                 if let Some(art) = s.pending_art.take() {
                     s.art = Some(art);
                     s.shown = None;
+                    s.animation = None;
                 }
                 ensure!(s.art.is_some(), "ERIS LSP START without artwork");
+                if let Some(ms) = s.pending_frame_ms.take() {
+                    s.frame_ms = Some(ms);
+                }
+                if std::mem::take(&mut s.pending_animation) {
+                    // The supplied β3 demo omits the period for a secondary
+                    // two-frame sprite. Reuse 100 ms as a compatibility
+                    // fallback; only explicit periods are vendor-documented.
+                    s.animation = Some((now, s.frame_ms.unwrap_or(100)));
+                }
                 if let Some((track, centered)) = s.pending_xy.take() {
                     s.xy = Some((now, track));
                     s.centered = centered;

@@ -386,4 +386,45 @@ fn official_legacy_sprite_movement_and_fade() {
     assert!((shrunk[0].as_f64().unwrap() + halfway_width * 0.5 - 100.).abs() < 0.01);
     until(&mut rt, |s| has_text(s, "次はレイヤのアニメーション"));
     assert!(sprite(&rt).is_null());
+
+    // The art is staged as a still until the actual ANSTART/START pair.
+    let asset = |rt: &Runtime, slot: u32| {
+        rt.inspect()["engine"]["layers"]["clients"]["1"][(0x79e0u32 + slot - 1).to_string()]
+            ["paint"]["asset"].as_str().unwrap().to_owned()
+    };
+    advance(&mut rt, &|s| has_text(s, "読み込みました"));
+    assert!(asset(&rt, 1).ends_with("/ani_01.png"));
+    for _ in 0..9 {
+        rt.tick(16, InputFrame::default()).unwrap();
+    }
+    assert!(asset(&rt, 1).ends_with("/ani_01.png"));
+    advance(&mut rt, &|s| has_text(s, "アニメーション開始しました"));
+    assert!(asset(&rt, 1).ends_with("/ani_01.png"));
+    for _ in 0..7 {
+        rt.tick(16, InputFrame::default()).unwrap();
+    }
+    assert!(asset(&rt, 1).ends_with("/ani_02.png"));
+    advance(&mut rt, &|s| has_text(s, "アニメーションさせながら"));
+    press(&mut rt, buttons::ENTER);
+    for _ in 0..70 {
+        rt.tick(16, InputFrame::default()).unwrap();
+    }
+    let moved = sprite(&rt);
+    assert!((175. ..265.).contains(&moved["rect"][0].as_f64().unwrap()));
+    assert!((175..220).contains(&moved["opacity"].as_u64().unwrap()));
+    assert!(state(&rt)["wait"]["Delay"].is_object());
+    until(&mut rt, |s| has_text(s, "こんな感じです"));
+    assert_eq!(sprite(&rt)["rect"][0], 540.);
+    assert_eq!(sprite(&rt)["opacity"], 96);
+    advance(&mut rt, &|s| has_text(s, "複数レイヤを同時に処理"));
+    assert!(asset(&rt, 1).ends_with("/ani_01.png"));
+    assert!(asset(&rt, 2).ends_with("/ani_01.png"));
+    for _ in 0..20 {
+        rt.tick(16, InputFrame::default()).unwrap();
+    }
+    assert!(asset(&rt, 1).ends_with("/ani_04.png"));
+    assert!(asset(&rt, 2).ends_with("/ani_02.png"));
+    assert!(sprite(&rt)["rect"][0].as_f64().unwrap() < 540.);
+    let second = &rt.inspect()["engine"]["layers"]["clients"]["1"][0x79e1u32.to_string()];
+    assert!(second["rect"][0].as_f64().unwrap() > 20.);
 }

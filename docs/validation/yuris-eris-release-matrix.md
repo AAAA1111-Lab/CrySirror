@@ -129,6 +129,28 @@ blend and geometry; these are layer receipts, not pixel captures
 or original save parity. Frame animation, additional blend modes,
 and skip-mode controls remain outside this checkpoint.
 
+## Legacy numbered sprite frames
+
+The bundled β3 manual documents numbered files (up to 99) and an
+explicit period in milliseconds. The accompanying update history dates
+the frame commands to 0.243/0.45; this is documentation, not a test of
+that release. The adapter stages those assets and only starts frame
+selection when the original script issues both `LSP.ANSTART` and
+`LSP.START`. A frame update replaces the owned layer's image via the
+CrySirror compositor, without rebuilding other layers or interrupting
+position, opacity, or zoom tracks. Frames repeat in this implementation.
+Where the script omits the frame period, the adapter uses a 100 ms
+fallback; the vendor default and exact loop-boundary timing are not
+established.
+
+The stock tutorial check covers the unchanged first image before start,
+100 ms frame progression, animation during a three-second move and
+fade, and two separate live animated layers immediately before
+`LSP.FINISH`. It does not validate pixel parity, original animation
+termination semantics, the later three-layer demo, or the staff roll. The macOS arm64 release
+verification passed 3/3 on each β3 package and 1/1 on each of β4.5,
+β4.7, and β4.8 (9/9 overall).
+
 ## Remaining distinctions
 
 - The stock archive downloads do not contain ready-to-run YBN/YPF witnesses.
