@@ -2,6 +2,13 @@
 
 [Engine Wiki](../README.md) · Adapter ID: `siglus`
 
+## Translation patches
+
+Place `Scene-loc.pck` beside the original `Scene.pck`. Keep both files.
+CrySirror uses the original for startup and the translated pack for playback.
+Each selected append uses its own pair. The patch replaces the full scene
+pack. A malformed scene index stops loading and identifies the patch.
+
 ## Game status
 
 | Game or project | Status and evidence | What the test reached |
