@@ -149,11 +149,12 @@ pub(crate) fn install_scope_with(config: &Config, root: &std::path::Path, system
     } else {
         Default::default()
     };
-    let material = crate::decode_material::resolve(
-        &read(&config.gameexe, 16 * 1024 * 1024)?,
-        &read(&config.scene, 64 * 1024 * 1024)?,
-        material,
-    )?;
+    let game_bytes = read(&config.gameexe, 16 * 1024 * 1024)?;
+    // Translation applies to playback only. Bootstrap still reads the original pack.
+    let packs = crate::native_vm::resource::scene_packs(&root, &root.join(&config.scene))?;
+    let base = packs.base.strip_prefix(&root)?.to_str().context("Siglus scene name")?;
+    let scene_bytes = read(base, crysirror_translation::siglus::MAX_BYTES as u64)?;
+    let material = crate::decode_material::resolve(&game_bytes, &scene_bytes, material)?;
     crate::host_scope::install(crate::host_scope::Scope {
         resource_root: root.clone(),
         user_root,

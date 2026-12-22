@@ -2797,6 +2797,7 @@ dependencies = [
  "crysirror-system4",
  "crysirror-tasks",
  "crysirror-tjs2",
+ "crysirror-translation",
  "crysirror-tyrano",
  "crysirror-unity",
  "crysirror-vita-io",
@@ -3540,6 +3541,7 @@ dependencies = [
  "crysirror-resource",
  "crysirror-runtime",
  "crysirror-tasks",
+ "crysirror-translation",
  "egui",
  "egui-wgpu",
  "encoding_rs",
@@ -3557,6 +3559,7 @@ dependencies = [
  "rustc-hash 2.1.4",
  "serde",
  "serde_json",
+ "tempfile",
  "ttf-parser",
  "unicode-normalization",
  "unicode-segmentation",
@@ -3813,6 +3816,7 @@ dependencies = [
  "crysirror-core",
  "crysirror-resource",
  "encoding_rs",
+ "serde_json",
  "sha2 0.10.9",
 ]
 

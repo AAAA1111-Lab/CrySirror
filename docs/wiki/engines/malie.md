@@ -2,6 +2,13 @@
 
 [Engine Wiki](../README.md) · Adapter ID: `malie`
 
+## Translation patches
+
+Place unencrypted LIBP files ending in `-loc.pack` next to `data1.dat`.
+The suffix is case-insensitive. CrySirror mounts the original archives first,
+then patches in ascending filename order. The last matching file wins.
+An unreadable or empty patch stops loading and reports its filename.
+
 ## Game status
 
 | Game or project | Status and evidence | What the test reached |

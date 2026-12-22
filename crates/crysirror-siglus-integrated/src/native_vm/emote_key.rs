@@ -465,7 +465,7 @@ mod tests {
         ));
         fs::create_dir_all(&project).unwrap();
         let Some(cache) = fallback_cache_path(&project) else {
-            fs::remove_dir(&project).unwrap();
+            std::fs::remove_dir(&project).unwrap();
             return;
         };
         fs::create_dir_all(cache.parent().unwrap()).unwrap();
