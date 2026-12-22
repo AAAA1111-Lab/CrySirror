@@ -160,6 +160,7 @@ pub struct SharedHost {
     pub(crate) canvas_images: crate::canvas_images::Broker,
     pub(crate) capture_canvas: [u32; 2],
     pending_canvas_size: Option<[u32; 2]>,
+    native_game_window: bool,
     vfx_image_dependencies: BTreeSet<(ClientId, String)>,
     /// Display reported by the presenting host (desktop monitor, or a
     /// headless render's virtual display).
@@ -419,6 +420,28 @@ impl HostServices for SharedHost {
         }
         self.capture_canvas = size;
         self.pending_canvas_size = Some(size);
+        Ok(())
+    }
+    fn request_monitor_sized_canvas(&mut self, client: ClientId) -> crysirror_core::Result<[u32; 2]> {
+        if !self.clients.contains(&client) {
+            return Err(Error::NotFound);
+        }
+        if !self.native_game_window || self.clients.len() != 1 {
+            return Err(Error::Unsupported("native single-client monitor-sized game window"));
+        }
+        let size = self.display.ok_or(Error::Unsupported("physical monitor dimensions"))?.screen;
+        self.request_canvas_size(client, size)?;
+        self.engine.ui.window_requests.set_size(client.0, size).map_err(|e| Error::Io(e.to_string()))?;
+        Ok(size)
+    }
+    fn request_game_window_topmost(&mut self, client: ClientId, topmost: bool) -> crysirror_core::Result<()> {
+        if !self.clients.contains(&client) {
+            return Err(Error::NotFound);
+        }
+        if !self.native_game_window || self.clients.len() != 1 {
+            return Err(Error::Unsupported("native single-client game window stacking"));
+        }
+        self.engine.ui.window_requests.topmost = Some((client.0, topmost));
         Ok(())
     }
     fn begin_session_seed(
@@ -2747,6 +2770,7 @@ impl Runtime {
                 canvas_images: crate::canvas_images::Broker::new(assets.store_id()),
                 capture_canvas,
                 pending_canvas_size: None,
+                native_game_window: false,
                 pending_asset_mounts: BTreeSet::new(),
                 vfx_image_dependencies: BTreeSet::new(),
                 display: None,
@@ -3078,6 +3102,16 @@ impl Runtime {
             .iter()
             .any(|session| session.vm.preparation_pending()))
     }
+    pub fn native_monitor_boot_requested(&self) -> bool {
+        matches!(self.sessions.as_slice(), [session] if session.vm.native_monitor_boot_requested())
+    }
+
+    /// Install a real game-window capability, never for a virtual presenter.
+    /// The active native window owner calls this before starting the script.
+    pub fn admit_native_game_window(&mut self) {
+        self.host.native_game_window = true;
+    }
+
     /// The live native desktop owns the window cadence only for a sole client.
     pub fn enable_task_driven_presentation(&mut self) {
         self.host.task_driven_presentation = self.sessions.len() == 1;

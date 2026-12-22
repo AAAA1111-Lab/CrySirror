@@ -4,10 +4,11 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version = "1.95"
-description = "Device-free video decoding: OMV/Theora, MPEG-1/2, WMV/VC-1 and MP4 AVC/HEVC/AV1"
+description = "Device-free video decoding: OMV/Theora, MPEG-1/2, WMV/VC-1, MP4 AVC/HEVC/AV1, and FLV/Sorenson Spark"
 
 [dependencies]
 crysirror-image.workspace = true
+crysirror-io.workspace = true
 anyhow.workspace = true
 amv_decoder = { package = "crysirror-codec-amv", path = "../crysirror-codec-amv" }
 siglus_omv_decoder = { package = "crysirror-codec-omv", path = "../crysirror-codec-omv" }
@@ -26,3 +27,6 @@ oxideav-cinepak = { version = "=0.0.3", default-features = false }
 # VP8 (RFC 6386) for WebM movies; bit-exact against the WebM test vectors.
 # Licence (MIT OR Apache-2.0) AND BSD-3-Clause (RFC 6386 tables); see NOTICE.md.
 vp8-decoder = "=0.1.2"
+
+# Sorenson Spark/FLV1; same audited pin as Ruffle.
+h263-rs = { git = "https://github.com/ruffle-rs/h263-rs", rev = "b3f905511acc7b80861dac45fdc5ca913b6029e5" }

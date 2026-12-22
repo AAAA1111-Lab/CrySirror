@@ -12,7 +12,7 @@ use crysirror_core::{
     Error,
 };
 use crysirror_tasks::{Cancellation, Task, TaskPool};
-use crysirror_video::{amv, asf, avi, cmv, imoavi, mgv, isobmff, mpeg, theora, webm};
+use crysirror_video::{amv, asf, avi, cmv, flv, imoavi, mgv, isobmff, mpeg, theora, webm};
 use std::{
     cell::Cell,
     io::{Read, Seek, SeekFrom},
@@ -108,6 +108,12 @@ fn describe(owner: ClientId, reader: Arc<dyn AssetReader>, cancel: &Cancellation
         result.video_decoder = decoder.codec().into();
         result.has_audio = Some(decoder.has_audio());
         result.frame_ms = decoder.info().fps.map(|fps| 1000. / fps);
+    } else if flv::is_input(&mut input)? {
+        let stream = flv::FlvStream::new(input, || cancel.is_cancelled())?;
+        result.size = stream.metadata().size;
+        result.container = "flv".into();
+        result.video_decoder = "sorenson-spark".into();
+        result.has_audio = Some(stream.has_audio());
     } else if webm::is_input(&mut input)? {
         let info = webm::info(input)?;
         result.size = [info.width, info.height];

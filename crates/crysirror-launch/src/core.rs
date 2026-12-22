@@ -33,6 +33,7 @@ pub fn adapter_registry() -> Result<AdapterRegistry> {
     crysirror_krkr::register(&mut registry)?;
     crysirror_rfvp_integrated::register(&mut registry)?;
     crysirror_nscripter::register(&mut registry)?;
+    crysirror_yuris::register(&mut registry)?;
     crysirror_bgi_integrated::register(&mut registry)?;
     #[cfg(not(any(target_os = "vita", target_os = "horizon")))]
     crysirror_bgi_integrated::flash::register(&mut registry)?;
@@ -100,6 +101,9 @@ pub fn load_project(path: &Path) -> Result<Project> {
     }
     for c in project.clients.iter().filter(|c| c.adapter == "reallive") {
         serde_json::from_value::<crysirror_reallive::Config>(c.config.clone())?.validate()?;
+    }
+    for c in project.clients.iter().filter(|c| c.adapter == crysirror_yuris::ENGINE_ID) {
+        serde_json::from_value::<crysirror_yuris::Config>(c.config.clone())?.validate()?;
     }
     for c in project.clients.iter().filter(|c| c.adapter == "nscripter") {
         serde_json::from_value::<crysirror_nscripter::Config>(c.config.clone())?.validate()?;

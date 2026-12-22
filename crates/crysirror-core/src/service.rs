@@ -2338,6 +2338,16 @@ pub trait HostServices: FileSystem {
     fn request_canvas_size(&mut self, _client: ClientId, _size: [u32; 2]) -> Result<()> {
         Err(crate::Error::Unsupported("logical canvas resizing"))
     }
+    /// Resize a sole native client's logical canvas and physical game window
+    /// to the actual monitor's pixels. Virtual/headless dimensions do not
+    /// meet this contract; only the active desktop owner may grant it.
+    fn request_monitor_sized_canvas(&mut self, _client: ClientId) -> Result<[u32; 2]> {
+        Err(crate::Error::Unsupported("native monitor-sized game window"))
+    }
+    /// Request game-local window stacking without changing system settings.
+    fn request_game_window_topmost(&mut self, _client: ClientId, _topmost: bool) -> Result<()> {
+        Err(crate::Error::Unsupported("native game window stacking"))
+    }
     /// Publish decoded straight RGBA pixels for a presenting host's window icon.
     /// Virtual hosts accept the same bounded logical request.
     fn request_window_icon(

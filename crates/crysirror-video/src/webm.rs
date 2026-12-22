@@ -367,25 +367,7 @@ impl<R: Read + Seek> Demuxer<R> {
 }
 /// BT.601 studio-range I420 to RGBA8 (fixed point, 8-bit fraction).
 pub fn i420_to_rgba(p: &vp8_decoder::Picture<'_>) -> Result<Vec<u8>> {
-    let (w, h) = (p.width as usize, p.height as usize);
-    let mut out = vec![0u8; crysirror_image::rgba_len(p.width, p.height)?];
-    for y in 0..h {
-        let yr = &p.y[y * p.y_stride..];
-        let ur = &p.u[(y / 2) * p.uv_stride..];
-        let vr = &p.v[(y / 2) * p.uv_stride..];
-        let row = &mut out[y * w * 4..(y + 1) * w * 4];
-        for x in 0..w {
-            let c = (i32::from(yr[x]) - 16) * 298;
-            let d = i32::from(ur[x / 2]) - 128;
-            let e = i32::from(vr[x / 2]) - 128;
-            let px = &mut row[x * 4..x * 4 + 4];
-            px[0] = ((c + 409 * e + 128) >> 8).clamp(0, 255) as u8;
-            px[1] = ((c - 100 * d - 208 * e + 128) >> 8).clamp(0, 255) as u8;
-            px[2] = ((c + 516 * d + 128) >> 8).clamp(0, 255) as u8;
-            px[3] = 255;
-        }
-    }
-    Ok(out)
+    crate::i420::rgba(p.width, p.height, [p.y, p.u, p.v], [p.y_stride, p.uv_stride])
 }
 /// Decode the alpha VP8 frame and copy its luma into the alpha channel.
 /// A block without an alpha frame keeps the previous alpha picture.

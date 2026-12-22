@@ -2090,6 +2090,7 @@ version = "0.2.0"
 dependencies = [
  "ab_glyph",
  "anyhow",
+ "async-channel",
  "bytemuck",
  "byteorder",
  "core-foundation 0.10.1",
@@ -2099,9 +2100,12 @@ dependencies = [
  "crysirror-core",
  "crysirror-network",
  "crysirror-runtime",
+ "crysirror-video",
  "encoding_rs",
+ "flate2",
  "getrandom 0.3.4",
  "image 0.25.10",
+ "indexmap",
  "kira 0.8.7",
  "libc",
  "objc2-core-graphics",
@@ -2113,18 +2117,22 @@ dependencies = [
  "rff-format",
  "rff-format-mp4",
  "ruffle_core",
+ "ruffle_render",
  "ruffle_render_wgpu",
+ "ruffle_video",
  "rust_h264",
  "rusty_av1d",
  "rusty_vp9",
  "serde",
  "serde_json",
+ "slotmap",
  "symphonia",
  "thiserror 1.0.69",
  "toml_edit",
  "tracing",
  "tracing-subscriber",
  "ttf-parser",
+ "url",
  "vitasdk-sys",
  "wgpu",
  "winit 0.31.0-beta.3",
@@ -2805,6 +2813,7 @@ dependencies = [
  "crysirror-wgpu",
  "crysirror-willplus",
  "crysirror-wolf",
+ "crysirror-yuris",
  "encoding_rs",
  "image 0.24.9",
  "log",
@@ -3915,6 +3924,8 @@ dependencies = [
  "crysirror-codec-omv",
  "crysirror-codec-wmv",
  "crysirror-image",
+ "crysirror-io",
+ "h263-rs",
  "oxideav-av1",
  "oxideav-cinepak",
  "oxideav-core",
@@ -4111,6 +4122,23 @@ dependencies = [
 [[package]]
 name = "crysirror-x86"
 version = "0.2.0"
+
+[[package]]
+name = "crysirror-yuris"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "crysirror-bgi-integrated",
+ "crysirror-core",
+ "crysirror-puppet",
+ "crysirror-puppet-eluna",
+ "crysirror-runtime",
+ "encoding_rs",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+]
 
 [[package]]
 name = "csv"
@@ -5699,6 +5727,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6b17e70c989c36bad147b27a58d148c0741c51448aa5653436547323e524d0ab"
 dependencies = [
  "euclid",
+]
+
+[[package]]
+name = "h263-rs"
+version = "0.1.0"
+source = "git+https://github.com/ruffle-rs/h263-rs?rev=b3f905511acc7b80861dac45fdc5ca913b6029e5#b3f905511acc7b80861dac45fdc5ca913b6029e5"
+dependencies = [
+ "bitflags 2.13.2",
+ "lazy_static",
+ "num-traits",
+ "thiserror 2.0.18",
 ]
 
 [[package]]

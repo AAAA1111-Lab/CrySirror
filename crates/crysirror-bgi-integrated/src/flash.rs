@@ -6,7 +6,8 @@
 //! presentation and audio device: each tick returns the read-back RGBA
 //! frame (presented as one dynamic surface) and 48 kHz stereo PCM mixed by
 //! Ruffle's software mixer. The movie is read through the client's scoped
-//! asset storage; no network, local file system or external player is used.
+//! asset storage. Embedded loading denies external resources except an explicit,
+//! same-name FLV companion in the same asset directory.
 use crate::native_app::graph_flash::{capture_player_frame, new_descriptors, panic_message};
 use anyhow::{Context, Result, bail, ensure};
 use crysirror_core::{
@@ -24,15 +25,27 @@ use ruffle_core::backend::audio::{
 use ruffle_core::events::{
     KeyDescriptor, KeyLocation, LogicalKey, MouseButton, NamedKey, PhysicalKey, PlayerEvent,
 };
+use ruffle_core::backend::navigator::{
+    ErrorResponse, NavigationMethod, NavigatorBackend, NullNavigatorBackend, OwnedFuture,
+    Request as NavRequest, SuccessResponse, async_return, create_specific_fetch_error, url_from_relative_url,
+};
 use ruffle_core::limits::ExecutionLimit;
+use ruffle_core::loader;
+use ruffle_core::socket::{SocketAction, SocketHandle};
 use ruffle_core::tag_utils::SwfMovie;
 use ruffle_core::{FloatDuration, PlayerBuilder, impl_audio_mixer_backend};
 use ruffle_render_wgpu::backend::WgpuRenderBackend;
 use ruffle_render_wgpu::target::TextureTarget;
 use serde::Deserialize;
 use serde_json::json;
+use std::io::Read;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, mpsc};
+use std::time::Duration;
+use url::{ParseError, Url};
+
+#[path = "flash_flv.rs"]
+mod flash_flv;
 
 const FRAME: u32 = 0xf1a5_0000;
 const SAMPLE_RATE: u32 = 48_000;
@@ -99,8 +112,8 @@ enum Request {
 }
 
 enum Reply {
-    Ready { size: [u32; 2] },
-    Frame { rgba: Vec<u8>, size: [u32; 2], pcm: Vec<[f32; 2]>, traces: Vec<String> },
+    Ready { size: [u32; 2], total: u16 },
+    Frame { rgba: Vec<u8>, size: [u32; 2], pcm: Vec<[f32; 2]>, traces: Vec<String>, position: TimelinePosition },
     Failed(String),
 }
 
@@ -109,53 +122,205 @@ struct Worker {
     replies: mpsc::Receiver<Reply>,
 }
 
-fn run_worker(storage: Arc<dyn ClientStorage>, path: VfsPath, requests: mpsc::Receiver<Request>,
-    replies: mpsc::SyncSender<Reply>) -> Result<()> {
-    let reader = storage.open_read(&path).with_context(|| format!("open {}", path.relative()))?;
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct TimelinePosition {
+    pub frame: u16,
+    pub playing: bool,
+}
+
+// Default Ruffle's navigator can open file URLs. Inline SWF assets do not
+// receive that capability or any browser/network/fs handles.
+struct ClosedNavigator {
+    null: NullNavigatorBackend,
+    base: String,
+    companion: Option<flash_flv::Companion>,
+}
+impl NavigatorBackend for ClosedNavigator {
+    fn navigate_to_url(
+        &self, _: &str, _: &str, _: Option<(NavigationMethod, indexmap::IndexMap<String, String>)>,
+    ) {}
+    fn fetch(&self, request: NavRequest) -> OwnedFuture<Box<dyn SuccessResponse>, ErrorResponse> {
+        if let Some(response) = self.companion.as_ref().and_then(|c| c.fetch(&request)) {
+            return async_return(Ok(response));
+        }
+        async_return(Err(create_specific_fetch_error("external Flash resources disabled", &self.base, "")))
+    }
+    fn resolve_url(&self, url: &str) -> Result<Url, ParseError> {
+        url_from_relative_url(&self.base, url)
+    }
+    fn spawn_future(&mut self, future: OwnedFuture<(), loader::Error>) {
+        if let Some(companion) = &self.companion { companion.spawn(future); }
+    }
+    fn pre_process_url(&self, url: Url) -> Url { url }
+    fn connect_socket(
+        &mut self, host: String, port: u16, timeout: Duration, handle: SocketHandle,
+        receiver: async_channel::Receiver<Vec<u8>>, sender: async_channel::Sender<SocketAction>,
+    ) {
+        self.null.connect_socket(host, port, timeout, handle, receiver, sender);
+    }
+}
+
+#[derive(Clone, Copy)]
+enum PlaybackScope {
+    Standalone,
+    Embedded { autoplay: bool },
+}
+
+const MAX_INLINE_SWF_BYTES: u64 = 32 << 20;
+
+/// Admit only plain FWS or bounded zlib CWS; never pass a compressed buffer
+/// straight to Ruffle's unbounded decompression path in the inline adapter.
+fn inline_movie_bytes(mut data: Vec<u8>) -> Result<Vec<u8>> {
+    ensure!(data.len() >= 8 && matches!(&data[..3], b"FWS" | b"CWS"),
+        "expected plain FWS or CWS");
+    let declared = u32::from_le_bytes(data[4..8].try_into().unwrap()) as usize;
+    ensure!((8..=MAX_INLINE_SWF_BYTES as usize).contains(&declared), "inline SWF declared size");
+    if &data[..3] == b"CWS" {
+        let mut plain = data[..8].to_vec();
+        plain[0] = b'F';
+        flate2::bufread::ZlibDecoder::new(&data[8..])
+            .take((declared - 8) as u64 + 1).read_to_end(&mut plain)?;
+        data = plain;
+    }
+    ensure!(data.len() == declared, "inline SWF length mismatch");
+    let rect_bits = usize::from(*data.get(8).context("missing SWF frame header")? >> 3);
+    let mut rest = data.get(8 + (5 + 4 * rect_bits).div_ceil(8) + 4..)
+        .context("short SWF frame header")?;
+    loop {
+        let tag = u16::from_le_bytes(rest.get(..2).context("missing SWF tag header")?.try_into().unwrap());
+        rest = &rest[2..];
+        let kind = tag >> 6;
+        ensure!(!matches!(kind, 24 | 58 | 64), "protected SWF tag {kind} is unsupported");
+        let len = if tag & 63 == 63 {
+            let n = u32::from_le_bytes(rest.get(..4).context("short SWF tag length")?.try_into().unwrap());
+            rest = &rest[4..];
+            n as usize
+        } else { usize::from(tag & 63) };
+        rest = rest.get(len..).context("short SWF tag")?;
+        if kind == 0 { break; }
+    }
+    Ok(data)
+}
+
+fn read_asset(storage: &dyn ClientStorage, path: &VfsPath, max: u64) -> Result<Vec<u8>> {
+    let reader = storage.open_read(path).with_context(|| format!("open {}", path.relative()))?;
     let len = reader.len()?;
-    ensure!(len > 0 && len <= MAX_MOVIE_BYTES, "unsupported SWF size {len}");
+    ensure!(len > 0 && len <= max, "unsupported asset size {len}: {}", path.relative());
     let mut data = vec![0; len as usize];
     let mut at = 0;
     while at < data.len() {
         let n = reader.read_at(at as u64, &mut data[at..])?;
-        ensure!(n > 0, "truncated SWF {}", path.relative());
+        ensure!(n > 0 && n <= data.len() - at, "invalid read: {}", path.relative());
         at += n;
     }
-    let name = path.relative().rsplit('/').next().unwrap_or("movie.swf").replace(' ', "%20");
-    let movie = SwfMovie::from_data(&data, format!("file:///flash/{name}"), None, None)
+    Ok(data)
+}
+
+fn inline_url(name: &str) -> Result<Url> {
+    let mut url = Url::parse("asset-local://movie/")?;
+    url.path_segments_mut().map_err(|_| anyhow::anyhow!("invalid embedded Flash origin"))?
+        .pop_if_empty().push(name);
+    Ok(url)
+}
+
+fn run_worker(storage: Arc<dyn ClientStorage>, path: VfsPath, scope: PlaybackScope, requests: mpsc::Receiver<Request>,
+    replies: mpsc::SyncSender<Reply>) -> Result<()> {
+    let embedded = matches!(scope, PlaybackScope::Embedded { .. });
+    let max = if embedded { MAX_INLINE_SWF_BYTES } else { MAX_MOVIE_BYTES };
+    let mut data = read_asset(storage.as_ref(), &path, max)?;
+    let name = path.relative().rsplit('/').next().context("Flash name")?;
+    let mut companion = None;
+    let origin = if embedded {
+        data = inline_movie_bytes(data)?;
+        if name.to_ascii_lowercase().ends_with(".flv.swf") {
+            let relative = &path.relative()[..path.relative().len() - 4];
+            let asset = VfsPath::new(Mount::Asset, relative)?;
+            ensure!(asset.relative() == relative, "noncanonical Flash companion path");
+            let bytes = read_asset(storage.as_ref(), &asset, flash_flv::MAX_COMPANION_BYTES)
+                .with_context(|| format!("Flash needs companion {relative}"))?;
+            // Admit only a supported ordinary FLV, not arbitrary local files.
+            crysirror_video::flv::FlvStream::new(std::io::Cursor::new(bytes.as_slice()), || false)
+                .with_context(|| format!("unsupported Flash companion {relative}"))?;
+            let companion_name = relative.rsplit('/').next().context("Flash companion name")?;
+            companion = Some(flash_flv::Companion::new(inline_url(companion_name)?, bytes));
+        }
+        inline_url(name)?.to_string()
+    } else {
+        format!("file:///flash/{}", name.replace(' ', "%20"))
+    };
+    let movie = SwfMovie::from_data(&data, origin.clone(), None, None)
         .map_err(|e| anyhow::anyhow!("SWF {}: {e}", path.relative()))?;
     let size = [movie.width().to_pixels().round() as u32, movie.height().to_pixels().round() as u32];
     ensure!(size.iter().all(|v| (1..=8192).contains(v)), "unsupported SWF stage {size:?}");
+    let total = movie.num_frames();
     let descriptors = new_descriptors().map_err(anyhow::Error::msg)?;
     let target = TextureTarget::new(&descriptors.device, (size[0], size[1])).map_err(|e| anyhow::anyhow!("{e}"))?;
     let renderer = WgpuRenderBackend::new(descriptors, target).map_err(|e| anyhow::anyhow!("{e}"))?;
     let traces = Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new()));
     let mixer = AudioMixer::new(2, SAMPLE_RATE);
     let audio: AudioMixerProxy = mixer.proxy();
-    let player = PlayerBuilder::new()
+    let builder = PlayerBuilder::new()
         .with_renderer(renderer)
         .with_audio(MixerBackend { mixer })
         .with_log(TraceLog(traces.clone()))
         .with_movie(movie)
-        .with_autoplay(true)
-        .with_viewport_dimensions(size[0], size[1], 1.0)
-        .build();
-    player.lock().map_err(|_| anyhow::anyhow!("Ruffle player mutex was poisoned"))?
-        .preload(&mut ExecutionLimit::none());
-    let _ = replies.send(Reply::Ready { size });
+        .with_viewport_dimensions(size[0], size[1], 1.0);
+    let embedded_autoplay = if let PlaybackScope::Embedded { autoplay } = scope {
+        Some(autoplay)
+    } else { None };
+    let futures = companion.as_ref().map(|c| c.futures.clone());
+    let builder = if embedded_autoplay.is_some() {
+        builder.with_navigator(ClosedNavigator { null: NullNavigatorBackend::default(), base: origin, companion })
+            .with_video(flash_flv::SharedVideo::default())
+            .with_autoplay(true)
+            .with_max_execution_duration(Duration::from_millis(100))
+    } else {
+        builder.with_autoplay(true)
+    };
+    let player = builder.build();
+    {
+        let mut p = player.lock().map_err(|_| anyhow::anyhow!("Ruffle player mutex was poisoned"))?;
+        // Preload to make the first stage available; the AVM frame-time budget
+        // is independent from decompression and bounded movie admission.
+        p.preload(&mut ExecutionLimit::none());
+    }
+    let _ = replies.send(Reply::Ready { size, total });
     let mut fraction = 0u64;
+    let mut first = true;
     while let Ok(request) = requests.recv() {
         let Request::Tick { elapsed_ms, events } = request else { break };
         let result = catch_unwind(AssertUnwindSafe(|| -> Result<Reply> {
-            {
+            if let Some(futures) = &futures {
+                // NetStream loader takes the player lock. Poll only outside it.
+                flash_flv::poll_futures(futures)?;
+            }
+            let position = {
                 let mut p = player.lock().map_err(|_| anyhow::anyhow!("Ruffle player mutex was poisoned"))?;
                 for event in events {
                     p.handle_event(event);
                 }
-                if elapsed_ms > 0 {
+                if first && let Some(autoplay) = embedded_autoplay {
+                    // Render frame one before the hosting script can query.
+                    // A paused movie still presents that frame.
+                    let first_frame_ms = 1000. / p.frame_rate().max(1.) + 0.1;
+                    p.tick(FloatDuration::from_millis(first_frame_ms));
+                    if !autoplay {
+                        p.set_is_playing(false);
+                    }
+                } else if elapsed_ms > 0 {
                     p.tick(FloatDuration::from_millis(elapsed_ms as f64));
                 }
-            }
+                first = false;
+                if embedded_autoplay.is_some() {
+                    let running = p.is_playing();
+                    p.mutate_with_update_context(|context| {
+                        context.stage.root_clip().and_then(|root| root.as_movie_clip()).map_or(
+                            TimelinePosition { frame: 0, playing: running },
+                            |clip| TimelinePosition { frame: clip.current_frame(), playing: running && clip.playing() },
+                        )
+                    })
+                } else { TimelinePosition::default() }
+            };
             let image = capture_player_frame(&player).context("Ruffle produced no frame")?;
             // Stereo frames for the elapsed time, carrying the remainder.
             let total = fraction + elapsed_ms * u64::from(SAMPLE_RATE);
@@ -165,7 +330,7 @@ fn run_worker(storage: Arc<dyn ClientStorage>, path: VfsPath, requests: mpsc::Re
             audio.mix(&mut samples);
             let pcm = samples.chunks_exact(2).map(|s| [s[0], s[1]]).collect();
             let traces = traces.lock().map(|t| t.iter().cloned().collect()).unwrap_or_default();
-            Ok(Reply::Frame { rgba: image.rgba, size: [image.width, image.height], pcm, traces })
+            Ok(Reply::Frame { rgba: image.rgba, size: [image.width, image.height], pcm, traces, position })
         }));
         let reply = match result {
             Ok(Ok(reply)) => reply,
@@ -181,15 +346,73 @@ fn run_worker(storage: Arc<dyn ClientStorage>, path: VfsPath, requests: mpsc::Re
 }
 
 impl Worker {
-    fn spawn(storage: Arc<dyn ClientStorage>, path: VfsPath) -> Result<Self> {
+    fn spawn(storage: Arc<dyn ClientStorage>, path: VfsPath, scope: PlaybackScope) -> Result<Self> {
         let (requests, request_rx) = mpsc::sync_channel(4);
         let (reply_tx, replies) = mpsc::sync_channel(4);
         std::thread::Builder::new().name("crysirror-flash".into()).spawn(move || {
-            if let Err(error) = run_worker(storage, path, request_rx, reply_tx.clone()) {
+            if let Err(error) = run_worker(storage, path, scope, request_rx, reply_tx.clone()) {
                 let _ = reply_tx.send(Reply::Failed(format!("{error:#}")));
             }
         })?;
         Ok(Self { requests, replies })
+    }
+}
+
+/// CrySirror buttons and the Ruffle keys they press.
+pub struct InlineSwf {
+    worker: Worker,
+    in_flight: bool,
+    total: Option<u16>,
+    pub position: TimelinePosition,
+}
+
+pub struct InlineSwfFrame {
+    pub rgba: Vec<u8>,
+    pub size: [u32; 2],
+    pub pcm: Vec<[f32; 2]>,
+}
+
+impl InlineSwf {
+    pub const SAMPLE_RATE: u32 = SAMPLE_RATE;
+
+    pub fn start(storage: Arc<dyn ClientStorage>, path: VfsPath, autoplay: bool) -> Result<Self> {
+        ensure!(path.mount() == Mount::Asset && path.relative().to_lowercase().ends_with(".swf"),
+            "inline Flash needs an owner asset SWF");
+        Ok(Self {
+            worker: Worker::spawn(storage, path, PlaybackScope::Embedded { autoplay })?,
+            in_flight: false,
+            total: None,
+            position: TimelinePosition { frame: 0, playing: autoplay },
+        })
+    }
+
+    pub fn total_frames(&self) -> Option<u16> { self.total }
+
+    pub fn poll(&mut self) -> Result<Option<InlineSwfFrame>> {
+        loop {
+            match self.worker.replies.try_recv() {
+                Ok(Reply::Ready { total, .. }) => self.total = Some(total),
+                Ok(Reply::Frame { rgba, size, pcm, position, .. }) => {
+                    self.in_flight = false;
+                    self.position = position;
+                    return Ok(Some(InlineSwfFrame { rgba, size, pcm }));
+                }
+                Ok(Reply::Failed(msg)) => bail!("Flash: {msg}"),
+                Err(mpsc::TryRecvError::Empty) => return Ok(None),
+                Err(mpsc::TryRecvError::Disconnected) => bail!("Flash worker disconnected"),
+            }
+        }
+    }
+
+    pub fn tick(&mut self, elapsed_ms: u64) -> Result<bool> {
+        if self.total.is_none() || self.in_flight {
+            return Ok(false);
+        }
+        self.worker.requests.try_send(Request::Tick {
+            elapsed_ms: elapsed_ms.min(MAX_STEP_MS), events: Vec::new()
+        }).map_err(|e| anyhow::anyhow!("Flash worker admission: {e}"))?;
+        self.in_flight = true;
+        Ok(true)
     }
 }
 
@@ -288,11 +511,11 @@ impl FlashVm {
         let worker = self.worker.as_ref().context("Flash worker")?;
         loop {
             match worker.replies.try_recv() {
-                Ok(Reply::Ready { size }) => {
+                Ok(Reply::Ready { size, .. }) => {
                     host.request_canvas_size(self.client, size)?;
                     self.size = Some(size);
                 }
-                Ok(Reply::Frame { rgba, size, pcm, traces }) => {
+                Ok(Reply::Frame { rgba, size, pcm, traces, .. }) => {
                     self.in_flight = false;
                     self.traces = traces;
                     let path = host.present_surface(self.client, FRAME, size[0], size[1], &rgba)?;
@@ -337,7 +560,7 @@ impl VmAdapter for FlashVm {
                 return Ok(VmYield::Halted);
             }
             if self.worker.is_none() {
-                self.worker = Some(Worker::spawn(host.storage(self.client)?, self.path.clone())?);
+                self.worker = Some(Worker::spawn(host.storage(self.client)?, self.path.clone(), PlaybackScope::Standalone)?);
             }
             self.poll(host)?;
             let now = host.now_ms();
@@ -386,6 +609,38 @@ impl Drop for FlashVm {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn embedded_navigation_returns_denial_for_every_external_scheme() {
+        let closed = ClosedNavigator::default();
+        for url in ["peer.flv", "file:///nonexistent-test-resource", "https://example.invalid/x"] {
+            let reply = pollster::block_on(closed.fetch(NavRequest::get(url.into())));
+            assert!(reply.is_err());
+        }
+    }
+
+    #[test]
+    fn inline_movie_admission_is_bounded_and_rejects_protection_tags() {
+        let mut raw = b"FWS\x07\x0f\0\0\0\x08\0\0\x18\x01\0\0".to_vec();
+        raw.push(0);
+        raw[4] = raw.len() as u8;
+        assert_eq!(inline_movie_bytes(raw.clone()).unwrap(), raw);
+        use std::io::Write;
+        let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+        z.write_all(&raw[8..]).unwrap();
+        let mut compressed = raw[..8].to_vec();
+        compressed[0] = b'C';
+        compressed.extend(z.finish().unwrap());
+        assert_eq!(inline_movie_bytes(compressed.clone()).unwrap(), raw);
+        compressed[4] -= 1;
+        assert!(inline_movie_bytes(compressed).unwrap_err().to_string().contains("length mismatch"));
+        let n = raw.len() - 2;
+        raw[n] = 0;
+        raw[n + 1] = 6;
+        raw.extend_from_slice(&[0, 0]);
+        raw[4] = raw.len() as u8;
+        assert!(inline_movie_bytes(raw).unwrap_err().to_string().contains("protected SWF tag"));
+    }
 
     #[test]
     fn input_edges_become_ruffle_events() {

@@ -88,6 +88,7 @@ members = [
     "crates/crysirror-krkr",
     "crates/crysirror-rfvp",
     "crates/crysirror-nscripter",
+    "crates/crysirror-yuris",
     "crates/crysirror-bgi-vm",
     "crates/crysirror-bgi",
     "crates/crysirror-bgi-integrated",
@@ -203,6 +204,7 @@ crysirror-script-js = { path = "crates/crysirror-script-js" }
 crysirror-reallive = { path = "crates/crysirror-reallive" }
 crysirror-rfvp = { path = "crates/crysirror-rfvp" }
 crysirror-nscripter = { path = "crates/crysirror-nscripter" }
+crysirror-yuris = { path = "crates/crysirror-yuris" }
 crysirror-bgi-vm = { path = "crates/crysirror-bgi-vm" }
 crysirror-library = { path = "crates/crysirror-library" }
 crysirror-bgi = { path = "crates/crysirror-bgi" }

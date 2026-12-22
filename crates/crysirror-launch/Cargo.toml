@@ -42,6 +42,7 @@ crysirror-rfvp-integrated = {path="../crysirror-rfvp-integrated"}
 crysirror-rfvp-vm.workspace = true
 crysirror-siglus-integrated.workspace = true
 crysirror-nscripter.workspace = true
+crysirror-yuris.workspace = true
 crysirror-bgi-integrated.workspace = true
 crysirror-softpal.workspace = true
 crysirror-circus = {workspace=true,features=["runtime"]}
