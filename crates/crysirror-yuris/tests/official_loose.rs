@@ -711,4 +711,50 @@ fn official_legacy_basic_date_uses_authored_art_and_positions() {
         inspect(&restored)["30978"]["paint"]["color"],
         json!([239, 246, 255, 255])
     );
+    let advance_text = |rt: &mut Runtime| {
+        press(rt, buttons::ENTER);
+        until(rt, |s| s["wait"] == "Text");
+    };
+    for _ in 0..32 {
+        if state(&restored)["dialogue"]
+            .as_str()
+            .unwrap()
+            .contains("ちょっと動いてみますね")
+        {
+            break;
+        }
+        advance_text(&mut restored);
+    }
+    assert!(
+        state(&restored)["dialogue"]
+            .as_str()
+            .unwrap()
+            .contains("ちょっと動いてみますね")
+    );
+    let assert_pose = |rt: &Runtime, x: i32, expected: &str, size: u16| {
+        assert!(state(rt)["dialogue"].as_str().unwrap().contains(expected));
+        let layers = inspect(rt);
+        let body = &layers[(0x79c0 + 2).to_string()];
+        assert_eq!(body["paint"]["asset"], "sample/cg/stand/eri/P1.png");
+        assert_eq!(body["rect"][0], f64::from(x));
+        assert_eq!(body["rect"][1], 104.);
+        let text = if size == 23 { 0x7902 } else { 0x7980 };
+        assert_eq!(layers[text.to_string()]["paint"]["size"], size);
+    };
+    for (x, line, size) in [(400, "ほっ", 32), (0, "ほっ", 32), (200, "ほぉっ", 48)] {
+        advance_text(&mut restored);
+        assert_pose(&restored, x, line, size);
+    }
+    advance_text(&mut restored);
+    assert_pose(&restored, 200, "第２パラメータ", 23);
+    advance_text(&mut restored);
+    assert_pose(&restored, 200, "細かい位置指定", 23);
+    for (x, line, size) in [
+        (178, "こそ…", 16),
+        (156, "こそこそ…", 16),
+        (134, "Ｐ２７", 23),
+    ] {
+        advance_text(&mut restored);
+        assert_pose(&restored, x, line, size);
+    }
 }
