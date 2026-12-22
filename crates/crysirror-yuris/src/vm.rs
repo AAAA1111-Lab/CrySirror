@@ -33,6 +33,7 @@ const BG: u32 = 0x7900;
 const CURTAIN: u32 = 0x7901;
 const TEXT: u32 = 0x7902;
 const TEXT_BACK: u32 = 0x7903;
+const LEGACY_DATE: u32 = 0x7904;
 const TITLE: u32 = 0x7920;
 const CHOICE: u32 = 0x7940;
 const LEGACY_PORTRAIT: u32 = 0x79c0;
@@ -153,6 +154,8 @@ struct SourceBundle {
     stands: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     legacy_macros: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    legacy_main: Option<String>,
 }
 
 struct Sources {
@@ -166,6 +169,7 @@ struct Sources {
     voice_routes: VoiceRoutes,
     stand_routes: StandRoutes,
     portraits: legacy::Portraits,
+    date_design: Option<legacy::DateDesign>,
     identity: [u8; 32],
     bundle: SourceBundle,
 }
@@ -218,6 +222,11 @@ impl Sources {
             Profile::Eris4 => (optional_definition("キャラ番号・音声定義.txt")?, None),
         };
         let stands = optional_definition("立ち絵定義.txt")?;
+        let legacy_main = if cfg.profile == Profile::Eris092 {
+            optional_definition("メイン設計.txt")?
+        } else {
+            None
+        };
         Self::assemble(
             SourceBundle {
                 scripts: text,
@@ -231,6 +240,7 @@ impl Sources {
                 voices,
                 stands,
                 legacy_macros,
+                legacy_main,
             },
             cfg,
         )
@@ -251,6 +261,7 @@ impl Sources {
             .chain(bundle.voices.iter())
             .chain(bundle.stands.iter())
             .chain(bundle.legacy_macros.iter())
+            .chain(bundle.legacy_main.iter())
         {
             total = total
                 .checked_add(piece.len())
@@ -306,6 +317,12 @@ impl Sources {
                 legacy::Portraits::default(),
             ),
         };
+        let date_design = bundle
+            .legacy_main
+            .as_deref()
+            .map(legacy::DateDesign::parse)
+            .transpose()?
+            .flatten();
         Ok(Self {
             code,
             title,
@@ -317,6 +334,7 @@ impl Sources {
             voice_routes,
             stand_routes,
             portraits,
+            date_design,
             identity: hash.finalize().into(),
             bundle,
         })
@@ -403,6 +421,8 @@ struct State {
     legacy_keep_text: bool,
     #[serde(default)]
     legacy_lsp_disable_skip: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    legacy_date: Option<[u8; 3]>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -487,6 +507,7 @@ impl Runtime {
             legacy_globals: BTreeMap::new(),
             legacy_keep_text: false,
             legacy_lsp_disable_skip: false,
+            legacy_date: None,
         });
         self.sprites
             .set_routes(data.voice_routes.clone(), data.stand_routes.clone());
@@ -585,6 +606,7 @@ impl Runtime {
         let mut ops = Vec::new();
         if replace {
             ops.extend([BG, CURTAIN, TEXT, TEXT_BACK].into_iter().map(remove));
+            ops.extend((LEGACY_DATE..LEGACY_DATE + 4).map(remove));
             ops.extend((0..24).map(|i| remove(TITLE + i)));
             ops.extend(self.end_portrait_fade());
             ops.extend((0..LEGACY_PORTRAIT_LAYERS).map(|i| remove(LEGACY_PORTRAIT + i)));
@@ -1358,6 +1380,40 @@ impl Runtime {
         Ok(())
     }
 
+    fn legacy_date_show(&mut self, h: &mut dyn HostServices) -> Result<()> {
+        let design = self
+            .src()
+            .date_design
+            .as_ref()
+            .context("no authored ERIS date design")?;
+        let [month, day, weekday] = self.s().legacy_date.context("ERIS date not set")?;
+        let tail = [
+            String::new(),
+            format!("{month:02}"),
+            format!("{day:02}"),
+            ["sun", "mon", "tue", "wed", "thu", "fri", "sat"][usize::from(weekday)].to_owned(),
+        ];
+        let ops = design
+            .art
+            .iter()
+            .zip(tail)
+            .enumerate()
+            .map(|(index, ((prefix, xy), suffix))| {
+                let path = self.asset(h, "", &format!("{prefix}{suffix}"), &[".png", ".jpg"])?;
+                Ok(self
+                    .image(
+                        h,
+                        &path,
+                        *xy,
+                        LEGACY_DATE + index as u32,
+                        1150 + index as i32,
+                    )?
+                    .0)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        self.submit(h, ops)
+    }
+
     fn execute(&mut self, h: &mut dyn HostServices, raw: &str) -> Result<()> {
         if raw.is_empty() {
             bail!("ERIS scenario reached file end without a transfer");
@@ -1473,8 +1529,27 @@ impl Runtime {
                     .unwrap_or(0);
                 self.jump(string(if value == num(r.trim())? { yes } else { no }))?;
             }
-            // This route has not opened the optional date layer.
-            ("DATE.HIDE", []) if self.config.profile == Profile::Eris092 => {}
+            ("DATE", [month, day, week]) if self.config.profile == Profile::Eris092 => {
+                let week = ["日", "月", "火", "水", "木", "金", "土"]
+                    .iter()
+                    .position(|value| *value == string(week))
+                    .context("unsupported ERIS weekday")?;
+                let (month, day) = (num(month)?, num(day)?);
+                ensure!(
+                    (1..=12).contains(&month) && (1..=31).contains(&day),
+                    "ERIS date bounds"
+                );
+                self.s_mut().legacy_date = Some([month as u8, day as u8, week as u8]);
+                if self.s().layers.contains(&LEGACY_DATE) {
+                    self.legacy_date_show(h)?;
+                }
+            }
+            ("DATE.SHOW", []) if self.config.profile == Profile::Eris092 => {
+                self.legacy_date_show(h)?
+            }
+            ("DATE.HIDE", []) if self.config.profile == Profile::Eris092 => {
+                self.submit(h, (LEGACY_DATE..LEGACY_DATE + 4).map(remove).collect())?;
+            }
             ("GO.IF", [test, dest]) => {
                 let (l, r) = test
                     .split_once("==")
@@ -1745,13 +1820,15 @@ impl Runtime {
                 && s.legacy_globals.iter().all(|(k, v)| *k < 20_000 && *v != 0)
                 && (s.legacy_globals.is_empty() || !p.legacy_starts.is_empty())
                 && s.choice_targets.len() <= 12
-                && s.layers.len() <= 54 + 2 * LEGACY_PORTRAIT_LAYERS as usize
+                && s.legacy_date.is_none_or(|[m, d, w]| (1..=12).contains(&m)
+                    && (1..=31).contains(&d)
+                    && w < 7)
+                && s.layers.len() <= 58 + 2 * LEGACY_PORTRAIT_LAYERS as usize
                 && s.layers.iter().all(|id| matches!(
                     *id,
                     BG | CURTAIN | TEXT | TEXT_BACK | PORTRAIT_LIVE_ROOT | PORTRAIT_OLD_ROOT
-                ) || (PORTRAIT_OLD
-                    ..PORTRAIT_OLD + LEGACY_PORTRAIT_LAYERS)
-                    .contains(id)
+                ) || (LEGACY_DATE..LEGACY_DATE + 4).contains(id)
+                    || (PORTRAIT_OLD..PORTRAIT_OLD + LEGACY_PORTRAIT_LAYERS).contains(id)
                     || (TITLE..TITLE + 24).contains(id)
                     || (CHOICE..CHOICE + 24).contains(id)
                     || (LEGACY_PORTRAIT..LEGACY_PORTRAIT + LEGACY_PORTRAIT_LAYERS).contains(id)),

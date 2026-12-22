@@ -375,3 +375,58 @@ impl Portraits {
         }))
     }
 }
+
+/// Original main-window date artwork. The authored coordinates are absolute;
+/// ERIS subtracts the back plate's position when merging each child.
+pub(crate) struct DateDesign {
+    pub(crate) art: [(String, [i32; 2]); 4],
+}
+
+impl DateDesign {
+    pub(crate) fn parse(text: &str) -> Result<Option<Self>> {
+        let mut enabled = false;
+        let mut files: [Option<String>; 4] = Default::default();
+        let mut points = [None; 4];
+        for raw in blocks(text)?.lines().map(line_code).map(str::trim) {
+            let Some(op) = raw.strip_prefix(r"\DATE.") else {
+                continue;
+            };
+            let (name, a) = command(raw)?;
+            if name == "DATE.FLAG" {
+                enabled = match a.as_slice() {
+                    ["1"] => true,
+                    ["0"] => false,
+                    _ => bail!("invalid legacy ERIS DATE.FLAG"),
+                };
+                continue;
+            }
+            let Some((part, field)) = op.split('(').next().and_then(|p| p.split_once('.')) else {
+                continue;
+            };
+            let Some(index) = ["BACK", "MONTH", "DAY", "WEEK"]
+                .iter()
+                .position(|p| *p == part)
+            else {
+                continue;
+            };
+            match (field, a.as_slice()) {
+                ("FILE", [path]) => files[index] = Some(literal(path)?),
+                ("XY", [x, y]) => points[index] = Some([integer_expr(x)?, integer_expr(y)?]),
+                _ => bail!("unsupported legacy ERIS date artwork field {field}"),
+            }
+        }
+        if !enabled {
+            return Ok(None);
+        }
+        let mut art = Vec::with_capacity(4);
+        for (file, xy) in files.into_iter().zip(points) {
+            art.push((
+                file.context("missing ERIS date artwork")?,
+                xy.context("missing ERIS date coordinates")?,
+            ));
+        }
+        Ok(Some(Self {
+            art: art.try_into().expect("four date parts"),
+        }))
+    }
+}

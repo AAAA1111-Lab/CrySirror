@@ -613,3 +613,47 @@ fn official_legacy_eris_yst_maze_returns_with_original_result() {
         until(&mut rt, |s| choice_len(s, 4));
     }
 }
+
+#[test]
+#[ignore = "set CRYSIRROR_YURIS_LEGACY_REFERENCE to the original β3 system directory"]
+fn official_legacy_basic_date_uses_authored_art_and_positions() {
+    let root =
+        std::path::PathBuf::from(std::env::var_os("CRYSIRROR_YURIS_LEGACY_REFERENCE").unwrap());
+    let save = tempfile::tempdir().unwrap();
+    let mut rt = boot(&root, save.path());
+    until(&mut rt, |s| s["wait"] == "LegacyTitle");
+    press(&mut rt, buttons::ENTER);
+    until(&mut rt, |s| choice_len(s, 4));
+    press(&mut rt, buttons::ENTER);
+    until(&mut rt, |s| {
+        s["scenario"] == "INTRODUCTION" && s["wait"] == "Text"
+    });
+    assert_eq!(state(&rt)["dialogue"], "枝理「こんにちはっ♪」");
+    let inspect = |rt: &Runtime| rt.inspect()["engine"]["layers"]["clients"]["1"].clone();
+    let layers = inspect(&rt);
+    for (i, (name, xy)) in [
+        ("back", [0., 20.]),
+        ("month_07", [10., 34.]),
+        ("day_21", [76., 34.]),
+        ("week_fri", [148., 34.]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let layer = &layers[(0x7904 + i).to_string()];
+        assert_eq!(
+            layer["paint"]["asset"],
+            format!("sample/cg/date/{name}.png")
+        );
+        assert_eq!(layer["rect"][0], xy[0]);
+        assert_eq!(layer["rect"][1], xy[1]);
+    }
+    let data = rt.snapshot().unwrap();
+    let mut restored = boot(&root, save.path());
+    restored.restore(&data).unwrap();
+    assert_eq!(state(&restored), state(&rt));
+    for i in 0..4 {
+        let id = (0x7904 + i).to_string();
+        assert_eq!(inspect(&restored)[&id], layers[&id]);
+    }
+}

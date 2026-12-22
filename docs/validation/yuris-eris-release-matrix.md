@@ -254,10 +254,26 @@ dialogues, YST layers are removed, and both branches return control to
 the ERIS menu. No original scripts or assets were modified.
 
 Release Runtime: 4/4 for each β3 package and 1/1 for each of the three
-β4 packages (11/11). These are interaction and engine-layer checks, not a
-Metal or original Windows parity result for the maze. In-flight handoff
+β4 packages (11/11). The exact desktop build at `e0ac096d` additionally ran four offscreen
+800 × 600 Apple M4 Max Metal paths: win and loss on each original release.
+Each replay recorded the start and moving maze frames and reached the
+matching ERIS result dialogue. The 670→708 captures differ in 98 pixels
+per run; the 708→840 handoff changes the full frame. These captures end
+at the matching dialogue; the return to the menu is a Runtime test.
+This is not original Windows framebuffer parity. In-flight handoff
 snapshots are intentionally unsupported, and the sample's short inline
 color/size hint uses the default text style.
+
+## β3 Basic introduction date panel
+
+The unchanged 0.285 and 0.292 Basic introductions reach the first original
+dialogue. The release test checks the actual four PNGs from the original
+main design: backing (0, 20), July (10, 34), day 21 (76, 34), and Friday
+(148, 34). A fresh Runtime restores the visible four layers and the
+original dialogue from a CrySirror snapshot. 5/5 tests per β3 version and
+1/1 per β4 version (13/13 overall). This is Runtime layer evidence only;
+the styled lines after the first dialogue and the whole Basic route have
+not yet been verified.
 
 ## Remaining distinctions
 
