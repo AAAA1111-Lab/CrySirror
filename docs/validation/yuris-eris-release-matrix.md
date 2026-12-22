@@ -170,6 +170,22 @@ regression tests: 3/3 per β3 package and 1/1 per β4 release (9/9).
 Nothing here establishes equal-Z behavior, original save parity, or
 coverage of the later staff roll.
 
+### Metal presentation observation
+
+A release desktop build on Apple M4 Max replayed the same keyboard
+track on both unchanged β3 packages, capturing 800×600 at frames
+3625–3630 and 3646–3647. The VM reached the authored forced-finish
+dialogue, with the two sprite top-left positions at (20,150) and
+(540,300). The finished sprites did not immediately appear static
+in consecutive captures: the simultaneous portrait change still
+uses a **whole-canvas** 250 ms crossfade, visible in the sprite-only
+region even with their layer state settled. After the fade cleared,
+the full frames 3646 and 3647 were byte-identical in decoded RGB for
+each package. In the right sprite crop (606,300)–(756,420), 14,155 of
+18,000 pixels changed by at least 8/255 in one RGB channel from the
+pre-finish capture to the settled output. This is evidence of the
+CrySirror presentation limitation, not original Windows framebuffer parity.
+
 ## Remaining distinctions
 
 - The stock archive downloads do not contain ready-to-run YBN/YPF witnesses.
