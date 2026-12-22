@@ -76,6 +76,23 @@ fn set_name_value(o: &mut Object, name: &str, value: &str) {
     }
     o.table.insert(name.to_ascii_lowercase(), value.into());
 }
+/// Object method arguments evaluated via native 6E9000 (raw `@@...` label
+/// bypasses calculator tokenization): `timer \l` (arg 0), `sys` scene/reset/
+/// request methods (`sr`, `srr`, `rsr`, `r`, `c`, `h`, `l`, `m`, `s`, `qs`,
+/// `ql`, `rr`, `ee`, arg 0), and `sys \eve` (arg 1).
+fn is_native_label_arg(kind: &str, op: &str, index: usize) -> bool {
+    matches!(
+        (kind, op, index),
+        ("timer", "l", 0)
+            | (
+                "sys",
+                "sr" | "srr" | "rsr" | "r" | "c" | "h" | "l" | "m" | "s" | "qs" | "ql" | "rr"
+                    | "ee",
+                0
+            )
+            | ("sys", "eve", 1)
+    )
+}
 pub(super) fn native_key(code: i32) -> Result<u64> {
     use crysirror_core::service::buttons as B;
     match code & 0xffff {
@@ -395,7 +412,14 @@ impl QlieVm {
         let a = ins
             .args
             .iter()
-            .map(|s| m.eval(s))
+            .enumerate()
+            .map(|(i, s)| {
+                if is_native_label_arg(&kind, ins.op.as_str(), i) {
+                    m.eval_label(s).map(Value::Text)
+                } else {
+                    m.eval(s)
+                }
+            })
             .collect::<Result<Vec<_>>>()?;
         m.arm_result_clear();
         let result = self.dispatch_object_method(h, m, id, kind, ins, a);

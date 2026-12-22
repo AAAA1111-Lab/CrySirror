@@ -1326,7 +1326,7 @@ impl QlieVm {
                 self.wait = Some(Wait::Clock(h.now_ms() + 1));
             }
             "stop" => {
-                let label = m.eval(a.first().context("QLIE stop handler")?)?.text();
+                let label = m.eval_label(a.first().context("QLIE stop handler")?)?;
                 let duration = a
                     .get(1)
                     .map(|v| m.eval(v)?.integer())
@@ -1564,7 +1564,7 @@ impl QlieVm {
             }
             "lexs" => {
                 ensure!(a.len() == 1, "QLIE label existence ABI");
-                let label = m.call_parameter(&a[0])?.text();
+                let label = m.eval_label(&a[0])?;
                 m.result(0, Value::Int(i32::from(m.source_label_exists(&label)?)));
             }
             "char" => {
@@ -2201,5 +2201,123 @@ mod dispatch_slot_tests {
         let mut host = NoopHost;
         assert!(vm.native(&mut host, &mut machine, &program.code[0]).unwrap());
         assert!(vm.native(&mut host, &mut machine, &program.code[1]).unwrap());
+    }
+
+    #[test]
+    fn native_label_statements_and_object_methods_preserve_hyphenated_labels() {
+        use super::{Object, Wait};
+        use crate::expression::Value;
+        use crysirror_core::{
+            path::VfsPath,
+            service::{FileSystem, HostServices},
+            state::{ClientId, Command},
+            Result as CoreResult,
+        };
+        use std::{collections::BTreeMap, sync::Arc};
+
+        struct NoopHost;
+        impl FileSystem for NoopHost {
+            fn read(&mut self, _: ClientId, _: &VfsPath) -> CoreResult<Vec<u8>> {
+                unreachable!()
+            }
+            fn write_atomic(&mut self, _: ClientId, _: &VfsPath, _: &[u8]) -> CoreResult<()> {
+                unreachable!()
+            }
+        }
+        impl HostServices for NoopHost {
+            fn now_ms(&self) -> u64 {
+                0
+            }
+            fn submit(&mut self, _: ClientId, _: &[Command]) -> CoreResult<()> {
+                Ok(())
+            }
+            fn submit_engine(&mut self, _: ClientId, _: u32, _: &[u8]) -> CoreResult<()> {
+                Ok(())
+            }
+        }
+
+        let src = b"@@top
+\t\\lexs,@@sec-01@
+\t\\lexs,@@sec-02
+\t\\stop,@@stop-01@
+\t\\time,500,@@time-01@
+\t\\sr,@@sr-01@
+\t\\eve,\"OnFrame\",@@frame-01@
+\t\\r,@@reset-01@,\"startup.s\"
+\t\\l,@@timer-01@,\"startup.s\"
+@@sec-01@
+@@sec-02
+";
+        let program = Arc::new(crate::program::Program::parse("startup.s", src).unwrap());
+        let mut machine = super::Machine::new(
+            BTreeMap::from([("startup.s".into(), program.clone())]),
+            "startup.s",
+        )
+        .unwrap();
+        let mut vm = test_vm();
+        vm.objects.insert(
+            "sys".into(),
+            Object {
+                kind: "sys".into(),
+                ..Default::default()
+            },
+        );
+        vm.objects.insert(
+            "tm".into(),
+            Object {
+                kind: "timer".into(),
+                ..Default::default()
+            },
+        );
+        let mut host = NoopHost;
+
+        assert!(vm.native(&mut host, &mut machine, &program.code[0]).unwrap());
+        assert_eq!(machine.value("resultint[0]").unwrap(), Value::Int(1));
+        assert!(vm.native(&mut host, &mut machine, &program.code[1]).unwrap());
+        assert_eq!(machine.value("resultint[0]").unwrap(), Value::Int(1));
+
+        assert!(vm.native(&mut host, &mut machine, &program.code[2]).unwrap());
+        match &vm.wait {
+            Some(Wait::Stop(stop)) => assert_eq!(stop.label, "@@stop-01@"),
+            _ => panic!("expected Stop wait"),
+        }
+        vm.wait = None;
+
+        assert!(vm.native(&mut host, &mut machine, &program.code[3]).unwrap());
+        match &vm.wait {
+            Some(Wait::Time { label, .. }) => assert_eq!(label, "@@time-01@"),
+            _ => panic!("expected Time wait"),
+        }
+        vm.wait = None;
+
+        machine.scope = "sys".into();
+        vm.selection = vec!["sys".into()];
+        assert!(vm.object_method(&mut host, &mut machine, &program.code[4]).unwrap());
+        assert_eq!(
+            vm.objects["sys"].properties.get("sr"),
+            Some(&vec![Value::Text("@@sr-01@".into())])
+        );
+        assert!(vm.object_method(&mut host, &mut machine, &program.code[5]).unwrap());
+        assert_eq!(
+            vm.objects["sys"]
+                .properties
+                .get("eve:onframe")
+                .and_then(|v| v.first()),
+            Some(&Value::Text("@@frame-01@".into()))
+        );
+        assert!(vm.object_method(&mut host, &mut machine, &program.code[6]).unwrap());
+        assert_eq!(
+            vm.system_request.as_ref().map(|r| r.label.as_str()),
+            Some("@@reset-01@")
+        );
+
+        machine.object_types.insert("tm".into(), "timer".into());
+        machine.scope = "tm".into();
+        vm.selection = vec!["tm".into()];
+        assert!(vm.object_method(&mut host, &mut machine, &program.code[7]).unwrap());
+        assert_eq!(
+            vm.objects["tm"].properties.get("timer/label"),
+            Some(&vec![Value::Text("@@timer-01@".into())])
+        );
     }
 }

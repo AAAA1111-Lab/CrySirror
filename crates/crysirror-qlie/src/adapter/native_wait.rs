@@ -66,8 +66,8 @@ impl QlieVm {
         let int = |m: &mut Machine, i: usize| -> Result<i32> {
             a.get(i).map(|v| m.eval(v)?.integer()).transpose().map(|v| v.unwrap_or(0))
         };
-        let text = |m: &mut Machine, i: usize| -> Result<String> {
-            a.get(i).map(|v| m.eval(v).map(|v| v.text())).transpose().map(|v| v.unwrap_or_default())
+        let label_arg = |m: &mut Machine, i: usize| -> Result<String> {
+            a.get(i).map(|v| m.eval_label(v)).transpose().map(|v| v.unwrap_or_default())
         };
         let now = h.now_ms();
         match op {
@@ -78,7 +78,7 @@ impl QlieVm {
                     self.script_clock[slot] = now;
                 } else {
                     let target = int(m, 0)?;
-                    let label = text(m, 1)?;
+                    let label = label_arg(m, 1)?;
                     m.result(0, Value::Int(0));
                     let origin = self.script_clock[self.clock_slot()];
                     self.wait = Some(Wait::Time {
@@ -90,7 +90,7 @@ impl QlieVm {
             "sndt" => {
                 let channel = int(m, 0)?.clamp(0, 63);
                 let until = int(m, 1)?;
-                let label = text(m, 2)?;
+                let label = label_arg(m, 2)?;
                 m.result(0, Value::Int(0));
                 self.wait = Some(Wait::Sound { channel, until, label });
             }

@@ -320,12 +320,27 @@ impl Machine {
         }
         expression::evaluate(s, |name| self.value(name))
     }
+    /// Native 6E9000: a raw `@@...` label argument (length > 2, starting with
+    /// `@@`) bypasses the expression calculator and is returned verbatim, so
+    /// label names containing operator characters such as `-` (e.g. `@@a-b@`
+    /// or `@@a-b`) are never tokenized as arithmetic. Variables, quoted
+    /// literals, concatenations, and empty/`@@` inputs evaluate normally.
+    pub fn eval_label(&self, s: &str) -> Result<String> {
+        let trimmed = s.trim();
+        if trimmed.starts_with("@@") && trimmed.len() > 2 {
+            return Ok(trimmed.to_owned());
+        }
+        Ok(self.eval(s)?.text())
+    }
     pub(crate) fn call_parameter(&self, s: &str) -> Result<Value> {
         // Native call parameters enable plain-string mode in Calculation.
         // Defined variables and expressions still evaluate normally. A bare
         // literal stays a raw token (6DE63C type 4): ParamStr keeps its text
         // ("00"), ParamInt its StrToIntDef value.
         let token = s.trim();
+        if token.starts_with("@@") && token.len() > 2 {
+            return Ok(Value::Text(token.to_owned()));
+        }
         if !token.is_empty()
             && (token.bytes().all(|b| b.is_ascii_digit())
                 || token.strip_prefix('$').is_some_and(|h| !h.is_empty() && h.bytes().all(|b| b.is_ascii_hexdigit())))
@@ -1443,7 +1458,7 @@ impl Machine {
             }
             "sub" | "subp" | "subr" | "jmp" | "go" => {
                 ensure!(!a.is_empty(), "QLIE jump arguments");
-                let label = self.eval(&a[0])?.text();
+                let label = self.eval_label(&a[0])?;
                 let mut file = a.get(1)
                     .map(|s| self.call_parameter(s).map(|v| v.text()))
                     .transpose()?;
@@ -1490,7 +1505,7 @@ impl Machine {
                 let label = a
                     .first()
                     .filter(|label| !label.is_empty())
-                    .map(|label| self.call_parameter(label).map(|value| value.text()))
+                    .map(|label| self.eval_label(label))
                     .transpose()?;
                 ensure!(
                     self.return_named(label.as_deref())?,
@@ -2863,5 +2878,57 @@ mod init_cell_tests {
         assert_eq!(m.value("done").unwrap(), Value::Int(1));
         assert!(m.stack.is_empty());
         assert!(!m.frame.inline);
+    }
+
+    #[test]
+    fn eval_label_and_control_jumps_preserve_operator_chars_in_raw_labels() {
+        let mut m = machine_with_modules(
+            &[
+                (
+                    "root.s",
+                    "\
+@@Top
+\\gvar,str,root_file,dyn_label,passed_param
+\\gvar,int,reached_jmp,reached_sub,reached_go,reached_dyn
+\\cal,root_file=\"root.s\"
+\\cal,dyn_label=\"@@dyn-03@\"
+\\sub,@@outer-01@,self,@@arg-02
+\\jmp,@@ch09-02@,root_file
+@@outer-01@
+\\cal,passed_param=ParamStr[0]
+\\sub,@@inner-01@
+\\ret
+@@inner-01@
+\\cal,reached_sub=1
+\\ret,@@outer-01@
+@@ch09-02@
+\\cal,reached_jmp=1
+\\jmp,dyn_label,root_file
+@@dyn-03@
+\\cal,reached_dyn=1
+\\go,@@end-04
+@@end-04
+\\cal,reached_go=1
+",
+                ),
+            ],
+            "root.s",
+        );
+
+        assert_eq!(m.eval_label("@@ch09-02@").unwrap(), "@@ch09-02@");
+        assert_eq!(m.eval_label("@@ch09-02").unwrap(), "@@ch09-02");
+        assert_eq!(m.eval_label("@@!a+b-1").unwrap(), "@@!a+b-1");
+        assert_eq!(m.eval_label("\"@@\"+\"x-1@\"").unwrap(), "@@x-1@");
+        assert_eq!(m.eval_label("").unwrap(), "");
+
+        run_until_halt(&mut m, 100);
+        assert_eq!(m.value("reached_sub").unwrap(), Value::Int(1));
+        assert_eq!(
+            m.value("passed_param").unwrap(),
+            Value::Text("@@arg-02".into())
+        );
+        assert_eq!(m.value("reached_jmp").unwrap(), Value::Int(1));
+        assert_eq!(m.value("reached_dyn").unwrap(), Value::Int(1));
+        assert_eq!(m.value("reached_go").unwrap(), Value::Int(1));
     }
 }
