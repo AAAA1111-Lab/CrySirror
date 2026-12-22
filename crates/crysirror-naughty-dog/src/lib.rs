@@ -81,6 +81,7 @@ pub mod title_glow;
 pub mod rsx;
 pub mod save;
 pub mod scene;
+pub mod joint_rig;
 pub mod skeleton;
 pub mod sound;
 mod motion_sound;

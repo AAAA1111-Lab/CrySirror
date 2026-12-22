@@ -881,6 +881,7 @@ release still lack a parity check.
 - [Uncharted2 campaign acceptance (2026-12-12)](../../validation/uncharted2-campaign-acceptance-2026-12-12.md)
 - [SSC/VM module audit (2026-12-16)](../../validation/uncharted2-ssc-module-audit-2026-12-16.md): script bindings, original consumers and offline evidence for UI, loading/cutscenes and interactions.
 - [Uncharted 1 and 3 level viewer (2026-12-17)](../../validation/uncharted1-3-level-viewer-2026-12-17.md): per-disc layout, package census, first renders.
+- [Joint-hierarchy programs (2026-12-23)](../../validation/uncharted-joint-programs-2026-12-23.md): helper drivers, constraints and scale compensation on UC1–UC3 rigs, checked against the UC2 SPU job.
 
 The independent UC1 reticle table has 19 weapon profiles. It is loaded on
 boot from the original `HudSettings+0x24` table, with the original dot

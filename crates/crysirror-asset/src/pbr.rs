@@ -167,6 +167,9 @@ pub struct PbrModel {
     pub dropped: Vec<String>,
     /// Spring-bone chains (`crysirror_springs` document extras).
     pub springs: Vec<crate::spring::SpringChain>,
+    /// Joint rig composing its joints instead of the glTF hierarchy
+    /// (`crysirror_joint_rig` document extras).
+    pub joint_rig: Option<std::sync::Arc<crate::rig::JointRig>>,
 }
 
 impl PbrModel {
@@ -564,6 +567,11 @@ fn load_pbr_with(
             for c in &model.springs {
                 c.validate(doc.nodes().len())?;
             }
+        }
+        if let Some(rig) = value.get(crate::interchange::JOINT_RIG_EXTRA) {
+            let rig: crate::rig::JointRig = serde_json::from_value(rig.clone()).context("joint rig")?;
+            rig.validate(doc.nodes().len())?;
+            model.joint_rig = Some(std::sync::Arc::new(rig));
         }
     }
     // Which images are color (sRGB) is decided by material usage.
