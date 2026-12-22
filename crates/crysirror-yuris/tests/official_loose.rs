@@ -427,4 +427,50 @@ fn official_legacy_sprite_movement_and_fade() {
     assert!(sprite(&rt)["rect"][0].as_f64().unwrap() < 540.);
     let second = &rt.inspect()["engine"]["layers"]["clients"]["1"][0x79e1u32.to_string()];
     assert!(second["rect"][0].as_f64().unwrap() > 20.);
+
+    // Force both original active tracks to their authored endpoints without
+    // deleting the layers. A subsequent tick must not restart interpolation.
+    press(&mut rt, buttons::ENTER);
+    assert!(has_text(&state(&rt), "強制的に演出を終わらせました"));
+    let finished_a = sprite(&rt);
+    let layer = |rt: &Runtime, slot: u32| {
+        rt.inspect()["engine"]["layers"]["clients"]["1"][(0x79e0u32 + slot - 1).to_string()].clone()
+    };
+    let finished_b = layer(&rt, 2);
+    assert_eq!(finished_a["rect"][0], 20.);
+    assert_eq!(finished_a["rect"][1], 150.);
+    assert_eq!(finished_a["opacity"], 255);
+    assert_eq!(finished_b["rect"][0], 540.);
+    assert_eq!(finished_b["rect"][1], 300.);
+    rt.tick(16, InputFrame::default()).unwrap();
+    assert_eq!(sprite(&rt), finished_a);
+    assert_eq!(layer(&rt, 2), finished_b);
+    rt.tick(250, InputFrame::default()).unwrap();
+    assert_eq!(sprite(&rt), finished_a);
+    assert_eq!(layer(&rt, 2), finished_b);
+
+    advance(&mut rt, &|s| has_text(s, "さらに、アニメしながら"));
+    for slot in 1..=3 {
+        assert!(layer(&rt, slot).is_null());
+    }
+    advance(&mut rt, &|s| has_text(s, "計３つを動かしてみます"));
+    assert!(asset(&rt, 1).ends_with("/ani_01.png"));
+    assert!(asset(&rt, 2).ends_with("/ani_01.png"));
+    assert!(asset(&rt, 3).ends_with("/ev030.jpg"));
+    for _ in 0..63 {
+        rt.tick(16, InputFrame::default()).unwrap();
+    }
+    assert!(asset(&rt, 1).ends_with("/ani_06.png"));
+    assert!(asset(&rt, 2).ends_with("/ani_02.png"));
+    assert_eq!(layer(&rt, 3)["rect"][0], 540.);
+    assert!((170. ..185.).contains(&layer(&rt, 3)["rect"][1].as_f64().unwrap()));
+    for slot in [1, 2] {
+        let rect = layer(&rt, slot)["rect"].clone();
+        let center = rect[0].as_f64().unwrap() + rect[2].as_f64().unwrap() / 2.;
+        assert!(
+            (215. ..235.).contains(&center) && slot == 1
+                || (420. ..445.).contains(&center) && slot == 2
+        );
+    }
+    advance(&mut rt, &|s| has_text(s, "移動、大きさ、不透明度"));
 }

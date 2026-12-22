@@ -151,6 +151,25 @@ termination semantics, the later three-layer demo, or the staff roll. The macOS 
 verification passed 3/3 on each β3 package and 1/1 on each of β4.5,
 β4.7, and β4.8 (9/9 overall).
 
+## Legacy forced sprite finish and three-layer demo
+
+The stock tutorial describes `LSP.FINISH` as forcing each running
+production to its end state. CrySirror settles only that sprite's
+position, opacity, and zoom to their authored endpoints without
+deleting it. A repeating image sequence has no documented terminal
+frame in the bundled β3 guide; the adapter intentionally holds the
+image sampled at the finish tick. This frame choice remains unverified
+against the Windows player.
+
+The unchanged 0.285 and 0.292 tutorial routes exercise the pair of
+forced finishes, inspect both owned layers on that tick and after
+advancing again, then reach the later demonstration of two animated
+sprites plus one still. The three layers retain distinct positions,
+image clocks, and bounds while moving. Release macOS arm64 route and
+regression tests: 3/3 per β3 package and 1/1 per β4 release (9/9).
+Nothing here establishes equal-Z behavior, original save parity, or
+coverage of the later staff roll.
+
 ## Remaining distinctions
 
 - The stock archive downloads do not contain ready-to-run YBN/YPF witnesses.

@@ -92,9 +92,37 @@ struct LegacySprite {
     pending_animation: bool,
     pending_frame_ms: Option<u64>,
     animation: Option<(u64, u64)>,
+    animation_hold: usize,
     frame_ms: Option<u64>,
 }
 impl LegacySprite {
+    fn frame_index(&self, now: u64, count: usize) -> usize {
+        self.animation
+            .map_or(self.animation_hold, |(since, frame_ms)| {
+                (now.saturating_sub(since) / frame_ms % count as u64) as usize
+            })
+    }
+
+    fn finish(&mut self, now: u64) {
+        fn end_track<const N: usize>(track: &mut Option<(u64, LspTrack<N>)>, now: u64) {
+            if let Some((start, track)) = track {
+                *start = now;
+                track.from = track.to;
+                track.ms = 0;
+            }
+        }
+        end_track(&mut self.xy, now);
+        end_track(&mut self.alpha, now);
+        end_track(&mut self.zoom, now);
+        if let Some(art) = &self.art {
+            // The β3 guide gives endpoints for scalar tracks, but no final
+            // frame for a repeating clip. Keep the sampled frame as a stable
+            // compatibility behavior, not a claim of vendor parity.
+            self.animation_hold = self.frame_index(now, art.frames.len());
+        }
+        self.animation = None;
+    }
+
     fn end(&self) -> u64 {
         self.xy
             .map_or(0, |(t, v)| t.saturating_add(v.ms))
@@ -1020,9 +1048,7 @@ impl Runtime {
             let [zoom] = sprite
                 .zoom
                 .map_or([100.], |(t, v)| v.sample(now.saturating_sub(t)));
-            let index = sprite.animation.map_or(0, |(since, frame_ms)| {
-                (now.saturating_sub(since) / frame_ms % art.frames.len() as u64) as usize
-            });
+            let index = sprite.frame_index(now, art.frames.len());
             let frame = &art.frames[index];
             let [w, height] = frame.size.map(|n| n as f32 * zoom / 100.);
             let anchor = if sprite.centered { 0.5 } else { 0. };
@@ -1162,6 +1188,7 @@ impl Runtime {
                     s.art = Some(art);
                     s.shown = None;
                     s.animation = None;
+                    s.animation_hold = 0;
                 }
                 ensure!(s.art.is_some(), "ERIS LSP START without artwork");
                 if let Some(ms) = s.pending_frame_ms.take() {
@@ -1192,6 +1219,12 @@ impl Runtime {
                         until,
                         click: false,
                     };
+                }
+            }
+            ("LSP.FINISH", []) => {
+                if let Some(sprite) = self.legacy_sprites.get_mut(&slot) {
+                    sprite.finish(now);
+                    self.tick_legacy_sprites(h, now)?;
                 }
             }
             ("LSP.DEL", []) => {
