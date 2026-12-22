@@ -5,17 +5,16 @@ Mode: `integrated`.
 | Item | Recorded value |
 | --- | --- |
 | Repository | [https://github.com/xmoezzz/ethornell-rs](https://github.com/xmoezzz/ethornell-rs) |
-| Complete-runtime base | `011a4495ec29a5bc140636baa724cf6ba7de5205` |
+| Complete-runtime base | `28c5294b80d554e6c7e6d49f6d16d9994b6bc66d` |
 | Source record | [SOURCE.json](SOURCE.json) |
 
-Previous synchronized revision: `904a7296b5e9756473e174cf204feb5393f238e2`.
+Previous synchronized revision: `011a4495ec29a5bc140636baa724cf6ba7de5205`.
 
-The update propagates the version-specific `getchar` layout through BP loading,
-execution and snapshots. It validates configured BP API sets, applies native
-decibel attenuation, and extends desktop glyph fallback. Directory probes
-check the requested save path and undo temporary directories. CrySirror's
-capability backend mirrors this behavior inside the private overlay. The
-standalone upstream CLI remains outside the player.
+This [upstream range](https://github.com/xmoezzz/ethornell-rs/compare/011a4495...28c5294b)
+adds WaveMaster audio, per-window message state, localized archive selection,
+shortened BP string pools and versioned BP dispatch. The standalone macOS
+folder picker, CLI and Android launcher are outside the integrated session.
+The host selects explicit scripts and owns input, presentation and PCM.
 
 ## Changes retained in CrySirror
 
@@ -34,4 +33,4 @@ Later selected imports, rendering/output paths and platform boundaries are in
 observed behavior belong in the linked validation notes, separately from the
 imported source revision.
 
-Latest synchronization: [2026-12-12 validation](../../docs/validation/bgi-siglus-sync-2026-12-12.md).
+Latest synchronization: [2026-12-22 validation](../../docs/validation/bgi-upstream-sync-2026-12-22.md).

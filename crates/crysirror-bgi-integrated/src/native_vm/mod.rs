@@ -817,6 +817,10 @@ pub trait SysApi {
         (1280, 720)
     }
 
+    fn windowed_client_dimensions(&mut self) -> (i32, i32) {
+        self.runtime_screen_dimensions()
+    }
+
     fn configure_screen_size(&mut self, _width: i32, _height: i32) {}
 
     /// Logical host-owned window identity. Never an HWND or GPU pointer;
@@ -1113,7 +1117,8 @@ pub trait SysApi {
         _working_directory: &str,
         _command_line: &str,
         _error_message: Option<&str>,
-    ) {
+    ) -> VmResult<()> {
+        Ok(())
     }
 
     fn shell_open(&mut self, _target: &str) -> bool {
@@ -1291,7 +1296,8 @@ pub trait GraphApi {
         1
     }
 
-    /// 1.687 Graph92:94: peek/drain line-height DWORDs by layout token.
+    /// Graph92:94 (Modern, ModernFused and HaremKingdom): peek/drain
+    /// line-height DWORDs by layout token.
     fn text_line_height_record(&mut self, _token: i32, _drain: bool) -> Vec<i32> {
         Vec::new()
     }
@@ -1988,6 +1994,11 @@ pub struct GraphInputRegion {
     /// current selection when this value is nonzero. Compact DCIPIcon has no
     /// corresponding source field and stores false here.
     pub current_selection_hit_excluded: bool,
+    /// Legacy host field name. For DCIPIconEx this is source item +0xC0
+    /// flags: bit 0x20 defers activation to MouseRelease, and on audited
+    /// 1.680 builds bit 0x40 creates the child Sprite with drawing disabled
+    /// (the hit-test Virtual remains independent). Compact DCIPIcon item
+    /// +0x38 is a direct key descriptor, not a flag word.
     pub flags: i32,
 }
 
@@ -2542,6 +2553,7 @@ fn placeholder_loaded_program(
 pub struct Vm {
     parallel_worker_index: Option<i32>,
     native_abi_profile: NativeAbiProfile,
+    archive_enumeration_success_status: Option<i32>,
     modern_pointer_tags: bool,
     trace_id: u64,
     pending_host_request: Option<host_request::PendingHostRequest>,
@@ -4843,6 +4855,8 @@ impl Vm {
                     self.note_stub("graph", code, id);
                     return Err(VmError::UnknownDispatch { group: code, id });
                 }
+                let wave_master_icon_batch = (code, id) == (0x90, 0xb1)
+                    && self.native_abi_profile == NativeAbiProfile::WaveMaster;
                 let direct_version_result = self.try_version_graph(api, code, id, trace_events)?;
                 let result = if let Some(result) = direct_version_result {
                     result
@@ -4980,7 +4994,10 @@ impl Vm {
                     }
                     api.configure_background_frames(&frames, alpha)?;
                     Value::None
-                } else if code == 0x90 && matches!(id, 0xA0 | 0xA2 | 0xA3 | 0xB0 | 0xB1) {
+                } else if code == 0x90
+                    && matches!(id, 0xA0 | 0xA2 | 0xA3 | 0xB0 | 0xB1)
+                    && !wave_master_icon_batch
+                {
                     let opcode = NativeOpcode { group: code, id };
                     let args = self.take_dispatch_call_frame(code, id)?;
                     let request = self.decode_native_selection(api, opcode, &args)?;
@@ -5767,7 +5784,10 @@ impl Vm {
                         ));
                     }
                     Value::None
-                } else if matches!((code, id), (0x90, 0xb4) | (0x90, 0xb5)) {
+                } else if wave_master_icon_batch
+                    || matches!((code, id), (0x90, 0xb4) | (0x90, 0xb5))
+                {
+                    // WaveMaster 41A2D0 -> 41DDA0 draws the same 16-byte icon list.
                     // sub_47EC60/sub_47ECF0 pop records, count, then window.
                     // B4 consumes 16-byte records directly. B5 walks 64-byte
                     // extended records and projects DWORDs 0/4/8 plus -1 into
@@ -5785,7 +5805,8 @@ impl Vm {
                             "無効なウィンドウハンドルが指定されました".into(),
                         ));
                     }
-                    let stride = if id == 0xb4 { 16 } else { 64 };
+                    let extended = id == 0xb5;
+                    let stride = if extended { 64 } else { 16 };
                     let byte_len = count as usize * stride;
                     let _ = self.resolve_range(records_ptr, byte_len)?;
                     let mut records = Vec::with_capacity(count as usize);
@@ -5795,7 +5816,7 @@ impl Vm {
                             x: self.read_int(base, 2)? as i32,
                             y: self.read_int(base.wrapping_add(4), 2)? as i32,
                             bitmap: self.read_int(base.wrapping_add(8), 2)? as i32,
-                            parameter: if id == 0xb4 {
+                            parameter: if !extended {
                                 self.read_int(base.wrapping_add(12), 2)? as i32
                             } else {
                                 -1
@@ -7261,7 +7282,19 @@ impl Vm {
                             let Some(completion) = completion else {
                                 return Some(VmStopReason::WaitingForProcedure);
                             };
-                            for value in &completion.values[..completion.count] {
+                            let mut values = completion.values;
+                            if self.native_abi_profile == NativeAbiProfile::WaveMaster
+                                && installed.source_opcode
+                                    == (NativeOpcode {
+                                        group: 0x90,
+                                        id: 0xb0,
+                                    })
+                                && completion.count == 3
+                            {
+                                // 40C464 pushes selected index, then pointer X and Y.
+                                values.rotate_right(1);
+                            }
+                            for value in &values[..completion.count] {
                                 self.push_value(Value::Int(*value));
                             }
                             self.thread.clear_current_procedure();
@@ -7410,6 +7443,10 @@ impl Vm {
             args.push(self.pop_value()?);
         }
         args.reverse();
+        if self.native_abi_profile == NativeAbiProfile::WaveMaster && (group, id) == (0xa0, 0x11) {
+            // WaveMaster takes a channel and an integer playback flag here.
+            return Ok(args);
+        }
         // The handlers' `char *` arguments (sub_48EA40) reach the host as
         // text whatever produced the pointer.
         let encoding = if matches!(group, 0x90..=0x92) {
@@ -7446,6 +7483,13 @@ impl Vm {
     pub fn set_modern_pointer_tags(&mut self, enabled: bool) {
         self.modern_pointer_tags = enabled;
     }
+
+    /// Set the executable's known Sys81:39 success status before startup.
+    /// None uses the selected ABI's existing return convention.
+    pub fn set_archive_enumeration_success_status(&mut self, status: Option<i32>) {
+        self.archive_enumeration_success_status = status;
+    }
+
     fn bp_frame_tag(&self) -> u32 {
         if self.modern_pointer_tags {
             0x2000_0000
@@ -7486,11 +7530,15 @@ impl Vm {
             .unwrap_or_else(|| native_abi::installs_procedure(group, id))
     }
     fn effective_strict_support(&self, opcode: NativeOpcode) -> bool {
+        if (opcode.group, opcode.id) == (0xb0, 0xc5)
+            && self.native_abi_profile.supports_charset_font_enumeration()
+        {
+            return true;
+        }
         if matches!(
             self.native_abi_profile,
             NativeAbiProfile::Anipani | NativeAbiProfile::ModernFused
-        ) && opcode.group == 0xb0
-            && matches!(opcode.id, 0x2a | 0xc5)
+        ) && (opcode.group, opcode.id) == (0xb0, 0x2a)
         {
             return true;
         }
@@ -7507,16 +7555,25 @@ impl Vm {
         ) && matches!(
             (opcode.group, opcode.id),
             (0x80, 0x03 | 0x9f | 0xec | 0xed | 0xee)
-                | (
-                    0x81,
-                    0x00 | 0x20 | 0x21 | 0x27 | 0x48 | 0x80 | 0xb8 | 0xb9 | 0xd8 | 0xda
-                )
+                | (0x81, 0x00 | 0x20 | 0x21 | 0x27 | 0x48 | 0x80 | 0xb8 | 0xb9)
         ) {
+            return true;
+        }
+        if matches!((opcode.group, opcode.id), (0x81, 0xd8 | 0xda))
+            && self
+                .native_abi_profile
+                .supports_incremental_sentence_tables()
+        {
             return true;
         }
         if self.native_abi_profile == NativeAbiProfile::ModernFused
             && opcode.group == 0x81
-            && matches!(opcode.id, 0x06 | 0x34 | 0x66 | 0x67 | 0x6c | 0x8c..=0x8f)
+            && matches!(opcode.id, 0x06 | 0x34 | 0x8c..=0x8f)
+        {
+            return true;
+        }
+        if matches!((opcode.group, opcode.id), (0x81, 0x66 | 0x67 | 0x6c))
+            && self.native_abi_profile.supports_window_presentation_calls()
         {
             return true;
         }
@@ -10545,26 +10602,6 @@ impl Vm {
                     .message_auxiliary_input_mask = mask;
                 Value::None
             }
-            (0x81, 0x21) => {
-                if self.native_abi_profile != NativeAbiProfile::Amachoco {
-                    return Ok(None);
-                }
-                // amachoco.exe's sub_4953A0 pops source then destination and
-                // converts the source from CP932 to UTF-8. Retain the decoded
-                // string as a shadow value so later BP copies and graph calls
-                // do not lose it by treating the pointer as an integer.
-                let source = self.pop_value()?;
-                let destination = self.pop_ptr()?;
-                let text = self.value_as_native_string_lossy(source)?;
-                let bytes = text.as_bytes();
-                let range = self.resolve_write_range(destination, bytes.len() + 1)?;
-                self.memory[range.start..range.start + bytes.len()].copy_from_slice(bytes);
-                self.memory[range.start + bytes.len()] = 0;
-                self.clear_shadow_values(destination, bytes.len() + 1);
-                self.mem_values
-                    .insert(self.value_key(destination), Value::Str(text));
-                Value::None
-            }
             (0x81, 0x28) => self.sys81_open_stream(api)?,
             (0x81, 0x29) => self.sys81_close_stream()?,
             (0x81, 0x2a) => self.sys81_transfer_stream(api)?,
@@ -10792,17 +10829,16 @@ impl Vm {
                         self.clear_shadow_values(destination, packed.len());
                     }
                     self.write_int(required_destination, 2, output)?;
-                    // Triple Pairing x64: 1400EBDF0 -> 1400BA1C0 returns
-                    // status 0 on both successful passes, not size_out.
-                    // anmdef._bp tests this before loading the definitions.
-                    // Preserve the older 1.610/1.622 return-register ABI.
-                    Value::Int(
+                    // An executable can supply a fixed success status for
+                    // both passes. Triple Pairing x64 uses zero by default.
+                    let status = self.archive_enumeration_success_status.unwrap_or_else(|| {
                         if self.native_abi_profile == NativeAbiProfile::ModernFused {
                             0
                         } else {
                             required_destination as i32
-                        },
-                    )
+                        }
+                    });
+                    Value::Int(status)
                 } else {
                     // Native failure returns before touching either output.
                     Value::Int(1)
@@ -12376,7 +12412,7 @@ impl Vm {
                     let directory = self.read_c_string(working_directory_ptr)?;
                     (format!("{directory}\\{command}"), directory)
                 };
-                api.schedule_restart(&working_directory, &command_line, error_message.as_deref());
+                api.schedule_restart(&working_directory, &command_line, error_message.as_deref())?;
                 self.scheduler_signal = Some(SchedulerSignal::TerminateInterpreter);
                 Value::None
             }
@@ -12796,6 +12832,7 @@ impl Vm {
 
     fn normalize_sound_string_args(&mut self, group: u8, id: u16) -> VmResult<()> {
         let positions_from_top: &[usize] = match (group, id) {
+            (0xa0, 0x11) if self.native_abi_profile == NativeAbiProfile::WaveMaster => &[],
             (0xa0, 0x11) => &[2, 3],
             // funcs_487CFE[0x12] -> sub_487280 converts source arguments
             // 2/3/4 through sub_48DF50. They are archive, diagnostic name,
@@ -15235,6 +15272,8 @@ mod tests {
         performance_profiling_enabled: Option<i32>,
         performance_metric: i32,
         presentation_state: i32,
+        presentation_size: Option<(i32, i32)>,
+        window_resizable: Option<bool>,
         graphics_capability_record: [u32; 16],
         graphics_memory_metric: i32,
         physical_memory_bytes: (u64, u64),
@@ -15273,6 +15312,19 @@ mod tests {
 
         fn presentation_state(&mut self) -> i32 {
             self.presentation_state
+        }
+
+        fn configure_presentation_size(&mut self, width: i32, height: i32) -> bool {
+            self.presentation_size = Some((width, height));
+            true
+        }
+
+        fn windowed_client_dimensions(&mut self) -> (i32, i32) {
+            self.presentation_size.unwrap_or((1280, 720))
+        }
+
+        fn configure_window_resizable(&mut self, enabled: bool) {
+            self.window_resizable = Some(enabled);
         }
 
         fn graphics_capability_record(&mut self) -> [u32; 16] {
@@ -15793,40 +15845,48 @@ mod tests {
             assert_eq!(vm.stack.pop(), Some(Value::Int(0x100)));
             assert_eq!(vm.read_int(0x100, 2).unwrap(), 0);
         }
-        vm.set_native_abi_profile(super::NativeAbiProfile::ModernFused);
-        for destination in [0, 0x200] {
-            vm.stack = vec![
-                Value::Int(77),
-                Value::Ptr(destination),
-                Value::Ptr(0x100),
-                Value::Str("animation.arc".into()),
-            ];
-            vm.dispatch(&op, &mut api).unwrap();
-            assert_eq!(vm.stack, [Value::Int(77), Value::Int(0)]);
-            assert_eq!(
-                vm.read_int(0x100, 2).unwrap(),
-                if destination == 0 {
-                    packed.len() as u32
-                } else {
-                    2
-                }
-            );
-            assert_eq!(&vm.memory[0x200..0x200 + packed.len()], packed);
-            vm.stack = vec![
-                Value::Ptr(destination),
-                Value::Ptr(0x100),
-                Value::Str("absent.arc".into()),
-            ];
-            vm.dispatch(&op, &mut api).unwrap();
-            assert_eq!(vm.stack, [Value::Int(1)]);
-            assert_eq!(
-                vm.read_int(0x100, 2).unwrap(),
-                if destination == 0 {
-                    packed.len() as u32
-                } else {
-                    2
-                }
-            );
+        for (profile, status, expected) in [
+            (NativeAbiProfile::Modern, None, 0x100),
+            (NativeAbiProfile::Modern, Some(0), 0),
+            (NativeAbiProfile::Modern, Some(1), 1),
+            (NativeAbiProfile::ModernFused, None, 0),
+        ] {
+            vm.set_native_abi_profile(profile);
+            vm.set_archive_enumeration_success_status(status);
+            for destination in [0, 0x200] {
+                vm.stack = vec![
+                    Value::Int(77),
+                    Value::Ptr(destination),
+                    Value::Ptr(0x100),
+                    Value::Str("animation.arc".into()),
+                ];
+                vm.dispatch(&op, &mut api).unwrap();
+                assert_eq!(vm.stack, [Value::Int(77), Value::Int(expected)]);
+                assert_eq!(
+                    vm.read_int(0x100, 2).unwrap(),
+                    if destination == 0 {
+                        packed.len() as u32
+                    } else {
+                        2
+                    }
+                );
+                assert_eq!(&vm.memory[0x200..0x200 + packed.len()], packed);
+                vm.stack = vec![
+                    Value::Ptr(destination),
+                    Value::Ptr(0x100),
+                    Value::Str("absent.arc".into()),
+                ];
+                vm.dispatch(&op, &mut api).unwrap();
+                assert_eq!(vm.stack, [Value::Int(1)]);
+                assert_eq!(
+                    vm.read_int(0x100, 2).unwrap(),
+                    if destination == 0 {
+                        packed.len() as u32
+                    } else {
+                        2
+                    }
+                );
+            }
         }
     }
 
@@ -19250,6 +19310,23 @@ mod tests {
     }
 
     #[test]
+    fn modern_profile_dispatches_graph_line_height_record() {
+        let mut vm = Vm::new();
+        vm.set_native_abi_profile(super::NativeAbiProfile::Modern);
+        assert_eq!(vm.effective_arg_count(0x92, 0x94), Some(2));
+        assert_eq!(vm.effective_output_count(0x92, 0x94), 1);
+        assert!(vm.effective_strict_support(super::NativeOpcode {
+            group: 0x92,
+            id: 0x94
+        }));
+        vm.stack = vec![Value::Int(0), Value::Int(7)];
+        let graph = test_instruction(0, 0x92, "grp3", vec![0x92, 0x94], Vec::new());
+        vm.dispatch(&graph, &mut TraceApi).unwrap();
+        // Unknown token: the host returns no values, so the count is zero.
+        assert_eq!(vm.stack, [Value::Int(0)]);
+    }
+
+    #[test]
     fn amachoco_modes_preserve_arguments_and_reject_invalid_values() {
         let mut vm = Vm::new();
         vm.set_native_abi_profile(super::NativeAbiProfile::Amachoco);
@@ -19388,27 +19465,79 @@ mod tests {
     }
 
     #[test]
-    fn modern_fused_font_enumeration_pushes_ansi_byte_count() {
-        // NSM_MYST ipl._bp enumerates charset 128 then 0 with B0:C5 and
-        // frees each result; 1400D3830 pushes the result of 14006B180.
-        let mut vm = Vm::new();
-        vm.set_native_abi_profile(super::NativeAbiProfile::ModernFused);
+    fn charset_font_enumeration_pushes_byte_and_family_counts() {
+        // The bootstrap queries the byte count, allocates a buffer, then
+        // calls the same selector to fill it and obtain the family count.
         let mut api = SchedulingApi {
             font_families: vec!["ＭＳ ゴシック".into(), "ＭＳ 明朝".into()],
             ..SchedulingApi::default()
         };
         let enumerate = test_instruction(0x10, 0xb0, "usr1", vec![0xb0, 0xc5], Vec::new());
-        let expected: usize = api
+        let expected_bytes: usize = api
             .font_families
             .iter()
             .map(|name| encoding_rs::SHIFT_JIS.encode(name).0.len() + 1)
             .sum();
 
-        vm.stack
-            .extend([Value::Int(12345), Value::Int(0), Value::Int(0)]);
-        vm.dispatch(&enumerate, &mut api).unwrap();
-        assert_eq!(vm.stack, [Value::Int(12345), Value::Int(expected as i32)]);
+        for profile in [
+            super::NativeAbiProfile::Anipani,
+            super::NativeAbiProfile::Modern,
+            super::NativeAbiProfile::ModernFused,
+        ] {
+            let mut vm = Vm::new();
+            vm.set_native_abi_profile(profile);
+            assert!(vm.effective_strict_support(super::NativeOpcode {
+                group: 0xb0,
+                id: 0xc5
+            }));
+
+            vm.stack
+                .extend([Value::Int(12345), Value::Int(0), Value::Int(128)]);
+            vm.dispatch(&enumerate, &mut api).unwrap();
+            assert_eq!(
+                vm.stack,
+                [Value::Int(12345), Value::Int(expected_bytes as i32)]
+            );
+
+            vm.stack.pop();
+            let destination = vm.alloc_heap(expected_bytes as u32);
+            vm.stack.extend([Value::Ptr(destination), Value::Int(128)]);
+            vm.dispatch(&enumerate, &mut api).unwrap();
+            assert_eq!(vm.stack, [Value::Int(12345), Value::Int(2)]);
+        }
         assert!(api.user_font_families_for_charset(134).is_empty());
+    }
+
+    #[test]
+    fn modern_window_presentation_calls_match_the_native_abi() {
+        let mut vm = Vm::new();
+        vm.set_native_abi_profile(NativeAbiProfile::Modern);
+        for id in [0x66, 0x67, 0x6c] {
+            assert!(vm.effective_strict_support(super::NativeOpcode { group: 0x81, id }));
+        }
+        let mut api = SchedulingApi {
+            presentation_size: Some((960, 540)),
+            ..SchedulingApi::default()
+        };
+        let sizing = test_instruction(0x10, 0x81, "sys2", vec![0x81, 0x6c], Vec::new());
+        for (width, height, accepted) in [(3840, 2160, 1), (3844, 2160, 0), (0, 2160, 1)] {
+            vm.stack = vec![Value::Int(12345), Value::Int(width), Value::Int(height)];
+            vm.dispatch(&sizing, &mut api).unwrap();
+            assert_eq!(vm.stack, [Value::Int(12345), Value::Int(accepted)]);
+        }
+        let resizable = test_instruction(0x10, 0x81, "sys2", vec![0x81, 0x66], Vec::new());
+        vm.stack = vec![Value::Int(12345), Value::Int(1)];
+        vm.dispatch(&resizable, &mut api).unwrap();
+        assert_eq!(vm.stack, [Value::Int(12345)]);
+        assert_eq!(api.window_resizable, Some(true));
+
+        let client = test_instruction(0x10, 0x81, "sys2", vec![0x81, 0x67], Vec::new());
+        let destination = vm.alloc_heap(8);
+        vm.stack.push(Value::Ptr(destination));
+        vm.dispatch(&client, &mut api).unwrap();
+        assert_eq!(vm.stack, [Value::Int(12345)]);
+        assert_eq!(vm.read_int(destination, 2).unwrap(), 960);
+        assert_eq!(vm.read_int(destination + 4, 2).unwrap(), 540);
     }
 
     #[test]
@@ -19502,6 +19631,18 @@ mod tests {
         assert_eq!(report.stop_reason, VmStopReason::Completed);
         assert_eq!(vm.stack, [Value::Int(0)]);
         assert_eq!(vm.read_int(destination, 2).unwrap(), 9);
+    }
+
+    #[test]
+    fn wave_master_bgm_control_preserves_integer_arguments() {
+        let mut vm = Vm::new();
+        vm.set_native_abi_profile(NativeAbiProfile::WaveMaster);
+        vm.stack.extend([Value::Int(2), Value::Int(1)]);
+
+        vm.normalize_sound_string_args(0xa0, 0x11).unwrap();
+        let args = vm.take_dispatch_call_frame(0xa0, 0x11).unwrap();
+
+        assert_eq!(args, [Value::Int(2), Value::Int(1)]);
     }
 
     #[test]

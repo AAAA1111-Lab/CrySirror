@@ -8,6 +8,8 @@ use std::{
 
 use crate::native_render::FontProvider;
 
+pub const ZERO_WIDTH_SPACE: char = '\u{200b}';
+
 #[derive(Clone, Default)]
 pub struct FontFallback(Option<Arc<FallbackState>>);
 
@@ -40,7 +42,7 @@ impl PrimaryOutlines {
 
 pub struct ResolvedGlyph<'a> {
     pub font: Cow<'a, FontArc>,
-    pub id: GlyphId,
+    pub id: Option<GlyphId>,
     pub missing: bool,
 }
 
@@ -50,7 +52,9 @@ impl ResolvedGlyph<'_> {
     }
 
     pub fn advance(&self, size: f32) -> f32 {
-        self.font.as_scaled(self.scale(size)).h_advance(self.id)
+        self.id.map_or(0.0, |id| {
+            self.font.as_scaled(self.scale(size)).h_advance(id)
+        })
     }
 }
 
@@ -104,6 +108,13 @@ impl FontFallback {
     }
 
     pub fn resolve<'a>(&self, primary: &'a FontArc, ch: char) -> ResolvedGlyph<'a> {
+        if ch == ZERO_WIDTH_SPACE {
+            return ResolvedGlyph {
+                font: Cow::Borrowed(primary),
+                id: None,
+                missing: false,
+            };
+        }
         let id = primary.glyph_id(ch);
         let outlines = self
             .0
@@ -115,14 +126,14 @@ impl FontFallback {
         {
             return ResolvedGlyph {
                 font: Cow::Borrowed(primary),
-                id,
+                id: Some(id),
                 missing: false,
             };
         }
         let Some(state) = &self.0 else {
             return ResolvedGlyph {
                 font: Cow::Borrowed(primary),
-                id,
+                id: Some(id),
                 missing: true,
             };
         };
@@ -144,7 +155,7 @@ impl FontFallback {
         });
         if let Some(face) = face {
             return ResolvedGlyph {
-                id: face.glyph_id(ch),
+                id: Some(face.glyph_id(ch)),
                 font: Cow::Owned(face),
                 missing: false,
             };
@@ -158,7 +169,7 @@ impl FontFallback {
         };
         ResolvedGlyph {
             font: Cow::Borrowed(primary),
-            id,
+            id: Some(id),
             missing: true,
         }
     }
@@ -248,13 +259,46 @@ mod tests {
     }
 
     #[test]
+    fn zero_width_space_has_no_glyph_or_advance_with_or_without_fallback() {
+        let font = FontProvider::load_system_cjk_font().unwrap();
+        for primary in [&font, &without_cmap(&font)] {
+            for fallback in [FontFallback::default(), FontFallback::system(primary)] {
+                let resolved = fallback.resolve(primary, ZERO_WIDTH_SPACE);
+                assert!(!resolved.missing);
+                assert_eq!(resolved.id, None);
+                assert_eq!(resolved.advance(32.0), 0.0);
+                assert!(fallback.require_coverage(primary, "\u{200b}").is_ok());
+            }
+        }
+        let fallback = FontFallback::system(&font);
+        let draw = |text| {
+            crate::native_render::shared::rasterize_text(
+                &font,
+                &fallback,
+                text,
+                32.0,
+                None,
+                [1.0; 4],
+                &[],
+            )
+        };
+        let plain = draw("AB");
+        let separated = draw("A\u{200b}B");
+        assert_eq!(
+            (separated.width, separated.height),
+            (plain.width, plain.height)
+        );
+        assert_eq!(separated.rgba, plain.rgba);
+    }
+
+    #[test]
     fn normal_playback_uses_a_placeholder_and_strict_playback_reports_missing_coverage() {
         let font = FontProvider::load_system_cjk_font().unwrap();
         let character = '\u{10ffff}';
         let normal = FontFallback::new(false, None, |_| None);
         let resolved = normal.resolve(&font, character);
         assert!(resolved.missing);
-        assert_ne!(resolved.id.0, 0);
+        assert_ne!(resolved.id.unwrap().0, 0);
         normal
             .require_coverage(&font, &character.to_string())
             .unwrap();

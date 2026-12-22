@@ -44,7 +44,12 @@ build this adapter (graph_flash's console variant has no player).
 
 ## Upstream synchronization
 
-The current source pin is `011a4495ec29a5bc140636baa724cf6ba7de5205`.
+The current source pin is `28c5294b80d554e6c7e6d49f6d16d9994b6bc66d`.
+The publisher's language selection applies to the canonical system bootstrap.
+A loose BP entry is read through the session's resource policy. Named archive
+entries use their requested archive. WaveMaster BW codec 2 is supported for
+short effects and streaming audio. See the [release checks](../../docs/validation/bgi-upstream-sync-2026-12-22.md).
+
 The runtime selects the `getchar` result layout from BGI version evidence.
 For ambiguous scripts, the optional `[game]` setting `api-set` in `config.toml`
 must name a supported profile compatible with the game's BP modules. A
@@ -61,7 +66,7 @@ CrySirror preserves its existing frame/PCM, custom bootstrap, private storage,
 network capability, input/dialog and console output seams. Bootstrap detection
 uses the retained runtime's declared image bounds (including trailing bytes)
 and language tags. Explicit loose/custom BP startup remains available.
-Previous complete-runtime pin: `904a7296b5e9756473e174cf204feb5393f238e2`.
+Previous complete-runtime pin: `011a4495ec29a5bc140636baa724cf6ba7de5205`.
 The optional non-host mobile backend retains upstream audio route recovery;
 `crysirror-host` still uses session PCM and CrySirror-owned output devices.
 The frame/PCM adapter is compiled only with `crysirror-host`; non-host consumers

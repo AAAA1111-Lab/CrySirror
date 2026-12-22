@@ -122,6 +122,13 @@ pub(super) struct HostServices {
     input_trace_count: u32,
 }
 impl HostServices {
+    pub(super) fn discard_requests_for_previous_vm(&mut self) {
+        self.events.retain(|event| event.request_id == 0);
+        self.pending.clear();
+        self.dialogs.clear();
+        self.retries.clear();
+    }
+
     pub(super) fn has_fatal_error(&self) -> bool {
         self.fatal.is_some()
     }
@@ -218,6 +225,23 @@ pub struct HostFrame {
     pub rgba: Arc<[u8]>,
 }
 
+impl RuntimeTraceApi {
+    pub(super) fn configure_host_mode(&mut self, trace: bool) {
+        self.host.enabled = true;
+        self.host.input_trace = trace;
+        self.native_dialog_presentation = false;
+        // Desktop diagnostic environment knobs must not inject synthetic
+        // input or filesystem diagnostics in a host session.
+        self.debug_graph = false;
+        self.trace_render_tree = false;
+        self.auto_title_click = false;
+        self.auto_user_click = false;
+        self.title_compatibility_render_fallback = false;
+        self.legacy_scenario_mode_input = false;
+        self.call_coverage_enabled = false;
+    }
+}
+
 pub struct HostRuntime {
     runtime: RuntimeEngine,
     policy: file_policy::FilePolicy,
@@ -290,10 +314,21 @@ impl HostRuntime {
         if config.gbk && encoding.nls.is_none() {
             encoding.nls = Some(TextEncoding::Gbk);
         }
+        let manager = policy.open_manager_with_encoding(encoding.system())?;
+        // Only the canonical bootstrap selects a publisher language family.
+        // Explicit loose scripts and custom archive entries keep their own view.
+        let manager = if bootstrap.eq_ignore_ascii_case("system.arc:ipl._bp") {
+            let (selected, scenario_encoding) = file_policy::scope(&policy, || {
+                super::native_profile::select_native_bootstrap(&manager)
+            })?;
+            encoding.apply_native_locale(scenario_encoding);
+            selected
+        } else {
+            manager
+        };
         #[cfg(target_os = "ios")]
         let font_fallback =
             FontFallback::ios(encoding.scenario() == encoding_rs::GBK, config.strict);
-        let mut manager = policy.open_manager_with_encoding(encoding.system())?;
         let font = match (config.font_data, config.font_path.as_deref()) {
             (Some(bytes), _) => {
                 crate::native_render::FontProvider::load_bytes(bytes, config.font_face_index)?
@@ -330,12 +365,24 @@ impl HostRuntime {
         #[cfg(not(any(target_os = "macos", target_os = "linux", windows, target_os = "ios")))]
         let font_fallback = FontFallback::default();
 
-        if bootstrap.eq_ignore_ascii_case("system.arc:ipl._bp") {
-            manager = manager.for_native_bootstrap(None)?;
-        }
         policy.installed_view(&manager);
         let bytes = if let Some((archive, file)) = bootstrap.split_once(':') {
             manager.read_decoded_from_archive(archive, file)?
+        } else if bootstrap.to_ascii_lowercase().ends_with("._bp") {
+            // Detection can select a loose BP image. Match the launcher's size
+            // and header checks and fall back to the archive only on a miss.
+            match policy.read_resource(bootstrap, 16 * 1024 * 1024) {
+                Ok(bytes) if crate::is_bootstrap_image(&bytes) => bytes,
+                Ok(_) => {
+                    return Err(EthornellError::Parse(format!(
+                        "invalid loose BP: {bootstrap}"
+                    )));
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    manager.read_decoded(bootstrap)?
+                }
+                Err(e) => return Err(e.into()),
+            }
         } else {
             manager.read_decoded(bootstrap)?
         };
@@ -360,18 +407,7 @@ impl HostRuntime {
             })
         })?;
         runtime.use_host_clock();
-        runtime.api.host.enabled = true;
-        runtime.api.host.input_trace = config.trace;
-        runtime.api.native_dialog_presentation = false;
-        // Desktop diagnostic environment knobs are not session configuration.
-        // None may inject synthetic input or filesystem diagnostics in a host.
-        runtime.api.debug_graph = false;
-        runtime.api.trace_render_tree = false;
-        runtime.api.auto_title_click = false;
-        runtime.api.auto_user_click = false;
-        runtime.api.title_compatibility_render_fallback = false;
-        runtime.api.legacy_scenario_mode_input = false;
-        runtime.api.call_coverage_enabled = false;
+        runtime.api.configure_host_mode(config.trace);
         let audio = if config.silent {
             None
         } else {
@@ -1253,6 +1289,7 @@ impl RuntimeEngine {
         );
         vm.set_native_abi_profile(profile.abi);
         vm.set_modern_pointer_tags(profile.modern_pointer_tags);
+        vm.set_archive_enumeration_success_status(profile.archive_enumeration_success_status);
         encoding.configure_vm(&mut vm);
         vm.start(&program);
         Ok(Self {
@@ -1267,6 +1304,7 @@ impl RuntimeEngine {
                     api.display_mode_limit = 16;
                 }
                 api.modern_gradient_blur = profile.modern_gradient_blur;
+                api.extended_icon_item_draw_disable = profile.extended_icon_item_draw_disable;
                 api
             },
             options: crate::native_vm::VmRunOptions {
@@ -1437,6 +1475,9 @@ mod tests {
         crate::native_core::init_tracing();
         let resource =
             PathBuf::from(std::env::var_os("ETHORNELL_RESTRICTED_REPRO_GAME").expect("game copy"));
+        let expected_notice = std::env::var("ETHORNELL_RESTRICTED_REPRO_ACK_MESSAGE")
+            .ok()
+            .filter(|message| !message.is_empty());
         // An explicitly supplied private user root permits cross-session
         // save/load repros. The default remains a disposable fresh root.
         let retained_user =
@@ -1468,6 +1509,7 @@ mod tests {
             })?;
             host.scope(|host| -> Result<()> {
                 let mut input = HeadlessInputScript::from_env();
+                let mut notice_acknowledged = false;
                 let frames = parse_usize_env("ETHORNELL_RESTRICTED_REPRO_FRAMES")
                     .unwrap_or(2000)
                     .min(10000);
@@ -1502,22 +1544,39 @@ mod tests {
                             "restricted startup frame={frame}: {report:?}",
                         )));
                     }
-                    if let Some(event) = host
-                        .runtime
-                        .api
-                        .host
-                        .events
-                        .iter()
-                        .find(|event| event.kind == 2)
-                    {
+                    if host.runtime.api.quit_requested || host.runtime.normal_root_completion() {
                         return Err(EthornellError::Other(format!(
-                            "restricted startup prompt frame={frame}: {}",
-                            event.text,
+                            "restricted startup exited at frame={frame}: {}",
+                            host.diagnostics(),
                         )));
+                    }
+                    while let Some(event) = host.poll_event() {
+                        if event.kind != 2 {
+                            continue;
+                        }
+                        if !notice_acknowledged
+                            && event.code == 0
+                            && expected_notice
+                                .as_ref()
+                                .is_some_and(|text| event.text.contains(text))
+                        {
+                            host.complete_request(event.request_id, 0)?;
+                            notice_acknowledged = true;
+                        } else {
+                            return Err(EthornellError::Other(format!(
+                                "restricted startup prompt frame={frame}: {}",
+                                event.text,
+                            )));
+                        }
                     }
                     if frame % 300 == 0 {
                         eprintln!("restricted startup frame={frame}: {}", host.diagnostics());
                     }
+                }
+                if expected_notice.is_some() && !notice_acknowledged {
+                    return Err(EthornellError::Other(
+                        "restricted startup did not show the expected notice".into(),
+                    ));
                 }
                 if let Some(path) = std::env::var_os("ETHORNELL_RESTRICTED_REPRO_SNAPSHOT") {
                     snapshot::write_runtime_snapshot(&host.runtime.api, Path::new(&path))?;
@@ -1677,7 +1736,13 @@ mod tests {
     #[test]
     fn native_host_routing_is_group_specific_and_nonhost_queries_fall_through() {
         let mut api = api();
-        for (group, id) in [(0x80, 0xFD), (0x81, 0x3C), (0x90, 0x11), (0xB0, 0x83)] {
+        for (group, id) in [
+            (0x80, 0xE1),
+            (0x80, 0xFD),
+            (0x81, 0x3C),
+            (0x90, 0x11),
+            (0xB0, 0x83),
+        ] {
             assert_eq!(
                 api.begin_host_request(&HostRequest::Native {
                     opcode: crate::native_vm::NativeOpcode { group, id },
@@ -1689,7 +1754,6 @@ mod tests {
         }
         for (group, id) in [
             (0x80, 0x3B),
-            (0x80, 0xE1),
             (0x80, 0xF2),
             (0x81, 0x38),
             (0xB0, 0xF0),
@@ -1715,6 +1779,24 @@ mod tests {
                 "normalized SJIS string"
             );
         }
+    }
+    #[test]
+    #[cfg(unix)]
+    fn restart_cannot_launch_an_external_process_in_host_mode() {
+        let (root, mut host) = minimal_host("restart");
+        host.scope(|host| {
+            let api = &mut host.runtime.api;
+            for command in ["bgi-resource\\helper.exe", "C:\\other\\game.exe"] {
+                assert!(
+                    api.schedule_restart("bgi-resource\\", command, None)
+                        .is_err()
+                );
+            }
+            assert!(api.native_system.bootstrap_request.is_none());
+            assert!(api.native_system.restart.is_none());
+        });
+        drop(host);
+        std::fs::remove_dir_all(root).unwrap();
     }
     #[test]
     #[cfg(unix)]
@@ -1810,9 +1892,14 @@ mod tests {
             archive.push(b'x');
             std::fs::write(resource.join("data01000.arc"), archive).unwrap();
         }
-        let runtime = HostRuntime::create(HostConfig {
-            resource_root: resource,
-            user_root: user,
+        let runtime = HostRuntime::create(test_host_config(&root, gbk)).unwrap();
+        (root, runtime)
+    }
+    #[cfg(unix)]
+    fn test_host_config(root: &Path, gbk: bool) -> HostConfig {
+        HostConfig {
+            resource_root: root.join("resource"),
+            user_root: root.join("user"),
             font_path: None,
             font_data: None,
             font_face_index: 0,
@@ -1822,14 +1909,86 @@ mod tests {
             strict: false,
             trace: false,
             silent: true,
-        })
-        .unwrap();
-        (root, runtime)
+        }
     }
     #[cfg(unix)]
     fn minimal_host(label: &str) -> (PathBuf, HostRuntime) {
         minimal_host_with(label, false, None)
     }
+    #[test]
+    #[cfg(unix)]
+    fn integrated_bootstrap_selects_tagged_archives_and_respects_explicit_scripts() {
+        use crate::native_archive::ArchiveLanguage;
+        let (root, initial) = minimal_host("localized-host");
+        drop(initial);
+        let resource = root.join("resource");
+        std::fs::rename(resource.join("system.arc"), resource.join("system.en.arc")).unwrap();
+        std::fs::copy(
+            resource.join("system.en.arc"),
+            resource.join("system.cn.arc"),
+        )
+        .unwrap();
+        let mut host = HostRuntime::create(test_host_config(&root, false)).unwrap();
+        assert_eq!(
+            host.runtime.api.manager.archive_language(),
+            Some(ArchiveLanguage::English)
+        );
+        let old_request = host.runtime.api.host.request("previous VM".into(), 1);
+        host.runtime.api.native_system.bootstrap_request =
+            Some((None, "system.arc".into(), "ipl._bp".into()));
+        let restarted = host.scope(|host| host.runtime.take_restart().unwrap());
+        assert_eq!(
+            restarted.api.manager.archive_language(),
+            Some(ArchiveLanguage::English)
+        );
+        assert!(restarted.api.host.enabled);
+        assert!(restarted.api.host.pending.is_empty());
+        assert!(
+            !restarted
+                .api
+                .host
+                .events
+                .iter()
+                .any(|e| e.request_id == old_request)
+        );
+        drop(restarted);
+        drop(host);
+
+        let custom = HostRuntime::create_with_bootstrap(
+            test_host_config(&root, false),
+            "system.cn.arc:ipl._bp",
+        )
+        .unwrap();
+        assert_eq!(custom.runtime.api.manager.archive_language(), None);
+        drop(custom);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn loose_bp_uses_the_detected_file_and_rejects_invalid_headers() {
+        let (root, initial) = minimal_host("loose-host");
+        drop(initial);
+        let resource = root.join("resource");
+        let open = |name| HostRuntime::create_with_bootstrap(test_host_config(&root, false), name);
+        // Without a loose file, existing unqualified archive lookups still work.
+        drop(open("ipl._bp").unwrap());
+        std::fs::write(resource.join("ipl._bp"), b"truncated").unwrap();
+        assert!(
+            matches!(open("ipl._bp"), Err(EthornellError::Parse(message)) if message.contains("invalid loose BP"))
+        );
+        std::fs::remove_file(resource.join("system.arc")).unwrap();
+        let mut bytes = vec![0; 16];
+        bytes[..4].copy_from_slice(&16u32.to_le_bytes());
+        bytes[4..8].copy_from_slice(&1u32.to_le_bytes());
+        bytes.push(0x17);
+        std::fs::write(resource.join("main._bp"), bytes).unwrap();
+        let custom = open("main._bp").unwrap();
+        assert_eq!(custom.runtime.api.manager.archive_language(), None);
+        drop(custom);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     #[cfg(unix)]
     fn host_loads_game_code_pages_and_preserves_them_on_restart() {
@@ -1850,9 +2009,13 @@ mod tests {
         );
         host.runtime.api.native_system.bootstrap_request =
             Some((None, "system.arc".into(), "ipl._bp".into()));
-        let restarted = host.runtime.take_restart().unwrap();
+        host.runtime.api.window_surface_width = 1920;
+        host.runtime.api.window_surface_height = 1080;
+        let restarted = host.scope(|host| host.runtime.take_restart().unwrap());
         assert_eq!(restarted.vm.system_encoding(), encoding_rs::GBK);
         assert_eq!(restarted.vm.scenario_encoding(), encoding_rs::UTF_8);
+        assert!(restarted.api.host.enabled);
+        assert_eq!(restarted.api.available_display_size(), (1920, 1080));
         drop(restarted);
         drop(host);
         std::fs::remove_dir_all(root).unwrap();

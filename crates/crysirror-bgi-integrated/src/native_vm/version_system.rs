@@ -310,6 +310,44 @@ impl Vm {
         group: u8,
         id: u16,
     ) -> VmResult<Option<Value>> {
+        if self.native_abi_profile == NativeAbiProfile::WaveMaster && group == 0x80 {
+            let result = match id {
+                // 41BA70 accepts the five cursors supplied by the engine.
+                0x62 => {
+                    let cursor = self.pop_int()?;
+                    if !(0..=4).contains(&cursor) {
+                        return Err(VmError::Runtime(format!(
+                            "Invalid WaveMaster cursor {cursor}"
+                        )));
+                    }
+                    let mut call = NativeCallFrame::new(
+                        NativeOpcode { group, id: 0x67 },
+                        vec![Value::Int(cursor)],
+                    );
+                    Some(api.call_sys(&mut call)?)
+                }
+                // 41BAC0 calls SetWindowTextA.
+                0x64 => {
+                    let title = self.pop_string_lossy()?;
+                    let mut call = NativeCallFrame::new(
+                        NativeOpcode { group, id: 0x66 },
+                        vec![Value::Str(title)],
+                    );
+                    Some(api.call_sys(&mut call)?)
+                }
+                // 41BB80 clears the engine's fixed 64 KiB global-data region.
+                0x70 => {
+                    self.allocate_global_config(4);
+                    Some(Value::None)
+                }
+                // 41CBA0 pushes the constant zero returned by 421E80.
+                0xfc => Some(Value::Int(0)),
+                _ => None,
+            };
+            if result.is_some() {
+                return Ok(result);
+            }
+        }
         if self.native_abi_profile == NativeAbiProfile::HaremKingdom && (group, id) == (0x81, 0xb8)
         {
             // BGI 1.656.3 4971F0 reads six operands and returns the first matching index.
@@ -319,9 +357,17 @@ impl Vm {
             && id == 0x21
             && matches!(
                 self.native_abi_profile,
-                NativeAbiProfile::HoukagoFd | NativeAbiProfile::Modern
+                NativeAbiProfile::Amachoco | NativeAbiProfile::HoukagoFd | NativeAbiProfile::Modern
             );
+        let window_presentation = matches!((group, id), (0x81, 0x66 | 0x67 | 0x6c))
+            && self.native_abi_profile.supports_window_presentation_calls();
+        let sentence_table = matches!((group, id), (0x81, 0xd8 | 0xda))
+            && self
+                .native_abi_profile
+                .supports_incremental_sentence_tables();
         if !legacy_conversion
+            && !window_presentation
+            && !sentence_table
             && !matches!(
                 self.native_abi_profile,
                 NativeAbiProfile::Anipani | NativeAbiProfile::ModernFused
@@ -379,22 +425,28 @@ impl Vm {
                     }
                 }
             }
-            (0x81, 0x66) if modern => {
-                // B6880 / B68F0: WS_SIZEBOX is the only differing style bit.
+            (0x81, 0x66) if window_presentation => {
+                // 4BA950 / B6880: WS_SIZEBOX is the only differing style bit.
                 let enabled = self.pop_int()? != 0;
                 api.configure_window_resizable(enabled);
                 Value::None
             }
-            (0x81, 0x67) if modern => {
+            (0x81, 0x67) if window_presentation => {
                 let output = self.pop_ptr()?;
-                let token = api.portable_window_identity();
+                let (first, second) = if modern {
+                    let token = api.portable_window_identity();
+                    (token as u32, (token >> 32) as u32)
+                } else {
+                    // BGI 1.678's 4B77D0 reads the dimensions set by Sys81:64.
+                    let (width, height) = api.windowed_client_dimensions();
+                    (width as u32, height as u32)
+                };
                 self.resolve_write_range(output, 8)?;
-                self.write_int(output, 2, token as u32)?;
-                self.write_int(output.wrapping_add(4), 2, (token >> 32) as u32)?;
+                self.write_int(output, 2, first)?;
+                self.write_int(output.wrapping_add(4), 2, second)?;
                 Value::None
             }
-            (0x81, 0x6c) if modern => {
-                // FFF60 validates the ratio, then updates the output client size.
+            (0x81, 0x6c) if window_presentation => {
                 let height = self.pop_int()?;
                 let width = self.pop_int()?;
                 let (native_width, native_height) = api.runtime_screen_dimensions();
@@ -403,17 +455,25 @@ impl Vm {
                 } else {
                     (width, height)
                 };
+                // BGI 1.678's 4F74D0 compares width divided by height.
+                let aspect_ratio = |width: i32, height: i32| {
+                    if modern {
+                        height as f32 / width as f32
+                    } else {
+                        width as f32 / height as f32
+                    }
+                };
                 let valid = width > 0
                     && height > 0
                     && native_width > 0
                     && native_height > 0
-                    && ((native_height as f32 / native_width as f32)
-                        - (height as f32 / width as f32))
+                    && (aspect_ratio(native_width, native_height) - aspect_ratio(width, height))
                         .abs()
                         <= 0.001;
-                Value::Int(i32::from(
-                    valid && api.configure_presentation_size(width, height),
-                ))
+                // The Win32 maximum belongs to the resize message handler.
+                // The portable path returns its validation status here.
+                let accepted = valid && (!modern || api.configure_presentation_size(width, height));
+                Value::Int(i32::from(accepted))
             }
             (0x81, 0x80) => {
                 let path = self.pop_string_lossy()?;
@@ -538,14 +598,32 @@ impl Vm {
                 }
             }
             (0x81, 0x21) => {
-                // 494E20 -> 49ECC0 / 1400EC6B0 -> F7D30 explicitly converts legacy text to UTF-8.
-                let source = self.pop_guest_string()?;
+                let source = self.pop_value()?;
                 let output = self.pop_ptr()?;
-                let text = source
-                    .encoding
-                    .unwrap_or(self.system_encoding())
-                    .decode_without_bom_handling(&source.bytes)
-                    .0;
+                let text = if legacy_conversion {
+                    // BGI 1.667.3 49A3F0 -> 4A49F0 passes code page 932 to
+                    // MultiByteToWideChar, including for BCS sentence keys.
+                    match source {
+                        Value::Str(text) => text,
+                        value => {
+                            let ptr = value.as_i32() as u32;
+                            let bytes = self.read_c_string_bytes(ptr)?;
+                            if bytes.is_empty() {
+                                self.shadow_string_at(ptr).unwrap_or_default()
+                            } else {
+                                SHIFT_JIS.decode_without_bom_handling(&bytes).0.into_owned()
+                            }
+                        }
+                    }
+                } else {
+                    let source = self.guest_string_value(source)?;
+                    source
+                        .encoding
+                        .unwrap_or(self.system_encoding())
+                        .decode_without_bom_handling(&source.bytes)
+                        .0
+                        .into_owned()
+                };
                 self.write_version_utf8(output, &text)?;
                 Value::None
             }
@@ -560,8 +638,8 @@ impl Vm {
                 })
             }
             (0x81, 0xd8) => {
-                // 4A2EF0 / 1400FDAD0: registration replaces named groups,
-                // retaining other groups. Null clears, regardless of length.
+                // 4A2EF0 / 4F51E0 / 1400FDAD0: registration replaces named
+                // groups. Null clears, regardless of length.
                 let length = self.pop_int()?;
                 let input = self.pop_ptr()?;
                 if input == 0 {
@@ -663,7 +741,11 @@ mod tests {
     }
     #[test]
     fn pre_fused_conversion_has_a_two_argument_zero_result_contract() {
-        for profile in [NativeAbiProfile::HoukagoFd, NativeAbiProfile::Modern] {
+        for profile in [
+            NativeAbiProfile::Amachoco,
+            NativeAbiProfile::HoukagoFd,
+            NativeAbiProfile::Modern,
+        ] {
             let mut vm = Vm::new();
             vm.set_native_abi_profile(profile);
             let opcode = NativeOpcode {
@@ -677,10 +759,13 @@ mod tests {
                 .encode("ＭＳ ゴシック")
                 .0
                 .into_owned();
+            let len = bytes.len();
             for (offset, byte) in bytes.into_iter().chain([0]).enumerate() {
                 vm.write_int(256 + offset as u32, 0, u32::from(byte))
                     .unwrap();
             }
+            vm.set_game_encodings(SHIFT_JIS, GBK);
+            vm.remember_guest_string(256, len + 1, GBK);
             vm.stack = vec![Value::Int(77), Value::Ptr(512), Value::Ptr(256)];
             assert_eq!(
                 vm.try_builtin_sys_with_api(&mut Host, 0x81, 0x21).unwrap(),
@@ -757,41 +842,48 @@ mod tests {
     }
     #[test]
     fn sentence_lookup_decodes_bcs_keys_and_publishes_utf8() {
-        let mut vm = Vm::new();
-        vm.set_native_abi_profile(NativeAbiProfile::ModernFused);
-        vm.set_game_encodings(SHIFT_JIS, GBK);
         let (input, key, output) = (0x2000, 0x3000, 0x4000);
-
         let mut table = 1u32.to_le_bytes().to_vec();
         table.extend(b"chapter\0");
         table.extend(1u32.to_le_bytes());
         table.extend("母\0简体\0".as_bytes());
-        let range = vm.resolve_write_range(input, table.len()).unwrap();
-        vm.memory[range].copy_from_slice(&table);
-        assert_eq!(
-            call(
-                &mut vm,
-                0xd8,
-                vec![Value::Ptr(input), Value::Int(table.len() as i32)]
-            ),
-            Value::Int(1),
-        );
-        vm.write_raw_c_string_bytes(key, &[0xc4, 0xb8]).unwrap();
-        vm.remember_guest_string(key, 3, GBK);
-        assert_eq!(
-            call(
-                &mut vm,
-                0xda,
-                vec![
-                    Value::Ptr(output),
-                    Value::Str("chapter".into()),
-                    Value::Ptr(key),
-                ]
-            ),
-            Value::Int("简体".len() as i32),
-        );
-        assert_eq!(vm.read_c_string(output).unwrap(), "简体");
-        assert_eq!(vm.guest_string_encoding(output), Some(UTF_8));
+
+        for profile in [NativeAbiProfile::Modern, NativeAbiProfile::ModernFused] {
+            let mut vm = Vm::new();
+            vm.set_native_abi_profile(profile);
+            vm.set_game_encodings(SHIFT_JIS, GBK);
+            for (id, argc) in [(0xd8, 2), (0xda, 3)] {
+                assert_eq!(vm.effective_arg_count(0x81, id), Some(argc));
+                assert_eq!(vm.effective_output_count(0x81, id), 1);
+                assert!(vm.effective_strict_support(NativeOpcode { group: 0x81, id }));
+            }
+            let range = vm.resolve_write_range(input, table.len()).unwrap();
+            vm.memory[range].copy_from_slice(&table);
+            assert_eq!(
+                call(
+                    &mut vm,
+                    0xd8,
+                    vec![Value::Ptr(input), Value::Int(table.len() as i32)]
+                ),
+                Value::Int(1),
+            );
+            vm.write_raw_c_string_bytes(key, &[0xc4, 0xb8]).unwrap();
+            vm.remember_guest_string(key, 3, GBK);
+            assert_eq!(
+                call(
+                    &mut vm,
+                    0xda,
+                    vec![
+                        Value::Ptr(output),
+                        Value::Str("chapter".into()),
+                        Value::Ptr(key),
+                    ]
+                ),
+                Value::Int("简体".len() as i32),
+            );
+            assert_eq!(vm.read_c_string(output).unwrap(), "简体");
+            assert_eq!(vm.guest_string_encoding(output), Some(UTF_8));
+        }
     }
 
     #[test]

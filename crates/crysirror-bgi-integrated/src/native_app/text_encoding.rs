@@ -1,7 +1,7 @@
 //! Explicit game code pages shared by desktop and hosted runtimes.
 
 use crate::native_core::{EthornellError, Result};
-use encoding_rs::{Encoding, GBK, SHIFT_JIS, UTF_8};
+use encoding_rs::{BIG5, Encoding, GBK, SHIFT_JIS, UTF_8};
 use std::{io, path::Path};
 
 use crate::native_app::game_config::{self, CONFIG_FILE, invalid};
@@ -11,6 +11,7 @@ pub enum TextEncoding {
     #[default]
     ShiftJis,
     Gbk,
+    Big5,
     Utf8,
 }
 
@@ -21,9 +22,10 @@ impl std::str::FromStr for TextEncoding {
         match label.trim().to_ascii_lowercase().as_str() {
             "shift_jis" | "shift-jis" | "sjis" | "cp932" => Ok(Self::ShiftJis),
             "gbk" | "cp936" | "windows-936" => Ok(Self::Gbk),
+            "big5" | "big-5" | "cp950" => Ok(Self::Big5),
             "utf8" | "utf-8" => Ok(Self::Utf8),
             _ => Err(format!(
-                "unsupported text encoding {label:?}; use sjis, gbk or utf8"
+                "unsupported text encoding {label:?}; use sjis, gbk, big5 or utf8"
             )),
         }
     }
@@ -34,6 +36,7 @@ impl TextEncoding {
         match self {
             Self::ShiftJis => SHIFT_JIS,
             Self::Gbk => GBK,
+            Self::Big5 => BIG5,
             Self::Utf8 => UTF_8,
         }
     }
@@ -43,6 +46,7 @@ impl TextEncoding {
 pub(crate) struct GameEncodings {
     pub system_nls: TextEncoding,
     pub nls: Option<TextEncoding>,
+    native_graph_nls: Option<TextEncoding>,
 }
 
 impl GameEncodings {
@@ -71,6 +75,7 @@ impl GameEncodings {
         Ok(Self {
             system_nls: read_encoding("system_nls")?.unwrap_or_default(),
             nls: read_encoding("nls")?,
+            native_graph_nls: None,
         })
     }
 
@@ -96,6 +101,11 @@ impl GameEncodings {
         self.nls.unwrap_or(self.system_nls).resolve()
     }
 
+    pub(crate) fn apply_native_locale(&mut self, encoding: Option<TextEncoding>) {
+        self.nls = self.nls.or(encoding);
+        self.native_graph_nls = encoding;
+    }
+
     pub(crate) fn open_game(self, root: &Path) -> Result<crate::native_archive::ResourceManager> {
         crate::native_archive::ResourceManager::open_game_with_encoding(
             root,
@@ -110,6 +120,9 @@ impl GameEncodings {
 
     pub(crate) fn configure_vm(self, vm: &mut crate::native_vm::Vm) {
         vm.set_game_encodings(self.system(), self.scenario());
+        if let Some(encoding) = self.native_graph_nls {
+            vm.set_graph_text_encoding(encoding.resolve());
+        }
     }
 }
 
@@ -132,5 +145,18 @@ mod tests {
         assert_eq!(separate.scenario(), UTF_8);
         assert!(read("nls = \"auto\"").is_err());
         assert!(read("system_nls = 932").is_err());
+    }
+
+    #[test]
+    fn publisher_locale_keeps_explicit_scenario_and_system_code_pages() {
+        let mut configured =
+            GameEncodings::from_file(Ok(b"[game]\nsystem_nls = \"sjis\"\nnls = \"utf8\"".to_vec()))
+                .unwrap();
+        configured.apply_native_locale(Some(TextEncoding::Big5));
+        let mut vm = crate::native_vm::Vm::new();
+        configured.configure_vm(&mut vm);
+        assert_eq!(configured.system(), SHIFT_JIS);
+        assert_eq!(configured.scenario(), UTF_8);
+        assert_eq!(vm.graph_text_encoding(), BIG5);
     }
 }

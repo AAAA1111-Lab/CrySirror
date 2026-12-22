@@ -97,7 +97,13 @@ pub(crate) fn layout_text_variable(
 ) -> (TextLayout, Vec<i32>) {
     let chars = text.chars().collect::<Vec<_>>();
     let pitch = line_pitch(params.size, params.pitch_percent);
-    let step = |index: usize, ch: char| advance_of(index, ch) + params.spacing;
+    let step = |index: usize, ch: char| {
+        if ch == crate::native_render::ZERO_WIDTH_SPACE {
+            0.0
+        } else {
+            advance_of(index, ch) + params.spacing
+        }
+    };
     let right = params.bitmap_width;
 
     let indent = if params.kinsoku
@@ -144,6 +150,9 @@ pub(crate) fn layout_text_variable(
                 maximum.max(size as f32)
             };
             metric += 1;
+        }
+        if ch == crate::native_render::ZERO_WIDTH_SPACE {
+            continue;
         }
         if (ch as u32) < 0x20 {
             if ch == '\n' {

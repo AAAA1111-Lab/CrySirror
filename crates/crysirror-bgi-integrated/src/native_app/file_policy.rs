@@ -1937,12 +1937,17 @@ mod tests {
     fn scoped_policy_is_restored_on_unwind() {
         let (base, p) = roots("scope");
         assert!(!restricted());
-        let _ = std::panic::catch_unwind(|| {
-            scope(&p, || {
+        // This test uses local roots only and never reuses the policy after
+        // the panic. RemoteStorage need not be unwind-safe in production.
+        let local = std::panic::AssertUnwindSafe(&p);
+        let panic = std::panic::catch_unwind(move || {
+            scope(*local, || {
                 assert!(restricted());
                 panic!("injected")
             })
-        });
+        })
+        .unwrap_err();
+        assert_eq!(panic.downcast_ref::<&str>(), Some(&"injected"));
         assert!(!restricted());
         std::fs::remove_dir_all(base).unwrap();
     }

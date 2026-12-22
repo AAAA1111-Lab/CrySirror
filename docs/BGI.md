@@ -18,6 +18,20 @@ Configuration and save files are written to CrySirror's user-data directory.
 Later game reads see these writable files before the original resources.
 Use `--data-dir` to select a different user-data location.
 
+## Language and audio
+
+Keep publisher language archives together with the original executable.
+For the standard `system.arc:ipl._bp` entry, the runtime uses an unambiguous
+publisher locale when the matching tagged archive is available. A loose
+`ipl._bp` or `main._bp` can also serve as the launch script.
+
+The optional `[game]` section of `config.toml` accepts `system_nls` for BP
+control strings and archive names, and `nls` for scenario text. Supported
+values are `sjis`, `gbk`, `big5` and `utf8`. An explicit scenario setting
+takes precedence over the detected publisher default.
+
+WaveMaster BW codec 2, Ogg and PCM output use the session audio mixer.
+
 ## Network storage
 
 SMB and NFS game directories are supported when the player is built with the

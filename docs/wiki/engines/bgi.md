@@ -149,4 +149,5 @@ At least one release uses the listed engine. **Unverified** means this page has 
 
 ## Validation
 
+- [BGI upstream sync and host regression tests (2026-12-22)](../../validation/bgi-upstream-sync-2026-12-22.md)
 - [Bgi siglus sync (2026-12-12)](../../validation/bgi-siglus-sync-2026-12-12.md)
