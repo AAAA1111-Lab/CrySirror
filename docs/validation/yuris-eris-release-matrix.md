@@ -289,6 +289,12 @@ This checks solid TC, line-local reset and the named inline TS case;
 it does not establish gradients, independently sized axes, standalone
 TS commands, full Basic tutorial completion, or original Windows parity.
 
+On the exact a14cad00 desktop build, Apple M4 Max Metal captures
+confirmed the visible styles on both versions. The Basic dialogue crop
+had 0 → 541 → 0 cyan pixels across the preceding, styled, and next authored
+lines (frames 550/580/620, threshold R < 65 and G/B > 160). The maze hint's
+cyan star contributed 623 pixels using the same threshold.
+
 ## Remaining distinctions
 
 - The stock archive downloads do not contain ready-to-run YBN/YPF witnesses.
