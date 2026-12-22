@@ -12,7 +12,7 @@ use crysirror_core::{
     path::{Mount, VfsPath},
     service::{
         AudioAsset, AudioParameters, AudioPreparePhase, AudioRequest, AudioSourceMeterSpec,
-        ClientStorage, HostServices, InputFrame, buttons,
+        ClientStorage, EngineQuery, HostServices, InputFrame, buttons,
     },
     state::ClientId,
     vm::{VmAdapter, VmYield},
@@ -39,6 +39,9 @@ const LEGACY_PORTRAIT: u32 = 0x79c0;
 const LEGACY_PORTRAIT_LAYERS: u32 = 32;
 const LEGACY_SPRITE: u32 = 0x79e0;
 const LEGACY_SPRITE_SLOTS: u32 = 32;
+const PORTRAIT_LIVE_ROOT: u32 = 0x7a00;
+const PORTRAIT_OLD_ROOT: u32 = 0x7a01;
+const PORTRAIT_OLD: u32 = 0x7a20;
 
 // β3 LSP descriptions are staged until START. Rendering stays in the
 // shared compositor; this records only the legacy command's timeline.
@@ -574,7 +577,9 @@ impl Runtime {
         if replace {
             ops.extend([BG, CURTAIN, TEXT, TEXT_BACK].into_iter().map(remove));
             ops.extend((0..24).map(|i| remove(TITLE + i)));
+            ops.extend(self.end_portrait_fade());
             ops.extend((0..LEGACY_PORTRAIT_LAYERS).map(|i| remove(LEGACY_PORTRAIT + i)));
+            ops.push(remove(PORTRAIT_LIVE_ROOT));
             ops.extend((0..LEGACY_SPRITE_SLOTS).map(|i| remove(LEGACY_SPRITE + i)));
         }
         let mut rects = Vec::new();
@@ -646,11 +651,46 @@ impl Runtime {
         Ok(())
     }
 
+    fn end_portrait_fade(&self) -> Vec<Value> {
+        if !self.s().layers.contains(&PORTRAIT_OLD_ROOT) {
+            return Vec::new();
+        }
+        let mut ops = vec![json!({"op":"end_crossfade","id":PORTRAIT_OLD_ROOT})];
+        ops.extend((0..LEGACY_PORTRAIT_LAYERS).map(|i| remove(PORTRAIT_OLD + i)));
+        ops.push(remove(PORTRAIT_OLD_ROOT));
+        ops.push(json!({"op":"set_visible","id":PORTRAIT_LIVE_ROOT,"visible":true}));
+        ops
+    }
+
+    fn poll_portrait_fade(&mut self, h: &mut dyn HostServices) -> Result<()> {
+        if self.s().layers.contains(&PORTRAIT_OLD_ROOT) {
+            let fade: Value = serde_json::from_slice(
+                &h.query_engine(self.client, EngineQuery::LayerCrossfade(PORTRAIT_OLD_ROOT))?,
+            )?;
+            let finished = fade.is_null()
+                || fade["elapsed_ms"]
+                    .as_u64()
+                    .context("ERIS portrait fade clock")?
+                    >= fade["duration_ms"]
+                        .as_u64()
+                        .context("ERIS portrait fade duration")?;
+            if finished {
+                self.submit(h, self.end_portrait_fade())?;
+            }
+        }
+        Ok(())
+    }
+
+    fn portrait_root(id: u32, visible: bool) -> Value {
+        json!({"op":"put","layer":{"id":id,"rect":[0,0,CANVAS[0],CANVAS[1]],
+            "order":[500,0],"visible":visible,"paint":{"kind":"group"}}})
+    }
+
     fn publish_portraits(&mut self, h: &mut dyn HostServices) -> Result<()> {
         if self.pending_portraits.is_empty() {
             return Ok(());
         }
-        let mut ops = Vec::new();
+        let mut changes = BTreeMap::new();
         for pose in self.pending_portraits.values() {
             let slot = (pose.actor - 1) * 2;
             let body = self.asset(h, "", &pose.body, &[".png", ".jpg"])?;
@@ -668,9 +708,62 @@ impl Runtime {
                 fx >= bx && fy >= by && fx + fw <= bx + bw && fy + fh <= by + bh,
                 "legacy portrait expression exceeds body bounds"
             );
-            ops.extend([base, expression]);
+            changes.insert(LEGACY_PORTRAIT + slot, base["layer"].clone());
+            changes.insert(LEGACY_PORTRAIT + slot + 1, expression["layer"].clone());
         }
-        self.transition(h, self.src().portraits.fade, 0, ops)?;
+        let mut before = BTreeMap::new();
+        for id in LEGACY_PORTRAIT..LEGACY_PORTRAIT + LEGACY_PORTRAIT_LAYERS {
+            if self.s().layers.contains(&id) {
+                let layer: Value =
+                    serde_json::from_slice(&h.query_engine(self.client, EngineQuery::Layer(id))?)?;
+                ensure!(
+                    layer["id"].as_u64() == Some(u64::from(id)),
+                    "missing ERIS portrait layer"
+                );
+                before.insert(id, layer);
+            }
+        }
+        // The stock route often repeats the same expression. Do not
+        // restart a running fade when the requested art/placement is unchanged.
+        changes.retain(|id, layer| {
+            !before.get(id).is_some_and(|old| {
+                old["paint"]["asset"] == layer["paint"]["asset"]
+                    && (0..4).all(|i| old["rect"][i].as_f64() == layer["rect"][i].as_f64())
+                    && old["parent"].as_u64() == Some(u64::from(PORTRAIT_LIVE_ROOT))
+            })
+        });
+        if !changes.is_empty() {
+            let mut ops = self.end_portrait_fade();
+            let ms = self.src().portraits.fade;
+            if ms > 0 {
+                ops.push(Self::portrait_root(PORTRAIT_OLD_ROOT, true));
+                for (&id, layer) in &before {
+                    let mut old = layer.clone();
+                    old["id"] = json!(PORTRAIT_OLD + id - LEGACY_PORTRAIT);
+                    old["parent"] = json!(PORTRAIT_OLD_ROOT);
+                    ops.push(json!({"op":"put","layer":old}));
+                }
+            }
+            ops.push(Self::portrait_root(PORTRAIT_LIVE_ROOT, ms == 0));
+            // Rootless poses from older checkpoints move under the shared
+            // group too. Existing canonical children otherwise remain owned.
+            for (&id, layer) in &before {
+                if !changes.contains_key(&id)
+                    && layer["parent"].as_u64() != Some(u64::from(PORTRAIT_LIVE_ROOT))
+                {
+                    ops.push(json!({"op":"set_parent","id":id,"parent":PORTRAIT_LIVE_ROOT}));
+                }
+            }
+            for mut layer in changes.into_values() {
+                layer["parent"] = json!(PORTRAIT_LIVE_ROOT);
+                ops.push(json!({"op":"put","layer":layer}));
+            }
+            if ms > 0 {
+                ops.push(json!({"op":"begin_crossfade","id":PORTRAIT_OLD_ROOT,
+                    "source":PORTRAIT_LIVE_ROOT,"duration_ms":ms}));
+            }
+            self.submit(h, ops)?;
+        }
         self.pending_portraits.clear();
         Ok(())
     }
@@ -1502,6 +1595,7 @@ impl Runtime {
         if !self.load_poll(h)? {
             return Ok(VmYield::BudgetExhausted);
         }
+        self.poll_portrait_fade(h)?;
         if !self.legacy_sprites.is_empty() {
             let now = h.now_ms();
             self.tick_legacy_sprites(h, now)?;
@@ -1544,14 +1638,16 @@ impl Runtime {
                 && s.variables.len() <= 4096
                 && s.variables.keys().all(|v| *v < 20_000)
                 && s.choice_targets.len() <= 12
-                && s.layers.len() <= 52 + LEGACY_PORTRAIT_LAYERS as usize
-                && s.layers
-                    .iter()
-                    .all(|id| matches!(*id, BG | CURTAIN | TEXT | TEXT_BACK)
-                        || (TITLE..TITLE + 24).contains(id)
-                        || (CHOICE..CHOICE + 24).contains(id)
-                        || (LEGACY_PORTRAIT..LEGACY_PORTRAIT + LEGACY_PORTRAIT_LAYERS)
-                            .contains(id)),
+                && s.layers.len() <= 54 + 2 * LEGACY_PORTRAIT_LAYERS as usize
+                && s.layers.iter().all(|id| matches!(
+                    *id,
+                    BG | CURTAIN | TEXT | TEXT_BACK | PORTRAIT_LIVE_ROOT | PORTRAIT_OLD_ROOT
+                ) || (PORTRAIT_OLD
+                    ..PORTRAIT_OLD + LEGACY_PORTRAIT_LAYERS)
+                    .contains(id)
+                    || (TITLE..TITLE + 24).contains(id)
+                    || (CHOICE..CHOICE + 24).contains(id)
+                    || (LEGACY_PORTRAIT..LEGACY_PORTRAIT + LEGACY_PORTRAIT_LAYERS).contains(id)),
             "invalid ERIS snapshot bounds"
         );
         p.code.target(&s.last_label)?;

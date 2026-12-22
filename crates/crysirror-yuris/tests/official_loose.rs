@@ -437,6 +437,14 @@ fn official_legacy_sprite_movement_and_fade() {
         rt.inspect()["engine"]["layers"]["clients"]["1"][(0x79e0u32 + slot - 1).to_string()].clone()
     };
     let finished_b = layer(&rt, 2);
+    let graph = rt.inspect()["engine"]["layers"].clone();
+    assert!(
+        graph["transition"].is_null(),
+        "portrait must not fade the canvas"
+    );
+    let fade = &graph["crossfades"]["1"][0x7a01u32.to_string()];
+    assert_eq!(fade["source"], 0x7a00);
+    assert_eq!(fade["duration_ms"], 250);
     assert_eq!(finished_a["rect"][0], 20.);
     assert_eq!(finished_a["rect"][1], 150.);
     assert_eq!(finished_a["opacity"], 255);
@@ -448,6 +456,8 @@ fn official_legacy_sprite_movement_and_fade() {
     rt.tick(250, InputFrame::default()).unwrap();
     assert_eq!(sprite(&rt), finished_a);
     assert_eq!(layer(&rt, 2), finished_b);
+    rt.tick(16, InputFrame::default()).unwrap();
+    assert!(rt.inspect()["engine"]["layers"]["crossfades"]["1"][0x7a01u32.to_string()].is_null());
 
     advance(&mut rt, &|s| has_text(s, "さらに、アニメしながら"));
     for slot in 1..=3 {

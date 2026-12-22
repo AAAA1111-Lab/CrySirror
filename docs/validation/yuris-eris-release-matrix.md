@@ -186,6 +186,34 @@ each package. In the right sprite crop (606,300)–(756,420), 14,155 of
 pre-finish capture to the settled output. This is evidence of the
 CrySirror presentation limitation, not original Windows framebuffer parity.
 
+### Isolated portrait correction
+
+CrySirror's shared subtree crossfade now owns the two portrait inputs.
+Both use group roots with the same logical bounds: the previous poses
+are staged under a temporary visible root, and the canonical new poses
+serve as its hidden source until the engine-clocked fade completes.
+The host's client-local layer query supplies the previous image
+descriptors. There is no copy of the composed screen and no new drawing
+implementation in the VM. Repeated identical poses leave the current
+fade alone. Changed poses arriving mid-fade use the previous requested
+pose as the next starting pose; continuously blended retargeting is not
+claimed. Background transitions still use their original full-scene
+path. Runtime tests inspect the new crossfade at the stock FINISH
+dialogue, check that no full-screen transition was opened, and check
+that the old root is retired while the two finished sprite states
+remain unchanged.
+
+The macOS arm64 release tests passed 3/3 on 0.285, 3/3 on 0.292,
+and 1/1 on each β4 release (9/9). The Apple M4 Max Metal replay used
+the same unchanged tutorials and keyboard track as the earlier
+baseline. For each version, the right-sprite-only crop changed in
+14,226 pixels from frame 3625 to the FINISH frame 3626 and in zero
+pixels between every subsequent sampled pair through frame 3647.
+The portrait region still changed on each of the first four
+post-FINISH intervals. This verifies immediate sprite settlement
+without removing the portrait fade; it does not establish original
+Windows framebuffer parity.
+
 ## Remaining distinctions
 
 - The stock archive downloads do not contain ready-to-run YBN/YPF witnesses.
