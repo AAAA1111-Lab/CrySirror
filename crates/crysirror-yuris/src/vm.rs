@@ -426,6 +426,7 @@ pub(crate) struct Runtime {
     sprites: Sprites,
     pending_portraits: BTreeMap<u32, legacy::Portrait>,
     legacy_sprites: BTreeMap<u32, LegacySprite>,
+    embedded_yst: Option<Box<crate::yst::Runtime>>,
 }
 impl Runtime {
     pub(crate) fn new(client: ClientId, config: Config) -> Result<Self> {
@@ -442,6 +443,7 @@ impl Runtime {
             sprites: Sprites::default(),
             pending_portraits: BTreeMap::new(),
             legacy_sprites: BTreeMap::new(),
+            embedded_yst: None,
         })
     }
 
@@ -1378,6 +1380,16 @@ impl Runtime {
             }
             return Ok(());
         }
+        // The legacy demo has a color/large-size hint before the
+        // mouse instructions. Keep its original text and wait; styled
+        // inline runs are not part of the handoff compatibility claim.
+        if self.config.profile == Profile::Eris092 && raw.starts_with(r"\TC(0x00FFFF)\TS(LL)") {
+            let text = raw
+                .strip_prefix(r"\TC(0x00FFFF)\TS(LL)")
+                .unwrap()
+                .replace(r"\TS\TC", "");
+            return self.dialogue(h, &text);
+        }
         if !raw.starts_with('\\') {
             return self.dialogue(h, raw);
         }
@@ -1433,6 +1445,36 @@ impl Runtime {
         }
         match (upper.as_str(), a.as_slice()) {
             ("GO", [dest]) => self.jump(string(dest))?,
+            ("ERIS.OFF", [entry]) if self.config.profile == Profile::Eris092 => {
+                ensure!(
+                    self.legacy_sprites.is_empty() && self.pending_portraits.is_empty(),
+                    "unsupported ERIS handoff with active sprites"
+                );
+                let child = crate::yst::Runtime::for_eris(
+                    h,
+                    self.client,
+                    &self.config.root,
+                    string(entry),
+                    self.s().variables.clone(),
+                )?;
+                let layers = self.s().layers.iter().copied().map(remove).collect();
+                self.submit(h, layers)?;
+                self.embedded_yst = Some(Box::new(child));
+            }
+            ("GO.IF", [test, yes, no]) if self.config.profile == Profile::Eris092 => {
+                let (l, r) = test
+                    .split_once("==")
+                    .context("unsupported ERIS conditional expression")?;
+                let value = self
+                    .s()
+                    .variables
+                    .get(&legacy_local(l.trim())?)
+                    .copied()
+                    .unwrap_or(0);
+                self.jump(string(if value == num(r.trim())? { yes } else { no }))?;
+            }
+            // This route has not opened the optional date layer.
+            ("DATE.HIDE", []) if self.config.profile == Profile::Eris092 => {}
             ("GO.IF", [test, dest]) => {
                 let (l, r) = test
                     .split_once("==")
@@ -1640,6 +1682,23 @@ impl Runtime {
         if !self.load_poll(h)? {
             return Ok(VmYield::BudgetExhausted);
         }
+        if let Some(yst) = &mut self.embedded_yst {
+            let (yielded, returned) = yst.step_eris(h, i, budget)?;
+            let Some((label, locals)) = returned else {
+                return Ok(yielded);
+            };
+            self.jump(&label)?;
+            self.s_mut().variables = locals;
+            self.embedded_yst = None;
+            h.submit_engine(
+                self.client,
+                1,
+                &serde_json::to_vec(&json!({
+                    "ui":[{"op":"set_cursor_visible","visible":true}]
+                }))?,
+            )?;
+            return Ok(VmYield::BudgetExhausted);
+        }
         self.poll_portrait_fade(h)?;
         if !self.legacy_sprites.is_empty() {
             let now = h.now_ms();
@@ -1664,7 +1723,7 @@ impl Runtime {
                 .with_context(|| format!("{}:{}", self.config.scripts[line.path], line.number))?;
             // A freshly admitted stand load delays later commands; drawing is
             // published on the next host tick once resources settle.
-            if self.sprites.loading() {
+            if self.sprites.loading() || self.embedded_yst.is_some() {
                 return Ok(VmYield::BudgetExhausted);
             }
             // One edge cannot advance a wait created on the same tick.
@@ -1803,6 +1862,9 @@ impl VmAdapter for Runtime {
         let (Some(s), Some(src)) = (&self.state, &self.sources) else {
             return Err(Error::Unsupported("ERIS boot snapshot"));
         };
+        if self.embedded_yst.is_some() {
+            return Err(Error::Unsupported("ERIS snapshot during YST handoff"));
+        }
         if !self.pending_portraits.is_empty() {
             return Err(Error::Unsupported("ERIS pending legacy portrait snapshot"));
         }
@@ -1837,6 +1899,7 @@ impl VmAdapter for Runtime {
             return Err(Error::Invalid("ERIS snapshot config mismatch"));
         }
         if self.audio.is_some()
+            || self.embedded_yst.is_some()
             || self.boot.is_some()
             || self.sprites.live()
             || !self.legacy_sprites.is_empty()

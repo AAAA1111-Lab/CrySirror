@@ -224,6 +224,16 @@ pub(crate) fn local(x: &str) -> Result<u16> {
     ensure!(l < 20_000, "ERIS local variable budget");
     Ok(l)
 }
+pub(crate) fn legacy_local(x: &str) -> Result<u16> {
+    let index = x
+        .strip_prefix("@L.I(")
+        .and_then(|s| s.strip_suffix(')'))
+        .context("expected ERIS local integer variable")?
+        .parse()?;
+    ensure!(index < 20_000, "ERIS local index");
+    Ok(index)
+}
+
 pub(crate) fn legacy_global(x: &str) -> Result<u16> {
     let index = x
         .strip_prefix("@G.I(")

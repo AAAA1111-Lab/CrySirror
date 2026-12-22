@@ -231,8 +231,7 @@ persistent global save file. LSP skip mode is exercised for timed waits,
 not for every original animation acceleration path.
 
 Release Runtime: 3/3 tests per β3 package, and 1/1 each on β4.5,
-β4.7, and β4.8 (9/9 total). The native YST mouse-game handoff
-(`ERIS.OFF` / `ERIS.ON`) is separate and has not passed.
+β4.7, and β4.8 (9/9 total for this staff-roll checkpoint).
 
 The exact release desktop build at `bc6e9103` also replayed both unchanged
 projects on Apple M4 Max Metal. The 800 × 600 captures cover the unlocked
@@ -241,6 +240,24 @@ the original five-entry menu again at frame 8301. On each release, measured
 mean RGB decreased from (181.4, 177.9, 218.7) at frame 8000 to
 (93.8, 90.3, 110.6) at frame 8210 during that fade. This was offscreen with
 output audio disabled; it is not original Windows framebuffer parity.
+
+## β3 original mouse maze
+
+Both original loose samples enter their YST maze from the ERIS choice
+menu. CrySirror temporarily drives its existing native YST runtime,
+resolves assets through the same host, and returns to the authored ERIS
+label and branches using local result 101. The offscreen release Runtime
+test verifies that hovering over a transparent start pixel does not
+start the maze, an opaque start pixel does, movement reaches the sprite,
+the authored wall and goal probes give distinct failure and success
+dialogues, YST layers are removed, and both branches return control to
+the ERIS menu. No original scripts or assets were modified.
+
+Release Runtime: 4/4 for each β3 package and 1/1 for each of the three
+β4 packages (11/11). These are interaction and engine-layer checks, not a
+Metal or original Windows parity result for the maze. In-flight handoff
+snapshots are intentionally unsupported, and the sample's short inline
+color/size hint uses the default text style.
 
 ## Remaining distinctions
 
@@ -252,7 +269,7 @@ output audio disabled; it is not original Windows framebuffer parity.
   result. No protection bypass, archive reader hookup or commercial execution
   was performed.
 - The beta-3 loose ERIS route does not establish behavior of independent native
-  YST samples, full dialogue graphics, mini-games, native save formats, or
+  YST samples, full dialogue graphics, arbitrary mini-games, native save formats, or
   Windows-native persistent globals. The beta-4 routes do not establish
   arbitrary scenario, rendering, or layout equivalence. Unimplemented
   commands still fail visibly. Save/restore uses CrySirror snapshots only.

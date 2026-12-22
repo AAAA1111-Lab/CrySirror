@@ -153,6 +153,7 @@ enum Op {
     Assign(String),
     Text(String),
     SourceEnd,
+    ErisReturn(String),
 }
 
 #[derive(Default)]
@@ -206,7 +207,7 @@ impl Program {
                 });
             }
         }
-        p.link()?;
+        p.link("SYSTEM_START")?;
         Ok(p)
     }
     fn add(&mut self, path: &str, text: &str) -> Result<()> {
@@ -251,6 +252,12 @@ impl Program {
                     );
                     op = Op::Label;
                     source = "";
+                } else if let Some(label) = source
+                    .strip_prefix(r"\ERIS.ON(")
+                    .and_then(|v| v.strip_suffix(')'))
+                {
+                    op = Op::ErisReturn(crate::source::string(label.trim()).to_owned());
+                    source = "";
                 } else if let Some((name, args, tail)) = syn::command(source)? {
                     op = Op::Native(name.to_ascii_uppercase(), args.into());
                     source = tail.strip_prefix(';').map(str::trim_start).unwrap_or(tail);
@@ -276,10 +283,10 @@ impl Program {
         }
         Ok(())
     }
-    fn link(&mut self) -> Result<()> {
+    fn link(&mut self, entry: &str) -> Result<()> {
         ensure!(
-            self.labels.contains_key("SYSTEM_START"),
-            "missing YST #SYSTEM_START label"
+            self.labels.contains_key(entry),
+            "missing YST entry label {entry}"
         );
         let mut open_if = Vec::new();
         let mut loops = Vec::new();
@@ -530,7 +537,8 @@ struct Fiber {
     priority: i32,
 }
 
-struct Runtime {
+pub(crate) struct Runtime {
+    embedded: Option<Embedded>,
     id: ClientId,
     config: YstConfig,
     boot: Option<mpsc::Receiver<Result<Program>>>,
@@ -586,6 +594,12 @@ struct FlashMovie {
     rect: [i32; 4],
     last_tick: Option<u64>,
     shown: bool,
+}
+
+struct Embedded {
+    asset_root: String,
+    locals: BTreeMap<u16, i32>,
+    returned: Option<String>,
 }
 
 impl Runtime {
@@ -753,6 +767,7 @@ impl Runtime {
         Self {
             id,
             config,
+            embedded: None,
             boot: None,
             program: None,
             init: 0,
@@ -800,6 +815,80 @@ impl Runtime {
             now: 0,
         }
     }
+    pub(crate) fn for_eris(
+        host: &mut dyn HostServices,
+        client: ClientId,
+        root: &str,
+        entry: &str,
+        locals: BTreeMap<u16, i32>,
+    ) -> Result<Self> {
+        let storage = host.storage(client)?;
+        let dir = format!("{root}/script/UserScript");
+        let mut program = Program::default();
+        let mut remaining = 256 * 1024;
+        for name in storage.list(Mount::Asset, &dir)? {
+            if !name.to_ascii_lowercase().ends_with(".yst") {
+                continue;
+            }
+            let path = format!("{dir}/{name}");
+            let input = storage.open_asset(&VfsPath::new(Mount::Asset, &path)?)?;
+            let len = usize::try_from(input.len()?)?;
+            ensure!(len > 0 && len <= remaining, "embedded YST source budget");
+            remaining -= len;
+            let mut data = vec![0; len];
+            let mut pos = 0;
+            while pos < len {
+                let n = input.read_at(pos as u64, &mut data[pos..])?;
+                ensure!(n > 0 && n <= len - pos, "short embedded YST read");
+                pos += n;
+            }
+            program.add(&path, &source::decode(&data)?)?;
+            program.code.push(Line {
+                path,
+                number: 0,
+                op: Op::SourceEnd,
+            });
+        }
+        let entry = source::normalize(entry);
+        program.link(&entry)?;
+        let mut vm = Self::new(
+            client,
+            YstConfig {
+                scripts: vec![],
+                canvas: crate::CANVAS,
+                sound: true,
+            },
+        );
+        vm.current.pc = program.labels[&entry];
+        vm.program = Some(program);
+        vm.embedded = Some(Embedded {
+            asset_root: root.into(),
+            locals,
+            returned: None,
+        });
+        Ok(vm)
+    }
+
+    pub(crate) fn step_eris(
+        &mut self,
+        host: &mut dyn HostServices,
+        input: InputFrame,
+        budget: u32,
+    ) -> Result<(VmYield, Option<(String, BTreeMap<u16, i32>)>)> {
+        let y = self.run(host, input, budget)?;
+        let scope = self.embedded.as_mut().context("YST is not embedded")?;
+        if let Some(label) = scope.returned.take() {
+            // A normal return must not leave any owned drawing resources behind.
+            ensure!(
+                self.published.is_empty() && self.layers.is_empty(),
+                "YST return with live layers"
+            );
+            return Ok((y, Some((label, std::mem::take(&mut scope.locals)))));
+        }
+        ensure!(!self.halt, "embedded YST halted without ERIS.ON");
+        Ok((y, None))
+    }
+
     fn boot(&mut self, host: &mut dyn HostServices) -> Result<()> {
         if let Some(receiver) = &self.boot {
             match receiver.try_recv() {
@@ -1116,6 +1205,21 @@ impl Runtime {
             .map(|l| (l, 1.))
             .or_else(|| left.trim_end().strip_suffix('-').map(|l| (l, -1.)))
             .unwrap_or((left, 0.));
+        if self.embedded.is_some() && left.trim().starts_with("@L.I(") {
+            ensure!(
+                !global && declare.is_none() && math == 0.,
+                "unsupported ERIS local write"
+            );
+            let key = source::legacy_local(left.trim())?;
+            let value = self.integer(rhs, i32::MIN, i32::MAX)?;
+            let locals = &mut self.embedded.as_mut().unwrap().locals;
+            ensure!(
+                locals.len() < 4096 || locals.contains_key(&key),
+                "ERIS local bank budget"
+            );
+            locals.insert(key, value);
+            return Ok(());
+        }
         if left.contains('(') {
             return self.assign_array(left, Some(rhs), math, declare, global);
         }
@@ -1182,9 +1286,13 @@ impl Runtime {
                 // through the original $@NAME decimal-text conversion.
                 Self::variable(numeric)?;
                 let (value, float) = self.expr(numeric)?;
-                ensure!(!float && value.is_finite() && value.fract() == 0. &&
-                    (i32::MIN as f64..=i32::MAX as f64).contains(&value),
-                    "unsupported YST non-integer string conversion {piece}");
+                ensure!(
+                    !float
+                        && value.is_finite()
+                        && value.fract() == 0.
+                        && (i32::MIN as f64..=i32::MAX as f64).contains(&value),
+                    "unsupported YST non-integer string conversion {piece}"
+                );
                 out.push_str(&(value as i32).to_string());
             } else {
                 if let Some(index) = piece
@@ -1375,7 +1483,10 @@ impl Runtime {
         source::relative(name)?;
         let storage = host.storage(self.id)?;
         for ext in ["", ".png", ".jpg", ".bmp", ".gif"] {
-            let key = format!("{name}{ext}");
+            let key = match &self.embedded {
+                Some(scope) => format!("{}/{name}{ext}", scope.asset_root),
+                None => format!("{name}{ext}"),
+            };
             if storage.metadata(Mount::Asset, &key)?.is_some() {
                 let size = host.image_size(self.id, &key)?;
                 ensure!(
@@ -2852,6 +2963,17 @@ impl Runtime {
                 }
             }
             Op::Text(s) => self.say(&s)?,
+            Op::ErisReturn(label) => {
+                ensure!(
+                    !global && self.current_id.is_none() && self.tasks.is_empty(),
+                    "unsupported ERIS return context"
+                );
+                self.embedded
+                    .as_mut()
+                    .context("ERIS.ON outside an ERIS handoff")?
+                    .returned = Some(label);
+                self.halt = true;
+            }
             Op::SourceEnd => {
                 ensure!(
                     self.monitor_window
@@ -3399,7 +3521,7 @@ mod branch_tests {
     fn native_else_chain_selects_first_truth_and_does_not_enter_later_alternatives() {
         let mut p = Program::default();
         p.add(YST_SYSTEM_SOURCE, "#SYSTEM_START\nIF[0]\nA\nELSE[0]\nB\nELSE[1]\nC\nELSE[@NO_SUCH_VAR]\nD\nELSE[]\nE\nIFEND[]\nEND[]").unwrap();
-        p.link().unwrap();
+        p.link("SYSTEM_START").unwrap();
         assert_eq!(p.pairs[&3], 12);
         assert_eq!(p.pairs[&5], 12);
         let mut rt = Runtime::new(
@@ -3422,6 +3544,6 @@ mod branch_tests {
             "#SYSTEM_START\nIF[0]\nELSE[]\nELSE[1]\nIFEND[]",
         )
         .unwrap();
-        assert!(p.link().is_err());
+        assert!(p.link("SYSTEM_START").is_err());
     }
 }

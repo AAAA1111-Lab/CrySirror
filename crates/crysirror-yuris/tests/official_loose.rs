@@ -556,3 +556,60 @@ fn official_legacy_sprite_movement_and_fade() {
         );
     }
 }
+
+#[test]
+#[ignore = "set CRYSIRROR_YURIS_LEGACY_REFERENCE to the original β3 system directory"]
+fn official_legacy_eris_yst_maze_returns_with_original_result() {
+    let root =
+        std::path::PathBuf::from(std::env::var_os("CRYSIRROR_YURIS_LEGACY_REFERENCE").unwrap());
+    let save = tempfile::tempdir().unwrap();
+    let mut rt = boot(&root, save.path());
+    until(&mut rt, |s| s["wait"] == "LegacyTitle");
+    press(&mut rt, buttons::ENTER);
+    until(&mut rt, |s| choice_len(s, 4));
+
+    let layer =
+        |rt: &Runtime, id: &str| rt.inspect()["engine"]["layers"]["clients"]["1"][id].clone();
+    let pointer = |rt: &mut Runtime, x, y, frames| {
+        for _ in 0..frames {
+            rt.tick(
+                17,
+                InputFrame {
+                    pointer_x: x,
+                    pointer_y: y,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    };
+    for (goal, expected) in [
+        ((40, 81), "ゴールできませんでした。"),
+        ((461, 337), "ゴールおめでとうございます！"),
+    ] {
+        press(&mut rt, buttons::DOWN);
+        press(&mut rt, buttons::DOWN);
+        press(&mut rt, buttons::ENTER);
+        until(&mut rt, |s| s["wait"] == "Text");
+        for _ in 0..6 {
+            press(&mut rt, buttons::ENTER);
+        }
+        pointer(&mut rt, 10, 10, 25);
+        assert_eq!(layer(&rt, "10")["opacity"], 255);
+        assert_eq!(layer(&rt, "50")["opacity"], 0);
+        assert_eq!(layer(&rt, "5")["blend"], "multiply");
+        pointer(&mut rt, 30, 30, 20);
+        assert_eq!(layer(&rt, "10")["opacity"], 0);
+        assert_eq!(layer(&rt, "50")["rect"], json!([30., 30., 7., 7.]));
+        pointer(&mut rt, goal.0, goal.1, 100);
+        until(&mut rt, |s| s["dialogue"] == "戻ってきました。");
+        for id in ["1", "5", "10", "20", "50"] {
+            assert!(layer(&rt, id).is_null(), "embedded layer {id} leaked");
+        }
+        press(&mut rt, buttons::ENTER);
+        assert_eq!(state(&rt)["dialogue"], expected);
+        press(&mut rt, buttons::ENTER);
+        until(&mut rt, |s| choice_len(s, 4));
+    }
+}
