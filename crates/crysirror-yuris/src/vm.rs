@@ -433,6 +433,10 @@ struct State {
     legacy_lsp_disable_skip: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     legacy_date: Option<[u8; 3]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    legacy_next_size: Option<u16>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    legacy_portrait_offsets: BTreeMap<u32, i32>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -518,6 +522,8 @@ impl Runtime {
             legacy_keep_text: false,
             legacy_lsp_disable_skip: false,
             legacy_date: None,
+            legacy_next_size: None,
+            legacy_portrait_offsets: BTreeMap::new(),
         });
         self.sprites
             .set_routes(data.voice_routes.clone(), data.stand_routes.clone());
@@ -826,8 +832,14 @@ impl Runtime {
             [18, 425, 764, 157],
             json!({"kind":"solid","color":[0,0,0,140]}),
         ));
-        if self.config.profile == Profile::Eris092 && text.contains('\\') {
-            let runs = legacy::message_runs(text, &self.src().message_sizes)?;
+        let scoped_size = self.s().legacy_next_size;
+        if self.config.profile == Profile::Eris092 && (text.contains('\\') || scoped_size.is_some())
+        {
+            let runs = legacy::message_runs(
+                text,
+                &self.src().message_sizes,
+                scoped_size.unwrap_or(legacy::MESSAGE_SIZE),
+            )?;
             let plain: String = runs.iter().map(|r| r.text.as_str()).collect();
             ops.extend(self.styled_text(h, &runs)?);
             self.s_mut().transcript = plain;
@@ -837,6 +849,7 @@ impl Runtime {
             self.s_mut().transcript = text.into();
         }
         self.submit(h, ops)?;
+        self.s_mut().legacy_next_size = None;
         if !keep {
             self.s_mut().wait = Wait::Text;
         }
@@ -924,6 +937,8 @@ impl Runtime {
         self.sprites.clear(h, self.client)?;
         self.pending_portraits.clear();
         self.legacy_sprites.clear();
+        self.s_mut().legacy_next_size = None;
+        self.s_mut().legacy_portrait_offsets.clear();
         let index = self
             .src()
             .title
@@ -1549,8 +1564,17 @@ impl Runtime {
             return self.legacy_sprite_command(h, &upper, &a);
         }
         if self.config.profile == Profile::Eris092
-            && let Some(pose) = self.src().portraits.resolve(name, &a)?
+            && let Some((pose, offset)) =
+                self.src()
+                    .portraits
+                    .resolve(name, &a, &self.s().legacy_portrait_offsets)?
         {
+            let old = self
+                .s_mut()
+                .legacy_portrait_offsets
+                .entry(pose.actor)
+                .or_default();
+            *old = offset;
             self.pending_portraits.insert(pose.actor, pose);
             return Ok(());
         }
@@ -1609,6 +1633,8 @@ impl Runtime {
                 )?;
                 let layers = self.s().layers.iter().copied().map(remove).collect();
                 self.submit(h, layers)?;
+                self.s_mut().legacy_portrait_offsets.clear();
+                self.s_mut().legacy_next_size = None;
                 self.embedded_yst = Some(Box::new(child));
             }
             ("GO.IF", [test, yes, no]) if self.config.profile == Profile::Eris092 => {
@@ -1622,6 +1648,17 @@ impl Runtime {
                     .copied()
                     .unwrap_or(0);
                 self.jump(string(if value == num(r.trim())? { yes } else { no }))?;
+            }
+            ("TS", [preset]) if self.config.profile == Profile::Eris092 => {
+                let size = *self
+                    .src()
+                    .message_sizes
+                    .get(string(preset))
+                    .context("unknown legacy ERIS size preset")?;
+                self.s_mut().legacy_next_size = Some(size);
+            }
+            ("TS", []) if self.config.profile == Profile::Eris092 => {
+                self.s_mut().legacy_next_size = None;
             }
             ("DATE", [month, day, week]) if self.config.profile == Profile::Eris092 => {
                 let week = ["日", "月", "火", "水", "木", "金", "土"]
@@ -1910,6 +1947,11 @@ impl Runtime {
                 && s.transcript.len() <= 2048
                 && s.variables.len() <= 4096
                 && s.variables.keys().all(|v| *v < 20_000)
+                && s.legacy_next_size.is_none_or(|v| (6..=96).contains(&v))
+                && s.legacy_portrait_offsets.len() <= 16
+                && s.legacy_portrait_offsets
+                    .iter()
+                    .all(|(id, x)| (1..=16).contains(id) && (-4096..=4096).contains(x))
                 && s.legacy_globals.len() <= 4096
                 && s.legacy_globals.iter().all(|(k, v)| *k < 20_000 && *v != 0)
                 && (s.legacy_globals.is_empty() || !p.legacy_starts.is_empty())

@@ -241,6 +241,7 @@ pub(crate) struct Portraits {
     folders: BTreeMap<u32, String>,
     positions: BTreeMap<u32, [i32; 2]>,
     face_offsets: BTreeMap<u32, [i32; 2]>,
+    named_x: BTreeMap<String, i32>,
     root: String,
     split_folders: bool,
     pub(crate) fade: u64,
@@ -305,6 +306,27 @@ impl Portraits {
             if !line.starts_with(r"\ST.") {
                 continue;
             }
+            if let Some((lhs, rhs)) = line.split_once(';') {
+                let (op, args) = command(lhs.trim())?;
+                if let ("ST.POS.X", [value]) = (op, args.as_slice()) {
+                    let (name, args) = command(rhs.trim())?;
+                    let ("ST.POSDEF", [label]) = (name, args.as_slice()) else {
+                        bail!("expected legacy portrait position declaration");
+                    };
+                    let offset = integer_expr(value)?;
+                    let label = string(label);
+                    ensure!(
+                        (-4096..=4096).contains(&offset) && (1..=64).contains(&label.len()),
+                        "legacy portrait position bounds"
+                    );
+                    ensure!(
+                        out.named_x.len() < 128
+                            && out.named_x.insert(label.into(), offset).is_none(),
+                        "duplicate or excessive legacy portrait position"
+                    );
+                    continue;
+                }
+            }
             let line = line.split(';').next().unwrap().trim();
             let (op, a) = command(line)?;
             match (op, a.as_slice()) {
@@ -342,12 +364,25 @@ impl Portraits {
         Ok(out)
     }
 
-    pub(crate) fn resolve(&self, name: &str, args: &[&str]) -> Result<Option<Portrait>> {
+    pub(crate) fn resolve(
+        &self,
+        name: &str,
+        args: &[&str],
+        retained: &BTreeMap<u32, i32>,
+    ) -> Result<Option<(Portrait, i32)>> {
         let Some(&actor) = self.actors.get(name) else {
             return Ok(None);
         };
-        let [raw] = args else {
-            bail!("unsupported legacy portrait operands");
+        let (raw, offset_x) = match args {
+            [raw] => (raw, retained.get(&actor).copied().unwrap_or(0)),
+            [raw, pos] => (
+                raw,
+                *self
+                    .named_x
+                    .get(string(pos))
+                    .context("unknown legacy portrait position")?,
+            ),
+            _ => bail!("unsupported legacy portrait operands"),
         };
         let (body, face) = string(raw)
             .split_once('>')
@@ -364,15 +399,23 @@ impl Portraits {
         } else {
             self.root.clone()
         };
-        let at = self.positions.get(&actor).copied().unwrap_or([0, 0]);
+        let mut at = self.positions.get(&actor).copied().unwrap_or([0, 0]);
+        at[0] += offset_x;
+        ensure!(
+            at.iter().all(|v| (-8192..=8192).contains(v)),
+            "legacy portrait resolved bounds"
+        );
         let offset = self.face_offsets.get(&actor).copied().unwrap_or([0, 0]);
-        Ok(Some(Portrait {
-            actor,
-            body: format!("{dir}/{body}"),
-            face: format!("{dir}/{face}"),
-            at,
-            face_at: [at[0] + offset[0], at[1] + offset[1]],
-        }))
+        Ok(Some((
+            Portrait {
+                actor,
+                body: format!("{dir}/{body}"),
+                face: format!("{dir}/{face}"),
+                at,
+                face_at: [at[0] + offset[0], at[1] + offset[1]],
+            },
+            offset_x,
+        )))
     }
 }
 
@@ -466,10 +509,11 @@ pub(crate) struct MessageRun {
 pub(crate) fn message_runs(
     mut src: &str,
     presets: &BTreeMap<String, u16>,
+    initial_size: u16,
 ) -> Result<Vec<MessageRun>> {
     let mut style = MessageRun {
         text: String::new(),
-        size: MESSAGE_SIZE,
+        size: initial_size,
         color: MESSAGE_COLOR,
     };
     let mut runs = vec![];

@@ -295,6 +295,16 @@ had 0 → 541 → 0 cyan pixels across the preceding, styled, and next authored
 lines (frames 550/580/620, threshold R < 65 and G/B > 160). The maze hint's
 cyan star contributed 623 pixels using the same threshold.
 
+## β3 Basic portrait positions and standalone size
+
+On both unchanged β3 archives the Basic tutorial now executes the
+standalone TS command at its authored 32, 48, and 16 sizes and resets to
+the normal size on the following unstyled line. The original position
+declarations move the body to x=400, 0, 200, 178, 156, and 134 for
+R/L/M/P13/P12/P11, respectively. Release Runtime regression: 13/13.
+This checkpoint does not cover the next same-line dual-actor scene,
+the rest of Basic, or Metal output for this new segment.
+
 ## Remaining distinctions
 
 - The stock archive downloads do not contain ready-to-run YBN/YPF witnesses.
