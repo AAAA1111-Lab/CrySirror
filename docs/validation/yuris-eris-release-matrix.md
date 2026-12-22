@@ -214,6 +214,27 @@ post-FINISH intervals. This verifies immediate sprite settlement
 without removing the portrait fade; it does not establish original
 Windows framebuffer parity.
 
+## β3 tutorial completion and staff roll
+
+Both unchanged loose samples now finish the original sprite tutorial. The
+authored `@G.I(1)=1` enables the fourth entry in the five-option menu.
+A CrySirror snapshot at that menu preserves the flag; after restoring
+into a new Runtime instance the entry still selects the original roll.
+
+The same release test checks the roll at the authored (432, 620) start,
+the (-1140) vertical endpoint, the delayed entrance of the second
+background, the midpoint of the last five-second black overlay, sprite
+cleanup, and return to the unlocked menu. Holding Ctrl and pressing Enter
+did not shorten the authored 20- and 30-second unskippable waits. This checks
+Runtime layers, not Metal output or the original Windows image. Global
+integer state is scoped to the CrySirror snapshot, not an original
+persistent global save file. LSP skip mode is exercised for timed waits,
+not for every original animation acceleration path.
+
+Release Runtime: 3/3 tests per β3 package, and 1/1 each on β4.5,
+β4.7, and β4.8 (9/9 total). The native YST mouse-game handoff
+(`ERIS.OFF` / `ERIS.ON`) is separate and has not passed.
+
 ## Remaining distinctions
 
 - The stock archive downloads do not contain ready-to-run YBN/YPF witnesses.
@@ -225,6 +246,6 @@ Windows framebuffer parity.
   was performed.
 - The beta-3 loose ERIS route does not establish behavior of independent native
   YST samples, full dialogue graphics, mini-games, native save formats, or
-  a later persistent/global state. The beta-4 routes do not establish
+  Windows-native persistent globals. The beta-4 routes do not establish
   arbitrary scenario, rendering, or layout equivalence. Unimplemented
   commands still fail visibly. Save/restore uses CrySirror snapshots only.

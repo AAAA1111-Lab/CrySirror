@@ -412,7 +412,7 @@ fn official_legacy_sprite_movement_and_fade() {
     let moved = sprite(&rt);
     assert!((175. ..265.).contains(&moved["rect"][0].as_f64().unwrap()));
     assert!((175..220).contains(&moved["opacity"].as_u64().unwrap()));
-    assert!(state(&rt)["wait"]["Delay"].is_object());
+    assert!(state(&rt)["wait"]["LegacyDelay"].is_object());
     until(&mut rt, |s| has_text(s, "こんな感じです"));
     assert_eq!(sprite(&rt)["rect"][0], 540.);
     assert_eq!(sprite(&rt)["opacity"], 96);
@@ -483,4 +483,76 @@ fn official_legacy_sprite_movement_and_fade() {
         );
     }
     advance(&mut rt, &|s| has_text(s, "移動、大きさ、不透明度"));
+    advance(&mut rt, &|s| has_text(s, "それでは、また"));
+    press(&mut rt, buttons::ENTER);
+    until(&mut rt, |s| choice_len(s, 5));
+    assert_eq!(state(&rt)["wait"]["Choice"][3], "スタッフロールサンプル");
+    assert_eq!(state(&rt)["scenario"], "SCENARIO_TITLESTART");
+    for slot in 1..=3 {
+        assert!(
+            layer(&rt, slot).is_null(),
+            "tutorial sprite {slot} was not removed"
+        );
+    }
+    let data = rt.snapshot().unwrap();
+    let mut restored = boot(&root, save.path());
+    restored.restore(&data).unwrap();
+    assert_eq!(state(&restored), state(&rt));
+    let mut rt = restored;
+    for _ in 0..3 {
+        press(&mut rt, buttons::DOWN);
+    }
+    let rt_start = rt.now_ms();
+    press(&mut rt, buttons::ENTER);
+    until(&mut rt, |s| {
+        s["scenario"] == "ROLLSAMPLE"
+            && s["wait"]["LegacyDelay"]["ctrl"] == false
+            && s["wait"]["LegacyDelay"]["until"]
+                .as_u64()
+                .is_some_and(|t| t > rt_start + 10_000)
+    });
+    let first_end = state(&rt)["wait"]["LegacyDelay"]["until"].as_u64().unwrap();
+    assert_eq!(asset(&rt, 5), "sample/cg/tip/staffroll_1.png");
+    assert_eq!(layer(&rt, 5)["rect"][0], 432.);
+    assert_eq!(layer(&rt, 5)["rect"][1], 620.);
+    assert_eq!(asset(&rt, 1), "sample/cg/tip/bg_040.jpg");
+    assert!(layer(&rt, 2).is_null());
+    let held = InputFrame {
+        buttons_down: buttons::CTRL,
+        buttons_pressed: buttons::ENTER,
+        ..Default::default()
+    };
+    fn advance_clock(rt: &mut Runtime, until: u64, input: InputFrame) {
+        while rt.now_ms() < until {
+            rt.tick((until - rt.now_ms()).min(100), input).unwrap();
+        }
+    }
+    advance_clock(&mut rt, first_end - 8_000, held);
+    assert_eq!(state(&rt)["wait"]["LegacyDelay"]["until"], first_end);
+    assert!(layer(&rt, 5)["rect"][1].as_f64().unwrap() < 620.);
+    assert_eq!(layer(&rt, 1)["opacity"], 255);
+    assert!(layer(&rt, 2).is_null());
+
+    advance_clock(&mut rt, first_end, held);
+    assert_eq!(asset(&rt, 2), "sample/cg/tip/bg_030.jpg");
+    assert_eq!(layer(&rt, 2)["opacity"], 0);
+    let second_end = state(&rt)["wait"]["LegacyDelay"]["until"].as_u64().unwrap();
+    assert_eq!(second_end - first_end, 30_000);
+    advance_clock(&mut rt, second_end - 2_000, held);
+    assert_eq!(layer(&rt, 5)["rect"][1], -1140.);
+    assert_eq!(layer(&rt, 2)["opacity"], 255);
+    advance_clock(&mut rt, second_end, held);
+    assert_eq!(asset(&rt, 6), "sample/cg/bg/black.png");
+    assert_eq!(layer(&rt, 6)["opacity"], 0);
+    advance_clock(&mut rt, second_end + 2_500, held);
+    assert!((125..=130).contains(&layer(&rt, 6)["opacity"].as_i64().unwrap()));
+    advance_clock(&mut rt, second_end + 5_000, held);
+    until(&mut rt, |s| choice_len(s, 5));
+    assert_eq!(state(&rt)["wait"]["Choice"][3], "スタッフロールサンプル");
+    for slot in [1, 2, 5, 6] {
+        assert!(
+            layer(&rt, slot).is_null(),
+            "credits sprite {slot} was not removed"
+        );
+    }
 }

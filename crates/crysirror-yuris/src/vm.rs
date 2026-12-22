@@ -379,6 +379,7 @@ enum Wait {
     LegacyTitle,
     Choice(Vec<String>),
     Delay { until: u64, click: bool },
+    LegacyDelay { until: u64, ctrl: bool },
     End,
 }
 
@@ -396,8 +397,12 @@ struct State {
     layers: BTreeSet<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     legacy_choice_mask: Option<Vec<bool>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    legacy_globals: BTreeMap<u16, i32>,
     #[serde(default)]
     legacy_keep_text: bool,
+    #[serde(default)]
+    legacy_lsp_disable_skip: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -477,7 +482,9 @@ impl Runtime {
             last_label: "SCENARIO_START".into(),
             layers: BTreeSet::new(),
             legacy_choice_mask: None,
+            legacy_globals: BTreeMap::new(),
             legacy_keep_text: false,
+            legacy_lsp_disable_skip: false,
         });
         self.sprites
             .set_routes(data.voice_routes.clone(), data.stand_routes.clone());
@@ -865,7 +872,14 @@ impl Runtime {
             {
                 return Ok(Some(VmYield::WaitUntil(until)));
             }
-            Wait::Delay { .. } => {}
+            Wait::LegacyDelay { until, ctrl }
+                if h.now_ms() < until
+                    && !(ctrl
+                        && (input.buttons_down | input.buttons_pressed) & buttons::CTRL != 0) =>
+            {
+                return Ok(Some(VmYield::WaitUntil(until)));
+            }
+            Wait::Delay { .. } | Wait::LegacyDelay { .. } => {}
             Wait::Text => {
                 if input.buttons_pressed & ADVANCE == 0 {
                     return Ok(Some(VmYield::WaitForInput));
@@ -1191,6 +1205,14 @@ impl Runtime {
         name: &str,
         fields: &[&str],
     ) -> Result<()> {
+        if name == "LSP.SKIPMODE" {
+            self.s_mut().legacy_lsp_disable_skip = match fields {
+                ["0"] => true,
+                ["1"] => false,
+                _ => bail!("ERIS LSP skip mode must be 0 or 1"),
+            };
+            return Ok(());
+        }
         let (slot, args) = fields.split_first().context("ERIS LSP sprite number")?;
         let slot: u32 = slot.parse()?;
         ensure!(
@@ -1232,7 +1254,12 @@ impl Runtime {
                     .pending_animation = true;
             }
             ("LSP.XYL" | "LSP.XYC", [x0, y0, x1, y1, _]) => {
-                let [x0, y0, x1, y1] = [num(x0)?, num(y0)?, num(x1)?, num(y1)?];
+                let [x0, y0, x1, y1] = [
+                    integer_expr(x0)?,
+                    integer_expr(y0)?,
+                    integer_expr(x1)?,
+                    integer_expr(y1)?,
+                ];
                 ensure!(
                     [x0, y0, x1, y1]
                         .into_iter()
@@ -1333,6 +1360,24 @@ impl Runtime {
         if raw.is_empty() {
             bail!("ERIS scenario reached file end without a transfer");
         }
+        if self.config.profile == Profile::Eris092 && raw.starts_with("@G.I(") {
+            let (dst, value) = raw
+                .split_once('=')
+                .context("ERIS global integer assignment")?;
+            let index = legacy_global(dst.trim())?;
+            let value = num(value.trim())?;
+            let globals = &mut self.s_mut().legacy_globals;
+            if value == 0 {
+                globals.remove(&index);
+            } else {
+                ensure!(
+                    globals.contains_key(&index) || globals.len() < 4096,
+                    "ERIS global bank budget"
+                );
+                globals.insert(index, value);
+            }
+            return Ok(());
+        }
         if !raw.starts_with('\\') {
             return self.dialogue(h, raw);
         }
@@ -1412,14 +1457,11 @@ impl Runtime {
                         Ok(match *v {
                             "1" => true,
                             "0" => false,
-                            v if v.starts_with("@G.I(") && v.ends_with(')') => {
-                                ensure!(
-                                    v[5..v.len() - 1].parse::<u16>()? < 20_000,
-                                    "legacy ERIS global index"
-                                );
-                                // The supported profile has a fresh global bank and no writes.
-                                false
-                            }
+                            v if v.starts_with("@G.I(") => self
+                                .s()
+                                .legacy_globals
+                                .get(&legacy_global(v)?)
+                                .is_some_and(|value| *value != 0),
                             _ => bail!("unsupported legacy ERIS selection expression {v}"),
                         })
                     })
@@ -1471,14 +1513,17 @@ impl Runtime {
                     && fields.iter().skip(1).all(|v| matches!(*v, "" | "0" | "1")) =>
             {
                 self.publish_portraits(h)?;
-                let click = if self.config.profile == Profile::Eris092 {
-                    a.get(1) == Some(&"1")
+                let until = h.now_ms().saturating_add(Self::duration(a.first())?);
+                self.s_mut().wait = if self.config.profile == Profile::Eris092 {
+                    Wait::LegacyDelay {
+                        until,
+                        ctrl: a.get(1) != Some(&"1") && !self.s().legacy_lsp_disable_skip,
+                    }
                 } else {
-                    a.get(2).is_none_or(|v| *v != "1")
-                };
-                self.s_mut().wait = Wait::Delay {
-                    until: h.now_ms().saturating_add(Self::duration(a.first())?),
-                    click,
+                    Wait::Delay {
+                        until,
+                        click: a.get(2).is_none_or(|v| *v != "1"),
+                    }
                 };
             }
             ("BG.CMXYZ", ["0", "0", "0"]) => { /* The supported background always uses the stock zero transform. */
@@ -1637,6 +1682,9 @@ impl Runtime {
                 && s.transcript.len() <= 2048
                 && s.variables.len() <= 4096
                 && s.variables.keys().all(|v| *v < 20_000)
+                && s.legacy_globals.len() <= 4096
+                && s.legacy_globals.iter().all(|(k, v)| *k < 20_000 && *v != 0)
+                && (s.legacy_globals.is_empty() || !p.legacy_starts.is_empty())
                 && s.choice_targets.len() <= 12
                 && s.layers.len() <= 54 + 2 * LEGACY_PORTRAIT_LAYERS as usize
                 && s.layers.iter().all(|id| matches!(

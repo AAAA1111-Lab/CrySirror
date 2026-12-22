@@ -224,20 +224,58 @@ pub(crate) fn local(x: &str) -> Result<u16> {
     ensure!(l < 20_000, "ERIS local variable budget");
     Ok(l)
 }
+pub(crate) fn legacy_global(x: &str) -> Result<u16> {
+    let index = x
+        .strip_prefix("@G.I(")
+        .and_then(|s| s.strip_suffix(')'))
+        .context("expected ERIS global integer variable")?
+        .parse()?;
+    ensure!(index < 20_000, "ERIS global index");
+    Ok(index)
+}
 pub(crate) fn num(x: &str) -> Result<i32> {
     x.parse::<i32>()
         .with_context(|| format!("unsupported ERIS integer {x}"))
 }
 pub(crate) fn integer_expr(x: &str) -> Result<i32> {
-    let mut total = 0i32;
-    for term in x.split('+') {
-        let mut v = 1i32;
-        for f in term.split('*') {
-            v = v
-                .checked_mul(num(f.trim())?)
+    fn operand(input: &mut &str) -> Result<i32> {
+        *input = input.trim_start();
+        let sign = usize::from(input.starts_with(['+', '-']));
+        let width = sign
+            + input.as_bytes()[sign..]
+                .iter()
+                .take_while(|b| b.is_ascii_digit())
+                .count();
+        let value = num(&input[..width])?;
+        *input = input[width..].trim_start();
+        Ok(value)
+    }
+    fn term(input: &mut &str) -> Result<i32> {
+        let mut value = operand(input)?;
+        while let Some(rest) = input.strip_prefix('*') {
+            *input = rest;
+            value = value
+                .checked_mul(operand(input)?)
                 .context("ERIS integer overflow")?;
         }
-        total = total.checked_add(v).context("ERIS integer overflow")?;
+        Ok(value)
+    }
+    let mut rest = x;
+    let mut total = term(&mut rest)?;
+    while !rest.is_empty() {
+        let op = rest.as_bytes()[0];
+        ensure!(
+            matches!(op, b'+' | b'-'),
+            "unsupported ERIS integer operator"
+        );
+        rest = &rest[1..];
+        let next = term(&mut rest)?;
+        total = if op == b'+' {
+            total.checked_add(next)
+        } else {
+            total.checked_sub(next)
+        }
+        .context("ERIS integer overflow")?;
     }
     Ok(total)
 }
@@ -249,6 +287,25 @@ pub(crate) fn fail(src: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn integer_coordinates_preserve_sign_precedence_and_bounds() {
+        assert_eq!(integer_expr("800-368").unwrap(), 432);
+        assert_eq!(integer_expr("-1500 + 360").unwrap(), -1140);
+        assert_eq!(integer_expr("1+2*-3-4").unwrap(), -9);
+        assert_eq!(integer_expr("-2147483648").unwrap(), i32::MIN);
+        for bad in [
+            "",
+            "1-",
+            "2/1",
+            "(2)",
+            "2147483647+1",
+            "1*-2147483649",
+            "1-é",
+        ] {
+            assert!(integer_expr(bad).is_err(), "{bad}");
+        }
+    }
 
     #[test]
     fn project_config_ignores_commented_alternatives_but_disallows_escape() {
