@@ -12,6 +12,7 @@ nfs = ["crysirror-network/nfs", "crysirror-siglus-integrated/nfs", "crysirror-bg
 smb = ["crysirror-network/smb", "crysirror-siglus-integrated/smb", "crysirror-bgi-integrated/smb", "crysirror-softpal/smb", "crysirror-rfvp-integrated/smb", "crysirror-cmvs-integrated/smb"]
 
 [dependencies]
+crysirror-translation.workspace = true
 crysirror-unity = {workspace=true, optional=true, features=["player"]}
 crysirror-malie.workspace = true
 crysirror-cm3d2 = { workspace = true, features = ["runtime"] }

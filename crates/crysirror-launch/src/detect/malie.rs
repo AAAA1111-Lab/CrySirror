@@ -3,12 +3,11 @@
 use super::*;
 use crysirror_core::{service::AssetReader, state::ClientId};
 use crysirror_resource::{DecodeContext, MemoryKeyProvider};
+use crysirror_translation::malie::{self as patches, PROFILE as OVERRIDE_PROFILE};
 use std::{
     io::{Read, Seek, SeekFrom},
     sync::{Arc, Mutex},
 };
-const OVERRIDE_SUFFIX: &str = "-loc.pack";
-const OVERRIDE_PROFILE: &str = "malie-override";
 struct Reader(Mutex<crate::source_path::SourceFile>);
 impl AssetReader for Reader {
     fn len(&self) -> crysirror_core::Result<u64> {
@@ -36,56 +35,21 @@ fn reader(root: &SourcePath, name: &str) -> Result<Arc<dyn AssetReader>> {
         crate::source_path::SourceFile::open(path)?,
     ))))
 }
-/// Locale override pack names (`*-loc.pack`, ASCII case-insensitive suffix)
-/// in stable lexicographic order.
-fn override_names(names: &[String]) -> Vec<String> {
-    let mut found: Vec<String> = names
-        .iter()
-        .filter(|name| name.to_ascii_lowercase().ends_with(OVERRIDE_SUFFIX))
-        .cloned()
-        .collect();
-    found.sort();
-    found
-}
-/// Open every `*-loc.pack` as an ordinary unencrypted LIBP archive. A corrupt,
-/// truncated or encrypted pack returns a named error instead of being skipped.
 fn override_mounts(root: &SourcePath, names: &[String]) -> Result<(Vec<ArchiveMount>, Value)> {
-    let format = crysirror_formats_arc::legacy_archive("malie/libp")
+    let format = crysirror_formats_arc::legacy_archive(patches::FORMAT)
         .context("Malie LIBP shared format unavailable")?;
-    let mut cx = DecodeContext::new(ClientId(1));
-    cx.limits.max_entries = 200_000;
-    let params = json!({"data_alignment": 4096});
-    cx.parameters.insert("malie/libp".into(), params.clone());
-    let profile = json!({
-        "parameters": {"malie/libp": params},
-        "limits": {"max_entries": 200_000},
-    });
-    let mut mounts = Vec::new();
-    for file in override_names(names) {
-        if !root.join(&file).is_file() {
-            continue;
+    let (files, profile) = patches::load(names, ClientId(1), format.as_ref(), |name| {
+        if !root.join(name).metadata()?.is_file() {
+            return Ok(None);
         }
-        let source = reader(root, &file)?;
-        let mut signature = [0u8; 4];
-        let read = source.read_at(0, &mut signature)?;
-        ensure!(
-            read == 4 && &signature == b"LIBP",
-            "Malie override pack {file} is not an unencrypted LIBP archive"
-        );
-        let archive = format
-            .open(source, &cx)
-            .with_context(|| format!("Malie override pack {file} is corrupt or truncated"))?;
-        ensure!(
-            !archive.entries().is_empty(),
-            "Malie override pack {file} has no entries"
-        );
-        mounts.push(ArchiveMount {
-            fallback: false,
-            source: file,
-            target: "".into(),
-            options: json!({"format":"malie/libp","profile":OVERRIDE_PROFILE}),
-        });
-    }
+        reader(root, name).map(Some)
+    })?;
+    let mounts = files.into_iter().map(|source| ArchiveMount {
+        fallback: false,
+        source,
+        target: String::new(),
+        options: json!({"format":patches::FORMAT,"profile":OVERRIDE_PROFILE}),
+    }).collect();
     Ok((mounts, profile))
 }
 pub(super) fn detect(dir: &SourcePath, names: &[String], name: &str) -> Result<Option<Plan>> {
@@ -178,7 +142,14 @@ pub(super) fn detect(dir: &SourcePath, names: &[String], name: &str) -> Result<O
     // Override packs mount after the base data archives: later VFS mounts
     // shadow earlier ones, so every `*-loc.pack` entry overrides `data*.dat`.
     let (overrides, override_profile) = override_mounts(&root, names)?;
-    mounts.extend(overrides);
+    let mut profiles = std::collections::BTreeMap::from([(
+        "malie".into(),
+        json!({"parameters":{"malie/libp":params},"limits":{"max_entries":200_000}}),
+    )]);
+    if !overrides.is_empty() {
+        profiles.insert(OVERRIDE_PROFILE.into(), override_profile);
+        mounts.extend(overrides);
+    }
     let mut project = project(
         name,
         size,
@@ -191,13 +162,7 @@ pub(super) fn detect(dir: &SourcePath, names: &[String], name: &str) -> Result<O
     Ok(Some(Plan {
         engine: "Malie",
         project,
-        profiles: std::collections::BTreeMap::from([
-            (
-                "malie".into(),
-                json!({"parameters":{"malie/libp":params},"limits":{"max_entries":200_000}}),
-            ),
-            (OVERRIDE_PROFILE.into(), override_profile),
-        ]),
+        profiles,
         mounts,
         evidence: Vec::new(),
     }))
@@ -251,28 +216,19 @@ mod tests {
             (self.units.len() - 1) as u32
         }
 
-        fn fill(
-            &mut self,
-            index: usize,
-            node: &std::collections::BTreeMap<String, Entry>,
-        ) {
+        fn fill(&mut self, index: usize, node: &std::collections::BTreeMap<String, Entry>) {
             let start = self.records.len();
             let mut subdirs = Vec::new();
             for (name, value) in node {
                 match value {
                     Entry::Dir(child) => {
                         subdirs.push((self.records.len(), child));
-                        self.records
-                            .push((name.clone(), 0, 0, 0));
+                        self.records.push((name.clone(), 0, 0, 0));
                     }
                     Entry::File(data) => {
                         let unit = self.place(data);
-                        self.records.push((
-                            name.clone(),
-                            FILE_FLAG,
-                            unit,
-                            data.len() as u32,
-                        ));
+                        self.records
+                            .push((name.clone(), FILE_FLAG, unit, data.len() as u32));
                     }
                 }
             }
@@ -334,47 +290,9 @@ mod tests {
         out
     }
 
-    fn cfi_context() -> (DecodeContext, serde_json::Value) {
-        let mut cx = DecodeContext::new(ClientId(1));
-        cx.limits.max_entries = 200_000;
-        let keys = Arc::new(MemoryKeyProvider::default());
-        let mut material = vec![0xa5; 32];
-        material.extend([0u8; 16]);
-        keys.insert(ClientId(1), "malie-game", material).unwrap();
-        cx.keys = keys;
-        let params = json!({"encryption":"cfi","key_id":"malie-game","data_alignment":4096});
-        cx.parameters.insert("malie/libp".into(), params.clone());
-        (cx, params)
-    }
-
-    fn encrypt_cfi(mut bytes: Vec<u8>) -> Vec<u8> {
-        assert_eq!(bytes.len() % 16, 0);
-        for block in bytes.chunks_exact_mut(16) {
-            let first = block[0];
-            for byte in &mut block[1..] {
-                *byte ^= first;
-            }
-        }
-        bytes
-    }
-
     fn write_file(root: &SourcePath, name: &str, bytes: &[u8]) {
         let dir = root.local_path().expect("local fixture root");
         std::fs::write(dir.join(name), bytes).unwrap();
-    }
-
-    #[test]
-    fn override_names_match_suffix_case_insensitively_and_sort() {
-        let names: Vec<String> = [
-            "data1.dat", "game-loc.pack", "A-LOC.PACK", "b-loc.pack", "loc.pack", "data-loc.packx",
-        ]
-        .iter()
-        .map(|s| (*s).to_string())
-        .collect();
-        assert_eq!(
-            override_names(&names),
-            vec!["A-LOC.PACK".to_string(), "b-loc.pack".to_string(), "game-loc.pack".to_string()]
-        );
     }
 
     #[test]
@@ -397,10 +315,15 @@ mod tests {
                 .join("dir-loc.pack"),
         )
         .unwrap();
-        let names: Vec<String> = ["data1.dat", "alpha-loc.pack", "beta-loc.pack", "dir-loc.pack"]
-            .iter()
-            .map(|s| (*s).to_string())
-            .collect();
+        let names: Vec<String> = [
+            "data1.dat",
+            "alpha-loc.pack",
+            "beta-loc.pack",
+            "dir-loc.pack",
+        ]
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect();
 
         let (overrides, profile) = override_mounts(&root, &names).unwrap();
         assert_eq!(overrides.len(), 2);
@@ -413,7 +336,11 @@ mod tests {
             assert_eq!(mount.options["profile"], OVERRIDE_PROFILE);
         }
         assert_eq!(profile["parameters"]["malie/libp"]["data_alignment"], 4096);
-        assert!(profile["parameters"]["malie/libp"].get("encryption").is_none());
+        assert!(
+            profile["parameters"]["malie/libp"]
+                .get("encryption")
+                .is_none()
+        );
         assert!(profile["parameters"]["malie/libp"].get("key_id").is_none());
         assert_eq!(profile["limits"]["max_entries"], 200_000);
     }
@@ -422,49 +349,57 @@ mod tests {
     fn override_pack_shadows_base_archive_in_vfs_mount_order() {
         let temp = tempfile::tempdir().unwrap();
         let root = SourcePath::local(temp.path()).canonicalize().unwrap();
-        let base_bytes = encrypt_cfi(libp(&[("data/script/main.ms", b"original text")]));
-        write_file(&root, "data1.dat", &base_bytes);
-        // `libp()` pads rows to 16-byte multiples, so the encrypted base opens
-        // with the CFI profile.
-        let override_bytes = libp(&[("data/script/main.ms", b"translated")]);
-        write_file(&root, "game-loc.pack", &override_bytes);
-        let names: Vec<String> = ["data1.dat", "game-loc.pack"]
-            .iter()
-            .map(|s| (*s).to_string())
-            .collect();
-
-        let (overrides, _) = override_mounts(&root, &names).unwrap();
-        let format = crysirror_formats_arc::legacy_archive("malie/libp").unwrap();
-        let (cx, _) = cfi_context();
-        let base_archive = format
-            .open(reader(&root, "data1.dat").unwrap(), &cx)
-            .unwrap();
-        let base_mount = ResourceArchiveMount::new(base_archive, cx).unwrap();
-
-        let mut ocx = DecodeContext::new(ClientId(1));
-        ocx.limits.max_entries = 200_000;
-        ocx.parameters
-            .insert("malie/libp".into(), json!({"data_alignment": 4096}));
-        let override_archive = format
-            .open(reader(&root, "game-loc.pack").unwrap(), &ocx)
-            .unwrap();
-        let override_mount = ResourceArchiveMount::new(override_archive, ocx).unwrap();
-
+        write_file(
+            &root,
+            "data1.dat",
+            &libp(&[
+                ("data/script/main.ms", b"original text"),
+                ("data/script/extra.ms", b"base only"),
+            ]),
+        );
+        write_file(
+            &root,
+            "a-loc.pack",
+            &libp(&[("data/script/main.ms", b"first")]),
+        );
+        write_file(
+            &root,
+            "z-loc.pack",
+            &libp(&[("data/script/main.ms", b"translated")]),
+        );
+        let names = ["z-loc.pack".into(), "data1.dat".into(), "a-loc.pack".into()];
+        let (overrides, profile) = override_mounts(&root, &names).unwrap();
+        let format = crysirror_formats_arc::legacy_archive(patches::FORMAT).unwrap();
         let assets = tempfile::tempdir().unwrap();
         let writable = tempfile::tempdir().unwrap();
         let mut vfs = DiskVfs::new(assets.path(), writable.path()).unwrap();
-        vfs.register(ClientId(1), "malie", "fixture").unwrap();
-        // Mount order matches `Plan::mounts`: base data archive first, override
-        // packs appended afterwards; later mounts shadow earlier ones.
-        vfs.mount_provider(ClientId(1), "", Arc::new(base_mount)).unwrap();
-        assert_eq!(overrides.len(), 1);
-        vfs.mount_provider(ClientId(1), "", Arc::new(override_mount)).unwrap();
+        vfs.register(ClientId(1), "malie", "harness").unwrap();
         let path = VfsPath::new(Mount::Asset, "data/script/main.ms").unwrap();
-        assert_eq!(vfs.read(ClientId(1), &path).unwrap(), b"translated");
+        let sources =
+            std::iter::once("data1.dat").chain(overrides.iter().map(|m| m.source.as_str()));
+        let mut seen = Vec::new();
+        for name in sources {
+            let mut cx = DecodeContext::new(ClientId(1));
+            cx.parameters.insert(
+                patches::FORMAT.into(),
+                profile["parameters"][patches::FORMAT].clone(),
+            );
+            let archive = format.open(reader(&root, name).unwrap(), &cx).unwrap();
+            let mount = ResourceArchiveMount::new(archive, cx).unwrap();
+            vfs.mount_provider(ClientId(1), "", Arc::new(mount))
+                .unwrap();
+            seen.push(vfs.read(ClientId(1), &path).unwrap());
+        }
         assert_eq!(
-            vfs.provider_mounts(ClientId(1)),
-            vec![("".to_string(), "archive"), ("".to_string(), "archive")]
+            seen,
+            [
+                b"original text".to_vec(),
+                b"first".to_vec(),
+                b"translated".to_vec()
+            ]
         );
+        let extra = VfsPath::new(Mount::Asset, "data/script/extra.ms").unwrap();
+        assert_eq!(vfs.read(ClientId(1), &extra).unwrap(), b"base only");
     }
 
     #[test]
@@ -473,8 +408,7 @@ mod tests {
         let root = SourcePath::local(temp.path()).canonicalize().unwrap();
         let valid = libp(&[("data/script/main.ms", b"translated")]);
 
-        // Wrong magic: a CFI-encrypted archive named *-loc.pack fails by name.
-        write_file(&root, "magic-loc.pack", &encrypt_cfi(valid.clone()));
+        write_file(&root, "magic-loc.pack", b"not a LIBP");
         let names: Vec<String> = vec!["magic-loc.pack".into()];
         let error = override_mounts(&root, &names).unwrap_err().to_string();
         assert!(
@@ -500,5 +434,21 @@ mod tests {
             error.contains("empty-loc.pack"),
             "error must name the empty override pack: {error}"
         );
+    }
+
+    #[test]
+    fn remote_override_opens_only_named_share_files() {
+        let pack = libp(&[("data/script/main.ms", b"translated")]);
+        let share = patch_share(&[("text-LOC.PACK", &pack)]);
+        let (mounted, _) = override_mounts(&share, &listing(&share).unwrap()).unwrap();
+        assert_eq!(mounted[0].source, "text-LOC.PACK");
+        for name in [
+            "missing-loc.pack",
+            "../escaped-loc.pack",
+            "dir/bad-loc.pack",
+        ] {
+            let err = override_mounts(&share, &[name.to_string()]).unwrap_err();
+            assert!(err.to_string().contains(name), "{err}");
+        }
     }
 }

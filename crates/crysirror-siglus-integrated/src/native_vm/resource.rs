@@ -12,7 +12,8 @@
 //! We keep the existing explicit-path behavior for the port, but normal resource
 //! resolution follows the original directory search order.
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Result, bail};
+use crysirror_translation::siglus as patches;
 use std::collections::HashMap;
 #[cfg(any(feature="nfs", feature="smb"))]
 pub(crate) use game_network::fs;
@@ -1011,9 +1012,26 @@ pub(crate) fn initial_select_ini_append(project_dir: &Path) -> SelectIniAppendEn
         })
 }
 
-/// Localization override pack written beside the base Scene.pck.
-pub(crate) const SCENE_OVERRIDE_PACK_NAME: &str = "Scene-loc.pck";
-const SCENE_PACK_BYTE_BUDGET: u64 = 64 * 1024 * 1024;
+fn scene_file(path: &Path) -> Result<Option<PathBuf>> {
+    let found = resolve_windows_case_insensitive_file(path)?;
+    // Remote metadata lookups may be case-sensitive. Only enumerate the
+    // selected folder, and only after an exact miss.
+    #[cfg(any(feature = "nfs", feature = "smb"))]
+    if found.is_none() && fs::is_remote(path)
+        && let (Some(parent), Some(leaf)) = (path.parent(), path.file_name())
+    {
+        let mut candidates = Vec::new();
+        for entry in fs::read_dir(parent)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            if name.eq_ignore_ascii_case(leaf) && entry.file_type()?.is_file() {
+                candidates.push(name.to_string_lossy().into_owned());
+            }
+        }
+        return Ok(patches::lookup(&candidates, &leaf.to_string_lossy())?.map(|file| parent.join(file)));
+    }
+    Ok(found)
+}
 
 /// Resolve the base Scene.pck (the original, never-modified pack).
 fn find_base_scene_pck_path_for_append(project_dir: &Path, append_dir: &str) -> Result<PathBuf> {
@@ -1021,8 +1039,8 @@ fn find_base_scene_pck_path_for_append(project_dir: &Path, append_dir: &str) -> 
     if !append_dir.is_empty() {
         base = base.join(append_dir);
     }
-    let candidate = base.join("Scene.pck");
-    if let Some(path) = resolve_windows_case_insensitive_file(&candidate)? {
+    let candidate = base.join(patches::BASE);
+    if let Some(path) = scene_file(&candidate)? {
         return Ok(path);
     }
 
@@ -1030,8 +1048,8 @@ fn find_base_scene_pck_path_for_append(project_dir: &Path, append_dir: &str) -> 
     // Scene.pck under Data/. Preserve that compatibility only for the empty
     // append; an explicit Select.ini append must remain exact like C++.
     if append_dir.is_empty() {
-        let legacy = project_dir.join("Data").join("Scene.pck");
-        if let Some(path) = resolve_windows_case_insensitive_file(&legacy)? {
+        let legacy = project_dir.join("Data").join(patches::BASE);
+        if let Some(path) = scene_file(&legacy)? {
             return Ok(path);
         }
     }
@@ -1043,175 +1061,32 @@ fn find_base_scene_pck_path_for_append(project_dir: &Path, append_dir: &str) -> 
     )
 }
 
-/// Prefer a sibling `Scene-loc.pck` override next to `original` when present.
-fn scene_override_sibling(original: &Path) -> Result<Option<PathBuf>> {
-    let Some(parent) = original.parent() else {
-        return Ok(None);
-    };
-    resolve_windows_case_insensitive_file(&parent.join(SCENE_OVERRIDE_PACK_NAME))
+pub(crate) fn scene_packs(project_dir: &Path, configured: &Path) -> Result<patches::ScenePacks> {
+    patches::load(
+        configured,
+        |path| {
+            let Some(found) = scene_file(path)? else { return Ok(None) };
+            #[cfg(not(any(target_os = "horizon", all(target_arch = "wasm32", target_os = "unknown"))))]
+            anyhow::ensure!(
+                fs::canonicalize(&found)?.starts_with(fs::canonicalize(project_dir)?),
+                "Siglus scene pack escapes root"
+            );
+            Ok(Some(found))
+        },
+        |path| {
+            #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+            return Ok(std::io::Cursor::new(read_file_bytes(path)?));
+            #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+            Ok(fs::File::open(path)?)
+        },
+    )
 }
 
-/// Structural validation of a scene pack (shared by Scene.pck and the
-/// Scene-loc.pck override): the pack header, scene index list and every scene
-/// chunk range must fit inside the file.
-pub(crate) fn validate_scene_pack_bytes(bytes: &[u8]) -> Result<()> {
-    use crate::native_assets::scene_pck::{CIndex, PackScnHeader};
-    if bytes.len() < 4 {
-        bail!("scene_pck: file too short");
-    }
-    let has_signature = bytes.len() >= 8 && &bytes[0..8] == b"pack_scn";
-    let start = if has_signature { 8usize } else { 0usize };
-    if bytes.len() < start + 4 {
-        bail!("scene_pck: header truncated");
-    }
-    let header_size = i32::from_le_bytes(bytes[start..start + 4].try_into().unwrap());
-    if header_size < 92 {
-        bail!("scene_pck: invalid header size {}", header_size);
-    }
-    let header_end = start
-        .checked_add(header_size as usize)
-        .context("scene_pck: header size overflow")?;
-    if header_end > bytes.len() {
-        bail!("scene_pck: header is truncated ({header_end} > {})", bytes.len());
-    }
-    let header = PackScnHeader::read(bytes, 0, has_signature)?;
-    let len = bytes.len();
-    if header.scn_data_list_ofs < 0 || header.scn_data_list_ofs as usize > len {
-        bail!("scene_pck: scn_data_list_ofs out of bounds");
-    }
-    if header.scn_data_index_list_ofs < 0 {
-        bail!("scene_pck: negative scn_data_index_list_ofs");
-    }
-    let idx_ofs = header.scn_data_index_list_ofs as usize;
-    let scn_cnt = if header.scn_data_cnt > 0 {
-        header.scn_data_cnt as usize
-    } else {
-        header.scn_data_index_cnt.max(0) as usize
-    };
-    if scn_cnt == 0 {
-        bail!("scene_pck: scene table is empty");
-    }
-    let idx_end = idx_ofs
-        .checked_add(scn_cnt * 8)
-        .context("scene_pck: scn_data_index_list overflow")?;
-    if idx_end > len {
-        bail!("scene_pck: scn_data_index_list out of bounds");
-    }
-    for scn_no in 0..scn_cnt {
-        let entry = CIndex::read(bytes, idx_ofs + scn_no * 8)?;
-        if entry.size <= 0 {
-            continue;
-        }
-        if entry.offset < 0 {
-            bail!("scene_pck: negative scene offset (scn_no={scn_no})");
-        }
-        let chunk_start = (header.scn_data_list_ofs as usize)
-            .checked_add(entry.offset as usize)
-            .context("scene_pck: scene offset overflow")?;
-        let chunk_end = chunk_start
-            .checked_add(entry.size as usize)
-            .context("scene_pck: scene size overflow")?;
-        if chunk_end > len {
-            bail!("scene_pck: scn chunk out of bounds (scn_no={scn_no})");
-        }
-    }
-    Ok(())
-}
-
-/// Validate a scene pack file on disk, enforcing the scene byte budget.
-pub(crate) fn validate_scene_pack_file(path: &Path) -> Result<()> {
-    let size = fs::metadata(path)
-        .with_context(|| format!("read scene pack metadata: {}", path.display()))?
-        .len();
-    if size > SCENE_PACK_BYTE_BUDGET {
-        bail!(
-            "scene_pck: {} exceeds the {} byte scene budget",
-            path.display(),
-            SCENE_PACK_BYTE_BUDGET
-        );
-    }
-    let bytes = read_file_bytes(path)?;
-    validate_scene_pack_bytes(&bytes)
-}
-
-/// Resolve a configured scene pack name under `project_dir`. When the
-/// configured name points at the base Scene.pck and a sibling Scene-loc.pck
-/// exists, the override is validated and preferred. An existing override that
-/// fails validation returns a named error instead of falling back.
-pub(crate) fn resolve_configured_scene_pack(project_dir: &Path, scene: &str) -> Result<PathBuf> {
-    let configured = project_dir.join(scene);
-    let Some(resolved) = resolve_windows_case_insensitive_file(&configured)? else {
-        bail!(
-            "scene pack {scene:?} not found under {}",
-            project_dir.display()
-        );
-    };
-    let name = resolved
-        .file_name()
-        .and_then(|value| value.to_str())
-        .unwrap_or_default();
-    if name.eq_ignore_ascii_case("Scene.pck") {
-        if let Some(override_path) = scene_override_sibling(&resolved)? {
-            validate_scene_pack_file(&override_path).with_context(|| {
-                format!(
-                    "Scene-loc.pck override is invalid: {}",
-                    override_path.display()
-                )
-            })?;
-            return Ok(override_path);
-        }
-        return Ok(resolved);
-    }
-    if name.eq_ignore_ascii_case(SCENE_OVERRIDE_PACK_NAME) {
-        validate_scene_pack_file(&resolved).with_context(|| {
-            format!(
-                "Scene-loc.pck override is invalid: {}",
-                resolved.display()
-            )
-        })?;
-    }
-    Ok(resolved)
-}
-
-/// Resolve the original base scene pack for bootstrap key recovery. When the
-/// configured name points at a Scene-loc.pck override, a sibling Scene.pck
-/// beside it is preferred; material recovery never reads the override.
-pub(crate) fn resolve_base_scene_pack_path(project_dir: &Path, scene: &str) -> Result<PathBuf> {
-    let configured = project_dir.join(scene);
-    let Some(resolved) = resolve_windows_case_insensitive_file(&configured)? else {
-        bail!(
-            "scene pack {scene:?} not found under {}",
-            project_dir.display()
-        );
-    };
-    let name = resolved
-        .file_name()
-        .and_then(|value| value.to_str())
-        .unwrap_or_default();
-    if name.eq_ignore_ascii_case(SCENE_OVERRIDE_PACK_NAME)
-        && let Some(parent) = resolved.parent()
-        && let Some(base) = resolve_windows_case_insensitive_file(&parent.join("Scene.pck"))?
-    {
-        return Ok(base);
-    }
-    Ok(resolved)
-}
-
-/// Resolve the active Scene.pck for an append directory. A valid sibling
-/// Scene-loc.pck override takes priority over the base pack; a corrupt override
-/// is reported by name rather than silently skipped.
+/// The original lexer uses only the selected append. Never fall back to
+/// translations from a different append on save/load or return to menu.
 pub fn find_scene_pck_path_for_append(project_dir: &Path, append_dir: &str) -> Result<PathBuf> {
     let original = find_base_scene_pck_path_for_append(project_dir, append_dir)?;
-    let Some(override_path) = scene_override_sibling(&original)? else {
-        return Ok(original);
-    };
-    validate_scene_pack_file(&override_path).with_context(|| {
-        format!(
-            "Scene-loc.pck override is invalid: {}",
-            override_path.display()
-        )
-    })?;
-    Ok(override_path)
+    Ok(scene_packs(project_dir, &original)?.active)
 }
 
 /// Resolve the base Scene.pck for key recovery and console preflight; those
@@ -1950,9 +1825,9 @@ pub(crate) fn resolve_dat_file_path(
 }
 
 #[cfg(test)]
-pub(crate) mod scene_override_tests {
+mod scene_override_tests {
     use super::*;
-    use crate::native_assets::keys::{GAMEEXE_KEY, SCENE_KEY};
+    use crate::native_assets::keys::SCENE_KEY;
     use crate::native_assets::scene_pck::{ScenePck, ScenePckDecodeOptions, SceneStringCodec};
     use crate::native_vm::scene_stream::SceneStream;
 
@@ -1978,7 +1853,7 @@ pub(crate) mod scene_override_tests {
 
     /// Minimal scene object: 33-field header, empty bytecode stream and a
     /// string table whose units are XOR-obfuscated with 28807 * string_id.
-    pub(crate) fn scene_chunk(texts: &[&str]) -> Vec<u8> {
+    fn scene_chunk(texts: &[&str]) -> Vec<u8> {
         let header_size = 33 * 4usize;
         let index_ofs = header_size;
         let list_ofs = index_ofs + texts.len() * 8;
@@ -2014,7 +1889,7 @@ pub(crate) mod scene_override_tests {
 
     /// Build a one-scene Scene.pck in the container ABI that the localization
     /// writer reproduces for Scene-loc.pck.
-    pub(crate) fn scene_pack(texts: &[&str], compressed: bool) -> Vec<u8> {
+    fn scene_pack(texts: &[&str], compressed: bool) -> Vec<u8> {
         let chunk = scene_chunk(texts);
         let stored = if compressed {
             xor_cycle(&lzss_pack(&chunk), &SCENE_KEY)
@@ -2053,146 +1928,6 @@ pub(crate) mod scene_override_tests {
         out
     }
 
-    pub(crate) const TEST_EXE_KEY: [u8; 16] = [
-        0x52, 0x91, 0x0d, 0xe7, 0x33, 0xa4, 0x6b, 0x58, 0xc2, 0x1f, 0x77, 0x9a, 0x44, 0xbe, 0x2d,
-        0x68,
-    ];
-
-    fn xor_cycle_in_place(data: &mut [u8], key: &[u8]) {
-        for (index, byte) in data.iter_mut().enumerate() {
-            *byte ^= key[index % key.len()];
-        }
-    }
-
-    /// Encrypted Gameexe.dat for a literal Gameexe text; decoding it needs the
-    /// EXE key recovered from the encrypted resource pair.
-    pub(crate) fn encrypted_gameexe() -> Vec<u8> {
-        let text = "#START_SCENE=\"entry\"\n#SCREEN_SIZE=640,360\n#MENU_SCENE=\"_menu\"\n";
-        let utf16: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
-        let mut payload = lzss_pack(&utf16);
-        xor_cycle_in_place(&mut payload, &TEST_EXE_KEY);
-        xor_cycle_in_place(&mut payload, &GAMEEXE_KEY);
-        let mut out = Vec::new();
-        out.extend_from_slice(&0u32.to_le_bytes());
-        out.extend_from_slice(&1u32.to_le_bytes());
-        out.extend_from_slice(&payload);
-        out
-    }
-
-    /// 133-byte original scene object satisfying the compiler header
-    /// relations (one scene stream byte, empty tables).
-    fn base_scene_object() -> Vec<u8> {
-        let mut d = [0i32; 33];
-        d[0] = 132;
-        d[1] = 132;
-        d[2] = 1;
-        d[3] = 132;
-        d[5] = 132;
-        let mut index = 7;
-        while index <= 31 {
-            d[index] = 133;
-            index += 2;
-        }
-        let mut out = Vec::new();
-        for word in d {
-            out.extend_from_slice(&word.to_le_bytes());
-        }
-        out.push(0);
-        out
-    }
-
-    /// LZSS stream with the compiler's initial distance-1 back-reference and
-    /// distance-8 zero runs; it decompresses to base_scene_object().
-    fn base_scene_lzss_stream() -> Vec<u8> {
-        let mut payload = vec![0x2b];
-        payload.extend_from_slice(&[
-            0x84, 0x00, 0x10, 0x00, 0x84, 0x41, 0x00, 0x01, 0x41, 0x00, 0x82, 0x00,
-        ]);
-        payload.push(0x11);
-        payload.extend_from_slice(&[
-            0x00, 0x41, 0x00, 0x82, 0x00, 0x82, 0x00, 0x85, 0x41, 0x00, 0x82, 0x00, 0x82, 0x00,
-        ]);
-        payload.push(0x40);
-        for _ in 0..5 {
-            payload.extend_from_slice(&[0x8f, 0x00]);
-        }
-        payload.extend_from_slice(&[0x85, 0x00, 0x00]);
-        let mut out = Vec::new();
-        out.extend_from_slice(&((8 + payload.len()) as u32).to_le_bytes());
-        out.extend_from_slice(&(base_scene_object().len() as u32).to_le_bytes());
-        out.extend_from_slice(&payload);
-        out
-    }
-
-    fn scene_pck_with_chunk(
-        stored_chunk: &[u8],
-        exe_angou_mod: i32,
-        original_source_header_size: i32,
-    ) -> Vec<u8> {
-        let name: Vec<u16> = "entry".encode_utf16().collect();
-        let name_index_ofs = 92usize;
-        let name_list_ofs = name_index_ofs + 8;
-        let data_index_ofs = name_list_ofs + name.len() * 2;
-        let data_list_ofs = data_index_ofs + 8;
-        let mut header = [0i32; 23];
-        header[0] = 92;
-        header[13] = name_index_ofs as i32;
-        header[14] = 1;
-        header[15] = name_list_ofs as i32;
-        header[16] = 1;
-        header[17] = data_index_ofs as i32;
-        header[18] = 1;
-        header[19] = data_list_ofs as i32;
-        header[20] = 1;
-        header[21] = exe_angou_mod;
-        header[22] = original_source_header_size;
-        let mut out = Vec::new();
-        for word in header {
-            out.extend_from_slice(&word.to_le_bytes());
-        }
-        out.extend_from_slice(&0i32.to_le_bytes());
-        out.extend_from_slice(&(name.len() as i32).to_le_bytes());
-        for unit in &name {
-            out.extend_from_slice(&unit.to_le_bytes());
-        }
-        out.extend_from_slice(&0i32.to_le_bytes());
-        out.extend_from_slice(&(stored_chunk.len() as i32).to_le_bytes());
-        out.extend_from_slice(stored_chunk);
-        out
-    }
-
-    /// Original encrypted Scene.pck whose compressed chunk carries the
-    /// distance-1 back-reference the resource key cracker bootstraps from.
-    pub(crate) fn encrypted_base_scene_pck() -> Vec<u8> {
-        let mut chunk = base_scene_lzss_stream();
-        xor_cycle_in_place(&mut chunk, &TEST_EXE_KEY);
-        xor_cycle_in_place(&mut chunk, &SCENE_KEY);
-        scene_pck_with_chunk(&chunk, 1, 92)
-    }
-
-    pub(crate) struct TempDir(std::path::PathBuf);
-    impl TempDir {
-        pub(crate) fn new() -> Self {
-            static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-            let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let path = std::env::temp_dir().join(format!(
-                "crysirror-siglus-scene-{}-{id}",
-                std::process::id()
-            ));
-            let _ = std::fs::remove_dir_all(&path);
-            std::fs::create_dir_all(&path).unwrap();
-            Self(path)
-        }
-        pub(crate) fn path(&self) -> &Path {
-            &self.0
-        }
-    }
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
     fn write(root: &Path, name: &str, bytes: &[u8]) {
         let path = root.join(name);
         if let Some(parent) = path.parent() {
@@ -2201,7 +1936,7 @@ pub(crate) mod scene_override_tests {
         std::fs::write(path, bytes).unwrap();
     }
 
-    pub(crate) fn scene_text(path: &Path) -> String {
+    fn scene_text(path: &Path) -> String {
         let opt = ScenePckDecodeOptions {
             exe_angou_element: None,
             easy_angou_code: Some(SCENE_KEY.to_vec()),
@@ -2217,7 +1952,7 @@ pub(crate) mod scene_override_tests {
     #[test]
     fn scene_loc_override_takes_priority_and_decodes_override_text() {
         for compressed in [false, true] {
-            let temp = TempDir::new();
+            let temp = tempfile::tempdir().unwrap();
             let root = temp.path();
             write(
                 root,
@@ -2239,7 +1974,7 @@ pub(crate) mod scene_override_tests {
             assert_eq!(resolved.file_name().unwrap(), "Scene-loc.pck");
             assert_eq!(scene_text(&resolved), "こんにちは翻訳");
 
-            let configured = resolve_configured_scene_pack(root, "Scene.pck").unwrap();
+            let configured = scene_packs(root, &root.join("Scene.pck")).unwrap().active;
             assert_eq!(configured.file_name().unwrap(), "Scene-loc.pck");
             assert_eq!(scene_text(&configured), "こんにちは翻訳");
         }
@@ -2247,20 +1982,30 @@ pub(crate) mod scene_override_tests {
 
     #[test]
     fn legacy_data_layout_scene_override_is_resolved() {
-        let temp = TempDir::new();
+        let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
         write(root, "Data/Scene.pck", &scene_pack(&["原版"], false));
         write(root, "Data/Scene-loc.pck", &scene_pack(&["翻訳"], false));
         let resolved = find_scene_pck_path(root).unwrap();
-        assert!(resolved.ends_with("Data/Scene-loc.pck"), "{}", resolved.display());
+        assert!(
+            resolved.ends_with("Data/Scene-loc.pck"),
+            "{}",
+            resolved.display()
+        );
         assert_eq!(scene_text(&resolved), "翻訳");
-        let configured = resolve_configured_scene_pack(root, "Data/Scene.pck").unwrap();
-        assert!(configured.ends_with("Data/Scene-loc.pck"), "{}", configured.display());
+        let configured = scene_packs(root, &root.join("Data/Scene.pck"))
+            .unwrap()
+            .active;
+        assert!(
+            configured.ends_with("Data/Scene-loc.pck"),
+            "{}",
+            configured.display()
+        );
     }
 
     #[test]
     fn scene_loc_override_name_matches_case_insensitively() {
-        let temp = TempDir::new();
+        let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
         write(root, "Scene.pck", &scene_pack(&["原版"], false));
         write(root, "SCENE-LOC.PCK", &scene_pack(&["翻訳"], false));
@@ -2278,7 +2023,7 @@ pub(crate) mod scene_override_tests {
 
     #[test]
     fn corrupt_scene_loc_override_is_a_named_error() {
-        let temp = TempDir::new();
+        let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
         write(root, "Scene.pck", &scene_pack(&["原版"], false));
         let valid = scene_pack(&["翻訳"], false);
@@ -2286,7 +2031,7 @@ pub(crate) mod scene_override_tests {
         write(root, "Scene-loc.pck", &valid[..20]);
         let error = find_scene_pck_path(root).unwrap_err().to_string();
         assert!(error.contains("Scene-loc.pck"), "{error}");
-        let error = resolve_configured_scene_pack(root, "Scene.pck")
+        let error = scene_packs(root, &root.join("Scene.pck"))
             .unwrap_err()
             .to_string();
         assert!(error.contains("Scene-loc.pck"), "{error}");
@@ -2302,7 +2047,7 @@ pub(crate) mod scene_override_tests {
         assert!(error.contains("Scene-loc.pck"), "{error}");
 
         // An override without the base Scene.pck is refused by name.
-        let orphan = TempDir::new();
+        let orphan = tempfile::tempdir().unwrap();
         write(orphan.path(), "Scene-loc.pck", &valid);
         let error = find_scene_pck_path(orphan.path()).unwrap_err().to_string();
         assert!(error.contains("Scene.pck"), "{error}");
@@ -2310,7 +2055,7 @@ pub(crate) mod scene_override_tests {
 
     #[test]
     fn base_scene_path_ignores_override_for_key_material() {
-        let temp = TempDir::new();
+        let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
         write(root, "Scene.pck", &scene_pack(&["原版"], false));
         let base_before = std::fs::read(root.join("Scene.pck")).unwrap();
@@ -2321,49 +2066,79 @@ pub(crate) mod scene_override_tests {
     }
 
     #[test]
-    fn encrypted_base_scene_keeps_key_material_and_runtime_override() {
-        let temp = TempDir::new();
+    fn append_selection_does_not_leak_root_translation() {
+        let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
-        let base = encrypted_base_scene_pck();
-        let game = encrypted_gameexe();
-        write(root, "Gameexe.dat", &game);
-        write(root, "Scene.pck", &base);
-        write(root, "Scene-loc.pck", &scene_pack(&["翻訳"], false));
+        write(root, "Scene-loc.pck", b"broken");
+        write(root, "Episode/Scene.pck", &scene_pack(&["original"], false));
+        let active = find_scene_pck_path_for_append(root, "Episode").unwrap();
+        assert_eq!(scene_text(&active), "original");
+        write(
+            root,
+            "Episode/Scene-loc.pck",
+            &scene_pack(&["translated"], false),
+        );
+        let active = find_scene_pck_path_for_append(root, "Episode").unwrap();
+        assert_eq!(scene_text(&active), "translated");
+        let packs = scene_packs(root, &active).unwrap();
+        assert_eq!(scene_text(&packs.base), "original");
+    }
 
-        let resolved = find_scene_pck_path(root).unwrap();
-        assert_eq!(resolved.file_name().unwrap(), "Scene-loc.pck");
-        assert_eq!(scene_text(&resolved), "翻訳");
-        let base_path = find_base_scene_pck_path(root).unwrap();
-        assert_eq!(base_path.file_name().unwrap(), "Scene.pck");
-        assert_eq!(std::fs::read(&base_path).unwrap(), base);
+    #[cfg(unix)]
+    #[test]
+    fn patch_symlink_outside_game_root_is_rejected_before_open() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("game");
+        write(&root, "Scene.pck", &scene_pack(&["original"], false));
+        write(temp.path(), "outside", &scene_pack(&["unrelated"], false));
+        std::os::unix::fs::symlink(temp.path().join("outside"), root.join("Scene-loc.pck"))
+            .unwrap();
+        assert!(find_scene_pck_path(&root).is_err());
+    }
+
+    #[cfg(any(feature = "nfs", feature = "smb"))]
+    #[test]
+    fn case_sensitive_remote_mount_resolves_the_active_pack() {
+        use crysirror_core::{Error, vfs::VfsProvider};
+        use game_network::{Directory, Metadata, RemoteStorage};
+
+        struct Share;
+        impl VfsProvider for Share {
+            fn kind(&self) -> &'static str {
+                "test-share"
+            }
+            fn list(&self) -> crysirror_core::Result<Vec<String>> {
+                Ok(vec!["scene.PCK".into(), "SCENE-LOC.PCK".into()])
+            }
+            fn read(&self, path: &str) -> crysirror_core::Result<Vec<u8>> {
+                match path {
+                    "scene.PCK" => Ok(scene_pack(&["base"], false)),
+                    "SCENE-LOC.PCK" => Ok(scene_pack(&["remote translation"], false)),
+                    _ => Err(Error::NotFound),
+                }
+            }
+        }
+        impl RemoteStorage for Share {
+            fn origin(&self) -> &str {
+                "test-share://"
+            }
+            fn metadata(&self, path: &str) -> crysirror_core::Result<Metadata> {
+                let directory = path.is_empty();
+                let len = if directory {
+                    0
+                } else {
+                    self.read(path)?.len() as u64
+                };
+                Ok(Metadata { directory, len })
+            }
+        }
+        let source = Directory::from_provider(std::sync::Arc::new(Share)).unwrap();
+        let mount = fs::Mount::new(source).unwrap();
+        let selected = find_scene_pck_path_for_append(mount.path(), "").unwrap();
+        assert_eq!(selected, mount.path().join("SCENE-LOC.PCK"));
         assert_eq!(
-            resolve_base_scene_pack_path(root, "Scene-loc.pck")
-                .unwrap()
-                .file_name()
-                .unwrap(),
-            "Scene.pck"
+            fs::read(selected).unwrap(),
+            scene_pack(&["remote translation"], false)
         );
-        assert_eq!(
-            resolve_base_scene_pack_path(root, "Scene.pck")
-                .unwrap()
-                .file_name()
-                .unwrap(),
-            "Scene.pck"
-        );
-        let recovered =
-            crate::decode_material::resolve(&game, &base, Default::default()).unwrap();
-        assert_eq!(recovered.exe_key16, Some(TEST_EXE_KEY));
-
-        write(root, "Data/Scene.pck", &base);
-        write(root, "Data/Scene-loc.pck", &scene_pack(&["翻訳"], false));
-        assert!(
-            resolve_base_scene_pack_path(root, "Data/Scene-loc.pck")
-                .unwrap()
-                .ends_with("Data/Scene.pck")
-        );
-
-        write(root, "Scene-loc.pck", b"truncated");
-        let error = find_scene_pck_path(root).unwrap_err().to_string();
-        assert!(error.contains("Scene-loc.pck"), "{error}");
     }
 }
