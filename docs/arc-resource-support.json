@@ -5220,7 +5220,9 @@
         "src/legacy/b.rs"
       ],
       "variants": [
-        "YPF name-length tables, XOR name keys and zlib entries"
+        "YPF name-length tables, XOR name keys and zlib entries; Windows separators become /",
+        "Local extension yuris/ypf-exe: YPF after the YSER block in a PE overlay (explicit selection only)",
+        "Version 118 (2003): fixed 288-byte records with a 256-byte plain name; zlib flag 0/1 only"
       ],
       "limits": [
         "Only four pinned filename-length maps; unknown tables fail",

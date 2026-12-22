@@ -6,6 +6,9 @@ mod emote;
 mod legacy;
 mod source;
 mod vm;
+mod ybn;
+mod ybn_tables;
+mod ys119;
 mod yst;
 mod yst_input;
 mod yst_pointer;
@@ -20,6 +23,15 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
 pub use source::{bootstrap_profile, is_eris_bootstrap, project_folder};
+/// Screen size of a compiled project from its `ysbin/yscfg.ybn`.
+pub fn compiled_canvas(yscfg: &[u8]) -> Result<[u32; 2]> {
+    Ok(ybn::project_config(yscfg)?.canvas)
+}
+/// Whether `ysbin/yst_list.ybn` is a readable compiled script index.
+pub fn is_compiled_list(yst_list: &[u8]) -> bool {
+    ybn::script_list(yst_list).is_ok_and(|l| !l.is_empty())
+}
+pub use ys119::{YS119_ENGINE_ID, Ys119Config, ys119_project};
 pub use yst::{YST_ENGINE_ID, YST_PROJECT_CONFIG, YST_SYSTEM_SOURCE, YstConfig, yst_project_settings};
 pub const ENGINE_ID: &str = "yuris";
 pub const CANVAS: [u32; 2] = [800, 600];
@@ -101,5 +113,6 @@ impl VmFactory for Factory {
 }
 pub fn register(registry: &mut AdapterRegistry) -> Result<()> {
     registry.register(ENGINE_ID, Arc::new(Factory))?;
-    registry.register(YST_ENGINE_ID, Arc::new(yst::Factory))
+    registry.register(YST_ENGINE_ID, Arc::new(yst::Factory))?;
+    registry.register(YS119_ENGINE_ID, Arc::new(ys119::Factory))
 }

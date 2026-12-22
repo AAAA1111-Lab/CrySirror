@@ -39,10 +39,22 @@ pub struct YstConfig {
     pub scripts: Vec<String>,
     pub canvas: [u32; 2],
     pub sound: bool,
+    /// Asset directory of a compiled `ysbin` project, instead of sources.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compiled: Option<String>,
 }
 
 impl YstConfig {
     pub fn validate(&self) -> Result<()> {
+        if let Some(dir) = &self.compiled {
+            source::relative(dir)?;
+            ensure!(self.scripts.is_empty(), "compiled YU-RIS project lists sources");
+            ensure!(
+                self.canvas.iter().all(|v| (1..=8192).contains(v)),
+                "YU-RIS canvas bounds"
+            );
+            return Ok(());
+        }
         ensure!((1..=128).contains(&self.scripts.len()), "YST script count");
         ensure!(
             self.canvas == [0, 0] || self.canvas.iter().all(|v| (1..=8192).contains(v)),
@@ -167,10 +179,63 @@ struct Program {
     macros: syn::Macros,
     loop_end: BTreeMap<usize, usize>,
     globals: Vec<Line>,
+    compiled: bool,
+    entry: usize,
+    /// IFBREAK pc to its enclosing IFEND pcs, innermost first.
+    if_break: BTreeMap<usize, Vec<usize>>,
 }
 
 impl Program {
+    fn load_compiled(storage: &dyn ClientStorage, dir: &str) -> Result<Self> {
+        let mut bytes_left: usize = 256 * 1024 * 1024;
+        let mut read = |name: &str| -> Result<Option<Vec<u8>>> {
+            let path = VfsPath::new(Mount::Asset, &format!("{dir}/{name}"))?;
+            if !storage.exists(&path) {
+                return Ok(None);
+            }
+            let reader = storage.open_asset(&path)?;
+            let n = usize::try_from(reader.len()?)?;
+            ensure!(n <= bytes_left.min(64 * 1024 * 1024), "YBN size budget");
+            bytes_left -= n;
+            let mut bytes = vec![0; n];
+            let mut at = 0;
+            while at < n {
+                let got = reader.read_at(at as u64, &mut bytes[at..])?;
+                ensure!(got > 0 && got <= n - at, "incomplete YBN read");
+                at += got;
+            }
+            Ok(Some(bytes))
+        };
+        let project = super::ybn::project(&mut read)?;
+        let mut p = Self { compiled: true, ..Self::default() };
+        for line in &project.globals {
+            p.statements("ysbin/ysv.ybn", 0, line, true)?;
+        }
+        for (path, lines) in project.scripts {
+            for (number, stmt) in lines {
+                match stmt {
+                    super::ybn::Stmt::Code(code) => p
+                        .statements(&path, number, &code, false)
+                        .with_context(|| {
+                            let shown: String = code.chars().take(160).collect();
+                            format!("lowered {path}:{number}: {shown}")
+                        })?,
+                    super::ybn::Stmt::Text(text) => {
+                        p.push(Line { path: path.clone(), number, op: Op::Text(text) }, false)?
+                    }
+                }
+            }
+        }
+        // Like loose sources, compiled projects enter at SYSTEM_START; a
+        // project without it starts at compiled script 0.
+        let entry = p.labels.get("SYSTEM_START").copied().unwrap_or(0);
+        p.link_from(entry)?;
+        Ok(p)
+    }
     fn load(storage: &dyn ClientStorage, config: &YstConfig) -> Result<Self> {
+        if let Some(dir) = &config.compiled {
+            return Self::load_compiled(storage, dir);
+        }
         let mut p = Self::default();
         let mut bytes_left = 2 * 1024 * 1024;
         let mut sources = Vec::new();
@@ -232,12 +297,14 @@ impl Program {
                 .macros
                 .expand(original)
                 .with_context(|| format!("YST macro {path}:{}", idx + 1))?;
-            let mut source = expanded.as_deref().unwrap_or(original);
+            let source = expanded.as_deref().unwrap_or(original);
+            self.statements(path, idx + 1, source, global)?;
+        }
+        Ok(())
+    }
+    fn statements(&mut self, path: &str, number: usize, mut source: &str, global: bool) -> Result<()> {
+        {
             while !source.is_empty() {
-                ensure!(
-                    self.code.len() + self.globals.len() <= 32768,
-                    "YST line budget"
-                );
                 let op;
                 if let Some(label) = source.strip_prefix('#') {
                     let label = label.trim_start_matches('=').trim();
@@ -245,7 +312,7 @@ impl Program {
                         !label.is_empty() && label.chars().count() <= 128 && !global,
                         "invalid YST label"
                     );
-                    let label = syn::value(label).to_ascii_uppercase();
+                    let label = self.label_key(syn::value(label));
                     ensure!(
                         self.labels.insert(label.clone(), self.code.len()).is_none(),
                         "duplicate YST label {label}"
@@ -269,27 +336,47 @@ impl Program {
                     op = Op::Text(source.into());
                     source = "";
                 }
-                let line = Line {
-                    path: path.into(),
-                    number: idx + 1,
-                    op,
-                };
-                if global {
-                    self.globals.push(line);
-                } else {
-                    self.code.push(line);
-                }
+                self.push(Line { path: path.into(), number, op }, global)?;
             }
         }
         Ok(())
     }
-    fn link(&mut self, entry: &str) -> Result<()> {
+    /// Loose sources match labels case-insensitively. The original engine
+    /// compares compiled label names exactly.
+    fn label_key(&self, name: &str) -> String {
+        if self.compiled {
+            name.to_owned()
+        } else {
+            name.to_ascii_uppercase()
+        }
+    }
+    fn push(&mut self, line: Line, global: bool) -> Result<()> {
+        // Loose authoring sources and compiled ysbin projects differ in size.
+        let budget = if self.compiled { 1 << 21 } else { 32768 };
         ensure!(
-            self.labels.contains_key(entry),
-            "missing YST entry label {entry}"
+            self.code.len() + self.globals.len() <= budget,
+            "YST line budget"
         );
+        if global {
+            self.globals.push(line);
+        } else {
+            self.code.push(line);
+        }
+        Ok(())
+    }
+    fn link(&mut self, entry: &str) -> Result<()> {
+        let pc = *self
+            .labels
+            .get(entry)
+            .with_context(|| format!("missing YST entry label {entry}"))?;
+        self.link_from(pc)
+    }
+    fn link_from(&mut self, entry: usize) -> Result<()> {
+        ensure!(entry < self.code.len().max(1), "YST entry outside program");
+        self.entry = entry;
         let mut open_if = Vec::new();
         let mut loops = Vec::new();
+        let mut breaks: Vec<Vec<usize>> = Vec::new();
         for (pc, line) in self.code.iter().enumerate() {
             // SOMETIMES subsection labels are placed in loops, so only the
             // original block boundaries, not labels, terminate scoping here.
@@ -297,7 +384,16 @@ impl Program {
                 continue;
             };
             match name.as_str() {
-                "IF" => open_if.push(vec![pc]),
+                "IF" => {
+                    open_if.push(vec![pc]);
+                    breaks.push(Vec::new());
+                }
+                "IFBREAK" => {
+                    ensure!(!breaks.is_empty(), "YST IFBREAK outside IF");
+                    for level in &mut breaks {
+                        level.push(pc);
+                    }
+                }
                 "ELSE" => {
                     let chain = open_if.last_mut().context("YST ELSE outside IF")?;
                     let previous = *chain.last().unwrap();
@@ -310,6 +406,9 @@ impl Program {
                 }
                 "IFEND" => {
                     let chain = open_if.pop().context("YST IFEND outside IF")?;
+                    for b in breaks.pop().unwrap_or_default() {
+                        self.if_break.entry(b).or_default().push(pc);
+                    }
                     for (i, marker) in chain.iter().copied().enumerate() {
                         self.branch_next
                             .insert(marker, chain.get(i + 1).copied().unwrap_or(pc));
@@ -501,7 +600,7 @@ struct ScriptPosition {
 }
 enum ScriptString {
     Text(String),
-    Array(Vec<String>),
+    Array(Vec<String>, Vec<usize>),
     Position(ScriptPosition),
 }
 
@@ -513,14 +612,29 @@ struct CallFrame {
 }
 
 struct NumericArray {
-    values: Vec<f64>,
+    values: Vec<syn::Value>,
     float: bool,
+    /// Declared extents; element selectors are flattened row-major.
+    dims: Vec<usize>,
+}
+
+/// Elements across all declared numeric or string arrays of one scope.
+const ARRAY_ELEMENTS: usize = 1 << 20;
+
+fn flat_index(dims: &[usize], selector: &[usize]) -> Option<usize> {
+    if selector.len() != dims.len() {
+        return None;
+    }
+    selector
+        .iter()
+        .zip(dims)
+        .try_fold(0usize, |at, (&i, &n)| (i < n).then(|| at * n + i))
 }
 
 #[derive(Default)]
 struct Fiber {
     pc: usize,
-    nums: BTreeMap<String, (f64, bool)>,
+    nums: BTreeMap<String, syn::Value>,
     arrays: BTreeMap<String, NumericArray>,
     strings: BTreeMap<String, ScriptString>,
     returns: [Option<String>; 8],
@@ -544,7 +658,7 @@ pub(crate) struct Runtime {
     boot: Option<mpsc::Receiver<Result<Program>>>,
     program: Option<Program>,
     init: usize,
-    globals: BTreeMap<String, (f64, bool)>,
+    globals: BTreeMap<String, syn::Value>,
     global_arrays: BTreeMap<String, NumericArray>,
     shared_strings: BTreeMap<String, ScriptString>,
     current: Fiber,
@@ -857,6 +971,7 @@ impl Runtime {
                 scripts: vec![],
                 canvas: crate::CANVAS,
                 sound: true,
+                compiled: None,
             },
         );
         vm.current.pc = program.labels[&entry];
@@ -894,7 +1009,7 @@ impl Runtime {
             match receiver.try_recv() {
                 Ok(found) => {
                     let p = found?;
-                    self.current.pc = p.labels["SYSTEM_START"];
+                    self.current.pc = p.entry;
                     self.program = Some(p);
                     self.boot = None;
                 }
@@ -916,6 +1031,10 @@ impl Runtime {
         Ok(())
     }
     fn expr(&self, raw: &str) -> Result<(f64, bool)> {
+        self.value(raw).map(|v| (v.f64(), v.is_float()))
+    }
+    /// Exact evaluation: integers keep all 64 bits.
+    fn value(&self, raw: &str) -> Result<syn::Value> {
         syn::expr(raw, |name, index| {
             // These describe CrySirror's virtual canvas, per-project sound
             // admission and writable save capability, not Windows APIs.
@@ -962,6 +1081,9 @@ impl Runtime {
                     Ok((255., false))
                 }
 
+                ("_INP", [code]) => digital(self.controls.code(*code)),
+                // CrySirror runs projects in release mode.
+                ("_DEBUGMODE", []) => Ok((0., false)),
                 ("_MEDIA_READONLY", []) => Ok((0., false)),
                 ("_MOUSE_X", []) => Ok((f64::from(self.pointer.point[0]), false)),
                 ("_MOUSE_Y", []) => Ok((f64::from(self.pointer.point[1]), false)),
@@ -992,30 +1114,35 @@ impl Runtime {
                     self.now.saturating_sub(self.start_ms.unwrap_or(self.now)) as f64,
                     false,
                 )),
-                (_, []) => self
-                    .current
-                    .nums
-                    .get(name)
-                    .or_else(|| self.globals.get(name))
-                    .copied()
-                    .with_context(|| format!("unbound YST variable @{name}")),
-                (_, [index]) => {
+                (_, []) => {
+                    return self
+                        .current
+                        .nums
+                        .get(name)
+                        .or_else(|| self.globals.get(name))
+                        .copied()
+                        .with_context(|| format!("unbound YST variable @{name}"));
+                }
+                (_, selector) => {
                     let array = self
                         .current
                         .arrays
                         .get(name)
                         .or_else(|| self.global_arrays.get(name))
                         .with_context(|| format!("unbound YST array @{name}"))?;
-                    let value = array
-                        .values
-                        .get(usize::try_from(*index)?)
+                    let selector = selector
+                        .iter()
+                        .map(|&i| usize::try_from(i))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    let value = flat_index(&array.dims, &selector)
+                        .and_then(|i| array.values.get(i))
                         .with_context(|| {
-                            format!("YST array index out of bounds: @{name}({index})")
+                            format!("YST array index out of bounds: @{name}{selector:?}")
                         })?;
-                    Ok((*value, array.float))
+                    return Ok(*value);
                 }
-                _ => bail!("unsupported multidimensional YST variable @{name}"),
             }
+            .map(|(v, float)| syn::Value::from_pair(v, float))
         })
     }
     fn n(&self, raw: &str) -> Result<f64> {
@@ -1046,9 +1173,13 @@ impl Runtime {
         Ok(self.expr(raw)?.0)
     }
     fn integer(&self, raw: &str, min: i32, max: i32) -> Result<i32> {
-        let x = self.n(raw)?.trunc();
+        let x = if raw.trim_start().starts_with(['$', '"']) {
+            self.n(raw)? as i64
+        } else {
+            self.value(raw)?.int()
+        };
         ensure!(
-            (f64::from(min)..=f64::from(max)).contains(&x),
+            (i64::from(min)..=i64::from(max)).contains(&x),
             "YST argument out of range: {raw}"
         );
         Ok(x as i32)
@@ -1076,9 +1207,19 @@ impl Runtime {
         hint: Option<bool>,
         global: bool,
     ) -> Result<()> {
+        ensure!(value.is_finite(), "YST variable value range");
+        self.write_num(variable, syn::Value::Flt(value), hint, global)
+    }
+    fn write_num(
+        &mut self,
+        variable: String,
+        value: syn::Value,
+        hint: Option<bool>,
+        global: bool,
+    ) -> Result<()> {
         if variable == "_MENUCODE" {
             ensure!(
-                hint.is_none() && value == 0.,
+                hint.is_none() && value.f64() == 0.,
                 "YST may only clear the pending menu code"
             );
             self.menu_code = 0;
@@ -1094,38 +1235,66 @@ impl Runtime {
             &mut self.current.nums
         };
         let float = hint
-            .or_else(|| dest.get(&variable).map(|v| v.1))
+            .or_else(|| dest.get(&variable).map(|v| v.is_float()))
             .context("YST assignment to undeclared variable")?;
         ensure!(
-            value.is_finite()
-                && value.abs() <= 9_007_199_254_740_992.
-                && (dest.len() < 512 || dest.contains_key(&variable)),
+            dest.len() < 65_536 || dest.contains_key(&variable),
             "YST variable budget"
         );
-        dest.insert(variable, (if float { value } else { value.trunc() }, float));
+        dest.insert(variable, value.as_type(float));
         Ok(())
+    }
+    /// `left op= rhs` for the nine YU-RIS assignment operators.
+    fn compound(&self, left: &str, op: &str, rhs: &str) -> Result<syn::Value> {
+        let value = self.value(rhs)?;
+        if op.is_empty() {
+            return Ok(value);
+        }
+        self.value(left)?.binary(value, op)
     }
     fn assign_array(
         &mut self,
         left: &str,
         rhs: Option<&str>,
-        arithmetic: f64,
+        op: &str,
         declare: Option<bool>,
         global: bool,
     ) -> Result<()> {
         let (name, index) = self.array_target(left)?;
-        let mut value = rhs.map(|v| self.n(v)).transpose()?.unwrap_or(0.);
-        if arithmetic != 0. {
-            ensure!(declare.is_none(), "YST compound array declaration");
-            value = self.n(left)? + arithmetic * value;
-        }
+        ensure!(
+            op.is_empty() || declare.is_none(),
+            "YST compound array declaration"
+        );
+        let value = match rhs {
+            Some(rhs) => self.compound(left, op, rhs)?,
+            None => syn::Value::Int(0),
+        };
         ensure!(
             declare.is_some() || rhs.is_some(),
             "missing YST array assignment value"
         );
-        self.write_array(name, index, value, declare, global)
+        self.write_array_num(name, index, value, declare, global)
     }
-    fn array_target(&self, raw: &str) -> Result<(String, usize)> {
+    /// Comma-separated element selectors or declared extents.
+    fn selectors(&self, raw: &str) -> Result<Vec<usize>> {
+        let mut out = Vec::new();
+        let (mut depth, mut quoted, mut start) = (0i32, false, 0);
+        for (i, c) in raw.char_indices().chain([(raw.len(), ',')]) {
+            match c {
+                '"' => quoted = !quoted,
+                '(' if !quoted => depth += 1,
+                ')' if !quoted => depth -= 1,
+                ',' if !quoted && depth == 0 => {
+                    ensure!(out.len() < 8, "YST array dimension budget");
+                    out.push(self.integer(&raw[start..i], 0, ARRAY_ELEMENTS as i32)? as usize);
+                    start = i + 1;
+                }
+                _ => {}
+            }
+        }
+        Ok(out)
+    }
+    fn array_target(&self, raw: &str) -> Result<(String, Vec<usize>)> {
         let (name, selector) = raw
             .trim()
             .split_once('(')
@@ -1133,9 +1302,7 @@ impl Runtime {
         let selector = selector
             .strip_suffix(')')
             .context("unclosed YST array selector")?;
-        let name = Self::variable(name)?;
-        let index = self.integer(selector, 0, 4096)? as usize;
-        Ok((name, index))
+        Ok((Self::variable(name)?, self.selectors(selector)?))
     }
     fn write_value(&mut self, raw: &str, value: f64) -> Result<()> {
         if raw.contains('(') {
@@ -1148,15 +1315,22 @@ impl Runtime {
     fn write_array(
         &mut self,
         name: String,
-        index: usize,
+        index: Vec<usize>,
         value: f64,
         declare: Option<bool>,
         global: bool,
     ) -> Result<()> {
-        ensure!(
-            value.is_finite() && value.abs() <= 9_007_199_254_740_992.,
-            "YST array value range"
-        );
+        ensure!(value.is_finite(), "YST array value range");
+        self.write_array_num(name, index, syn::Value::Flt(value), declare, global)
+    }
+    fn write_array_num(
+        &mut self,
+        name: String,
+        index: Vec<usize>,
+        value: syn::Value,
+        declare: Option<bool>,
+        global: bool,
+    ) -> Result<()> {
         let dest = if global
             || (declare.is_none()
                 && !self.current.arrays.contains_key(&name)
@@ -1169,45 +1343,46 @@ impl Runtime {
         if let Some(float) = declare {
             let prior = dest.get(&name).map_or(0, |a| a.values.len());
             let allocated = dest.values().map(|a| a.values.len()).sum::<usize>() - prior;
+            let len = index.iter().try_fold(1usize, |n, &d| n.checked_mul(d)).unwrap_or(0);
             ensure!(
-                index > 0 && allocated + index <= 4096,
+                len > 0 && allocated + len <= ARRAY_ELEMENTS,
                 "YST array allocation budget"
             );
             dest.insert(
                 name,
                 NumericArray {
-                    values: vec![if float { value } else { value.trunc() }; index],
+                    values: vec![value.as_type(float); len],
                     float,
+                    dims: index,
                 },
             );
         } else {
             let array = dest
                 .get_mut(&name)
                 .with_context(|| format!("unbound YST array @{name}"))?;
-            let slot = array
-                .values
-                .get_mut(index)
-                .with_context(|| format!("YST array index out of bounds: @{name}({index})"))?;
-            *slot = if array.float { value } else { value.trunc() };
+            let float = array.float;
+            let slot = flat_index(&array.dims, &index)
+                .and_then(|i| array.values.get_mut(i))
+                .with_context(|| format!("YST array index out of bounds: @{name}{index:?}"))?;
+            *slot = value.as_type(float);
         }
         Ok(())
     }
     fn assign(&mut self, raw: &str, declare: Option<bool>, global: bool) -> Result<()> {
         let Some((left, rhs)) = raw.split_once('=') else {
             if raw.contains('(') {
-                return self.assign_array(raw, None, 0., declare, global);
+                return self.assign_array(raw, None, "", declare, global);
             }
             return self.write(Self::variable(raw)?, 0., declare, global);
         };
-        let (left, math) = left
-            .trim_end()
-            .strip_suffix('+')
-            .map(|l| (l, 1.))
-            .or_else(|| left.trim_end().strip_suffix('-').map(|l| (l, -1.)))
-            .unwrap_or((left, 0.));
+        let trimmed = left.trim_end();
+        let (left, math) = ["+", "-", "*", "/", "%", "&", "|", "^"]
+            .into_iter()
+            .find_map(|op| trimmed.strip_suffix(op).map(|l| (l, op)))
+            .unwrap_or((left, ""));
         if self.embedded.is_some() && left.trim().starts_with("@L.I(") {
             ensure!(
-                !global && declare.is_none() && math == 0.,
+                !global && declare.is_none() && math.is_empty(),
                 "unsupported ERIS local write"
             );
             let key = source::legacy_local(left.trim())?;
@@ -1228,13 +1403,12 @@ impl Runtime {
         } else {
             Self::variable(left)?
         };
-        let value = self.n(rhs)?;
-        let next = if math == 0. {
-            value
+        let next = if rhs.trim_start().starts_with(['$', '"']) {
+            syn::Value::Flt(self.n(rhs)?)
         } else {
-            self.n(left)? + math * value
+            self.compound(left, math, rhs)?
         };
-        self.write(name, next, declare, global)
+        self.write_num(name, next, declare, global)
     }
     fn string_name(raw: &str) -> Result<String> {
         let var = raw
@@ -1259,18 +1433,40 @@ impl Runtime {
     fn string_expr(&self, raw: &str) -> Result<String> {
         let mut out = String::new();
         let mut quote = false;
+        let mut depth = 0i32;
         let mut start = 0;
+        // `$_CHR(n)` yields one byte; consecutive bytes form CP932 text.
+        let mut bytes: Vec<u8> = Vec::new();
+        let flush = |out: &mut String, bytes: &mut Vec<u8>| -> Result<()> {
+            if !bytes.is_empty() {
+                out.push_str(&source::decode(bytes).context("YST $_CHR byte sequence")?);
+                bytes.clear();
+            }
+            Ok(())
+        };
         let plus = raw
             .char_indices()
             .filter_map(|(i, c)| {
-                if c == '"' {
-                    quote = !quote;
+                match c {
+                    '"' => quote = !quote,
+                    '(' if !quote => depth += 1,
+                    ')' if !quote => depth -= 1,
+                    _ => {}
                 }
-                (c == '+' && !quote).then_some(i)
+                (c == '+' && !quote && depth == 0).then_some(i)
             })
             .chain(std::iter::once(raw.len()));
         for i in plus {
             let piece = raw[start..i].trim();
+            if let Some(code) = piece
+                .strip_prefix("$_CHR(")
+                .and_then(|p| p.strip_suffix(')'))
+            {
+                bytes.push(self.integer(code, 0, 255)? as u8);
+                start = i + 1;
+                continue;
+            }
+            flush(&mut out, &mut bytes)?;
             if piece.starts_with('"') {
                 let text = piece
                     .strip_prefix('"')
@@ -1328,12 +1524,12 @@ impl Runtime {
                 }
                 if piece.contains('(') {
                     let (name, slot) = self.string_array_target(piece)?;
-                    let ScriptString::Array(values) = self.read_string(&name)? else {
+                    let ScriptString::Array(values, dims) = self.read_string(&name)? else {
                         bail!("unbound YST string array")
                     };
                     out.push_str(
-                        values
-                            .get(slot)
+                        flat_index(dims, &slot)
+                            .and_then(|i| values.get(i))
                             .context("YST string array index out of bounds")?,
                     );
                     ensure!(out.len() <= 8192, "YST string budget");
@@ -1350,9 +1546,10 @@ impl Runtime {
                     out.push_str(text);
                 }
             }
-            ensure!(out.len() <= 8192, "YST string budget");
+            ensure!(out.len() <= 65_536, "YST string budget");
             start = i + 1;
         }
+        flush(&mut out, &mut bytes)?;
         Ok(out)
     }
     fn put_string(&mut self, raw: &str, text: String, declare: bool, global: bool) -> Result<()> {
@@ -1386,19 +1583,15 @@ impl Runtime {
         dest.insert(name, value);
         Ok(())
     }
-    fn string_array_target(&self, raw: &str) -> Result<(String, usize)> {
+    fn string_array_target(&self, raw: &str) -> Result<(String, Vec<usize>)> {
         let (name, selector) = raw
             .trim()
             .split_once('(')
             .context("expected YST string array")?;
-        let index = self.integer(
-            selector
-                .strip_suffix(')')
-                .context("unclosed YST string array selector")?,
-            0,
-            256,
-        )? as usize;
-        Ok((Self::string_name(name)?, index))
+        let selector = selector
+            .strip_suffix(')')
+            .context("unclosed YST string array selector")?;
+        Ok((Self::string_name(name)?, self.selectors(selector)?))
     }
     fn assign_string(&mut self, raw: &str, declare: bool, global: bool) -> Result<()> {
         let (name, rhs) = raw
@@ -1428,30 +1621,32 @@ impl Runtime {
                 let allocated: usize = dest
                     .iter()
                     .filter_map(|(k, v)| match v {
-                        ScriptString::Array(a) if k != &name => Some(a.len()),
+                        ScriptString::Array(a, _) if k != &name => Some(a.len()),
                         _ => None,
                     })
                     .sum();
+                let len = slot.iter().try_fold(1usize, |n, &d| n.checked_mul(d)).unwrap_or(0);
                 ensure!(
-                    slot > 0
-                        && allocated + slot <= 256
-                        && (dest.len() < 256 || dest.contains_key(&name))
-                        && value.len().saturating_mul(slot) <= 65_536,
+                    len > 0
+                        && allocated + len <= ARRAY_ELEMENTS / 4
+                        && (dest.len() < 4096 || dest.contains_key(&name))
+                        && value.len().saturating_mul(len) <= 1 << 22,
                     "YST declared string array budget"
                 );
-                dest.insert(name, ScriptString::Array(vec![value; slot]));
+                dest.insert(name, ScriptString::Array(vec![value; len], slot));
             } else {
-                let Some(ScriptString::Array(a)) = dest.get_mut(&name) else {
+                let Some(ScriptString::Array(a, dims)) = dest.get_mut(&name) else {
                     bail!("unbound YST string array ${name}")
                 };
+                let at = flat_index(dims, &slot);
                 ensure!(
-                    a.get(slot)
+                    at.and_then(|i| a.get(i))
                         .is_some_and(|old| a.iter().map(String::len).sum::<usize>() - old.len()
                             + value.len()
-                            <= 65_536),
+                            <= 1 << 22),
                     "YST string array index or budget"
                 );
-                a[slot] = value;
+                a[at.unwrap()] = value;
             }
             return Ok(());
         }
@@ -2708,6 +2903,19 @@ impl Runtime {
         }
         Ok(VmYield::BudgetExhausted)
     }
+    /// A label operand: a literal name, or in compiled programs a string
+    /// expression such as `$S + ".OVER"`.
+    fn label_target(&self, raw: &str) -> Result<String> {
+        let p = self.program.as_ref().context("YST label before program load")?;
+        let name = if p.compiled && raw.contains(['$', '"']) && raw.contains('+')
+            || p.compiled && raw.starts_with('$')
+        {
+            self.string_expr(raw)?
+        } else {
+            syn::value(raw).to_owned()
+        };
+        Ok(p.label_key(name.trim_start_matches('#')))
+    }
     fn task_id(&self, a: &syn::Args) -> Result<Option<TaskId>> {
         Ok(match (a.get("ID"), a.get("NO")) {
             (Some(name), None) => {
@@ -2792,7 +3000,7 @@ impl Runtime {
                 && !self.tasks.contains_key(&id),
             "YST task admission denied"
         );
-        let label = syn::value(a.get("#").context("missing YST task label")?).to_ascii_uppercase();
+        let label = self.label_target(a.get("#").context("missing YST task label")?)?;
         let pc = *self
             .program
             .as_ref()
@@ -3041,6 +3249,9 @@ impl Runtime {
                             }
                         }
                     }
+                    // ysv.ybn already declared a compiled project's globals.
+                    "G_INT" | "G_FLT" | "G_STR"
+                        if !global && self.program.as_ref().is_some_and(|p| p.compiled) => {}
                     "INT" | "G_INT" => self.assign(&raw, Some(false), global)?,
                     "FLT" | "G_FLT" => self.assign(&raw, Some(true), global)?,
                     "STR" | "G_STR" => self.assign_string(&raw, true, global)?,
@@ -3192,8 +3403,7 @@ impl Runtime {
                         if name == "GO" {
                             only(&a, &["#"])?;
                         }
-                        let target = syn::value(a.get("#").context("missing YST label")?)
-                            .to_ascii_uppercase();
+                        let target = self.label_target(a.get("#").context("missing YST label")?)?;
                         let pc = *self
                             .program
                             .as_ref()
@@ -3321,6 +3531,66 @@ impl Runtime {
                                 .context("YST loop counter overflow")?;
                             self.current.pc = r.start + 1;
                         }
+                    }
+                    "LOOPCONTINUE" => {
+                        let a = syn::args(&raw)?;
+                        only(&a, &["LV"])?;
+                        let n = a
+                            .get("LV")
+                            .map(|n| self.integer(n, 1, 64))
+                            .transpose()?
+                            .unwrap_or(1) as usize;
+                        ensure!(
+                            self.current.repeats.len() >= n,
+                            "YST LOOPCONTINUE outside active loop"
+                        );
+                        let keep = self.current.repeats.len() - n + 1;
+                        ensure!(
+                            self.current.repeats[keep - 1].call_depth == self.current.calls.len(),
+                            "YST LOOPCONTINUE crosses a GOSUB boundary"
+                        );
+                        self.current.repeats.truncate(keep);
+                        // The LOOPEND itself counts the iteration.
+                        self.current.pc = self.current.repeats[keep - 1].end;
+                    }
+                    "IFBREAK" => {
+                        let a = syn::args(&raw)?;
+                        only(&a, &["LV"])?;
+                        let n = a
+                            .get("LV")
+                            .map(|n| self.integer(n, 1, 64))
+                            .transpose()?
+                            .unwrap_or(1) as usize;
+                        let end = self.program.as_ref().unwrap().if_break.get(&at)
+                            .and_then(|levels| levels.get(n - 1))
+                            .copied()
+                            .context("YST IFBREAK level outside enclosing IF blocks")?;
+                        self.current.pc = end + 1;
+                    }
+                    // Compiled projects declare global, static and folder
+                    // variables in ysv.ybn; the 0.495 engine runs these, and
+                    // the debug/label/text-prefix stubs, as no-ops.
+                    "S_INT" | "S_FLT" | "S_STR" | "F_INT" | "F_FLT" | "F_STR" | "G_INT2"
+                    | "G_INT3" | "G_INT4" | "G_FLT2" | "G_FLT3" | "G_FLT4" | "G_STR2"
+                    | "G_STR3" | "G_STR4" | "IFBLEND" | "DEBUGLIST" | "PREP" | "LABEL"
+                    | "RETURNBREAK"
+                        if self.program.as_ref().is_some_and(|p| p.compiled) => {}
+                    "ERROR" => {
+                        // Per-command error-report switches; reporting is
+                        // CrySirror's, so only their names are validated.
+                        let a = syn::args(&raw)?;
+                        ensure!(
+                            a.keys().all(|k| k.starts_with("COM_") || k == "MODE"),
+                            "unsupported YST ERROR selector"
+                        );
+                    }
+                    "LABELINFO" => {
+                        let a = syn::args(&raw)?;
+                        only(&a, &["#", "EXIST", "LET"])?;
+                        ensure!(a.get("EXIST").is_some_and(|v| v == "1"), "unsupported YST LABELINFO selector");
+                        let label = self.label_target(a.get("#").context("missing YST LABELINFO label")?)?;
+                        let exists = self.program.as_ref().unwrap().labels.contains_key(&label);
+                        self.write_value(a.get("LET").context("missing YST LABELINFO LET")?, f64::from(u8::from(exists)))?;
                     }
                     "LOOPBREAK" => {
                         let a = syn::args(&raw)?;
@@ -3530,6 +3800,7 @@ mod branch_tests {
                 scripts: vec![],
                 canvas: [640, 480],
                 sound: true,
+                compiled: None,
             },
         );
         rt.program = Some(p);

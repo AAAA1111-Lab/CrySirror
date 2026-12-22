@@ -12,8 +12,28 @@ and `.txt` scenarios under `script/UserScript/`. CP932 decoding is strict.
 The adapter maintains the script counter, branch targets, title state and
 wait policy. CrySirror owns scoped file access, image decode, layer effects,
 text, input delivery, audio preparation/mixing, windowing and save storage.
-No packed release, compiled script execution, proprietary assets or
-third-party executable are included or required by this adapter.
+No proprietary assets or third-party executable are included or required
+by this adapter.
+
+The `yuris-yst` adapter also accepts compiled `ysbin` projects: YSTB
+scripts in either known layout, loose or inside root-level YPF packages,
+with the XOR key recovered from the scripts. They are lowered to YST
+statements and run by the same runtime. Opcode and system-variable names
+come from `ysc.ybn` or the stock per-release tables for 0.285–0.495
+([contract](../../docs/native-api/yuris.md#compiled-ysbin-projects),
+[evidence](../../docs/validation/yuris-compiled-ysbin.md)). No original
+compiled title has been run yet.
+
+The `yuris-ys119` adapter runs the 2003 generation (`pac/*.ypf` version
+118 with `ysbin/yst.dat` script version 119), whose fixed command set and
+built-in menus predate the `ybn` layout. Its VM keeps the original program
+counter, IF/GOSUB stacks, text queue, kidoku and backlog ring, the engine's
+native screens (title, side menu, options, choices, save/load, backlog and
+the extras screens) and byte-compatible `save/NNN.dat`, `save/pk.dat`,
+`save/save000.dat` and `yu-ris.dat` files. Layers, masks, rules, glyphs,
+image edits, audio, movies and storage are CrySirror's
+([contract](../../docs/native-api/yuris.md#script-version-119-2003-sydxmmexe),
+[evidence](../../docs/validation/yuris-ys119.md)).
 
 ```sh
 ./target/release/crysirror play '/path/to/system-folder' --detect-only
@@ -46,8 +66,9 @@ host does not reopen source files. Audio uses CrySirror's snapshot policy.
   scenario operations stop at the source filename and line.
 - Custom layouts, speaker boxes, text styling/reveal, backlog, native
   saves, richer sprite/audio effects, movie and E-mote are not equivalent.
-- This adapter does not read protected archives or compiled script
-  containers. No Windows executable is launched.
+- Title-specific YPF swap tables, releases older than 0.285 and releases
+  without `ysc.ybn` or a stock table are rejected. A YPF appended to an
+  executable is read as data; no Windows executable is launched.
 
 | Target | Verification |
 | --- | --- |

@@ -140,11 +140,66 @@ pub(super) fn assignment(source: &str) -> Result<(&str, &str)> {
     Ok((source, ""))
 }
 
-#[derive(Clone, Copy)]
-struct Num(f64, bool);
-impl Num {
-    fn binary(self, other: Self, op: &str) -> Result<Self> {
-        let (a, b, float) = (self.0, other.0, self.1 || other.1);
+/// A YU-RIS number: `@` variables hold 64-bit integers or doubles.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Value {
+    Int(i64),
+    Flt(f64),
+}
+impl Value {
+    pub fn f64(self) -> f64 {
+        match self {
+            Self::Int(i) => i as f64,
+            Self::Flt(f) => f,
+        }
+    }
+    pub fn is_float(self) -> bool {
+        matches!(self, Self::Flt(_))
+    }
+    /// Integer view; doubles truncate toward zero and saturate.
+    pub fn int(self) -> i64 {
+        match self {
+            Self::Int(i) => i,
+            Self::Flt(f) => f as i64,
+        }
+    }
+    pub fn from_pair(v: f64, float: bool) -> Self {
+        if float { Self::Flt(v) } else { Self::Int(v as i64) }
+    }
+    /// Coerce to a declared type.
+    pub fn as_type(self, float: bool) -> Self {
+        if float { Self::Flt(self.f64()) } else { Self::Int(self.int()) }
+    }
+    pub fn binary(self, other: Self, op: &str) -> Result<Self> {
+        let truth = |b: bool| Self::Int(i64::from(b));
+        if let (Self::Int(a), Self::Int(b)) = (self, other) {
+            return Ok(match op {
+                "+" => Self::Int(a.wrapping_add(b)),
+                "-" => Self::Int(a.wrapping_sub(b)),
+                "*" => Self::Int(a.wrapping_mul(b)),
+                "/" => {
+                    ensure!(b != 0, "YST division by zero");
+                    Self::Int(a.wrapping_div(b))
+                }
+                "%" => {
+                    ensure!(b != 0, "YST remainder by zero");
+                    Self::Int(a.wrapping_rem(b))
+                }
+                "&" => Self::Int(a & b),
+                "|" => Self::Int(a | b),
+                "^" => Self::Int(a ^ b),
+                "||" => truth(a != 0 || b != 0),
+                "&&" => truth(a != 0 && b != 0),
+                "==" => truth(a == b),
+                "!=" => truth(a != b),
+                "<=" => truth(a <= b),
+                ">=" => truth(a >= b),
+                "<" => truth(a < b),
+                ">" => truth(a > b),
+                _ => bail!("unsupported YST arithmetic operation"),
+            });
+        }
+        let (a, b) = (self.f64(), other.f64());
         let n = match op {
             "+" => a + b,
             "-" => a - b,
@@ -157,40 +212,38 @@ impl Num {
                 ensure!(b != 0., "YST remainder by zero");
                 a % b
             }
-            "||" => return Ok(Self(f64::from(u8::from(a != 0. || b != 0.)), false)),
-            "&&" => return Ok(Self(f64::from(u8::from(a != 0. && b != 0.)), false)),
-            "==" => return Ok(Self(f64::from(u8::from(a == b)), false)),
-            "!=" => return Ok(Self(f64::from(u8::from(a != b)), false)),
-            "<=" => return Ok(Self(f64::from(u8::from(a <= b)), false)),
-            ">=" => return Ok(Self(f64::from(u8::from(a >= b)), false)),
-            "<" => return Ok(Self(f64::from(u8::from(a < b)), false)),
-            ">" => return Ok(Self(f64::from(u8::from(a > b)), false)),
+            "&" | "|" | "^" => return Self::Int(self.int()).binary(Self::Int(other.int()), op),
+            "||" => return Ok(truth(a != 0. || b != 0.)),
+            "&&" => return Ok(truth(a != 0. && b != 0.)),
+            "==" => return Ok(truth(a == b)),
+            "!=" => return Ok(truth(a != b)),
+            "<=" => return Ok(truth(a <= b)),
+            ">=" => return Ok(truth(a >= b)),
+            "<" => return Ok(truth(a < b)),
+            ">" => return Ok(truth(a > b)),
             _ => bail!("unsupported YST arithmetic operation"),
         };
-        ensure!(
-            n.is_finite() && n.abs() <= 9_007_199_254_740_992.,
-            "YST numeric range"
-        );
-        Ok(Self(if float { n } else { n.trunc() }, float))
+        ensure!(n.is_finite(), "YST numeric range");
+        Ok(Self::Flt(n))
     }
 }
 
 pub(super) fn expr(
     source: &str,
-    var: impl Fn(&str, &[i64]) -> Result<(f64, bool)>,
-) -> Result<(f64, bool)> {
-    ensure!(source.len() <= 384, "YST expression budget");
+    var: impl Fn(&str, &[i64]) -> Result<Value>,
+) -> Result<Value> {
+    ensure!(source.len() <= 8192, "YST expression budget");
     let mut p = Expr { rest: source, var };
     let n = p.parse(0, 0, true)?;
     ensure!(p.rest.trim().is_empty(), "invalid YST expression: {source}");
-    Ok((n.0, n.1))
+    Ok(n)
 }
 
 struct Expr<'a, F> {
     rest: &'a str,
     var: F,
 }
-impl<F: Fn(&str, &[i64]) -> Result<(f64, bool)>> Expr<'_, F> {
+impl<F: Fn(&str, &[i64]) -> Result<Value>> Expr<'_, F> {
     fn take(&mut self, token: &str) -> bool {
         self.rest = self.rest.trim_start();
         if let Some(r) = self.rest.strip_prefix(token) {
@@ -200,17 +253,19 @@ impl<F: Fn(&str, &[i64]) -> Result<(f64, bool)>> Expr<'_, F> {
             false
         }
     }
-    fn parse(&mut self, minimum: u8, depth: u8, evaluate: bool) -> Result<Num> {
-        ensure!(depth <= 32, "YST expression nesting budget");
+    fn parse(&mut self, minimum: u8, depth: u8, evaluate: bool) -> Result<Value> {
+        ensure!(depth <= 64, "YST expression nesting budget");
         let mut lhs = if self.take("(") {
             let n = self.parse(0, depth + 1, evaluate)?;
             ensure!(self.take(")"), "unclosed YST parenthesis");
             n
         } else if self.take("-") {
-            let n = self.parse(6, depth + 1, evaluate)?;
-            Num(-n.0, n.1)
+            match self.parse(10, depth + 1, evaluate)? {
+                Value::Int(i) => Value::Int(i.wrapping_neg()),
+                Value::Flt(f) => Value::Flt(-f),
+            }
         } else if self.take("+") {
-            self.parse(6, depth + 1, evaluate)?
+            self.parse(10, depth + 1, evaluate)?
         } else if self.take("@") {
             let len = self
                 .rest
@@ -220,12 +275,12 @@ impl<F: Fn(&str, &[i64]) -> Result<(f64, bool)>> Expr<'_, F> {
             ensure!(len > 0, "missing YST variable name");
             let name = self.rest[..len].to_ascii_uppercase();
             self.rest = &self.rest[len..];
-            let mut indices = [0i64; 2];
+            let mut indices = [0i64; 8];
             let mut count = 0;
             if self.take("(") {
                 loop {
                     ensure!(count < indices.len(), "YST variable selector budget");
-                    indices[count] = self.parse(0, depth + 1, evaluate)?.0 as i64;
+                    indices[count] = self.parse(0, depth + 1, evaluate)?.int();
                     count += 1;
                     if !self.take(",") {
                         break;
@@ -234,47 +289,56 @@ impl<F: Fn(&str, &[i64]) -> Result<(f64, bool)>> Expr<'_, F> {
                 ensure!(self.take(")"), "unclosed YST variable index");
             }
             if evaluate {
-                let (value, float) = (self.var)(&name, &indices[..count])?;
-                Num(value, float)
+                (self.var)(&name, &indices[..count])?
             } else {
-                Num(0., false)
+                Value::Int(0)
             }
         } else if self.take("0x") || self.take("0X") {
             let len = self.rest.bytes().take_while(u8::is_ascii_hexdigit).count();
-            let value = u32::from_str_radix(&self.rest[..len], 16).context("YST hex literal")?;
+            let value = u64::from_str_radix(&self.rest[..len], 16).context("YST hex literal")?;
             self.rest = &self.rest[len..];
-            Num(f64::from(value), false)
+            Value::Int(value as i64)
         } else {
             let len = self
                 .rest
                 .bytes()
-                .take_while(|c| c.is_ascii_digit() || *c == b'.')
+                .take_while(|c| c.is_ascii_digit() || *c == b'.' || *c == b'e')
                 .count();
             let literal = &self.rest[..len];
-            let value = literal.parse::<f64>().context("YST decimal literal")?;
-            ensure!(
-                value.is_finite() && value.abs() <= 9_007_199_254_740_992.,
-                "YST literal range"
-            );
+            let value = if literal.contains(['.', 'e']) {
+                let f = literal.parse::<f64>().context("YST decimal literal")?;
+                ensure!(f.is_finite(), "YST literal range");
+                Value::Flt(f)
+            } else {
+                // Lowered i64::MIN is written as its negation's magnitude.
+                Value::Int(match literal.parse::<i64>() {
+                    Ok(i) => i,
+                    Err(_) if literal == "9223372036854775808" => i64::MIN,
+                    Err(_) => bail!("YST integer literal {literal}"),
+                })
+            };
             self.rest = &self.rest[len..];
-            Num(value, literal.contains('.'))
+            value
         };
         loop {
             self.rest = self.rest.trim_start();
             let Some((op, prec)) = [
                 ("||", 1),
                 ("&&", 2),
-                ("==", 3),
-                ("!=", 3),
-                ("<=", 3),
-                (">=", 3),
-                ("<", 3),
-                (">", 3),
-                ("+", 4),
-                ("-", 4),
-                ("*", 5),
-                ("/", 5),
-                ("%", 5),
+                ("==", 6),
+                ("!=", 6),
+                ("<=", 7),
+                (">=", 7),
+                ("<", 7),
+                (">", 7),
+                ("|", 3),
+                ("^", 4),
+                ("&", 5),
+                ("+", 8),
+                ("-", 8),
+                ("*", 9),
+                ("/", 9),
+                ("%", 9),
             ]
             .into_iter()
             .find(|(op, _)| self.rest.starts_with(op)) else {
@@ -284,7 +348,8 @@ impl<F: Fn(&str, &[i64]) -> Result<(f64, bool)>> Expr<'_, F> {
                 break;
             }
             self.take(op);
-            let short_circuit = (op == "||" && lhs.0 != 0.) || (op == "&&" && lhs.0 == 0.);
+            let short_circuit =
+                (op == "||" && lhs.f64() != 0.) || (op == "&&" && lhs.f64() == 0.);
             let rhs = self.parse(prec + 1, depth + 1, evaluate && !short_circuit)?;
             if evaluate {
                 lhs = lhs.binary(rhs, op)?;
@@ -343,24 +408,28 @@ MACRO[NAME=CG STR="GOSUB[#=FADE PSTR=$_M PINT2=$_M2]" DEF="''" DEF2="0"]"#,
     #[test]
     fn integer_promotion_comparison_and_index() {
         let resolve = |name: &str, index: &[i64]| match (name, index) {
-            ("REAL", []) => Ok((0.51, true)),
-            ("INDEXED", [2]) => Ok((2., false)),
+            ("REAL", []) => Ok(Value::Flt(0.51)),
+            ("INDEXED", [2]) => Ok(Value::Int(2)),
             _ => bail!("unknown test variable"),
         };
-        assert_eq!(expr("7/3*4 == 8", resolve).unwrap(), (1., false));
-        assert_eq!(expr("2*(1.0+@REAL)", resolve).unwrap(), (3.02, true));
-        assert_eq!(expr("@INDEXED(1+1) - 0x4", resolve).unwrap(), (-2., false));
+        assert_eq!(expr("7/3*4 == 8", resolve).unwrap(), Value::Int(1));
+        assert_eq!(expr("2*(1.0+@REAL)", resolve).unwrap(), Value::Flt(3.02));
+        assert_eq!(expr("@INDEXED(1+1) - 0x4", resolve).unwrap(), Value::Int(-2));
         assert!(expr("1/0", resolve).is_err());
         assert!(expr("2 .. 3", resolve).is_err());
         assert_eq!(
             expr("1 || 0 && @SKIPPED(0,2)", resolve).unwrap(),
-            (1., false)
+            Value::Int(1)
         );
         assert_eq!(
             expr("1 + 2 > 2 && 0 || @INDEXED(2) == 2", resolve).unwrap(),
-            (1., false)
+            Value::Int(1)
         );
-        assert_eq!(expr("0 && 1/0", resolve).unwrap(), (0., false));
+        assert_eq!(expr("0 && 1/0", resolve).unwrap(), Value::Int(0));
+        // 64-bit integers stay exact; bitwise operators bind below comparison.
+        assert_eq!(expr("9223372036854775807 - 1", resolve).unwrap(), Value::Int(i64::MAX - 1));
+        assert_eq!(expr("6 & 3 | 8 ^ 1", resolve).unwrap(), Value::Int(11));
+        assert_eq!(expr("-7 / 2", resolve).unwrap(), Value::Int(-3));
     }
 }
 

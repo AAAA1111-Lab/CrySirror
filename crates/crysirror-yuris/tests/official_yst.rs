@@ -35,7 +35,7 @@ fn boot(root: &Path, save: &Path) -> Runtime {
         json!({"schema":2,"name":"YU-RIS standalone sample","content_revision":"1",
         "assets":"game","canvas":if canvas == [0,0] { [1,1] } else { canvas },
         "clients":[{"name":"game","game":"yst-original",
-        "adapter":YST_ENGINE_ID,"config":YstConfig{scripts,canvas,sound}}]}),
+        "adapter":YST_ENGINE_ID,"config":YstConfig{scripts,canvas,sound,compiled:None}}]}),
     )
     .unwrap();
     let mut registry = AdapterRegistry::default();

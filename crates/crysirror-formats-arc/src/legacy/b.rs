@@ -9,6 +9,13 @@ pub(crate) static FORMATS: &[Legacy] = &[
         probe: Some(|s| magic(s, 0, b"YPF\0")),
         open: ypf,
     },
+    // Self-contained executables append YPF to the PE overlay. Selected
+    // explicitly; ordinary executables are not scanned by auto-detection.
+    Legacy {
+        id: "yuris/ypf-exe",
+        probe: None,
+        open: ypf_exe,
+    },
     Legacy {
         id: "yuka-script/ykc",
         probe: Some(|s| magic(s, 0, b"YKC001")),
@@ -104,11 +111,50 @@ fn ypf_tables() -> [[u8; 256]; 4] {
 /// YU-RIS YPF: name lengths are permuted through one of four known swap
 /// tables and name bytes are XORed by a key recovered from known extensions.
 fn ypf(s: &dyn AssetReader, cx: &DecodeContext) -> Result<Vec<Row>> {
-    let h = bytes(s, 0, 16, 16)?;
+    ypf_at(s, cx, 0)
+}
+
+/// The overlay begins after the furthest PE section; a 16-byte aligned
+/// `YSER` block there gives the YPF offset in its second dword.
+fn ypf_exe(s: &dyn AssetReader, cx: &DecodeContext) -> Result<Vec<Row>> {
+    let dos = bytes(s, 0, 0x40, 0x40)?;
+    ensure!(dos.starts_with(b"MZ"), "YPF executable lacks an MZ header");
+    let pe = u64::from(le32(&dos, 0x3c)?);
+    let file = bytes(s, pe, 24, 24)?;
+    ensure!(file.starts_with(b"PE\0\0"), "YPF executable lacks a PE header");
+    let sections = u64::from(u16::from_le_bytes([file[6], file[7]]));
+    let optional = u64::from(u16::from_le_bytes([file[20], file[21]]));
+    ensure!(sections <= 96, "PE section count");
+    let table = bytes(s, pe + 24 + optional, sections * 40, 96 * 40)?;
+    let overlay = table
+        .chunks_exact(40)
+        .map(|r| Ok(u64::from(le32(r, 20)?) + u64::from(le32(r, 16)?)))
+        .collect::<Result<Vec<_>>>()?
+        .into_iter()
+        .max()
+        .unwrap_or(0)
+        .next_multiple_of(16);
+    let len = s.len()?;
+    let window = (len.saturating_sub(overlay)).min(64 * 1024 * 1024);
+    let chunk = bytes(s, overlay, window, 64 * 1024 * 1024)?;
+    let at = (0..chunk.len().saturating_sub(8))
+        .step_by(16)
+        .find(|&i| &chunk[i..i + 4] == b"YSER")
+        .context("YSER block not found in executable overlay")?;
+    let base = overlay + at as u64 + u64::from(le32(&chunk, at + 4)?);
+    ensure!(magic(s, base, b"YPF\0")?, "YSER block does not lead to YPF");
+    ypf_at(s, cx, base)
+}
+
+fn ypf_at(s: &dyn AssetReader, cx: &DecodeContext, base: u64) -> Result<Vec<Row>> {
+    let h = bytes(s, base, 16, 16)?;
     let version = le32(&h, 4)?;
     let count = le32(&h, 8)? as usize;
     limits(cx, count)?;
-    let table = index(s, cx, 0x20, u64::from(le32(&h, 12)?))?;
+    if version == 118 {
+        return ypf_118(s, cx, base, count);
+    }
+    let table = index(s, cx, base + 0x20, u64::from(le32(&h, 12)?))?;
     let extra = if version == 0xDE {
         12
     } else if version >= 0x1D9 {
@@ -127,7 +173,7 @@ fn ypf(s: &dyn AssetReader, cx: &DecodeContext) -> Result<Vec<Row>> {
             let compressed = c.u8()? == 1;
             let size = u64::from(c.le32()?);
             let stored = u64::from(c.le32()?);
-            let offset = u64::from(c.le32()?);
+            let offset = base + u64::from(c.le32()?);
             c.take(extra)?;
             out.push((name, compressed, size, stored, offset));
         }
@@ -152,13 +198,34 @@ fn ypf(s: &dyn AssetReader, cx: &DecodeContext) -> Result<Vec<Row>> {
         .into_iter()
         .map(|(name, compressed, size, stored, offset)| {
             let name: Vec<u8> = name.iter().map(|b| b ^ key).collect();
-            let path = sjis(&name)?;
+            // Packed names keep the Windows separator, e.g. ysbin\\yst00000.ybn.
+            let path = sjis(&name)?.replace('\\', "/");
             Ok(if compressed {
                 Row::packed(path, offset, stored, size, Plan::Zlib)
             } else {
                 Row::raw(path, offset, stored)
             }
             .meta(serde_json::json!({"version": version, "name_key": key})))
+        })
+        .collect()
+}
+
+/// The 2003 layout (version 118): fixed 288-byte records holding a plain
+/// 256-byte name, then u32 zlib flag, size, stored size and offset.
+fn ypf_118(s: &dyn AssetReader, cx: &DecodeContext, base: u64, count: usize) -> Result<Vec<Row>> {
+    let table = index(s, cx, base + 0x20, count as u64 * 288)?;
+    table
+        .chunks_exact(288)
+        .map(|r| {
+            let path = sjis(zstr(&r[..256]))?.replace('\\', "/");
+            let (size, stored) = (u64::from(le32(r, 272)?), u64::from(le32(r, 276)?));
+            let offset = base + u64::from(le32(r, 280)?);
+            Ok(match le32(r, 268)? {
+                0 => Row::raw(path, offset, stored),
+                1 => Row::packed(path, offset, stored, size, Plan::Zlib),
+                other => bail!("YPF 118 entry compression {other}"),
+            }
+            .meta(serde_json::json!({"version": 118})))
         })
         .collect()
 }

@@ -1,8 +1,13 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::*;
 use crate::source_path::SourceFile;
+use crysirror_core::service::AssetReader;
+use crysirror_resource::DecodeContext;
 use crysirror_yuris::{self as yuris, Config};
-use std::io::Read;
+use std::{
+    io::{Read, Seek, SeekFrom},
+    sync::{Arc, Mutex},
+};
 
 fn bounded(root: &SourcePath, name: &str) -> Result<Vec<u8>> {
     let path = root.join(name).canonicalize()?;
@@ -51,7 +56,248 @@ fn collect_sources(
     Ok(())
 }
 
+struct Reader(Mutex<SourceFile>);
+impl AssetReader for Reader {
+    fn len(&self) -> crysirror_core::Result<u64> {
+        self.0
+            .lock()
+            .map_err(|_| crysirror_core::Error::Invalid("YPF source lock"))?
+            .metadata()
+            .map(|m| m.len())
+            .map_err(|e| crysirror_core::Error::Io(e.to_string()))
+    }
+    fn read_at(&self, at: u64, out: &mut [u8]) -> crysirror_core::Result<usize> {
+        let mut f = self
+            .0
+            .lock()
+            .map_err(|_| crysirror_core::Error::Invalid("YPF source lock"))?;
+        f.seek(SeekFrom::Start(at))
+            .and_then(|_| f.read(out))
+            .map_err(|e| crysirror_core::Error::Io(e.to_string()))
+    }
+}
+
+/// Cheap precheck for a self-contained executable: a 16-byte aligned
+/// `YSER` block within the first MiB after the last PE section.
+fn has_embedded_ypf(reader: &dyn AssetReader) -> Result<bool> {
+    let read = |at: u64, n: usize| -> Result<Vec<u8>> {
+        let mut buf = vec![0; n];
+        let mut done = 0;
+        while done < n {
+            let got = reader.read_at(at + done as u64, &mut buf[done..])?;
+            if got == 0 {
+                break;
+            }
+            done += got;
+        }
+        buf.truncate(done);
+        Ok(buf)
+    };
+    let le = |b: &[u8], i: usize| b.get(i..i + 4).map(|v| u32::from_le_bytes(v.try_into().unwrap()));
+    let dos = read(0, 0x40)?;
+    let Some(pe) = dos.starts_with(b"MZ").then(|| le(&dos, 0x3c)).flatten() else {
+        return Ok(false);
+    };
+    let file = read(u64::from(pe), 24)?;
+    if !file.starts_with(b"PE\0\0") || file.len() < 24 {
+        return Ok(false);
+    }
+    let sections = usize::from(u16::from_le_bytes([file[6], file[7]])).min(96);
+    let optional = u64::from(u16::from_le_bytes([file[20], file[21]]));
+    let table = read(u64::from(pe) + 24 + optional, sections * 40)?;
+    let overlay = table
+        .chunks_exact(40)
+        .filter_map(|r| Some(u64::from(le(r, 20)?) + u64::from(le(r, 16)?)))
+        .max()
+        .unwrap_or(0)
+        .next_multiple_of(16);
+    let head = read(overlay, 1 << 20)?;
+    Ok(head.chunks_exact(16).any(|c| c.starts_with(b"YSER")))
+}
+
+const YBN_LIST: &str = "ysbin/yst_list.ybn";
+const YBN_CONFIG: &str = "ysbin/yscfg.ybn";
+
+/// Compiled `ysbin` scripts, loose or inside YPF packages. The compiled
+/// script index must parse; a `.ypf` name or an executable alone is not
+/// accepted as a YU-RIS project.
+fn detect_compiled(dir: &SourcePath, name: &str) -> Result<Option<Plan>> {
+    let root = dir.canonicalize()?;
+    let read_loose = |path: &str| -> Result<Option<Vec<u8>>> {
+        if !dir.join(path).is_file() {
+            return Ok(None);
+        }
+        let full = dir.join(path).canonicalize()?;
+        ensure!(full.starts_with(&root), "YU-RIS ysbin escapes game root");
+        let mut data = Vec::new();
+        SourceFile::open(full)?.take(16 * 1024 * 1024 + 1).read_to_end(&mut data)?;
+        ensure!(data.len() <= 16 * 1024 * 1024, "YU-RIS ysbin index too large");
+        Ok(Some(data))
+    };
+    let mut mounts = Vec::new();
+    let mut list = read_loose(YBN_LIST)?;
+    let mut config = read_loose(YBN_CONFIG)?;
+    let mut evidence = list.as_ref().map(|_| YBN_LIST.to_owned());
+    let format = crysirror_formats_arc::legacy_archive("yuris/ypf")
+        .context("YU-RIS YPF shared format unavailable")?;
+    let cx = DecodeContext::new(crysirror_core::state::ClientId(0));
+    // Later mounts shadow earlier ones: base packages first, then the
+    // engine's update1.ypf .. update9.ypf patches in ascending order.
+    let update = |n: &str| {
+        let n = n.to_ascii_lowercase();
+        n.strip_prefix("update")
+            .and_then(|r| r.strip_suffix(".ypf"))
+            .and_then(|d| d.parse::<u8>().ok())
+            .filter(|d| (1..=9).contains(d))
+    };
+    let exe_format = crysirror_formats_arc::legacy_archive("yuris/ypf-exe")
+        .context("YU-RIS executable YPF shared format unavailable")?;
+    let mut packages = Vec::new();
+    for n in listing(dir)? {
+        let lower = n.to_ascii_lowercase();
+        if lower.ends_with(".ypf") {
+            packages.push((n, false));
+        } else if lower.ends_with(".exe") && dir.join(&n).is_file() {
+            // Self-contained releases carry the base package in the program.
+            let full = dir.join(&n).canonicalize()?;
+            ensure!(full.starts_with(&root), "executable escapes game directory");
+            if has_embedded_ypf(&Reader(Mutex::new(SourceFile::open(full)?)))? {
+                packages.push((n, true));
+            }
+        }
+    }
+    packages.sort_by_key(|(n, exe)| (!exe, update(n), n.to_ascii_lowercase()));
+    for (source, exe) in packages {
+        let full = dir.join(&source).canonicalize()?;
+        ensure!(full.starts_with(&root), "YPF escapes game directory");
+        let reader: Arc<dyn AssetReader> = Arc::new(Reader(Mutex::new(SourceFile::open(full)?)));
+        let Ok(archive) = (if exe { &exe_format } else { &format }).open(reader, &cx) else {
+            continue;
+        };
+        for entry in archive.entries() {
+            let path = entry.path.replace('\\', "/").to_ascii_lowercase();
+            let slot = match path.as_str() {
+                // A later package (an update) shadows the earlier copy.
+                YBN_LIST => &mut list,
+                YBN_CONFIG => &mut config,
+                _ => continue,
+            };
+            *slot = Some(crysirror_resource::read_all(
+                archive.open(entry.id, &cx)?.as_ref(),
+                16 * 1024 * 1024,
+            )?);
+            if path == YBN_LIST {
+                evidence = Some(format!("{source}:{}", entry.path));
+            }
+        }
+        mounts.push(ArchiveMount {
+            fallback: false,
+            source,
+            target: "".into(),
+            options: json!({"format": if exe { "yuris/ypf-exe" } else { "yuris/ypf" }}),
+        });
+    }
+    let Some(list) = list else {
+        return Ok(None);
+    };
+    if !yuris::is_compiled_list(&list) {
+        return Ok(None);
+    }
+    let canvas = yuris::compiled_canvas(&config.context("compiled YU-RIS project lacks ysbin/yscfg.ybn")?)?;
+    let config = yuris::YstConfig {
+        scripts: vec![],
+        canvas,
+        sound: true,
+        compiled: Some("ysbin".into()),
+    };
+    config.validate()?;
+    Ok(Some(Plan {
+        engine: "YU-RIS (compiled ysbin)",
+        project: project(name, canvas, yuris::YST_ENGINE_ID, serde_json::to_value(config)?),
+        evidence: evidence
+            .into_iter()
+            .map(|path| FileEvidence { path, identity: None })
+            .collect(),
+        profiles: Default::default(),
+        mounts,
+    }))
+}
+
+/// The 2003 generation: `pac/*.ypf` (version 118) holding `ysbin/yst.dat`
+/// of script version 119. The engine reads a loose file first, then
+/// `pac/update1.ypf`, then the named package; fallback mounts in that order
+/// reproduce the lookup.
+fn detect_ys119(dir: &SourcePath, name: &str) -> Result<Option<Plan>> {
+    let pac = dir.join("pac");
+    if !pac.is_dir() {
+        return Ok(None);
+    }
+    let root = dir.canonicalize()?;
+    let format = crysirror_formats_arc::legacy_archive("yuris/ypf")
+        .context("YU-RIS YPF shared format unavailable")?;
+    let cx = DecodeContext::new(crysirror_core::state::ClientId(0));
+    let mut packages: Vec<String> = listing(&pac)?
+        .into_iter()
+        .filter(|n| n.to_ascii_lowercase().ends_with(".ypf") && pac.join(n).is_file())
+        .collect();
+    // update1.ypf shadows the base packages.
+    packages.sort_by_key(|n| (!n.eq_ignore_ascii_case("update1.ypf"), n.to_ascii_lowercase()));
+    let (mut yst, mut cfg, mut evidence, mut mounts) = (None, None, None, Vec::new());
+    for source in packages {
+        let full = pac.join(&source).canonicalize()?;
+        ensure!(full.starts_with(&root), "YPF escapes game directory");
+        let reader: Arc<dyn AssetReader> = Arc::new(Reader(Mutex::new(SourceFile::open(full)?)));
+        let Ok(archive) = format.open(reader, &cx) else {
+            continue;
+        };
+        for entry in archive.entries() {
+            let path = entry.path.replace('\\', "/").to_ascii_lowercase();
+            let slot = match path.as_str() {
+                "ysbin/yst.dat" => &mut yst,
+                "ysbin/yscfg.dat" => &mut cfg,
+                _ => continue,
+            };
+            // The first (highest priority) package holding a file wins.
+            if slot.is_none() {
+                *slot = Some(crysirror_resource::read_all(archive.open(entry.id, &cx)?.as_ref(), 65_536)?);
+                if path == "ysbin/yst.dat" {
+                    evidence = Some(format!("pac/{source}:{}", entry.path));
+                }
+            }
+        }
+        mounts.push(ArchiveMount {
+            fallback: true,
+            source: format!("pac/{source}"),
+            target: "".into(),
+            options: json!({"format": "yuris/ypf"}),
+        });
+    }
+    let (Some(yst), Some(cfg)) = (yst, cfg) else {
+        return Ok(None);
+    };
+    let Some(config) = yuris::ys119_project(&yst, &cfg)? else {
+        return Ok(None);
+    };
+    let canvas = config.canvas;
+    Ok(Some(Plan {
+        engine: "YU-RIS (2003 ysbin, script version 119)",
+        project: project(name, canvas, yuris::YS119_ENGINE_ID, serde_json::to_value(config)?),
+        evidence: evidence
+            .into_iter()
+            .map(|path| FileEvidence { path, identity: None })
+            .collect(),
+        profiles: Default::default(),
+        mounts,
+    }))
+}
+
 pub(super) fn detect(dir: &SourcePath, name: &str) -> Result<Option<Plan>> {
+    if let Some(plan) = detect_ys119(dir, name)? {
+        return Ok(Some(plan));
+    }
+    if let Some(plan) = detect_compiled(dir, name)? {
+        return Ok(Some(plan));
+    }
     // Original loose authoring structure. Archives and executable names alone
     // are not proof of a supported profile.
     let cfg = "system/ysconfig.txt";
@@ -126,6 +372,7 @@ fn detect_yst(dir: &SourcePath, name: &str) -> Result<Option<Plan>> {
         scripts,
         canvas,
         sound,
+        compiled: None,
     };
     config.validate()?;
     Ok(Some(Plan {
@@ -154,6 +401,36 @@ fn detect_yst(dir: &SourcePath, name: &str) -> Result<Option<Plan>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compiled_ysbin_selects_the_yst_runtime_with_project_screen_size() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ysbin = tmp.path().join("ysbin");
+        std::fs::create_dir(&ysbin).unwrap();
+        let mut list = b"YSTL".to_vec();
+        for v in [495u32, 1, 0, 14] {
+            list.extend_from_slice(&v.to_le_bytes());
+        }
+        list.extend_from_slice(b"script\\a.yst\0\0");
+        list.extend_from_slice(&[0; 20]);
+        std::fs::write(ysbin.join("yst_list.ybn"), &list).unwrap();
+        let root = SourcePath::local(tmp.path());
+        assert!(
+            detect(&root, "g").is_err(),
+            "a compiled index without yscfg.ybn must fail visibly"
+        );
+        let mut cfg = b"YSCF".to_vec();
+        for v in [495u32, 0, 0, 1280, 720] {
+            cfg.extend_from_slice(&v.to_le_bytes());
+        }
+        std::fs::write(ysbin.join("yscfg.ybn"), &cfg).unwrap();
+        let plan = detect(&root, "g").unwrap().unwrap();
+        assert_eq!(plan.project["clients"][0]["adapter"], yuris::YST_ENGINE_ID);
+        assert_eq!(plan.project["clients"][0]["config"]["compiled"], "ysbin");
+        assert_eq!(plan.project["canvas"], json!([1280, 720]));
+        std::fs::write(ysbin.join("yst_list.ybn"), b"YSTLnot an index").unwrap();
+        assert!(detect(&root, "g").unwrap().is_none());
+    }
 
     #[test]
     fn standalone_yst_uses_plain_bootstrap_and_native_canvas() {

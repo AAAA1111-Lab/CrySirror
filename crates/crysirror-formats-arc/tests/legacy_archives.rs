@@ -310,6 +310,76 @@ fn fvp_bin_reads_string_pool() {
 
 #[test]
 fn yuris_ypf_guesses_name_table_and_key() {
+    let (ypf, body) = ypf_fixture("ysbin/yst00000.ybn");
+    assert_eq!(
+        extract("yuris/ypf", ypf, true),
+        vec![
+            ("ysbin/yst00000.ybn".into(), body),
+            ("cg.png".into(), b"PNG".to_vec())
+        ]
+    );
+}
+
+#[test]
+fn yuris_ypf_in_executable_overlay_uses_yser_offset_and_slash_paths() {
+    let (ypf, body) = ypf_fixture("ysbin\\yst00000.ybn");
+    let mut exe = vec![0u8; 0x40];
+    exe[..2].copy_from_slice(b"MZ");
+    exe[0x3c..0x40].copy_from_slice(&le(0x40));
+    exe.extend(b"PE\0\0");
+    let mut coff = [0u8; 20];
+    coff[2] = 1; // one section
+    exe.extend(coff);
+    let mut section = [0u8; 40];
+    section[16..20].copy_from_slice(&le(0x100));
+    section[20..24].copy_from_slice(&le(0x100));
+    exe.extend(section);
+    exe.resize(0x200, 0);
+    exe.extend(b"YSER");
+    exe.extend(le(0x10));
+    exe.resize(0x210, 0);
+    exe.extend(ypf);
+    assert_eq!(
+        extract("yuris/ypf-exe", exe, false),
+        vec![
+            ("ysbin/yst00000.ybn".into(), body),
+            ("cg.png".into(), b"PNG".to_vec())
+        ]
+    );
+}
+
+#[test]
+fn yuris_ypf_118_reads_fixed_plain_records() {
+    let body = b"YSTB script".to_vec();
+    let packed = zlib(&body);
+    let mut ypf = b"YPF\0".to_vec();
+    ypf.extend(le(118));
+    ypf.extend(le(2));
+    ypf.resize(0x20, 0);
+    let data = 0x20 + 2 * 288;
+    for (name, flag, size, stored, at) in [
+        ("ysbin\\yst00001.dat", 1, body.len(), packed.len(), data),
+        ("cg\\white.bmp", 0, 2, 2, data + packed.len()),
+    ] {
+        let mut r = fixed(name.as_bytes(), 256);
+        r.extend([0; 12]);
+        for v in [flag, size as u32, stored as u32, at as u32, 0] {
+            r.extend(le(v));
+        }
+        ypf.extend(r);
+    }
+    ypf.extend(packed);
+    ypf.extend(b"BM");
+    assert_eq!(
+        extract("yuris/ypf", ypf, true),
+        vec![
+            ("ysbin/yst00001.dat".into(), body),
+            ("cg/white.bmp".into(), b"BM".to_vec())
+        ]
+    );
+}
+
+fn ypf_fixture(first: &str) -> (Vec<u8>, Vec<u8>) {
     let key = 0x5Au8;
     let mut table = Vec::new();
     let body = b"ybn script".to_vec();
@@ -318,7 +388,7 @@ fn yuris_ypf_guesses_name_table_and_key() {
     let mut entries = Vec::new();
     for (name, compressed, size, stored) in [
         (
-            "ysbin/yst00000.ybn",
+            first,
             1u8,
             body.len() as u32,
             packed.len() as u32,
@@ -364,13 +434,7 @@ fn yuris_ypf_guesses_name_table_and_key() {
     ypf.extend(table);
     ypf.extend(packed);
     ypf.extend(b"PNG");
-    assert_eq!(
-        extract("yuris/ypf", ypf, true),
-        vec![
-            ("ysbin/yst00000.ybn".into(), body),
-            ("cg.png".into(), b"PNG".to_vec())
-        ]
-    );
+    (ypf, body)
 }
 
 #[test]

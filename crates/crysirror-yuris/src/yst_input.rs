@@ -46,6 +46,8 @@ impl Counter {
 #[derive(Default)]
 pub(super) struct Controls {
     keys: [Counter; 9],
+    /// `_INP(code)` counters by Windows virtual-key code (mouse 1, 2, 4).
+    codes: Vec<Counter>,
     pads: Vec<(u32, [Counter; 21])>,
     last_key: i32,
     available: bool,
@@ -79,8 +81,21 @@ impl Controls {
             );
         }
         self.keys[KEY_X].observe(keyboard && extra & extended_keys::KEY_X != 0, false);
+        if self.codes.is_empty() {
+            self.codes = vec![Counter::default(); 256];
+        }
+        for (code, counter) in self.codes.iter_mut().enumerate() {
+            let held = match buttons::windows_virtual_key(code as u32) {
+                Some(mask) => keyboard && keys.buttons_down & mask != 0,
+                None => code == 0x58 && keyboard && extra & extended_keys::KEY_X != 0,
+            };
+            let edge = buttons::windows_virtual_key(code as u32)
+                .is_some_and(|mask| keyboard && keys.buttons_pressed & mask != 0);
+            counter.observe(held, edge);
+        }
         if consumed {
             self.keys.iter_mut().for_each(|k| k.pressed = false);
+            self.codes.iter_mut().for_each(|k| k.pressed = false);
         }
         self.available = source.is_some();
         let Some(s) = source else {
@@ -121,6 +136,7 @@ impl Controls {
 
     pub fn advance(&mut self) {
         self.keys.iter_mut().for_each(Counter::advance);
+        self.codes.iter_mut().for_each(Counter::advance);
         for (_, counters) in &mut self.pads {
             counters.iter_mut().for_each(Counter::advance);
         }
@@ -128,6 +144,11 @@ impl Controls {
 
     pub fn last_key(&self) -> i32 {
         self.last_key
+    }
+    /// `_INP(code)`: the same press counter as `_KEY_*`, by key code.
+    pub fn code(&self, code: i64) -> Option<i32> {
+        let code = usize::try_from(code).ok().filter(|c| *c < 256)?;
+        Some(self.codes.get(code).map_or(0, |c| c.value))
     }
     pub fn key(&self, name: &str) -> Option<i32> {
         let i = match name {
