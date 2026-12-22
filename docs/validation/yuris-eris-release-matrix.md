@@ -225,8 +225,7 @@ The same release test checks the roll at the authored (432, 620) start,
 the (-1140) vertical endpoint, the delayed entrance of the second
 background, the midpoint of the last five-second black overlay, sprite
 cleanup, and return to the unlocked menu. Holding Ctrl and pressing Enter
-did not shorten the authored 20- and 30-second unskippable waits. This checks
-Runtime layers, not Metal output or the original Windows image. Global
+did not shorten the authored 20- and 30-second unskippable waits. Global
 integer state is scoped to the CrySirror snapshot, not an original
 persistent global save file. LSP skip mode is exercised for timed waits,
 not for every original animation acceleration path.
@@ -234,6 +233,14 @@ not for every original animation acceleration path.
 Release Runtime: 3/3 tests per β3 package, and 1/1 each on β4.5,
 β4.7, and β4.8 (9/9 total). The native YST mouse-game handoff
 (`ERIS.OFF` / `ERIS.ON`) is separate and has not passed.
+
+The exact release desktop build at `bc6e9103` also replayed both unchanged
+projects on Apple M4 Max Metal. The 800 × 600 captures cover the unlocked
+menu, background changes and scrolling, and the last fade; both logs show
+the original five-entry menu again at frame 8301. On each release, measured
+mean RGB decreased from (181.4, 177.9, 218.7) at frame 8000 to
+(93.8, 90.3, 110.6) at frame 8210 during that fade. This was offscreen with
+output audio disabled; it is not original Windows framebuffer parity.
 
 ## Remaining distinctions
 
