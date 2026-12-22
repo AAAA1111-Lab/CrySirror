@@ -271,9 +271,23 @@ dialogue. The release test checks the actual four PNGs from the original
 main design: backing (0, 20), July (10, 34), day 21 (76, 34), and Friday
 (148, 34). A fresh Runtime restores the visible four layers and the
 original dialogue from a CrySirror snapshot. 5/5 tests per β3 version and
-1/1 per β4 version (13/13 overall). This is Runtime layer evidence only;
-the styled lines after the first dialogue and the whole Basic route have
-not yet been verified.
+1/1 per β4 version (13/13 overall). An exact desktop build at
+`094ec308` captured both original Basic introductions at 800 × 600 on
+Apple M4 Max Metal, with the original first dialogue and the four
+authored date positions in both runtime receipts.
+
+## β3 inline dialogue color and size
+
+The original Basic line now preserves the normal prefix and suffix around
+the cyan TC span, and the following authored line uses the default style.
+The original maze hint uses its authored `TX.SIZE.LL=48` for the cyan
+star and the normal size/color immediately after it. The exact unchanged
+routes were checked on both original archives in release Runtime (13/13
+including the existing routes and three β4 controls). Styled runs reuse
+the host font's advances and ascent for wrapping/baseline alignment.
+This checks solid TC, line-local reset and the named inline TS case;
+it does not establish gradients, independently sized axes, standalone
+TS commands, full Basic tutorial completion, or original Windows parity.
 
 ## Remaining distinctions
 

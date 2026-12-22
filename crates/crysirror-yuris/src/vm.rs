@@ -34,6 +34,8 @@ const CURTAIN: u32 = 0x7901;
 const TEXT: u32 = 0x7902;
 const TEXT_BACK: u32 = 0x7903;
 const LEGACY_DATE: u32 = 0x7904;
+const STYLED_TEXT: u32 = 0x7980;
+const STYLED_TEXT_SLOTS: u32 = 48;
 const TITLE: u32 = 0x7920;
 const CHOICE: u32 = 0x7940;
 const LEGACY_PORTRAIT: u32 = 0x79c0;
@@ -170,6 +172,7 @@ struct Sources {
     stand_routes: StandRoutes,
     portraits: legacy::Portraits,
     date_design: Option<legacy::DateDesign>,
+    message_sizes: BTreeMap<String, u16>,
     identity: [u8; 32],
     bundle: SourceBundle,
 }
@@ -323,6 +326,12 @@ impl Sources {
             .map(legacy::DateDesign::parse)
             .transpose()?
             .flatten();
+        let message_sizes = bundle
+            .legacy_main
+            .as_deref()
+            .map(legacy::message_sizes)
+            .transpose()?
+            .unwrap_or_default();
         Ok(Self {
             code,
             title,
@@ -335,6 +344,7 @@ impl Sources {
             stand_routes,
             portraits,
             date_design,
+            message_sizes,
             identity: hash.finalize().into(),
             bundle,
         })
@@ -605,7 +615,8 @@ impl Runtime {
     fn paint_title(&mut self, h: &mut dyn HostServices, replace: bool) -> Result<()> {
         let mut ops = Vec::new();
         if replace {
-            ops.extend([BG, CURTAIN, TEXT, TEXT_BACK].into_iter().map(remove));
+            ops.extend([BG, CURTAIN].into_iter().map(remove));
+            ops.extend(clear_dialogue());
             ops.extend((LEGACY_DATE..LEGACY_DATE + 4).map(remove));
             ops.extend((0..24).map(|i| remove(TITLE + i)));
             ops.extend(self.end_portrait_fade());
@@ -806,20 +817,107 @@ impl Runtime {
         } else {
             text
         };
-        ensure!(
-            !text.contains('\\') && text.chars().count() < 240,
-            "unsupported ERIS inline text control or long page"
-        );
+        ensure!(text.chars().count() < 240, "ERIS long page");
         self.publish_portraits(h)?;
-        self.submit(h,vec![
-            put(TEXT_BACK,1200,[18,425,764,157],json!({"kind":"solid","color":[0,0,0,140]})),
-            put(TEXT,1201,[41,451,716,107],json!({"kind":"text","text":text,"font":self.config.font,"size":23,"color":[239,246,255,255]})),
-        ])?;
-        self.s_mut().transcript = text.into();
+        let mut ops = clear_dialogue();
+        ops.push(put(
+            TEXT_BACK,
+            1200,
+            [18, 425, 764, 157],
+            json!({"kind":"solid","color":[0,0,0,140]}),
+        ));
+        if self.config.profile == Profile::Eris092 && text.contains('\\') {
+            let runs = legacy::message_runs(text, &self.src().message_sizes)?;
+            let plain: String = runs.iter().map(|r| r.text.as_str()).collect();
+            ops.extend(self.styled_text(h, &runs)?);
+            self.s_mut().transcript = plain;
+        } else {
+            ensure!(!text.contains('\\'), "unsupported ERIS inline text control");
+            ops.push(put(TEXT,1201,[41,451,716,107],json!({"kind":"text","text":text,"font":self.config.font,"size":23,"color":[239,246,255,255]})));
+            self.s_mut().transcript = text.into();
+        }
+        self.submit(h, ops)?;
         if !keep {
             self.s_mut().wait = Wait::Text;
         }
         Ok(())
+    }
+
+    fn styled_text(
+        &self,
+        h: &mut dyn HostServices,
+        runs: &[legacy::MessageRun],
+    ) -> Result<Vec<Value>> {
+        let font = h.text_measurement(self.client)?;
+        let name = &self.config.font;
+        let mut lines = vec![Vec::<(legacy::MessageRun, f32, f32, f32)>::new()];
+        let mut width = 0.0;
+        for run in runs {
+            if run.text == "\n" {
+                lines.push(Vec::new());
+                width = 0.;
+                continue;
+            }
+            let mut fragment = run.clone();
+            fragment.text.clear();
+            for c in run.text.chars() {
+                fragment.text.push(c);
+                if width
+                    + font
+                        .measure_simple(name, run.size.into(), &fragment.text)?
+                        .advance
+                    > 716.
+                {
+                    fragment.text.pop();
+                    if !fragment.text.is_empty() {
+                        let m = font.measure_simple(name, run.size.into(), &fragment.text)?;
+                        lines.last_mut().unwrap().push((
+                            fragment.clone(),
+                            m.advance,
+                            m.ascent,
+                            m.line_height,
+                        ));
+                    }
+                    lines.push(Vec::new());
+                    width = 0.;
+                    fragment.text.clear();
+                    fragment.text.push(c);
+                }
+            }
+            if !fragment.text.is_empty() {
+                let m = font.measure_simple(name, run.size.into(), &fragment.text)?;
+                width += m.advance;
+                lines
+                    .last_mut()
+                    .unwrap()
+                    .push((fragment, m.advance, m.ascent, m.line_height));
+            }
+        }
+        let mut draws = vec![];
+        let mut y = 451.0_f32;
+        for line in lines {
+            let ascent = line.iter().map(|part| part.2).fold(0., f32::max);
+            let line_height = line.iter().map(|part| part.3).fold(23., f32::max);
+            let mut x = 41.0_f32;
+            for (run, advance, run_ascent, _) in line {
+                ensure!(
+                    draws.len() < STYLED_TEXT_SLOTS as usize,
+                    "ERIS styled text layer budget"
+                );
+                let top = y + ascent - run_ascent;
+                if top < 558. {
+                    draws.push(json!({"op":"put","layer":{
+                        "id":STYLED_TEXT + draws.len() as u32,
+                        "rect":[x,top,(757.-x).max(1.),(558.-top).max(1.)],
+                        "order":[1201,draws.len()],
+                        "paint":{"kind":"text","text":run.text,"font":name,"size":run.size,"color":run.color}
+                    }}));
+                }
+                x += advance;
+            }
+            y += line_height;
+        }
+        Ok(draws)
     }
 
     fn boot_title(&mut self, h: &mut dyn HostServices, variable: Option<u16>) -> Result<()> {
@@ -908,7 +1006,7 @@ impl Runtime {
                 if input.buttons_pressed & ADVANCE == 0 {
                     return Ok(Some(VmYield::WaitForInput));
                 }
-                self.submit(h, vec![remove(TEXT), remove(TEXT_BACK)])?;
+                self.submit(h, clear_dialogue())?;
                 self.s_mut().transcript.clear();
             }
             Wait::Title(_) | Wait::LegacyTitle => {
@@ -998,7 +1096,7 @@ impl Runtime {
                 self.s_mut().choice_targets.clear();
                 self.choice_rects.clear();
                 if self.config.profile == Profile::Eris092 {
-                    self.submit(h, vec![remove(TEXT), remove(TEXT_BACK)])?;
+                    self.submit(h, clear_dialogue())?;
                     self.s_mut().transcript.clear();
                 }
             }
@@ -1436,15 +1534,11 @@ impl Runtime {
             }
             return Ok(());
         }
-        // The legacy demo has a color/large-size hint before the
-        // mouse instructions. Keep its original text and wait; styled
-        // inline runs are not part of the handoff compatibility claim.
-        if self.config.profile == Profile::Eris092 && raw.starts_with(r"\TC(0x00FFFF)\TS(LL)") {
-            let text = raw
-                .strip_prefix(r"\TC(0x00FFFF)\TS(LL)")
-                .unwrap()
-                .replace(r"\TS\TC", "");
-            return self.dialogue(h, &text);
+        if self.config.profile == Profile::Eris092
+            && (raw.starts_with(r"\TC(") || raw.starts_with(r"\TS("))
+            && raw.find(')').is_some_and(|end| end + 1 < raw.len())
+        {
+            return self.dialogue(h, raw);
         }
         if !raw.starts_with('\\') {
             return self.dialogue(h, raw);
@@ -1823,11 +1917,13 @@ impl Runtime {
                 && s.legacy_date.is_none_or(|[m, d, w]| (1..=12).contains(&m)
                     && (1..=31).contains(&d)
                     && w < 7)
-                && s.layers.len() <= 58 + 2 * LEGACY_PORTRAIT_LAYERS as usize
+                && s.layers.len()
+                    <= 58 + STYLED_TEXT_SLOTS as usize + 2 * LEGACY_PORTRAIT_LAYERS as usize
                 && s.layers.iter().all(|id| matches!(
                     *id,
                     BG | CURTAIN | TEXT | TEXT_BACK | PORTRAIT_LIVE_ROOT | PORTRAIT_OLD_ROOT
                 ) || (LEGACY_DATE..LEGACY_DATE + 4).contains(id)
+                    || (STYLED_TEXT..STYLED_TEXT + STYLED_TEXT_SLOTS).contains(id)
                     || (PORTRAIT_OLD..PORTRAIT_OLD + LEGACY_PORTRAIT_LAYERS).contains(id)
                     || (TITLE..TITLE + 24).contains(id)
                     || (CHOICE..CHOICE + 24).contains(id)
@@ -1866,6 +1962,13 @@ impl Runtime {
 
 fn put(id: u32, z: i32, rect: [i32; 4], paint: Value) -> Value {
     json!({"op":"put","layer":{"id":id,"rect":rect,"order":[z,0],"paint":paint}})
+}
+fn clear_dialogue() -> Vec<Value> {
+    [TEXT, TEXT_BACK]
+        .into_iter()
+        .chain(STYLED_TEXT..STYLED_TEXT + STYLED_TEXT_SLOTS)
+        .map(remove)
+        .collect()
 }
 fn remove(id: u32) -> Value {
     json!({"op":"remove","id":id})

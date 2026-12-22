@@ -44,6 +44,24 @@ fn boot(root: &Path, save: &Path) -> Runtime {
     crysirror_yuris::register(&mut registry).unwrap();
     Runtime::with_asset_root(p, root, save, registry).unwrap()
 }
+fn add_cjk_test_font(rt: &mut Runtime) {
+    let path = std::env::var_os("CRYSIRROR_YST_TEST_FONT")
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            [
+                "/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc",
+                "/System/Library/Fonts/Hiragino Sans GB.ttc",
+            ]
+            .into_iter()
+            .map(std::path::PathBuf::from)
+            .find(|p| p.is_file())
+        })
+        .expect("set CRYSIRROR_YST_TEST_FONT to a local CJK font");
+    rt.host
+        .text
+        .add_font("default", std::fs::read(path).unwrap())
+        .unwrap();
+}
 fn state(rt: &Runtime) -> Value {
     rt.inspect()["sessions"][0]["native"].clone()
 }
@@ -564,6 +582,7 @@ fn official_legacy_eris_yst_maze_returns_with_original_result() {
         std::path::PathBuf::from(std::env::var_os("CRYSIRROR_YURIS_LEGACY_REFERENCE").unwrap());
     let save = tempfile::tempdir().unwrap();
     let mut rt = boot(&root, save.path());
+    add_cjk_test_font(&mut rt);
     until(&mut rt, |s| s["wait"] == "LegacyTitle");
     press(&mut rt, buttons::ENTER);
     until(&mut rt, |s| choice_len(s, 4));
@@ -592,7 +611,22 @@ fn official_legacy_eris_yst_maze_returns_with_original_result() {
         press(&mut rt, buttons::DOWN);
         press(&mut rt, buttons::ENTER);
         until(&mut rt, |s| s["wait"] == "Text");
-        for _ in 0..6 {
+        for _ in 0..4 {
+            press(&mut rt, buttons::ENTER);
+        }
+        let style = layer(&rt, "31104");
+        assert_eq!(style["paint"]["text"], "★");
+        assert_eq!(style["paint"]["size"], 48);
+        assert_eq!(style["paint"]["color"], json!([0, 255, 255, 255]));
+        let plain = layer(&rt, "31105");
+        assert!(
+            plain["paint"]["text"]
+                .as_str()
+                .unwrap()
+                .starts_with("マーク")
+        );
+        assert_eq!(plain["paint"]["size"], 23);
+        for _ in 0..2 {
             press(&mut rt, buttons::ENTER);
         }
         pointer(&mut rt, 10, 10, 25);
@@ -650,10 +684,31 @@ fn official_legacy_basic_date_uses_authored_art_and_positions() {
     }
     let data = rt.snapshot().unwrap();
     let mut restored = boot(&root, save.path());
+    add_cjk_test_font(&mut restored);
     restored.restore(&data).unwrap();
     assert_eq!(state(&restored), state(&rt));
     for i in 0..4 {
         let id = (0x7904 + i).to_string();
         assert_eq!(inspect(&restored)[&id], layers[&id]);
     }
+    press(&mut restored, buttons::ENTER);
+    let runs = inspect(&restored);
+    let span = |index: usize| &runs[(0x7980 + index).to_string()]["paint"];
+    assert!(
+        span(0)["text"]
+            .as_str()
+            .unwrap()
+            .ends_with("はじめまして。")
+    );
+    assert_eq!(span(0)["color"], json!([239, 246, 255, 255]));
+    assert_eq!(span(1)["text"], "≪YU-RIS／ユーリス≫β３");
+    assert_eq!(span(1)["color"], json!([0, 255, 255, 255]));
+    assert!(span(2)["text"].as_str().unwrap().starts_with("の機能"));
+    assert_eq!(span(2)["color"], json!([239, 246, 255, 255]));
+    press(&mut restored, buttons::ENTER);
+    assert!(inspect(&restored)["31104"].is_null());
+    assert_eq!(
+        inspect(&restored)["30978"]["paint"]["color"],
+        json!([239, 246, 255, 255])
+    );
 }

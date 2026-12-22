@@ -430,3 +430,102 @@ impl DateDesign {
         }))
     }
 }
+
+/// Named message font sizes are authored in Main Design, not fixed by TS.
+pub(crate) fn message_sizes(text: &str) -> Result<BTreeMap<String, u16>> {
+    let mut sizes = BTreeMap::new();
+    for raw in blocks(text)?.lines().map(line_code).map(str::trim) {
+        if !raw.starts_with(r"\TX.SIZE.") {
+            continue;
+        }
+        let (name, a) = command(raw)?;
+        let name = &name["TX.SIZE.".len()..];
+        if !matches!(name, "SS" | "S" | "M" | "L" | "LL") {
+            continue;
+        }
+        let [size] = a.as_slice() else {
+            bail!("invalid ERIS message size preset");
+        };
+        let size: u16 = size.parse()?;
+        ensure!((6..=96).contains(&size), "ERIS message size bounds");
+        sizes.insert(name.into(), size);
+    }
+    Ok(sizes)
+}
+
+pub(crate) const MESSAGE_COLOR: [u8; 4] = [239, 246, 255, 255];
+pub(crate) const MESSAGE_SIZE: u16 = 23;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct MessageRun {
+    pub(crate) text: String,
+    pub(crate) size: u16,
+    pub(crate) color: [u8; 4],
+}
+
+pub(crate) fn message_runs(
+    mut src: &str,
+    presets: &BTreeMap<String, u16>,
+) -> Result<Vec<MessageRun>> {
+    let mut style = MessageRun {
+        text: String::new(),
+        size: MESSAGE_SIZE,
+        color: MESSAGE_COLOR,
+    };
+    let mut runs = vec![];
+    while !src.is_empty() {
+        if let Some(tail) = src.strip_prefix('\\') {
+            if let Some(tail) = tail.strip_prefix('r') {
+                let mut newline = style.clone();
+                newline.text.push('\n');
+                runs.push(newline);
+                src = tail;
+                continue;
+            }
+            let (op, tail) = if let Some(tail) = tail.strip_prefix("TC") {
+                ("TC", tail)
+            } else if let Some(tail) = tail.strip_prefix("TS") {
+                ("TS", tail)
+            } else {
+                bail!("unsupported legacy ERIS inline text control");
+            };
+            let (arg, tail) = if let Some(tail) = tail.strip_prefix('(') {
+                tail.split_once(')')
+                    .context("unterminated legacy ERIS text control")?
+            } else {
+                ("", tail)
+            };
+            match (op, arg.trim()) {
+                ("TC", "") => style.color = MESSAGE_COLOR,
+                ("TS", "") => style.size = MESSAGE_SIZE,
+                ("TC", arg) => {
+                    let digits = arg
+                        .strip_prefix("0x")
+                        .or_else(|| arg.strip_prefix("0X"))
+                        .context("ERIS TC expects RGB hexadecimal")?;
+                    ensure!(digits.len() == 6, "ERIS color bounds");
+                    let rgb = u32::from_str_radix(digits, 16)?;
+                    style.color = [(rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8, 255];
+                }
+                (_, arg) => {
+                    let size = if let Some(size) = presets.get(arg) {
+                        *size
+                    } else {
+                        arg.parse::<u16>()?
+                    };
+                    ensure!((6..=96).contains(&size), "ERIS inline size bounds");
+                    style.size = size;
+                }
+            }
+            src = tail;
+        } else {
+            let end = src.find('\\').unwrap_or(src.len());
+            let mut run = style.clone();
+            run.text = src[..end].into();
+            runs.push(run);
+            src = &src[end..];
+        }
+    }
+    ensure!(runs.len() <= 24, "ERIS inline message run budget");
+    Ok(runs)
+}
