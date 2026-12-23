@@ -213,6 +213,7 @@ impl Seek for AssetCursor {
 struct ByteBudget {
     used: AtomicUsize,
     limit: usize,
+    retained_pictures: AtomicUsize,
     wait_lock: Mutex<()>,
     freed: Condvar,
 }
@@ -221,6 +222,7 @@ impl ByteBudget {
         Arc::new(Self {
             used: AtomicUsize::new(0),
             limit,
+            retained_pictures: AtomicUsize::new(0),
             wait_lock: Mutex::new(()),
             freed: Condvar::new(),
         })
@@ -250,40 +252,36 @@ impl ByteBudget {
             bytes,
         })
     }
-    /// Wait for `bytes` of shared decoder budget while `!stop`, failing
-    /// immediately only when a single allocation exceeds the total budget cap.
+    /// Queued pictures will drain as the clock advances. Published pictures
+    /// can instead retain the entire budget until their replacements arrive.
     fn reserve_wait(
         self: &Arc<Self>,
         bytes: usize,
         stop: &AtomicBool,
     ) -> Result<Option<Reservation>> {
-        if bytes > self.limit {
-            return Err(anyhow!("media retained decoder memory budget exceeded"));
+        use std::time::{Duration, Instant};
+        ensure!(bytes <= self.limit, "media retained decoder memory budget exceeded");
+        let mut blocked_since = None;
+        let mut guard = self.wait_lock.lock().unwrap_or_else(|e| e.into_inner());
+        while !stop.load(Ordering::Acquire) {
+            if let Ok(lease) = self.reserve(bytes) {
+                return Ok(Some(lease));
+            }
+            // Allow short-lived host copies to drop. Only time out when even
+            // draining every queued frame would leave no room for this one.
+            if self.retained_pictures.load(Ordering::Acquire) > self.limit - bytes {
+                let start = blocked_since.get_or_insert_with(Instant::now);
+                ensure!(
+                    start.elapsed() < Duration::from_secs(1),
+                    "media video budget pinned by retained pictures"
+                );
+            } else {
+                blocked_since = None;
+            }
+            (guard, _) = self.freed.wait_timeout(guard, Duration::from_millis(20))
+                .unwrap_or_else(|e| e.into_inner());
         }
-        loop {
-            if stop.load(Ordering::Acquire) {
-                return Ok(None);
-            }
-            if self.acquire(bytes).is_ok() {
-                return Ok(Some(Reservation {
-                    budget: self.clone(),
-                    bytes,
-                }));
-            }
-            let guard = self.wait_lock.lock().unwrap_or_else(|e| e.into_inner());
-            if stop.load(Ordering::Acquire) {
-                return Ok(None);
-            }
-            if self.acquire(bytes).is_ok() {
-                return Ok(Some(Reservation {
-                    budget: self.clone(),
-                    bytes,
-                }));
-            }
-            let _ = self
-                .freed
-                .wait_timeout(guard, std::time::Duration::from_millis(10));
-        }
+        Ok(None)
     }
 }
 struct Reservation {
@@ -310,6 +308,20 @@ impl Reservation {
 impl Drop for Reservation {
     fn drop(&mut self) {
         self.budget.release(self.bytes);
+    }
+}
+/// Tracks the subset of video reservations held by published MediaFrame
+/// copies, including those retained outside the slot after a stop.
+struct RetainedPicture(Reservation);
+impl RetainedPicture {
+    fn new(lease: Reservation) -> Self {
+        lease.budget.retained_pictures.fetch_add(lease.bytes, Ordering::AcqRel);
+        Self(lease)
+    }
+}
+impl Drop for RetainedPicture {
+    fn drop(&mut self) {
+        self.0.budget.retained_pictures.fetch_sub(self.0.bytes, Ordering::AcqRel);
     }
 }
 struct QueuedFrame {
@@ -865,6 +877,8 @@ impl Slot {
         }
     }
     fn fail(&mut self, error: String) -> anyhow::Error {
+        self.pending = None;
+        self.current = None;
         self.status.state = MediaState::Failed;
         self.status.error = Some(error.clone());
         self.workers = None;
@@ -1458,7 +1472,7 @@ impl MediaManager {
                     frame.frame.pts_ms,
                 )
                 .map_err(|e| anyhow!("{e}"))?;
-                retained.retain_storage(Arc::new(frame._reservation));
+                retained.retain_storage(Arc::new(RetainedPicture::new(frame._reservation)));
                 slot.current = Some(retained);
                 updates.frames.push(MediaFrameUpdate {
                     client: *client,
@@ -2744,6 +2758,30 @@ mod tests {
         assert_eq!(manager.status(ClientId(1), 1).unwrap().published_frames, 2);
         assert_eq!(manager.video_budget.used.load(Ordering::Acquire), 4);
         drop(tx);
+    }
+
+    #[test]
+    fn one_frame_budget_reports_pinned_picture_and_releases_the_slot_lease() {
+        let mut manager = MediaManager::default();
+        manager.video_budget = ByteBudget::new(64 * 48 * 4);
+        let client = ClientId(1);
+        manager.play(client, 1, fixture(), &path(), options(), 0).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut now = 0;
+        while Instant::now() < deadline {
+            manager.tick(now).unwrap();
+            let status = manager.status(client, 1).unwrap();
+            if status.state == MediaState::Failed {
+                assert!(status.error.unwrap().contains("budget pinned"));
+                assert_eq!(manager.video_budget.used.load(Ordering::Acquire), 0);
+                return;
+            }
+            now += 40;
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let status = manager.status(client, 1).unwrap();
+        manager.stop(client, 1).unwrap();
+        panic!("no progress or explicit failure: {status:?}");
     }
 
     #[test]
