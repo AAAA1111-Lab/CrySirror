@@ -666,19 +666,7 @@ fn only_registered_immutable_images_can_publish_and_pending_is_not_cached_blank(
 #[test]
 #[ignore = "requires a real wgpu adapter and a system font; execute explicitly"]
 fn frozen_canvas_text_rasterizes_from_the_shared_font() {
-    use std::path::PathBuf;
-
-    let path = match std::env::var_os("CRYSIRROR_TEST_FONT") {
-        Some(path) => PathBuf::from(path),
-        None if cfg!(windows) => PathBuf::from(
-            std::env::var_os("WINDIR").expect("set CRYSIRROR_TEST_FONT to a readable TTF font"),
-        ).join("Fonts/arial.ttf"),
-        None if cfg!(target_os = "macos") => "/System/Library/Fonts/Supplemental/Arial.ttf".into(),
-        None => panic!("set CRYSIRROR_TEST_FONT to a readable TTF font"),
-    };
-    let font = std::fs::read(&path).unwrap_or_else(|error| {
-        panic!("could not read {} ({error}). Set CRYSIRROR_TEST_FONT to a readable TTF font", path.display())
-    });
+    let font = test_font();
     let (_root, mut rt, mut r) = fixture();
     rt.assets.text.add_font("ui", font).unwrap();
     submit(
@@ -1299,5 +1287,55 @@ fn fit_clips_images_meshes_and_snapshots_at_all_four_edges() {
                 }
             }
         }
+    }
+}
+
+fn test_font() -> Vec<u8> {
+    use std::path::PathBuf;
+
+    let path = match std::env::var_os("CRYSIRROR_TEST_FONT") {
+        Some(path) => PathBuf::from(path),
+        None if cfg!(windows) => PathBuf::from(
+            std::env::var_os("WINDIR").expect("set CRYSIRROR_TEST_FONT to a readable TTF font"),
+        ).join("Fonts/arial.ttf"),
+        None if cfg!(target_os = "macos") => "/System/Library/Fonts/Supplemental/Arial.ttf".into(),
+        None => panic!("set CRYSIRROR_TEST_FONT to a readable TTF font"),
+    };
+    std::fs::read(&path).unwrap_or_else(|error| {
+        panic!("could not read {} ({error}). Set CRYSIRROR_TEST_FONT to a readable TTF font", path.display())
+    })
+}
+
+#[test]
+#[ignore = "requires a real wgpu adapter and a system font; execute explicitly"]
+fn raster_glyph_view_applies_one_rule_across_both_glyphs() {
+    let (root, mut rt, mut renderer) = fixture();
+    rt.assets.text.add_font("ui", test_font()).unwrap();
+    image::RgbaImage::from_fn(16, 16, |x, _| {
+        let value = if x < 8 { 0u8 } else { 255 };
+        image::Rgba([value, value, value, 255])
+    })
+    .save(root.path().join("assets/rule.png"))
+    .unwrap();
+    submit(&mut rt, json!({"layers":[{"op":"put","layer":{
+        "id":1,"rect":[0,0,16,16],"visible":false,
+        "paint":{"kind":"glyph_run","font":"ui","size":8,"color":[255,255,255,255],
+                 "glyphs":[{"character":"M","baseline":[0,11]},
+                           {"character":"M","baseline":[8,11]}]}
+    }}]}));
+    // With a per-glyph mask both Ms would lose their right half.
+    for phase in [510, 255] {
+        submit(&mut rt, json!({"layers":[{"op":"put","layer":{
+            "id":2,"rect":[0,0,16,16],
+            "paint":{"kind":"glyph_view","source":1,"raster_size":[16,16]},
+            "filter":{"mask":{"asset":"rule.png","channel":"red","scale":-1,
+                              "offset":phase,"preserve_source_alpha":true}}
+        }}]}));
+        let frame = capture(&mut rt, &mut renderer);
+        let visible = |start| (start..start + 8).any(|x| {
+            (0..16).any(|y| frame.get_pixel(x, y).0[3] > 64)
+        });
+        assert!(visible(0));
+        assert_eq!(visible(8), phase == 510);
     }
 }
