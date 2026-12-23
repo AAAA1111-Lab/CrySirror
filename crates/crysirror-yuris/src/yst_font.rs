@@ -453,9 +453,19 @@ impl Runtime {
             if self.text_output.auto_page {
                 self.text_push(b'P', None);
             }
-        } else {
+        } else if matches!(self.release(), 220 | 225 | 238 | 500..) {
+            // 0.220 sets +46 at 0x42917c. The scenario task clears both
+            // buffers on wake (0x404179 -> 0x4381f4). TEXT[CLEAR] was
+            // introduced in 0.239. The intermediate ERIS builds below
+            // keep their own read cursor across lines.
+            // 0.555 (`0x4046fc`): manual output finishes here and the next
+            // wake empties the buffer.
             self.text_output.done = true;
         }
+        // With the intermediate ABI the buffer accumulates until the script sends
+        // TEXT[CLEAR=1]: ERIS 0.480 keeps a read position into $_TEXT_FLAG
+        // across lines and pauses the scenario task when it grows, so
+        // emptying it here loses lines and lets the task run past them.
         self.text_push(b'E', None);
         self.current.text_wait = true;
         self.wait_frames(1);

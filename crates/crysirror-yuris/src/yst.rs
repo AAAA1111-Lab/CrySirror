@@ -252,8 +252,10 @@ impl Program {
         for (i, line) in project.globals.iter().enumerate() {
             p.statements("ysbin/ysv.ybn", i + 1, line, true)?;
         }
+        // Early TASKINFO[FILENO] reads the one-based YST index, including
+        // holes for macro-only sources (0x42bfd7).
+        p.files = project.source_paths;
         for (path, lines) in project.scripts {
-            p.files.push(path.clone());
             for (number, stmt) in lines {
                 match stmt {
                     super::ybn::Stmt::Code(code) => p
@@ -350,8 +352,9 @@ impl Program {
                 let op;
                 if let Some(label) = source.strip_prefix('#') {
                     let label = label.trim_start_matches('=').trim();
+                    let limit = match self.release { 220 => 32, 225 => 256, _ => 128 };
                     ensure!(
-                        !label.is_empty() && label.chars().count() <= 128 && !global,
+                        !label.is_empty() && label.chars().count() <= limit && !global,
                         "invalid YST label"
                     );
                     let label = self.label_key(syn::value(label));
@@ -1359,6 +1362,10 @@ impl Runtime {
                         _ => (f64::from(u8::from(p.given[i])), false),
                     })
                 }
+                ("_SYSTEM_VERSION", []) if matches!(self.release(), 220 | 225) => Ok((self.release() as f64, false)),
+                ("_RET", []) if matches!(self.release(), 220 | 225) => Ok((999., false)),
+                ("_SCREEN_SIZE_X", []) if matches!(self.release(), 220 | 225) => Ok((f64::from(self.config.canvas[0]), false)),
+                ("_SCREEN_SIZE_Y", []) if matches!(self.release(), 220 | 225) => Ok((f64::from(self.config.canvas[1]), false)),
                 ("_SCREEN_COLOR", []) => Ok((32., false)),
                 ("_OS_SOUND", []) => Ok((f64::from(u8::from(self.config.sound)), false)),
                 ("_OS_VERSION", []) => {
@@ -1391,6 +1398,7 @@ impl Runtime {
                 ("_MENUCODE", []) => Ok((f64::from(self.menu_code), false)),
                 ("_TEXT_NUM", []) if self.id_layers() => Ok((self.program.as_ref().map_or(0, |p| p.text_lines) as f64, false)),
                 ("_PAI", []) => Ok((std::f64::consts::PI, true)),
+                ("_LC", []) if matches!(self.release(), 220 | 225) && self.current.repeats.is_empty() => Ok((0., false)),
                 ("_LC", []) => Ok((
                     f64::from(
                         self.current
@@ -2650,6 +2658,19 @@ impl Runtime {
             self.controls_next = true;
         }
         let now = self.now.saturating_mul(1000);
+        if self.id_layers() {
+            // Compiled programs share one engine-frame grid: every task
+            // advances once per engine frame, so a WAIT[FRAME=n] issued in
+            // the same tick by different tasks ends in the same tick. ERIS
+            // relies on it (the main task reads $_TEXT the frame after the
+            // scenario task queued it and pauses that task before it moves
+            // on). The current frame is the nearest grid point; the resume
+            // check accepts a tick within half a frame of the deadline.
+            let fps = u64::from(self.fps.max(1));
+            let frame = (now * fps + 500_000) / 1_000_000;
+            self.current.wait_us = Some(((frame + n) * 1_000_000).div_ceil(fps));
+            return;
+        }
         // Carry sub-tick phase across consecutive WAITs
         // instead of rounding every 60 Hz frame to 17 ms.
         let base = self
@@ -3742,9 +3763,9 @@ impl Runtime {
                 } else {
                     raw
                 };
-                // SOUND/TASK families take IDNO as an "ID.n" suffix.
+                // Numbered sound, task and saved image IDs use an "ID.n" suffix.
                 let raw = if self.id_layers()
-                    && matches!(name.as_str(), "SOUND" | "SOUNDINFO" | "SOUNDEND" | "TASK" | "TASKINFO" | "TASKEND")
+                    && matches!(name.as_str(), "SOUND" | "SOUNDINFO" | "SOUNDEND" | "TASK" | "TASKINFO" | "TASKEND" | "SAVE" | "LOAD")
                     && raw.contains("IDNO")
                 {
                     fold_idno(&raw)?
@@ -4357,6 +4378,25 @@ mod branch_tests {
             assert_eq!(Runtime::civil_field(sample, index).unwrap(), expected);
         }
         assert!(Runtime::civil_field(sample, 8).is_err());
+    }
+
+    #[test]
+    fn manual_line_lifetime_follows_compiler_generation() {
+        for (release, expected) in [(220, "次"), (225, "次"), (238, "次"), (480, "前次"), (555, "次")] {
+            let mut rt = Runtime::new(ClientId(1), YstConfig {
+                scripts: vec![], canvas: [800, 600], sound: false, compiled: Some("ysbin".into()),
+            });
+            rt.program = Some(Program { compiled: true, release, ..Default::default() });
+            rt.text_output.auto = false;
+            rt.text_word("前").unwrap();
+            rt.text_line_end();
+            assert_eq!(rt.text_output.text, "前");
+            assert_eq!(rt.text_output.entries.len(), 2);
+            rt.text_clear();
+            rt.text_word("次").unwrap();
+            assert_eq!(rt.text_output.text, expected, "release {release}");
+            assert_eq!(rt.text_output.entries.len(), if release == 480 { 3 } else { 1 });
+        }
     }
 
     #[test]
