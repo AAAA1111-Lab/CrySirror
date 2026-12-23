@@ -8,6 +8,9 @@
 use anyhow::{Context, Result, bail, ensure};
 use std::collections::BTreeMap;
 
+#[path = "ybn_early.rs"]
+mod early;
+
 pub(crate) struct Table {
     /// SDK releases whose stock YSCom.ycd produced exactly this table.
     pub releases: &'static [u32],
@@ -299,6 +302,7 @@ pub(crate) fn script(b: &[u8], key: [u8; 4], commands: &[Command]) -> Result<Scr
             let code_bytes = xor(&b[32..32 + code], key);
             let res = xor(&b[32 + code..], key);
             let mut c = Cur::new(&code_bytes, 0);
+            let mut remaining = MAX_FILE;
             while !c.done() {
                 ensure!(out.len() < MAX_INSTRUCTIONS, "YSTB instruction budget");
                 let at = c.at as u32;
@@ -306,6 +310,12 @@ pub(crate) fn script(b: &[u8], key: [u8; 4], commands: &[Command]) -> Result<Scr
                 let argc = c.u8()?;
                 let line = c.u32()?;
                 let shape = shape(commands, op);
+                if early::supports(version) {
+                    let cmd = commands.get(usize::from(op)).context("early YSTB opcode")?;
+                    let args = early::arguments(&mut c, &res, cmd, argc, shape, &mut remaining)?;
+                    out.push(Instr { op, args, line, at });
+                    continue;
+                }
                 let mut list = Vec::with_capacity(argc.into());
                 if shape == Shape::ReturnCode {
                     ensure!(argc == 1, "inline RETURNCODE argument count");
@@ -450,6 +460,9 @@ pub(crate) struct SourceFile {
 /// `yst_list.ybn` (YSTL): compiled script index to original source path,
 /// then FILETIME, variable and label counts, and a text count from 0.470.
 pub(crate) fn script_list(b: &[u8]) -> Result<Vec<SourceFile>> {
+    if !b.starts_with(b"YSTL") {
+        return early::list(b);
+    }
     let version = header(b, b"YSTL")?;
     let mut c = Cur::new(b, 8);
     let count = c.u32()? as usize;
@@ -462,9 +475,16 @@ pub(crate) fn script_list(b: &[u8]) -> Result<Vec<SourceFile>> {
         ensure!(n <= 260, "YSTL path length");
         let path = sjis(c.take(n)?)?.replace('\\', "/");
         c.take(8)?;
-        let vars = c.u32()? as i32;
-        c.take(if version >= 470 { 8 } else { 4 })?;
-        out.push(SourceFile { index, path, compiled: vars >= 0 });
+        // In 0.238 each record ends at FILETIME. Only macro files
+        // can have an index without a corresponding compiled body.
+        let compiled = if version == 238 {
+            true
+        } else {
+            let vars = c.u32()? as i32;
+            c.take(if version >= 470 { 8 } else { 4 })?;
+            vars >= 0
+        };
+        out.push(SourceFile { index, path, compiled });
     }
     ensure!(c.done(), "YSTL trailing data");
     Ok(out)
@@ -479,7 +499,7 @@ pub(crate) struct ProjectConfig {
 
 /// `yscfg.ybn` (YSCF).
 pub(crate) fn project_config(b: &[u8]) -> Result<ProjectConfig> {
-    let version = header(b, b"YSCF")?;
+    let version = if b.starts_with(b"YSCF0001") { 1 } else { header(b, b"YSCF")? };
     // The 0.255 and 0.292 loaders read the size at 0x14; 0.466 and later at
     // 0x10.
     let mut c = Cur::new(b, if version < 300 { 0x14 } else { 0x10 });
@@ -536,6 +556,9 @@ impl Names<'_> {
             )
         })?;
         if name.starts_with("_CODE_") && sigil == "@" {
+            if early::supports(self.version) {
+                return Ok(early::key(id)?.to_string());
+            }
             let first = self.system.iter().position(|(n, ..)| n.starts_with("_CODE_")).unwrap();
             let code = self
                 .codes
@@ -583,6 +606,13 @@ fn quoted(raw: &[u8]) -> Result<String> {
 
 /// Decode expression bytecode into the equivalent YU-RIS source form.
 pub(crate) fn expression(b: &[u8], names: &Names) -> Result<String> {
+    let tokens;
+    let b = if early::supports(names.version) {
+        tokens = early::expression_tokens(b)?;
+        tokens.as_slice()
+    } else {
+        b
+    };
     expression_inner(b, names).with_context(|| {
         let hex: Vec<_> = b.iter().take(48).map(|c| format!("{c:02x}")).collect();
         format!("YBN expression [{}{}]", hex.join(" "), if b.len() > 48 { " …" } else { "" })
@@ -761,7 +791,24 @@ pub(crate) fn lower(
             out.push((line, Stmt::Code(s)));
         };
         match cmd.name.as_str() {
-            "WORD" | "_" => {
+            "FILEEXEC" if early::supports(script.version) => {
+                let mut launch = String::from("FILEACT[EXEC=1");
+                for arg in &ins.args {
+                    let key = cmd.attrs.get(usize::from(arg.id)).context("FILEEXEC field")?;
+                    launch.push_str(&format!(" {key}={}", arg_value(arg, names)?));
+                }
+                launch.push(']');
+                code(&mut out, &mut text, launch);
+            }
+            "G_INT" | "G_STR" | "G_FLT" | "S_INT" | "S_STR" | "S_FLT" if early::supports(script.version) => {
+                ensure!(argc == 2, "early declaration");
+                let target = arg_value(&ins.args[0], names).with_context(at)?;
+                code(&mut out, &mut text, format!("{}[{target}]", cmd.name));
+            }
+            "LABEL" if early::supports(script.version) => {
+                ensure!(labels.contains_key(&ins.at), "early LABEL missing from YSL");
+            }
+            "WORD" | "_" | "VWORD" => {
                 ensure!(argc == 1, "{}", at());
                 if text.is_empty() {
                     text_line = line;
@@ -854,6 +901,7 @@ pub(crate) fn lower(
 
 /// A complete compiled project lowered to source statements.
 pub(crate) struct Project {
+    pub source_paths: Vec<String>,
     pub scripts: Vec<(String, Vec<(usize, Stmt)>)>,
     pub globals: Vec<String>,
     /// System variables the release defines (YSVR ids below 1000), with
@@ -957,19 +1005,37 @@ fn system_table(version: u32, vars: &[Variable]) -> Option<&'static Table> {
 /// Load `ysbin/` through `read(file name)`. Every compiled script must lower
 /// under one recovered key; unknown opcodes and layouts are errors.
 pub(crate) fn project(read: &mut dyn FnMut(&str) -> Result<Option<Vec<u8>>>) -> Result<Project> {
-    let list = script_list(&read("yst_list.ybn")?.context("missing ysbin/yst_list.ybn")?)?;
+    let index = read("yst_list.ybn")?.context("missing ysbin/yst_list.ybn")?;
+    let list = script_list(&index)?;
+    let early = !index.starts_with(b"YSTL");
+    let compact = !early && header(&index, b"YSTL")? == 238;
+    let expected = if early {
+        let b = read("yst.ybn")?.context("missing early ysbin/yst.ybn")?;
+        Some(early::version(&b, list.len())?)
+    } else {
+        None
+    };
     let mut files = Vec::with_capacity(list.len());
     for f in list.iter().filter(|f| f.compiled) {
         let name = format!("yst{:05}.ybn", f.index);
-        let bytes = read(&name)?.with_context(|| format!("missing ysbin/{name} for {}", f.path))?;
+        let bytes = read(&name)?;
+        if ((early && f.index != 1) || (compact && f.index != 0)) && bytes.is_none() && early::macro_source(&f.path) {
+            continue;
+        }
+        let bytes = bytes.with_context(|| format!("missing ysbin/{name} for {}", f.path))?;
         files.push((f, bytes));
     }
     ensure!(!files.is_empty(), "no compiled YU-RIS scripts");
     let version = header(&files[0].1, b"YSTB")?;
+    ensure!(
+        expected == early::supports(version).then_some(version) && compact == (version == 238),
+        "mismatched YST index and script version"
+    );
     let ysc = read("ysc.ybn")?;
     let codes = ysc.as_ref().filter(|b| b.len() >= 256).map(|b| b[b.len() - 256..].to_vec());
     let commands = match &ysc {
         Some(b) => commands(b)?.1,
+        None if early => early::commands(version),
         None => builtin(version)
             .with_context(|| format!("YU-RIS {version} needs ysbin/ysc.ybn or a stock command table"))?
             .commands
@@ -978,23 +1044,43 @@ pub(crate) fn project(read: &mut dyn FnMut(&str) -> Result<Option<Vec<u8>>>) -> 
             .collect(),
     };
     let vars = match read("ysv.ybn")? {
+        Some(b) if early => early::variables(&b)?,
         Some(b) => variables(&b)?,
         None => Vec::new(),
     };
+    let legacy = if compact {
+        // 0.238 predates the two drop-file slots and aggregate pad
+        // arrays. Validate the system layout before binding by index.
+        let sdk = builtin(255).context("missing beta-2 system table")?.system;
+        let system = [&sdk[..14], &sdk[16..243], &sdk[244..407], &sdk[408..534]].concat();
+        let mut records = vars.iter().filter(|v| v.id < USER_VARIABLE_BASE && v.kind != 0);
+        ensure!(system.iter().enumerate().all(|(i, (_, kind, dims))| {
+            records.next().is_some_and(|v| usize::from(v.id) == i && v.kind == *kind && v.dims == *dims)
+        }) && records.next().is_none(), "incompatible 0.238 YSVR system layout");
+        Some(system)
+    } else {
+        early.then(early::system)
+    };
     let names = Names {
-        system: system_table(version, &vars).map_or(&[], |t| t.system),
+        system: legacy.as_deref().unwrap_or_else(|| system_table(version, &vars).map_or(&[], |t| t.system)),
         codes,
         version,
         absent: vars.iter().filter(|v| v.id < USER_VARIABLE_BASE && v.kind == 0).map(|v| v.id).collect(),
     };
     let mut at: BTreeMap<u32, BTreeMap<u32, Vec<String>>> = BTreeMap::new();
     if let Some(b) = read("ysl.ybn")? {
-        for l in labels(&b)? {
+        let labels = if early { early::labels(&b, version)? } else { labels(&b)? };
+        for l in labels {
             at.entry(u32::from(l.script)).or_default().entry(l.offset).or_default().push(l.name);
         }
     }
     let mut keys = vec![[0; 4]];
-    for (_, b) in &files {
+    if early {
+        ensure!(at.keys().all(|n| files.binary_search_by_key(n, |(f, _)| f.index).is_ok()),
+            "early YSL references missing script");
+        keys.push([0x80; 4]);
+    }
+    for (_, b) in files.iter().filter(|_| !early) {
         if let Some(k) = key_candidate(b)?
             && !keys.contains(&k)
         {
@@ -1007,11 +1093,13 @@ pub(crate) fn project(read: &mut dyn FnMut(&str) -> Result<Option<Vec<u8>>>) -> 
         let lowered: Result<Vec<_>> = files
             .iter()
             .map(|(f, b)| {
-                let s = script(b, key, &commands)?;
+                let s = script(b, key, &commands).with_context(|| format!("script {}", f.path))?;
                 ensure!(s.version == version, "mixed YSTB engine versions");
                 let labels = at.get(&f.index).unwrap_or(&empty);
                 ensure!(
-                    labels.keys().all(|p| s.code.iter().any(|i| i.at == *p) || *p as usize >= s.code.len()),
+                    labels.keys().all(|p| {
+                        (!early && *p as usize >= s.code.len()) || s.code.binary_search_by_key(p, |i| i.at).is_ok()
+                    }),
                     "YSLB label outside instruction boundaries"
                 );
                 let lines = lower(&s, &commands, &names, labels)
@@ -1024,7 +1112,14 @@ pub(crate) fn project(read: &mut dyn FnMut(&str) -> Result<Option<Vec<u8>>>) -> 
                 let globals = global_declarations(&vars, &names)?;
                 let system = system_declarations(&vars, &names)?;
                 let groups = vars.iter().filter(|v| v.id >= USER_VARIABLE_BASE && v.scope == 1).map(|v| (format!("V{}", v.id), (v.group.max(1), v.kind))).collect();
-                return Ok(Project { scripts, globals, system, groups, version });
+                let source_paths = if early {
+                    std::iter::once(String::new()).chain(list.iter().map(|f| f.path.clone())).collect()
+                } else if compact {
+                    list.iter().map(|f| f.path.clone()).collect()
+                } else {
+                    scripts.iter().map(|(path, _)| path.clone()).collect()
+                };
+                return Ok(Project { scripts, source_paths, globals, system, groups, version });
             }
             Err(e) => failure = Some(e),
         }
@@ -1212,6 +1307,25 @@ pub(crate) mod tests {
     }
     fn names_292() -> Names<'static> {
         Names { system: builtin(292).unwrap().system, codes: None, version: 292, absent: Default::default() }
+    }
+
+    #[test]
+    fn compact_238_list_keeps_macro_indices_and_rejects_truncation() {
+        let mut b = b"YSTL".to_vec();
+        b.extend(238u32.to_le_bytes());
+        b.extend(3u32.to_le_bytes());
+        for (i, name) in ["init.yst", "lib/macro.yst", "start.txt"].iter().enumerate() {
+            b.extend((i as u32).to_le_bytes());
+            b.extend((name.len() as u32).to_le_bytes());
+            b.extend(name.as_bytes());
+            b.extend(17u64.to_le_bytes());
+        }
+        let list = script_list(&b).unwrap();
+        assert!(early::macro_source(&list[1].path));
+        assert_eq!(list[2].index, 2);
+        assert_eq!(list[2].path, "start.txt");
+        b.pop();
+        assert!(script_list(&b).is_err());
     }
 
     #[test]

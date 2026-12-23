@@ -55,6 +55,13 @@ fn data_file(name: &str) -> Result<VfsPath> {
     file_path(&n)
 }
 
+fn early_path(file: &str) -> Result<VfsPath> {
+    ensure!(!file.is_empty() && !file.contains(['/', '\\']), "early YSSD needs a file name");
+    let path = data_file(file)?;
+    ensure!(syn::cp932(path.relative()).len() <= 32, "early YSSD file name too long");
+    Ok(path)
+}
+
 fn var_id(target: &str) -> u16 {
     let name = target.trim().trim_start_matches(['@', '$']);
     let name = name.split('(').next().unwrap_or(name);
@@ -244,19 +251,45 @@ impl Runtime {
     }
 
     fn read_save(&self, host: &mut dyn HostServices, path: &VfsPath) -> Result<Option<yssd::Save>> {
+        let parse = |bytes: &[u8]| match self.release() {
+            version @ (220 | 225) => yssd::early::parse(bytes, version),
+            _ => yssd::Save::parse(bytes),
+        };
         if let Some(bytes) = self.staged(path) {
-            return Ok(Some(yssd::Save::parse(&bytes)?));
+            return Ok(Some(parse(&bytes)?));
         }
         let storage = host.storage(self.id)?;
         let Some(meta) = storage.metadata(path.mount(), path.relative())? else { return Ok(None) };
         ensure!(!meta.is_directory && meta.size.is_some_and(|n| n <= 256 << 20), "YU-RIS save file size");
-        Ok(Some(yssd::Save::parse(&storage.read(path)?)?))
+        Ok(Some(parse(&storage.read(path)?)?))
     }
 
     pub(super) fn save_command(&mut self, raw: &str, host: &mut dyn HostServices) -> Result<()> {
         let a = syn::args(raw)?;
         let dno = a.get("DNO").map(|v| self.value(v).map(|v| v.int())).transpose()?;
         let mem = a.get("MEM").map(|v| self.value(v).map(|v| v.int())).transpose()?;
+        if matches!(self.release(), 220 | 225) {
+            // The early engine commits one named block immediately. Replacing
+            // a DNO keeps the rest of that file, including larger DNOs such as
+            // the ERIS selection state at 1200..1250.
+            let dno = u32::try_from(dno.unwrap_or(0)).context("early SAVE DNO")?;
+            let file = self.cg_text(a.get("FILE").context("early SAVE needs FILE")?)?;
+            let path = early_path(&file)?;
+            let mut save = self.read_save(host, &path)?.unwrap_or_else(|| yssd::Save {
+                revision: self.release(), ..Default::default()
+            });
+            let block = if let Some(id) = a.get("ID") {
+                let id = self.cg_text(id)?;
+                let layer = self.cg.get_or_insert_with(|| Box::new(super::cg::CgTree::new(self.config.canvas))).resolve(&id)?;
+                let (size, rgba) = self.cg_pixels(host, &layer)?;
+                yssd::Block { kind: 1, dims: 1, var: 0, raw: yssd::early::encode_layer(size, &rgba)? }
+            } else {
+                let value = self.save_value(a.get("SET").context("early SAVE needs SET or ID")?)?;
+                yssd::Block { kind: 0, dims: value.dims.len() as u8, var: 0, raw: value.encode() }
+            };
+            save.blocks.insert(dno, block);
+            return self.stage_write(host, path, yssd::early::build(&save)?);
+        }
         if let Some(dno) = dno {
             ensure!((0..=1024).contains(&dno), "SAVE DNO {dno}");
             if let Some(id) = a.get("ID") {
@@ -320,7 +353,30 @@ impl Runtime {
 
     pub(super) fn load_command(&mut self, raw: &str, host: &mut dyn HostServices) -> Result<()> {
         let a = syn::args(raw)?;
-        let dno = a.get("DNO").map(|v| self.value(v).map(|v| v.int())).transpose()?.context("LOAD needs DNO")?;
+        let dno = a.get("DNO").map(|v| self.value(v).map(|v| v.int())).transpose()?;
+        if matches!(self.release(), 220 | 225) {
+            let dno = u32::try_from(dno.unwrap_or(0)).context("early LOAD DNO")?;
+            let file = self.cg_text(a.get("FILE").context("early LOAD needs FILE")?)?;
+            let save = self.read_save(host, &early_path(&file)?)?.with_context(|| format!("missing save {file}"))?;
+            let block = save.blocks.get(&dno).with_context(|| format!("{file} has no DNO {dno}"))?;
+            if let Some(id) = a.get("ID") {
+                ensure!(block.kind == 1, "early LOAD expected an image");
+                let (size, rgba) = yssd::early::decode_layer(&block.raw)?;
+                let id = self.cg_text(id)?;
+                let layer = self.cg.get_or_insert_with(|| Box::new(super::cg::CgTree::new(self.config.canvas))).resolve(&id)?;
+                // 0x4264d4 recreates the destination layer before loading
+                // its image. Keep the host handle, drop stale opacity, etc.
+                self.cg_set_pixels(host, layer.clone(), size, &rgba)?;
+                let node = self.cg.as_deref_mut().unwrap().nodes.get_mut(&layer).unwrap();
+                let mut fresh = super::cg::CgNode::new(false, node.seq, node.host);
+                std::mem::swap(&mut fresh.image, &mut node.image);
+                *node = fresh;
+                return Ok(());
+            }
+            ensure!(block.kind == 0, "early LOAD expected a variable");
+            return self.restore_value(a.get("LET").context("early LOAD needs LET")?, yssd::Value::decode(&block.raw)?);
+        }
+        let dno = dno.context("LOAD needs DNO")?;
         if let Some(id) = a.get("ID") {
             let id = self.cg_text(id)?;
             let save = match a.get("MEM") {

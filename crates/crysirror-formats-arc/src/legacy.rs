@@ -109,6 +109,8 @@ impl ArchiveFormat for Legacy {
         let archive = finish(self.id, source, context, rows)?;
         Ok(if encrypted_malie {
             e::malie::wrap(archive, context)
+        } else if matches!(self.id, "yuris/ypf" | "yuris/ypf-exe") {
+            b::ypf_names(archive)
         } else {
             archive
         })

@@ -141,11 +141,19 @@ impl Runtime {
         for (ch, p) in &placed {
             glyphs.push(crysirror_core::image_processing::BitmapGlyphRecord { character: *ch, position: *p, color: main });
         }
-        let _ = node;
+        // 0.220 and 0.238 allocate a white (fully transparent) mask
+        // on the first TEXT draw to an unmasked canvas, including a
+        // full-width space. Keep that mask for subsequent glyphs.
+        let masked = matches!(self.release(), 220 | 225 | 238);
+        let clear = masked && !node.text_mask && matches!(node.image, CgImage::Solid(_) | CgImage::None);
         if std::env::var_os("CRYSIRROR_YURIS_SAVE_CG").is_some() {
             eprintln!("yuris text {path} {text:?} at {x},{y} set {set} font {:?} size {}", self.font.name, self.font.sy);
         }
-        self.cg_draw_glyphs(host, path, alias, size, glyphs, false)
+        self.cg_draw_glyphs(host, path, alias, size, glyphs, clear)?;
+        if masked {
+            self.cg.as_deref_mut().unwrap().nodes.get_mut(path).unwrap().text_mask = true;
+        }
+        Ok(())
     }
     /// Draw glyph records onto a layer image with the shared bitmap text
     /// worker; `clear` starts from a transparent image of the layer size
@@ -199,7 +207,7 @@ impl Runtime {
             // graph limits.
             CgImage::Graph { input, .. } if graph_depth(input) < 12 => (**input).clone(),
             CgImage::Graph { .. } => {
-                ensure!(self.cg_pump(host, Some(path))?, "YU-RIS CGACT image for {path} did not finish in time");
+                ensure!(self.cg_pump(host, &[path])?, "YU-RIS CGACT image for {path} did not finish in time");
                 return self.cg_input(host, path, depth);
             }
             CgImage::Asset { path: asset, size } => {
@@ -281,13 +289,13 @@ impl Runtime {
 
     /// Start and collect worker jobs for pending graphs. With `wait`, block
     /// (bounded) until that layer's image is ready; returns whether it is.
-    pub(super) fn cg_pump(&mut self, host: &mut dyn HostServices, wait: Option<&str>) -> Result<bool> {
+    pub(super) fn cg_pump(&mut self, host: &mut dyn HostServices, wait: &[&str]) -> Result<bool> {
         let Some(tree) = self.cg.as_deref() else { return Ok(true) };
         let pending: Vec<(String, u64, std::sync::Arc<ImageInput>, [u32; 2])> = tree
             .nodes
             .iter()
             .filter_map(|(k, n)| match &n.image {
-                CgImage::Graph { input, size, id } if !self.cg_jobs.iter().any(|j| j.id == *id) => Some((k.clone(), *id, input.clone(), *size)),
+                CgImage::Graph { input, size, id } if !self.cg_jobs.iter().any(|j| j.id == *id && j.path == *k) => Some((k.clone(), *id, input.clone(), *size)),
                 _ => None,
             })
             .collect();
@@ -374,8 +382,11 @@ impl Runtime {
                     }
                 }
             }
-            let Some(target) = wait else { return Ok(true) };
-            let ready = self.cg.as_deref().is_none_or(|t| !t.nodes.get(target).is_some_and(|n| matches!(n.image, CgImage::Graph { .. })));
+            let ready = self.cg.as_deref().is_none_or(|t| {
+                !wait.iter().any(|target| {
+                    t.nodes.get(*target).is_some_and(|n| matches!(n.image, CgImage::Graph { .. }))
+                })
+            });
             if ready {
                 return Ok(true);
             }
@@ -444,6 +455,7 @@ impl Runtime {
                     target.host = host;
                 } else {
                     target.image = image;
+                    target.text_mask = node.text_mask;
                     target.scale = node.scale;
                     target.set = false;
                 }
@@ -469,11 +481,20 @@ impl Runtime {
         }
         if on("SWAP")? || on("SWAP2")? {
             ensure!(src != dst, "CGACT SWAP needs two layers");
+            let keep_placement = matches!(self.release(), 220 | 225 | 238);
             let tree = self.cg.as_deref_mut().unwrap();
             let other = tree.nodes.get(&dst).cloned().with_context(|| format!("CGACT SWAP with a missing layer {dst}"))?;
             if on("SWAP")? {
                 let (mut s, mut d) = (node.clone(), other.clone());
                 (s.seq, s.host, d.seq, d.host) = (other.seq, other.host, node.seq, node.host);
+                // 0.220 (0x42202c) and 0.238 (0x422d4c) exchange the
+                // names AND the X/Y/Z fields (+88/+96/+104). Thus each
+                // named slot keeps its placement when the buffers flip.
+                if keep_placement {
+                    std::mem::swap(&mut s.x, &mut d.x);
+                    std::mem::swap(&mut s.y, &mut d.y);
+                    std::mem::swap(&mut s.z, &mut d.z);
+                }
                 tree.nodes.insert(dst.clone(), s);
                 tree.nodes.insert(src.clone(), d);
             } else {
@@ -487,6 +508,9 @@ impl Runtime {
             let set = num("SET")?.unwrap_or(0) as u32;
             let [aa, r, g, b] = set.to_be_bytes();
             let (color, m) = match op {
+                // 0x4213a4 (220) / 0x421fc8 (238) paint the high byte
+                // into an existing inverted mask as well as filling RGB.
+                "RECTPAINT" if node.text_mask => ([r, g, b, !aa], ImageCompositeMath::Copy),
                 "RECTPAINT" => ([r, g, b, 255], ImageCompositeMath::CopyRgb),
                 "RECTPAINT2" => ([0, 0, 0, set as u8], ImageCompositeMath::CopyAlpha),
                 _ => ([r, g, b, aa], ImageCompositeMath::Copy),
@@ -517,8 +541,16 @@ impl Runtime {
             let source = if keys.iter().any(|k| values.contains_key(*k)) {
                 let inclusive = if num("FX")?.is_some() || num("FX2")?.is_some() { 0. } else { 1. };
                 let (x, y) = (fixed("X")?.unwrap_or(0.), fixed("Y")?.unwrap_or(0.));
-                let x2 = fixed("X2")?.unwrap_or(f64::from(size[0]) - inclusive);
-                let y2 = fixed("Y2")?.unwrap_or(f64::from(size[1]) - inclusive);
+                let bound = |n: f64, len: u32| {
+                    if matches!(self.release(), 220 | 225 | 238) {
+                        n.clamp(0., f64::from(len.saturating_sub(1)))
+                    } else {
+                        n
+                    }
+                };
+                let (x, y) = (bound(x, size[0]), bound(y, size[1]));
+                let x2 = bound(fixed("X2")?.unwrap_or(f64::from(size[0]) - inclusive), size[0]);
+                let y2 = bound(fixed("Y2")?.unwrap_or(f64::from(size[1]) - inclusive), size[1]);
                 [x.min(x2), y.min(y2), (x2 - x).abs() + inclusive, (y2 - y).abs() + inclusive]
             } else {
                 [0., 0., f64::from(size[0]), f64::from(size[1])]
@@ -539,7 +571,11 @@ impl Runtime {
                 "nearest"
             };
             let graph = process(input, &[json!({"kind":"resize_region","source":source,"width":w,"height":h,"filter":filter})])?;
-            let attrs = (dst != src).then(|| node.clone());
+            // 0.220 (0x41a764 -> 0x41b650) and 0.238 (0x41ad98 ->
+            // 0x41bd88) change only destination buffers and dimensions.
+            // ERIS resizes from an invisible
+            // staging layer into a visible sibling. Copying E hides both.
+            let attrs = (dst != src && !matches!(self.release(), 220 | 225 | 238)).then(|| node.clone());
             return self.cg_begin(host, dst, graph, [w as u32, h as u32], attrs, [0., 0.]);
         }
         if on("RESIZE")? {
@@ -754,4 +790,70 @@ impl Runtime {
         }
         bail!("unsupported CGACT operation: {raw}")
     }
+}
+
+#[test]
+fn early_resize_preserves_visible_destination_and_clamps_source() {
+    use crysirror_runtime::{AdapterRegistry, Project};
+    let root = tempfile::tempdir().unwrap();
+    let save = tempfile::tempdir().unwrap();
+    let config = crate::YstConfig {
+        scripts: vec![], canvas: [320, 240], sound: false, compiled: Some("ysbin".into()),
+    };
+    let project: Project = serde_json::from_value(serde_json::json!({
+        "schema":2,"name":"resize","content_revision":"1","assets":"game","canvas":[320,240],
+        "clients":[{"name":"game","game":"resize","adapter":crate::YST_ENGINE_ID,"config":config}]
+    })).unwrap();
+    let mut registry = AdapterRegistry::default();
+    crate::register(&mut registry).unwrap();
+    let mut rt = crysirror_runtime::Runtime::with_asset_root(project, root.path(), save.path(), registry).unwrap();
+    let mut vm = Runtime::new(rt.client_id("game").unwrap(), config);
+    let src = "/W0/BUFFER".to_owned();
+    let dst = "/W0/SCREEN".to_owned();
+    for release in [220, 225, 238] {
+        vm.program = Some(super::Program { compiled: true, release, ..Default::default() });
+        let mut tree = CgTree::new([320, 240]);
+        let buffer = tree.entry(&src, true).unwrap().unwrap();
+        buffer.e = false;
+        buffer.image = CgImage::Solid([12, 34, 56, 255]);
+        let screen = tree.entry(&dst, true).unwrap().unwrap();
+        screen.e = true;
+        screen.z = 17;
+        vm.cg = Some(Box::new(tree));
+        vm.cg_act(r#"ID="BUFFER" ID2="SCREEN" SIZE=1 SX=4 SY=3 X=-1 X2=1 Y2=1"#, &mut rt.host).unwrap();
+        // A moving background is resized again on every frame. Publishing
+        // a pending graph as an empty layer would hide it indefinitely.
+        vm.cg_publish(&mut rt.host).unwrap();
+        let tree = vm.cg.as_ref().unwrap();
+        assert!(matches!(tree.nodes[&dst].image, CgImage::Asset { .. }));
+        assert!(!tree.nodes[&src].e);
+        assert!(tree.nodes[&dst].e);
+        assert_eq!(tree.nodes[&dst].z, 17);
+        let (size, pixels) = vm.cg_pixels(&mut rt.host, &dst).unwrap();
+        assert_eq!(size, [4, 3]);
+        assert_eq!(pixels.as_ref(), [12, 34, 56, 255].repeat(12));
+        // Model the end of a dissolve. Both buffers are opaque again.
+        // The new image must occupy the front slot after the swap.
+        let front = vm.cg.as_mut().unwrap().entry("/W0/FRONT", true).unwrap().unwrap();
+        front.image = CgImage::Solid([0, 0, 0, 255]);
+        front.e = true;
+        front.z = 18;
+        front.x = 1.;
+        front.y = 1.;
+        vm.cg_act(r#"ID="SCREEN" ID2="FRONT" SWAP=1"#, &mut rt.host).unwrap();
+        let tree = vm.cg.as_ref().unwrap();
+        let front = &tree.nodes["/W0/FRONT"];
+        assert_eq!((front.x, front.y, front.z), (1., 1., 18));
+        assert_eq!(tree.nodes[&dst].z, 17);
+        let (_, pixels) = vm.cg_pixels(&mut rt.host, "/W0/FRONT").unwrap();
+        assert_eq!(pixels.as_ref(), [12, 34, 56, 255].repeat(12));
+        vm.cg_act(r#"ID="FRONT" ID2="SCREEN" SWAP=1"#, &mut rt.host).unwrap();
+    }
+    vm.cg.as_mut().unwrap().nodes.get_mut(&dst).unwrap().text_mask = true;
+    vm.cg_act(r#"ID="SCREEN" RECTPAINT=1 SET=4278190080"#, &mut rt.host).unwrap();
+    let (_, cleared) = vm.cg_pixels(&mut rt.host, &dst).unwrap();
+    assert_eq!(cleared.as_ref(), [0; 48]);
+    vm.cg_act(r#"ID="SCREEN" RECTPAINT=1 SET=2148606515"#, &mut rt.host).unwrap();
+    let (_, painted) = vm.cg_pixels(&mut rt.host, &dst).unwrap();
+    assert_eq!(painted.as_ref(), [17, 34, 51, 127].repeat(12));
 }

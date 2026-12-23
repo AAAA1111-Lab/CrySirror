@@ -8,10 +8,13 @@ use anyhow::{Context, Result, bail};
 use crysirror_core::service::{HostServices, MediaPhase, MediaRequest};
 use serde_json::json;
 
-const MOVIE_MEDIA: u32 = 0x5a00_0001;
+// SharedHost allocates a surface for each client-local media slot
+// (0..1024). Only the compositing layer uses the high ID range.
+const MOVIE_MEDIA: u32 = 0;
+const MOVIE2_MEDIA: u32 = 1;
 /// Host layer id of the movie surface (outside the CG id range).
 const MOVIE_LAYER: u32 = 0x5a00_0002;
-const MOVIE2_MEDIA: u32 = 0x5a00_0003;
+
 
 /// 0.5xx `MOVIE2`: a Theora movie drawn into a layer (`0x44ab28`).
 #[derive(Clone, Debug, Default)]
@@ -418,3 +421,33 @@ impl Runtime {
     }
 }
 
+
+#[test]
+fn movie_uses_client_media_slot_with_independent_layer_id() {
+    use crysirror_runtime::{AdapterRegistry, Project};
+    let root = tempfile::tempdir().unwrap();
+    let save = tempfile::tempdir().unwrap();
+    std::fs::write(
+        root.path().join("op.dat"),
+        include_bytes!("../../crysirror-video/tests/fixtures/red_blue.mpg"),
+    ).unwrap();
+    let config = crate::YstConfig {
+        scripts: vec![], canvas: [320, 240], sound: false, compiled: Some("ysbin".into()),
+    };
+    let project: Project = serde_json::from_value(json!({
+        "schema":2, "name":"movie", "content_revision":"1", "assets":"game", "canvas":[320,240],
+        "clients":[{"name":"game","game":"movie","adapter":crate::YST_ENGINE_ID,"config":config}]
+    })).unwrap();
+    let mut registry = AdapterRegistry::default();
+    crate::register(&mut registry).unwrap();
+    let mut rt = crysirror_runtime::Runtime::with_asset_root(project, root.path(), save.path(), registry).unwrap();
+    let id = rt.client_id("game").unwrap();
+    let mut vm = Runtime::new(id, config);
+    vm.movie_command(r#"FILE="op.dat""#, &mut rt.host).unwrap();
+    vm.movie_command("PLAY=1", &mut rt.host).unwrap();
+    assert!(vm.movie.playing && vm.movie.open);
+    assert_ne!(MOVIE_MEDIA, MOVIE2_MEDIA);
+    assert!(rt.host.media_info(id, MOVIE_MEDIA).is_ok());
+    vm.movie_end(&mut rt.host).unwrap();
+    assert!(!vm.movie.playing && !vm.movie.open);
+}

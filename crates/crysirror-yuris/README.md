@@ -1,8 +1,8 @@
 # CrySirror YU-RIS / ERIS adapter
 
 Mode: **adopt**. This is a CrySirror source adapter, not a copy or loader of
-Firstia's original executable. The supported input is a loose, unprotected
-ERIS authoring directory. The β4 profile has stock witnesses for β4.5,
+Firstia's original executable. The loose profiles read unprotected ERIS
+authoring directories. The β4 profile has stock witnesses for β4.5,
 β4.7 and β4.8; the separate ERIS 0.92 profile is selected by the β3
 stock bootstrap. The normal player looks for `system/ysconfig.txt`,
 the configured loose project root, the shipped ERIS-directed
@@ -15,14 +15,14 @@ text, input delivery, audio preparation/mixing, windowing and save storage.
 No proprietary assets or third-party executable are included or required
 by this adapter.
 
-The `yuris-yst` adapter also accepts compiled `ysbin` projects: YSTB
-scripts in either known layout, loose or inside root-level YPF packages,
-with the XOR key recovered from the scripts. They are lowered to YST
-statements and run by the same runtime. Opcode and system-variable names
-come from `ysc.ybn` or the stock per-release tables for 0.285–0.495
-([contract](../../docs/native-api/yuris.md#compiled-ysbin-projects),
-evidence). No original
-compiled title has been run yet.
+The `yuris-yst` adapter also runs compiled `ysbin` projects from loose
+files or YPF packages. It lowers YSTB instructions to the same YST runtime.
+The 0.220 trial of *Kaketa Tsuki wa Modoranai* reaches dialogue, the
+four-way selection and the save menu. The 0.238 release of *Inakoi! Fan
+Disc* reaches the title, story selection and opening dialogue through the
+regular player. The 0.225 profile is experimental.
+Only constructed inputs have exercised its long labels and window queries.
+See the [compiled script contract](../../docs/native-api/yuris.md#compiled-ysbin-projects).
 
 The `yuris-ys119` adapter runs the 2003 generation (`pac/*.ypf` version
 118 with `ysbin/yst.dat` script version 119), whose fixed command set and
@@ -67,8 +67,8 @@ host does not reopen source files. Audio uses CrySirror's snapshot policy.
 - Custom layouts, speaker boxes, text styling/reveal, backlog, native
   saves, richer sprite/audio effects, movie and E-mote are not equivalent.
 - Title-specific YPF name-length tables are recovered from the archive
-  index. Releases older than 0.255 (other than the 2003 script-version-119
-  generation) and releases without `ysc.ybn` or a stock table are rejected. A YPF appended to an
+  index. Earlier retail and trial samples cover versions 119, 220 and
+  238. Other releases need a compatible table. A YPF appended to an
   executable is read as data; no Windows executable is launched.
 
 | Target | Verification |

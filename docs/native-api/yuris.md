@@ -36,19 +36,100 @@ script bodies or data are redistributed.
 
 Adapter `yuris-yst` with `config.compiled = "ysbin"`. The launcher selects it
 when `ysbin/yst_list.ybn` parses as a script index, either loose, inside a
-root-level `.ypf`, or inside a YPF appended to a root-level executable
+root-level or `pac/` `.ypf`, or inside a YPF appended to a root-level executable
 (`yuris/ypf-exe`, located by the 16-byte aligned `YSER` block in the PE
 overlay). Packages mount at the asset root in shadowing order: the
 executable package, other `.ypf` files, then `update1.ypf`–`update9.ypf`
 as loaded by 0.466 and later engines. `ysbin/yscfg.ybn` supplies the screen
 size and is required. Compiled scripts are lowered to the same YST
 statements as loose sources, so command semantics stay in the shared YST
-runtime; lowering is not a second interpreter. Execution enters at
-`SYSTEM_START` (compiled script 0 when absent).
+runtime. Execution enters at `SYSTEM_START` when present, otherwise at the
+first compiled script.
+
+For YPF and executable YPF mounts, an exact path wins. Failing that, the
+reader accepts a unique ASCII case-insensitive match. The 0.238 scripts
+supply mixed-case image and sound names for lowercase directory entries.
+Two entries differing only in case keep their original names and have no
+ambiguous alias. This lookup leaves the host filesystem and save paths alone.
+
+### Early beta-2
+
+The CLOCKUP trial of *Kaketa Tsuki wa Modoranai* carries version 220 in
+both `yst.ybn` and the YSTB headers. Its executable registers 76 command
+names at 0x43215c. The 117 compiled scripts exercise 61 ordinals in the
+decoder. This count says nothing about execution of unvisited branches.
+
+- `YSCF0001` carries dimensions at 0x14. The one-based source list includes
+  macro files without a YSTB. The untagged YSL index uses byte offsets
+  and 32-byte labels. YSV holds sparse IDs and typed array initializers.
+- Inline arguments occupy 16 bytes and point to CP932 postfix expressions.
+  At 0x4290dc, `RETURNCODE` consumes a complete descriptor with a line
+  ordinal. In manual mode the task clears its completed line on wake
+  (0x404179 and 0x4381f4). A hidden resize source leaves the destination
+  visibility unchanged (0x41a764 and 0x41b650).
+- The 0.220 scheduler at 0x403ee0 visits each priority once per engine
+  frame. When a lower-priority task resumes a parked higher-priority task,
+  the latter must wait for the next engine frame. Two host ticks can map
+  to the same engine frame and must not consume two dialogue lines.
+- `SAVE` replaces one numbered block at a time in a sequential YSSD file
+  (0x4291a0 and 0x4299d8). `LOAD` checks the revision (0x4264d4). The
+  block stream carries raw values and padded BGR thumbnails. Task positions
+  use a CrySirror record. Retail save interchange remains unverified.
+- The product-specific option dialogs 2000–2002 and external program
+  launches are outside the verified path. No guest program runs on the host.
+
+The [publisher history](https://yu-ris.net/history/index_b2.html) records
+256-character labels in 0.224 and `WINDOW` / `WINDOWINFO MINIMIZE` in 0.225.
+The experimental 225 reader assumes a 256-byte label field, the early
+descriptors and the later stock placement of `MINIMIZE` before `CLOSEMODE`.
+Only a synthetic script tests that combination. No original 225 script or
+save has confirmed the binary layout.
+
+### Compact 0.238 index
+
+The *Inakoi! Fan Disc* disc has version 238 in the YPF, YSTL, YSCM and
+YSTB headers. The six YPF directories use four-byte record trailers and
+contain 9,340 entries altogether. The YSTL list ends each record at FILETIME.
+Its 255 source names include seven macro files without an instruction stream.
+The reader keeps their source indices. The 248 compiled scripts lower to
+84,261 statements using the supplied 85-command YSCM table.
+
+The system table has 530 populated slots. Before binding, the reader checks
+the type and dimensions of every slot against the 0.255 layout without the
+two drop-file entries, the two aggregate pad arrays or the pad key codes.
+For example the original string dispatch at 0x412e54 uses slots 34 and 38
+for the string argument and return arrays and 60 for character conversion.
+
+In 0.238, the SIZE handler at 0x41ad98 clamps the source corners to the
+image. The resampler at 0x41bd88 replaces destination pixel buffers and
+dimensions while preserving its visibility and Z. ERIS draws a hidden
+source into a visible background with SIZE and then flattens the set
+with COPY2. Inheriting visibility from the source drops that background.
+The 0.220 and 0.238 SWAP handlers (0x42202c and 0x422d4c) exchange the
+names and the X, Y and Z fields. In the name-indexed adapter the layer
+contents therefore exchange places while each slot retains its position
+and depth. This keeps the new scene above the opaque old buffer at the
+end of a dissolve.
+For early profiles, visible image jobs in window 0 share a bounded
+completion wait before publication. A moving background can replace its
+graph every tick, so publishing an empty group until a future tick can
+leave the image invisible throughout the effect. Hidden staging sets
+can finish asynchronously.
+
+Both early engines allocate an inverted mask on the first text draw to
+a blank canvas. RECTPAINT fills that mask from the high byte of SET
+(0x4213a4 in 0.220 and 0x421fc8 in 0.238). The adapter stores the
+corresponding alpha with its text bitmap. Sibling references in CG paths
+resolve inside the client asset root before the image and model probes.
+
+Compiled MOVIE and MOVIE2 use client-local media slots 0 and 1. The
+full-screen compositing layer has a separate ID.
+
+### Later compiled layouts
 
 | Container | Accepted form | Source of the contract |
 | --- | --- | --- |
-| YSTB layout | Releases before 0.300: 32-byte header (command size, expression size, expression offset = 32 + command size), inline commands of opcode, argc, u32 line and 12-byte descriptors. 0.300 and later: header with count; 4-byte commands, 12-byte descriptors, expression bytes and u32 line numbers | 0.285 and 0.292 loaders; 0.466/0.479/0.495 loaders |
+| YSTB layout | 0.238 and 0.255–0.299: 32-byte header (command size, expression size, expression offset = 32 + command size), inline commands of opcode, argc, u32 line and 12-byte descriptors. 0.300 and later: header with count; 4-byte commands, 12-byte descriptors, expression bytes and u32 line numbers | 0.285 and 0.292 loaders; 0.466/0.479/0.495 loaders |
 | Descriptors | Attribute id, type (low two bits: integer, float or string result), assignment operator index 0–8 (`=`, `+=`, `-=`, `*=`, `/=`, `%=`, `&=`, `|=`, `^=`), size, offset. Every value except `WORD` text is expression bytecode. IF/ELSE with three descriptors and LOOP with two carry branch targets after the first; plain ELSE has none | 0.495 LET handler, IF/ELSE/LOOP handlers; MIT reference below |
 | `RETURNCODE` | Inline: 4-byte record (8 bytes in 0.290). Its size field 1 places `PREP[TEXTVAL=1]` before the next statement; 0 is nothing. Text fragments on one source line form one dialogue statement | 0.285/0.292 loaders; reference |
 | Encryption | One 4-byte XOR key restarting at 0 in each section, recovered from the first descriptor's zero offset field. All scripts must decode and lower under one candidate | Loaders; 0.495 derives the key from a per-build string |
@@ -56,7 +137,7 @@ runtime; lowering is not a second interpreter. Execution enters at
 | YSTB version | The SDK release number hardcoded by each YSCom, even where `YSCom.ycd` carries a shared format version (283 for 0.285, 481 for 0.481–0.493) | Nine stock YSCom.exe builds |
 | `ysl.ybn` (YSLB) | Name, hash, position (byte offset before 0.300, instruction index after), script, IF and LOOP depth. MurmurHash2 (length seed), Adler-32 or CRC-32; one function must verify every record | 0.495 `sub_451E90`; real 0.255 and 0.494 projects |
 | `ysv.ybn` (YSVR) | u16 count; scope (1 global, 2 static, 3 folder), a save-group byte from 0.481, script, id, type (0 = undefined compiler variable), dimensions, initial value (i64, f64 or u16-sized expression). Ids below 1000 are compiler (system) variables; the compiler reuses their undefined slots for locals | 0.292/0.466/0.479/0.495 loaders |
-| `yst_list.ybn` (YSTL) | Index, CP932 path, FILETIME, variable and label counts, and a text count from 0.470. A negative variable count marks a source with no compiled script | Real projects; reference |
+| `yst_list.ybn` (YSTL) | Index, CP932 path, FILETIME, then from 0.255 variable and label counts, and a text count from 0.470. A negative variable count marks a source with no compiled script | Real projects; reference |
 | `yscfg.ybn` (YSCF) | Screen size at 0x14 before 0.300 and at 0x10 afterwards | 0.292 and 0.466+ loaders; real projects |
 | Variables | `@`/`$` plus `$@` (numeric as text, before 0.300), `&$` and `&@` (references, 0.300+); a lone final `&` is a reference argument | Reference; real projects |
 | Static, folder and suffixed global declarations | Runtime no-ops in compiled projects; YSVR supplies them. `IFBLEND`, `DEBUGLIST`, `PREP`, `LABEL`, `RETURNBREAK` are no-op stubs | 0.495 handler table (`sub_4634D8` returns 0) |
@@ -87,8 +168,7 @@ which version-500 files count from the file start and older ones from 0x20.
 The search backtracks within a fixed step budget and fails visibly when no
 consistent table exists. The name key is voted from file extensions. On the
 three Whirlpool 0.555 titles, the recovered tables reproduce the stock
-version-500 listing for all 29 archives. Releases before 0.255 have no
-evidence and fail visibly.
+version-500 listing for all 29 archives.
 
 ## Commercial 0.555 runtime (compiled ERIS)
 

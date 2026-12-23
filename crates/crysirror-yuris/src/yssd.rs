@@ -230,11 +230,12 @@ impl Value {
         let count = dims.iter().try_fold(1usize, |n, d| n.checked_mul(*d as usize)).context("YSSD value extent")?;
         let data = match kind {
             1 | 2 => {
-                ensure!(data.len() == count * 8, "YSSD numeric value length");
+                ensure!(count.checked_mul(8) == Some(data.len()), "YSSD numeric value length");
                 let words = data.chunks_exact(8).map(|c| c.try_into().unwrap());
                 if kind == 1 { Data::Ints(words.map(i64::from_le_bytes).collect()) } else { Data::Floats(words.map(f64::from_le_bytes).collect()) }
             }
             3 => {
+                ensure!(count <= data.len() / 4, "YSSD string count");
                 let mut v = Vec::with_capacity(count);
                 let mut at = 0;
                 for _ in 0..count {
@@ -369,3 +370,6 @@ fn group_raw_len(raw: &[u8]) -> Result<u32> {
     Ok(sum)
 }
 
+
+#[path = "yssd_early.rs"]
+pub(crate) mod early;

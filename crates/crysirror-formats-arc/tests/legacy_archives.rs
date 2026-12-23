@@ -321,6 +321,40 @@ fn yuris_ypf_guesses_name_table_and_key() {
 }
 
 #[test]
+fn yuris_ypf_mounted_names_prefer_exact_and_reject_ambiguous_aliases() {
+    use crysirror_core::vfs::VfsProvider;
+    let mount = |first| {
+        let (mut ypf, body) = ypf_fixture(first);
+        ypf[4..8].copy_from_slice(&le(238));
+        let cx = DecodeContext::new(ClientId(7));
+        let (_, archive) = registry().open(memory(ypf), Some("yuris/ypf"), &cx).unwrap();
+        (crysirror_resource::ArchiveMount::new(archive, cx).unwrap(), body)
+    };
+    let (files, body) = mount("cg/ev/test001.bmp");
+    assert_eq!(files.read("cg/EV/TEST001.bmp").unwrap(), body);
+    assert_eq!(files.entries()[0].path, "cg/ev/test001.bmp");
+    assert!(!files.exists("cg/../cg/ev/test001.bmp"));
+    assert!(!files.exists("cg/ev/other.bmp"));
+    let (files, body) = mount("CG.PNG");
+    assert_eq!(files.read("CG.PNG").unwrap(), body);
+    assert_eq!(files.read("cg.png").unwrap(), b"PNG");
+    assert!(!files.exists("Cg.png"));
+}
+
+#[test]
+fn yuris_ypf_238_uses_four_byte_trailers() {
+    let (mut ypf, body) = ypf_fixture("ysbin/yst_list.ybn");
+    ypf[4..8].copy_from_slice(&le(238));
+    assert_eq!(
+        extract("yuris/ypf", ypf, true),
+        vec![
+            ("ysbin/yst_list.ybn".into(), body),
+            ("cg.png".into(), b"PNG".to_vec())
+        ]
+    );
+}
+
+#[test]
 fn yuris_ypf_recovers_title_specific_name_length_table() {
     // A swap table outside the stock set: 0x12<->0x40 and 0x06<->0x07.
     let swap = |n: u8| match n {

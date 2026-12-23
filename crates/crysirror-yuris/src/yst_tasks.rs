@@ -92,8 +92,18 @@ impl Runtime {
             // Changing a task that does not exist is ignored by release builds.
             return Ok(());
         }
+        // 0.220 (0x403ee0) visits each priority once per engine frame.
+        // A reader resuming a higher-Z producer has already passed its
+        // turn. Two host polls may map to that same frame. Waking it on
+        // the second poll would clear the first line before the next read.
+        let reader_z = if self.current_id.is_some() { self.current.priority } else { 100 };
+        let next_frame = (enable == Some(true) && matches!(self.release(), 220 | 225 | 238))
+            .then(|| self.frame_deadline(1));
         let fiber = self.task_mut(&id)?;
         if let Some(e) = enable {
+            if fiber.disabled && fiber.priority > reader_z && let Some(at) = next_frame {
+                fiber.wait_us = Some(fiber.wait_us.unwrap_or(0).max(at));
+            }
             fiber.disabled = !e;
         }
         if let Some(z) = priority {

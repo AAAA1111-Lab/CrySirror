@@ -44,6 +44,8 @@ pub(super) enum CgImage {
 pub(super) struct CgNode {
     pub set: bool,
     pub image: CgImage,
+    /// The early CGACT TEXT command has allocated a separate mask.
+    pub text_mask: bool,
     pub x: f64,
     pub y: f64,
     pub z: i64,
@@ -73,6 +75,27 @@ pub(super) struct CgNode {
 }
 pub(super) const NEUTRAL_TONE: [i64; 2] = [128, 0x80_8080];
 
+// ERIS builds image names by appending a script argument to a base
+// folder. Resolve siblings inside the asset namespace before probing
+// any image type. Never forward parent components to the VFS.
+fn image_path(file: &str) -> Result<String> {
+    let file = file.replace('\\', "/");
+    let mut parts = Vec::new();
+    for part in file.split('/') {
+        match part {
+            "." => continue,
+            ".." => { parts.pop().context("CG path escapes asset root")?; }
+            _ => {
+                super::source::relative(part)?;
+                parts.push(part);
+            }
+        }
+    }
+    let path = parts.join("/");
+    super::source::relative(&path)?;
+    Ok(path)
+}
+
 impl CgNode {
     /// The image as drawn: the toned copy once it matches the base image.
     pub fn shown(&self) -> &CgImage {
@@ -82,10 +105,11 @@ impl CgNode {
         }
     }
 
-    fn new(set: bool, seq: u64, host: u32) -> Self {
+    pub(super) fn new(set: bool, seq: u64, host: u32) -> Self {
         Self {
             set,
             image: CgImage::None,
+            text_mask: false,
             x: 0.,
             y: 0.,
             z: 0,
@@ -423,6 +447,7 @@ impl Runtime {
                     // A folder name loads nothing (an empty image layer).
                     CgImage::None
                 } else {
+                    let file = image_path(&file)?;
                     match self.cg_asset(host, &file) {
                         Ok((asset, size)) => CgImage::Asset { path: asset, size },
                         Err(_) if let Some(psb) = self.emote_asset(host, &file)? => {
@@ -473,6 +498,7 @@ impl Runtime {
         let tree = self.cg_tree();
         let node = tree.entry(&path, true)?.unwrap();
         if let Some(image) = image {
+            node.text_mask = false;
             node.image = image;
         }
         if let Some(t) = tid {
@@ -765,7 +791,7 @@ impl Runtime {
                         CgImage::None | CgImage::Emote { .. } => int(-1),
                         CgImage::Graph { .. } => {
                             // Pixels are needed now: finish the pending graph.
-                            if !self.cg_pump(host, Some(&path))? {
+                            if !self.cg_pump(host, &[&path])? {
                                 bail!("YU-RIS CGACT image for {id} did not finish in time");
                             }
                             return self.cg_info(raw, host);
@@ -833,31 +859,60 @@ impl Runtime {
             p = CgTree::parent(&p).to_owned();
         }
     }
-    pub(super) fn cg_publish(&mut self) -> Result<Vec<serde_json::Value>> {
-        let canvas = self.config.canvas;
-        match self.cg.as_mut() {
-            Some(tree) => {
-                let root = match self.windows[0].cg.as_deref() {
-                    Some(id) => {
-                        let mut r = tree.resolve(id)?;
-                        if !r.ends_with('/') {
-                            r.push('/');
-                        }
-                        r
-                    }
-                    None => "/W0/".to_owned(),
-                };
-                ensure!(tree.nodes.contains_key(&root), "YU-RIS window 0 layer set {root} does not exist");
-                tree.publish_ops(canvas, &root)
+    pub(super) fn cg_publish(&mut self, host: &mut dyn HostServices) -> Result<Vec<serde_json::Value>> {
+        let Some(tree) = self.cg.as_deref() else { return Ok(Vec::new()) };
+        let root = match self.windows[0].cg.as_deref() {
+            Some(id) => {
+                let mut r = tree.resolve(id)?;
+                if !r.ends_with('/') {
+                    r.push('/');
+                }
+                r
             }
-            None => Ok(Vec::new()),
+            None => "/W0/".to_owned(),
+        };
+        ensure!(tree.nodes.contains_key(&root), "YU-RIS window 0 layer set {root} does not exist");
+        if matches!(self.release(), 220 | 225 | 238) && (tree.dirty || tree.root != root) {
+            // A new SIZE/COPY2 may replace the same graph on every tick.
+            // Resolve visible dependencies in one bounded worker batch
+            // before publishing. Hidden staging sets can stay asynchronous.
+            let mut visible = Vec::new();
+            for (path, node) in &tree.nodes {
+                if !matches!(node.image, CgImage::Graph { .. }) || !path.starts_with(&root) {
+                    continue;
+                }
+                let mut at = path.as_str();
+                while let Some(n) = tree.nodes.get(at) {
+                    if !n.e || n.a <= 0 {
+                        break;
+                    }
+                    if at == root {
+                        visible.push(path.clone());
+                        break;
+                    }
+                    at = CgTree::parent(at);
+                }
+            }
+            if !visible.is_empty() {
+                let targets: Vec<_> = visible.iter().map(String::as_str).collect();
+                ensure!(self.cg_pump(host, &targets)?, "YU-RIS visible CGACT deadline for {targets:?}");
+            }
         }
+        self.cg.as_deref_mut().context("no YU-RIS layers")?.publish_ops(self.config.canvas, &root)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cg_paths_resolve_siblings_and_stay_in_assets() {
+        assert_eq!(image_path(r"cg\bg\..\charasel/csel_back").unwrap(), "cg/charasel/csel_back");
+        for invalid in ["../a", "a/../../b", "/a/../b", "C:/../b", "a/.."] {
+            assert!(image_path(invalid).is_err(), "{invalid}");
+        }
+    }
 
     #[test]
     fn layer_paths_follow_the_manual() {

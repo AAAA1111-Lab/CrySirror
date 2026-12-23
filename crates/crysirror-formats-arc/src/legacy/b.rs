@@ -102,6 +102,44 @@ fn ypf_tables() -> [[u8; 256]; 4] {
         ]),
     ]
 }
+// YU-RIS scripts can use a different ASCII case from the packed
+// filenames (e.g. upper-case base names for lower-case BMP and Ogg
+// entries in 0.238). ArchiveMount tries the original spelling first.
+// Keep the directory intact and decline ambiguous alternate spellings.
+struct YpfNames {
+    inner: Box<dyn Archive>,
+    aliases: std::collections::HashMap<String, Option<u32>>,
+}
+
+pub(super) fn ypf_names(inner: Box<dyn Archive>) -> Box<dyn Archive> {
+    let mut aliases = std::collections::HashMap::with_capacity(inner.entries().len());
+    for entry in inner.entries() {
+        aliases
+            .entry(entry.path.to_ascii_lowercase())
+            .and_modify(|id| *id = None)
+            .or_insert(Some(entry.id));
+    }
+    Box::new(YpfNames { inner, aliases })
+}
+
+impl Archive for YpfNames {
+    fn entries(&self) -> &[ArchiveEntry] {
+        self.inner.entries()
+    }
+
+    fn resolve(&self, path: &str) -> Option<u32> {
+        self.aliases.get(&path.to_ascii_lowercase()).copied().flatten()
+    }
+
+    fn open(&self, id: u32, cx: &DecodeContext) -> Result<Arc<dyn AssetReader>> {
+        self.inner.open(id, cx)
+    }
+
+    fn entry_metadata(&self, id: u32) -> serde_json::Value {
+        self.inner.entry_metadata(id)
+    }
+}
+
 /// YU-RIS YPF: name lengths are permuted through one of four known swap
 /// tables and name bytes are XORed by a key recovered from known extensions.
 fn ypf(s: &dyn AssetReader, cx: &DecodeContext) -> Result<Vec<Row>> {
@@ -150,8 +188,9 @@ fn ypf_at(s: &dyn AssetReader, cx: &DecodeContext, base: u64) -> Result<Vec<Row>
     }
     let table = index(s, cx, base + 0x20, u64::from(le32(&h, 12)?))?;
     // Trailing record bytes: 12 for the 0.2xx packages (versions 220 and 222
-    // witnessed), 8 from 0x1D9, 4 in between.
-    let extra = if version < 0xFF {
+    // witnessed). The 0.238 retail archives already use four bytes.
+    // Keep the existing policy for releases without a witness.
+    let extra = if version < 0xFF && version != 238 {
         12
     } else if version >= 0x1D9 {
         8

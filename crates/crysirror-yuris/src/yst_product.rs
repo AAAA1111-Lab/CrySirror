@@ -305,6 +305,13 @@ impl Runtime {
         };
         match com {
             1 => let_number(self, PRODUCT_REVISION)?,
+            // Early dispatch (0x42e698) uses 10 for the same completion-
+            // gated reset as the scenario wake. Later COM numbers overlap.
+            10 if self.release() == 220 => self.text_clear(),
+            50 | 2000..=2002 | 99991..=100001 if self.release() == 220 => {
+                bail!("unsupported YU-RIS 0.220 PRODUCT COM={com}")
+            }
+            _ if self.release() == 220 => return Ok(()),
             12 => {
                 let (from, to) = (text(self, "PSTR")?.replace('\\', "/"), text(self, "PSTR2")?.replace('\\', "/"));
                 let (from, to) = (super::saves::file_path(&from)?, super::saves::file_path(&to)?);

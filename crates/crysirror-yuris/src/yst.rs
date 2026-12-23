@@ -252,8 +252,10 @@ impl Program {
         for (i, line) in project.globals.iter().enumerate() {
             p.statements("ysbin/ysv.ybn", i + 1, line, true)?;
         }
+        // Early TASKINFO[FILENO] reads the one-based YST index, including
+        // holes for macro-only sources (0x42bfd7).
+        p.files = project.source_paths;
         for (path, lines) in project.scripts {
-            p.files.push(path.clone());
             for (number, stmt) in lines {
                 match stmt {
                     super::ybn::Stmt::Code(code) => p
@@ -1343,7 +1345,7 @@ impl Runtime {
                 ("_TINT", [index @ 1..=16]) => Ok((self.current.tints[*index as usize - 1] as f64, false)),
                 ("_TFLT", [index @ 1..=16]) => Ok((self.current.tflts[*index as usize - 1], true)),
                 ("_PINT" | "_PFLT" | "_PFLG", [index @ 1..=16]) => {
-                    let p = &self.current.calls.last().context("YST parameter outside GOSUB")?.params;
+                    let p = self.call_params()?;
                     let i = *index as usize - 1;
                     Ok(match name {
                         "_PINT" => (p.ints[i] as f64, false),
@@ -1484,6 +1486,17 @@ impl Runtime {
             .map(|(v, float)| syn::Value::from_pair(v, float))
         }
     }
+    fn call_params(&self) -> Result<&Params> {
+        if let Some(call) = self.current.calls.last() {
+            return Ok(&call.params);
+        }
+        // 0.238 reads the parameter arrays at the task's current depth
+        // (0x412e54 and the integer/float getters). A newly created task
+        // has a zeroed depth-zero bank even before its first GOSUB.
+        ensure!(self.release() == 238, "YST parameter outside GOSUB");
+        static ROOT: std::sync::LazyLock<Params> = std::sync::LazyLock::new(Params::default);
+        Ok(&ROOT)
+    }
     fn string_var(&self, name: &str, index: &[i64]) -> Result<Vec<u8>> {
         let slot = |n: i64| -> Result<usize> {
             ensure!((1..=16).contains(&n), "YST parameter slot {n}");
@@ -1495,7 +1508,7 @@ impl Runtime {
                 vec![*code as u8]
             }
             ("_PSTR", [n]) => syn::cp932(
-                &self.current.calls.last().context("YST string parameter outside GOSUB")?.params.strings[slot(*n)?],
+                &self.call_params()?.strings[slot(*n)?],
             ),
             ("_RSTR", [n]) => syn::cp932(&self.current.returned.strings[slot(*n)?]),
             ("_TEXT", []) if self.id_layers() => syn::cp932(&self.text_output.text),
@@ -2164,7 +2177,7 @@ impl Runtime {
             ops.push(json!({"op":"put","layer":layer}));
             self.published.insert(id);
         }
-        ops.extend(self.cg_publish()?);
+        ops.extend(self.cg_publish(host)?);
         if !ops.is_empty() {
             host.submit_engine(self.id, 1, &serde_json::to_vec(&json!({"layers":ops}))?)?;
             let expired = self
@@ -2647,6 +2660,12 @@ impl Runtime {
             }
         }
     }
+    fn frame_deadline(&self, n: u64) -> u64 {
+        let fps = u64::from(self.fps.max(1));
+        let frame = (self.now.saturating_mul(1000) * fps + 500_000) / 1_000_000;
+        ((frame + n) * 1_000_000).div_ceil(fps)
+    }
+
     /// Wait `n` engine frames (WAIT[FRAME]); 0 does not wait.
     fn wait_frames(&mut self, n: u64) {
         if n == 0 {
@@ -2664,9 +2683,7 @@ impl Runtime {
             // scenario task queued it and pauses that task before it moves
             // on). The current frame is the nearest grid point; the resume
             // check accepts a tick within half a frame of the deadline.
-            let fps = u64::from(self.fps.max(1));
-            let frame = (now * fps + 500_000) / 1_000_000;
-            self.current.wait_us = Some(((frame + n) * 1_000_000).div_ceil(fps));
+            self.current.wait_us = Some(self.frame_deadline(n));
             return;
         }
         // Carry sub-tick phase across consecutive WAITs
@@ -3079,7 +3096,7 @@ impl Runtime {
         if self.menu_code == 0 {
             self.menu_code = self.menus.next().unwrap_or(0);
         }
-        self.cg_pump(host, None)?;
+        self.cg_pump(host, &[])?;
         if self.id_layers() {
             self.sound_pump(host)?;
             self.movie_poll(host)?;
@@ -4376,6 +4393,58 @@ mod branch_tests {
             assert_eq!(Runtime::civil_field(sample, index).unwrap(), expected);
         }
         assert!(Runtime::civil_field(sample, 8).is_err());
+    }
+
+    #[test]
+    fn resuming_a_parked_earlier_task_cannot_overtake_the_text_reader() {
+        let mut rt = Runtime::new(ClientId(1), YstConfig {
+            scripts: vec![], canvas: [800, 600], sound: false, compiled: Some("ysbin".into()),
+        });
+        rt.program = Some(Program { compiled: true, release: 220, ..Default::default() });
+        rt.fps = 60;
+        rt.now = 25_792;
+        rt.current_id = Some(TaskId::Name("READER".into()));
+        rt.current.priority = 50_000;
+        let id = TaskId::Name("SPEAKER".into());
+        rt.tasks.insert(id.clone(), Fiber {
+            priority: 500_000, disabled: true, wait_us: Some(24_000_000), ..Default::default()
+        });
+        rt.compiled_task(r#"ID="speaker" E=1"#).unwrap();
+        rt.wait_frames(1);
+        let wake = rt.tasks[&id].wait_us.unwrap();
+        assert_eq!(Some(wake), rt.current.wait_us);
+        let due = wake - 500_000 / 60;
+        assert!(25_808_000 < due && due <= 25_824_000);
+
+        let task = rt.tasks.get_mut(&id).unwrap();
+        task.disabled = true;
+        task.wait_us = Some(28_000_000);
+        rt.compiled_task(r#"ID="speaker" E=1"#).unwrap();
+        assert_eq!(rt.tasks[&id].wait_us, Some(28_000_000));
+        let task = rt.tasks.get_mut(&id).unwrap();
+        task.disabled = true;
+        task.priority = 1;
+        task.wait_us = None;
+        rt.compiled_task(r#"ID="speaker" E=1"#).unwrap();
+        assert_eq!(rt.tasks[&id].wait_us, None);
+    }
+
+    #[test]
+    fn task_root_parameters_are_distinct_from_nested_calls_in_238() {
+        let mut rt = Runtime::new(ClientId(1), YstConfig {
+            scripts: vec![], canvas: [800, 600], sound: false, compiled: Some("ysbin".into()),
+        });
+        rt.program = Some(Program { compiled: true, release: 238, ..Default::default() });
+        assert_eq!(rt.number_var("_PINT", &[2]).unwrap().int(), 0);
+        assert!(rt.string_var("_PSTR", &[1]).unwrap().is_empty());
+        let mut frame = CallFrame::default();
+        frame.params.ints[1] = 9;
+        frame.params.strings[0] = "inner".into();
+        rt.current.calls.push(frame);
+        assert_eq!(rt.number_var("_PINT", &[2]).unwrap().int(), 9);
+        assert_eq!(rt.string_var("_PSTR", &[1]).unwrap(), b"inner");
+        rt.current.calls.pop();
+        assert_eq!(rt.number_var("_PINT", &[2]).unwrap().int(), 0);
     }
 
     #[test]
