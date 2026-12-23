@@ -45,8 +45,6 @@ The internal source mapping and original-file hashes are recorded in
 When updating, compare the new upstream revision with the source record and
 retain the host changes above. Update this record and SOURCE.json together.
 Later selected imports, rendering/output paths and platform boundaries are in
-[the integration reference](../../docs/INTEGRATED_ENGINES.md). Compilation and
-observed behavior belong in the linked validation notes, separately from the
-imported source revision.
+[the integration reference](../../docs/INTEGRATED_ENGINES.md).
 
-Latest synchronization: [2026-12-12 validation](../../docs/validation/bgi-siglus-sync-2026-12-12.md).
+Latest synchronization: 2026-12-12 validation.

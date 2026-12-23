@@ -24,9 +24,9 @@ upstream release. Selected later imports are listed separately.
 | RFVP | [rfvp](https://github.com/xmoezzz/rfvp) | [`9f07adef`](https://github.com/xmoezzz/rfvp/commit/9f07adef2eb5d559777f9bf59a67b756875cb24f) | Network readers: `91ef488` | [SOURCE.json](../crates/crysirror-rfvp-native/SOURCE.json) |
 | CMVS / CVNS | [cmvs-rs](https://github.com/Shizuku-in/cmvs-rs) | [`4f893928`](https://github.com/Shizuku-in/cmvs-rs/commit/4f893928b0147a3424cccb299d87a56bfbf47a32) | Included in the recorded baseline | [SOURCE.json](../crates/crysirror-cmvs-native/SOURCE.json) |
 
-The [December 22 BGI update](validation/bgi-upstream-sync-2026-12-22.md) covers the host bootstrap and audio paths.
-The [December 12 update](validation/bgi-siglus-sync-2026-12-12.md) covers BGI and Siglus.
-Siglus, BGI and SoftPAL were synchronized together in the [December 10 update](validation/integrated-upstream-sync-2026-12-10.md).
+The December 22 BGI update covers the host bootstrap and audio paths.
+The December 12 update covers BGI and Siglus.
+Siglus, BGI and SoftPAL were synchronized together in the December 10 update.
 
 | Siglus console component | Recorded upstream revision | Record |
 | --- | --- | --- |
@@ -56,7 +56,7 @@ deko3d/GXM renderer directly, rather than the desktop readback adapter. The
 console path must be measured separately. See [console session dispatch](../crates/crysirror-console-player/src/session.rs)
 and [Siglus console session](../crates/crysirror-siglus-integrated/src/console.rs).
 Retained platform modules alone do not establish working console output.
-The [Anemoi Switch startup comparison](validation/siglus-switch-anemoi-2026-11-14.md)
+The Anemoi Switch startup comparison
 records one measured emulator run and its limits.
 
 ## Siglus: changes made during integration
@@ -70,8 +70,8 @@ records one measured emulator run and its limits.
 | Files/fonts/saves | Injected game/save/font roots, read-only game resources, local native saves and optional network capabilities. The upstream bundled font is not included. | [Host scope](../crates/crysirror-siglus-integrated/src/host_scope.rs), [material decoding](../crates/crysirror-siglus-integrated/src/decode_material.rs) |
 | Snapshots | CrySirror framework snapshots are rejected. Native game saves remain runtime-owned. | [Adapter](../crates/crysirror-siglus-integrated/src/adapter.rs) |
 
-Behavior evidence: [Siglus validation](validation/siglus-integrated.md).
-Source synchronization and compilation: [2026-11-14 update](validation/siglus-upstream-sync-2026-11-14.md).
+Behavior evidence: Siglus validation.
+Source synchronization and compilation: 2026-11-14 update.
 
 ## BGI: changes made during integration
 
@@ -84,7 +84,7 @@ Source synchronization and compilation: [2026-11-14 update](validation/siglus-up
 | Files/configuration | Host-selected bootstrap/font/GBK policy and `Install/` resource view. Native primary-root writes use a private writable overlay, read before installed resources. | [Host runtime](../crates/crysirror-bgi-integrated/src/native_app/host_runtime.rs), [capability I/O](../crates/crysirror-bgi-integrated/src/native_app/file_policy/cap_io.rs) |
 | Saves | Native saves stay runtime-owned. CrySirror framework snapshots are rejected. | [Adapter](../crates/crysirror-bgi-integrated/src/adapter.rs) |
 
-Behavior evidence: [BGI update validation](validation/bgi-upstream-sync-2026-11-16.md).
+Behavior evidence: BGI update validation.
 
 ## SoftPAL: changes made during integration
 
@@ -97,7 +97,7 @@ Behavior evidence: [BGI update validation](validation/bgi-upstream-sync-2026-11-
 | Files/NLS | Host resource/save/font roots and optional network resources. `nls`, native `lang` and four presentation aspect modes remain distinct settings. | [Configuration and worker](../crates/crysirror-softpal/src/adapter.rs) |
 | Vita | Optional `vita-gxm` retains the original scene driver and borrowed texture/draw ABI. | [Native output contract](../crates/crysirror-softpal/native/vita/README.md) |
 
-Network evidence for all four engines: [integrated network validation](validation/integrated-network-2026-11-09.md).
+Network evidence for all four engines: integrated network validation.
 
 ## RFVP: changes made during integration
 
@@ -121,7 +121,7 @@ Network evidence for all four engines: [integrated network validation](validatio
 | Files/saves/network | `ClientStorageHostFs` maps read-only `/game` onto `Mount::Asset` (streaming local, NFS, and SMB archives with zero local staging) and writable `/save` onto `Mount::Save` (`cmvs/`). Framework snapshots are rejected. | [Storage](../crates/crysirror-cmvs-integrated/src/storage.rs), [detection](../crates/crysirror-launch/src/detect/cmvs.rs) |
 | Console output | Switch shares `gpu.c`'s `DkDevice` / `DkQueue` / `DkSwapchain` (`platform/switch/runtime/source/cmvs_gpu.c`, `cmvs_*.dksh` in romfs). Vita uses `native/vita/gpu.c` with offline `.gxp` shaders on `vita2d`'s GXM context. | [Console session](../crates/crysirror-cmvs-integrated/src/console.rs), [adapter README](../crates/crysirror-cmvs-integrated/README.md) |
 
-Behavior and build evidence: [CMVS integrated validation](validation/cmvs-integrated.md).
+Behavior and build evidence: CMVS integrated validation.
 
 ## Updating an integrated engine
 
@@ -129,6 +129,5 @@ Behavior and build evidence: [CMVS integrated validation](validation/cmvs-integr
    later selected imports separately.
 2. Check each local-change row above before merging. Preserve the host's
    window/device ownership, storage roots, input, output and save behavior.
-3. Update the source record and this version table together. Record target
-   builds and exercised game paths in the linked validation notes. A source
+3. Update the source record and this version table together. A source
    import does not by itself prove frame rate, hardware or whole-game behavior.

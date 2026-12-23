@@ -23,7 +23,7 @@ pub(super) enum BitmapEdit {
 }
 
 impl BitmapEdit {
-    fn effect(&self) -> Value {
+    pub(super) fn effect(&self) -> Value {
         let (matrix, offset, divisor) = match *self {
             Self::Saturation(value) => {
                 // Keep author-neutral 128 and move RGB toward/away from a

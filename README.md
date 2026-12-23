@@ -37,7 +37,7 @@ and engine-owned resources.
 
 | Entry point | Documentation |
 | --- | --- |
-| Engine classes and commands — World/Entity, Layers/Canvases, Text, Audio, Physics and Vfx | [API reference](docs/api/REFERENCE.md) |
+| Engine classes and commands — World/Entity, Layers/Canvases, Text, Audio, Physics and Vfx | [API reference](docs/api/api.json) |
 | JavaScript / TypeScript bindings | [TypeScript declarations](docs/api/crysirror.d.ts) |
 | Rust application lifecycle and public engine facade | [crysirror-engine](crates/crysirror-engine/src/lib.rs) |
 | Machine-readable API schema | [api.json](docs/api/api.json) |
@@ -83,7 +83,7 @@ and [NFS launch options](docs/DESKTOP_API.md#games-on-an-nfs-export).
 
 [Native application packages](docs/NATIVE_PACKAGING.md) describe the macOS app, iOS and Android frontends and their local Release build commands.
 
-[Documentation](docs/README.md) · [Architecture](docs/ARCHITECTURE.md) · [Roadmap](docs/adr/0041-engine-capability-roadmap.md)
+[Documentation](docs/README.md) · [Architecture](docs/ARCHITECTURE.md)
 
 ## License
 

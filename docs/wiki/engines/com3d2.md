@@ -6,7 +6,7 @@
 
 | Game or project | Status and evidence | What the test reached |
 | --- | --- | --- |
-| [Custom Order Maid 3D 2](https://vndb.org/v26900) | [Gameplay](../../validation/com3d2.md) | The standalone 1.0.4 build reached the first daytime menu. Later management and slot checks used targeted tests. |
+| [Custom Order Maid 3D 2](https://vndb.org/v26900) | Gameplay | The standalone 1.0.4 build reached the first daytime menu. Later management and slot checks used targeted tests. |
 
 This is a separate adapter ID from CM3D2, with its own standalone detector,
 although both are maintained in the same crate.
@@ -17,6 +17,3 @@ although both are maintained in the same crate.
 - [Implementation](../../../crates/crysirror-cm3d2/src)
 - [Installed-game detector](../../../crates/crysirror-launch/src/detect/com3d2.rs)
 
-## Validation
-
-- [com3d2](../../validation/com3d2.md)

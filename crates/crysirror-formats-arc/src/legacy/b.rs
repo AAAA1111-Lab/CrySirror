@@ -83,6 +83,9 @@ const YPF_COMMON: &[(u8, u8)] = &[
     (0x2C, 0x2F),
     (0x2E, 0x32),
 ];
+/// Name-length decoders applied to `!encoded`. From 0.500 on the table
+/// swaps 3↔0x0A, 0x11↔0x18 and 0x2E↔0x14 instead of 3↔0x48, 0x11↔0x19
+/// and 0x2E↔0x32 (Whirlpool 2025 `sc.ypf`: 0x18 → 17, 0x0D → 19).
 fn ypf_tables() -> [[u8; 256]; 4] {
     let with = |extra: &[(u8, u8)]| {
         let mut all = extra.to_vec();
@@ -90,21 +93,12 @@ fn ypf_tables() -> [[u8; 256]; 4] {
         swap_table(&all)
     };
     [
-        with(&[
-            (0x03, 0x48),
-            (0x06, 0x35),
-            (0x0C, 0x10),
-            (0x11, 0x19),
-            (0x1C, 0x1E),
-        ]),
+        with(&[(0x03, 0x48), (0x06, 0x35), (0x0C, 0x10), (0x11, 0x19), (0x1C, 0x1E)]),
         with(&[(0x0C, 0x10), (0x11, 0x19), (0x1C, 0x1E)]),
         with(&[]),
-        with(&[
-            (0x03, 0x48),
-            (0x06, 0x35),
-            (0x0C, 0x10),
-            (0x11, 0x19),
-            (0x1C, 0x1E),
+        swap_table(&[
+            (0x03, 0x0A), (0x06, 0x35), (0x09, 0x0B), (0x0C, 0x10), (0x0D, 0x13), (0x11, 0x18),
+            (0x15, 0x1B), (0x1C, 0x1E), (0x20, 0x23), (0x26, 0x29), (0x2C, 0x2F), (0x2E, 0x14),
         ]),
     ]
 }
@@ -162,6 +156,7 @@ fn ypf_at(s: &dyn AssetReader, cx: &DecodeContext, base: u64) -> Result<Vec<Row>
     } else {
         4
     };
+    let file_len = s.len()?;
     let parse = |sizes: &[u8; 256]| -> Result<Vec<(Vec<u8>, bool, u64, u64, u64)>> {
         let mut c = Cursor::new(&table);
         let mut out = Vec::with_capacity(count);
@@ -175,6 +170,7 @@ fn ypf_at(s: &dyn AssetReader, cx: &DecodeContext, base: u64) -> Result<Vec<Row>
             let stored = u64::from(c.le32()?);
             let offset = base + u64::from(c.le32()?);
             c.take(extra)?;
+            ensure!(offset.checked_add(stored).is_some_and(|end| end <= file_len), "YPF entry outside the file");
             out.push((name, compressed, size, stored, offset));
         }
         Ok(out)
@@ -183,17 +179,20 @@ fn ypf_at(s: &dyn AssetReader, cx: &DecodeContext, base: u64) -> Result<Vec<Row>
         .iter()
         .find_map(|t| parse(t).ok())
         .context("Failed to guess name size permutation table")?;
-    let key = records
-        .iter()
-        .filter(|r| r.0.len() >= 4)
-        .find_map(|(name, ..)| {
-            let key = name[name.len() - 4] ^ b'.';
-            let ext: Vec<u8> = name[name.len() - 3..].iter().map(|b| b ^ key).collect();
-            [&b"bmp"[..], b"png", b"ogg", b"wav", b"txt", b"ybn"]
-                .contains(&ext.as_slice())
-                .then_some(key)
-        })
-        .context("Failed to guess the key")?;
+    // The key puts a '.' before a 3- or 4-letter ASCII extension;
+    // vote over all names (packed font/system names are often non-ASCII).
+    let mut votes = [0usize; 256];
+    for (name, ..) in &records {
+        for ext in [3, 4] {
+            if name.len() <= ext + 1 { continue; }
+            let key = name[name.len() - ext - 1] ^ b'.';
+            if name[name.len() - ext..].iter().all(|b| (b ^ key).is_ascii_alphanumeric()) {
+                votes[usize::from(key)] += 1;
+            }
+        }
+    }
+    let (key, count) = votes.iter().enumerate().max_by_key(|(_, v)| **v).map(|(k, v)| (k as u8, *v)).unwrap_or((0, 0));
+    ensure!(count * 2 > records.len() || records.is_empty(), "Failed to guess the key");
     records
         .into_iter()
         .map(|(name, compressed, size, stored, offset)| {

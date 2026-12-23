@@ -419,13 +419,13 @@ impl BsxProgram {
             ensure!(
                 kind == ALIAS_KIND_ENGINE || kind == ALIAS_KIND_VARIABLE,
                 "BSXScript alias {index} (id {id}) carries kind 0x{kind:04x}, not the measured \
-                 engine-cell 0x102 / script-variable 0x103 forms (SATD-bishop-variable-init)"
+                 engine-cell 0x102 / script-variable 0x103 forms"
             );
             if kind == ALIAS_KIND_VARIABLE {
                 ensure!(
                     (slot as usize) < variables.len(),
                     "BSXScript alias {index} (id {id}) names script variable {slot}, outside the \
-                     {}-entry descriptor 6/7 table (SATD-bishop-variable-init)",
+                     {}-entry descriptor 6/7 table",
                     variables.len()
                 );
             }
@@ -521,7 +521,7 @@ impl BsxProgram {
     pub fn label_body(&self, name: &str) -> Result<LabelBody> {
         let label = self.label_named(name).with_context(|| {
             format!(
-                "Bishop BSXScript program has no label `{name}`; the {}-entry label table defines the bodies the adapter may run (SATD-bishop-title-scene)",
+                "Bishop BSXScript program has no label `{name}`; the {}-entry label table defines the bodies the adapter may run",
                 self.labels.len()
             )
         })?;
@@ -624,7 +624,7 @@ impl BsxProgram {
     pub fn message(&self, index: u32) -> Result<String> {
         let offset = *self.message_offsets.get(index as usize).ok_or_else(|| {
             anyhow::anyhow!(
-                "Bishop BSXScript message {index} is outside the {}-entry message table (bishop:bsxx.dat#msg:{index}, SATD-bishop-game-scene)",
+                "Bishop BSXScript message {index} is outside the {}-entry message table (bishop:bsxx.dat#msg:{index})",
                 self.message_offsets.len()
             )
         })? as usize;
@@ -633,14 +633,14 @@ impl BsxProgram {
         })?;
         ensure!(
             start < self.message_block.len(),
-            "Bishop BSXScript message {index} offset 0x{offset:x} leaves the 0x{:x}-byte message block (SATD-bishop-game-scene)",
+            "Bishop BSXScript message {index} offset 0x{offset:x} leaves the 0x{:x}-byte message block",
             self.message_block.len()
         );
         let mut end = start;
         loop {
             ensure!(
                 end + 1 < self.message_block.len(),
-                "Bishop BSXScript message {index} at 0x{start:x} is not NUL-terminated inside the message block (SATD-bishop-game-scene)"
+                "Bishop BSXScript message {index} at 0x{start:x} is not NUL-terminated inside the message block"
             );
             if self.message_block[end] == 0 && self.message_block[end + 1] == 0 {
                 break;
@@ -653,7 +653,7 @@ impl BsxProgram {
             .collect();
         String::from_utf16(&units).map_err(|_| {
             anyhow::anyhow!(
-                "Bishop BSXScript message {index} at 0x{start:x} is not decodable UTF-16LE (bishop:bsxx.dat#msg:{index}, SATD-bishop-game-scene)"
+                "Bishop BSXScript message {index} at 0x{start:x} is not decodable UTF-16LE (bishop:bsxx.dat#msg:{index})"
             )
         })
     }
@@ -705,7 +705,7 @@ impl BsxProgram {
     /// The first `0x1D` display-message instruction of the program, in code
     /// order.
     ///
-    /// The retail scene selection is unreadable (`SATD-bishop-bsx-semantics`),
+    /// The retail scene selection is unreadable,
     /// so the adapter's declared game-text start needs a measured anchor rather
     /// than a guessed flow: this is the first site in the block, the same site
     /// the message pool's entry 0 belongs to (measured on the sample: pc
@@ -765,7 +765,7 @@ impl BsxProgram {
     /// This is a *may-reach* closure over the decoded label operands, not an
     /// execution: the four opcodes' transfer semantics and the `0x04`–`0x06`
     /// offset branches stay undecoded (design §02.10.6 ❓,
-    /// `SATD-bishop-bsx-semantics`), so the closure follows label operands only
+    /// `BSX semantics`), so the closure follows label operands only
     /// and never offset operands.
     pub fn label_closure(&self, id: u32) -> Result<BTreeSet<u32>> {
         ensure!(

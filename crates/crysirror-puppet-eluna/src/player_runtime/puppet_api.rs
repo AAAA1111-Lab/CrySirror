@@ -131,6 +131,68 @@ impl crate::ElunaPuppet {
         Ok(())
     }
 
+    /// SDK `PlayTimeline(label, flags)` (flags as the Windows player passes them).
+    pub fn play_sdk_timeline(&mut self, name: &str, flags: u32) -> Result<()> {
+        self.runtime.play_timeline(name, i64::from(flags))
+    }
+
+    /// SDK `Skip()`: finish running transitions and timelines now.
+    pub fn skip_sdk(&mut self) -> Result<()> {
+        self.runtime.skip()
+    }
+
+    /// SDK `SetVariable(name, value, ticks, easing)`; zero ticks sets at once.
+    /// Like the other SDK commands it is published by the next Update.
+    pub fn set_sdk_variable_over(&mut self, name: &str, value: f32, ticks: f32, easing: f32) -> Result<()> {
+        let player = &mut self.runtime.runtime.inner;
+        ensure!(value.is_finite() && ticks.is_finite() && ticks >= 0. && easing.is_finite(), "invalid E-mote variable write");
+        ensure!(player.variable_value(name).is_some(), "unknown E-mote variable {name:?}");
+        if ticks > 0. {
+            player.set_variable_timed(name, value, ticks, easing);
+        } else {
+            player.set_variable(name, value);
+        }
+        Ok(())
+    }
+
+    /// SDK `SetSmoothing` (motion smoothing between frames).
+    pub fn set_sdk_smoothing(&mut self, on: bool) {
+        self.runtime.runtime.inner.set_smoothing(on);
+    }
+
+    /// SDK `SetQueuing` (queue timeline requests instead of interrupting).
+    pub fn set_sdk_queuing(&mut self, on: bool) {
+        self.runtime.runtime.inner.set_queuing(on);
+    }
+
+    /// SDK `StartWind(start, goal, speed, powMin, powMax)`; `None` stops it.
+    pub fn set_sdk_wind(&mut self, wind: Option<[f32; 5]>) -> Result<()> {
+        let player = &mut self.runtime.runtime.inner;
+        match wind {
+            Some(w) => {
+                ensure!(w.iter().all(|v| v.is_finite()), "invalid E-mote wind");
+                player.start_wind(w[0], w[1], w[2], w[3], w[4]);
+            }
+            None => player.stop_wind(),
+        }
+        Ok(())
+    }
+
+    /// SDK `IsAnimating()` after the last Update.
+    pub fn is_sdk_animating(&self) -> bool {
+        self.runtime.is_animating()
+    }
+
+    /// Authored timelines with their length and loop flag.
+    pub fn sdk_timelines(&self) -> Vec<EmoteTimelineSummary> {
+        self.runtime.timeline_summaries()
+    }
+
+    /// Whether an authored timeline is a loop.
+    pub fn is_sdk_loop_timeline(&self, name: &str) -> bool {
+        self.runtime.runtime.inner.is_loop_timeline(name)
+    }
+
     /// Set the three SDK secondary-motion output gains without resetting the simulation.
     pub fn set_physics_gains(&mut self, hair: f32, bust: f32, parts: f32) -> Result<()> {
         ensure!([hair, bust, parts].into_iter().all(f32::is_finite), "invalid E-mote physics gain");

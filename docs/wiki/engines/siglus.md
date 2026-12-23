@@ -13,7 +13,7 @@ pack. A malformed scene index stops loading and identifies the patch.
 
 | Game or project | Status and evidence | What the test reached |
 | --- | --- | --- |
-| [anemoi](https://vndb.org/v47937) | [Title](../../validation/siglus-integrated.md) | The trial displayed its title menu after 6,000 host ticks. Menu input was outside that run. |
+| [anemoi](https://vndb.org/v47937) | Title | The trial displayed its title menu after 6,000 host ticks. Menu input was outside that run. |
 
 <!-- vndb:begin -->
 
@@ -129,7 +129,3 @@ At least one release uses the listed engine. **Unverified** means this page has 
 - [Technical reference](../../INTEGRATED_ENGINES.md)
 - [Implementation](../../../crates/crysirror-siglus-integrated/src)
 
-## Validation
-
-- [siglus integrated](../../validation/siglus-integrated.md)
-- [Bgi siglus sync (2026-12-12)](../../validation/bgi-siglus-sync-2026-12-12.md)

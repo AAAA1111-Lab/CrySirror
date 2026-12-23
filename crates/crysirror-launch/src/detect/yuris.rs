@@ -144,7 +144,7 @@ fn detect_compiled(dir: &SourcePath, name: &str) -> Result<Option<Plan>> {
     // Later mounts shadow earlier ones: base packages first, then the
     // engine's update1.ypf .. update9.ypf patches in ascending order.
     let update = |n: &str| {
-        let n = n.to_ascii_lowercase();
+        let n = n.rsplit('/').next().unwrap_or(n).to_ascii_lowercase();
         n.strip_prefix("update")
             .and_then(|r| r.strip_suffix(".ypf"))
             .and_then(|d| d.parse::<u8>().ok())
@@ -152,21 +152,39 @@ fn detect_compiled(dir: &SourcePath, name: &str) -> Result<Option<Plan>> {
     };
     let exe_format = crysirror_formats_arc::legacy_archive("yuris/ypf-exe")
         .context("YU-RIS executable YPF shared format unavailable")?;
+    // The engine mounts every `.ypf` in the project root and in `pac/`
+    // (the only subdirectory it scans). A package-less release carries
+    // its base package in the program; installers and setup tools are
+    // themselves YU-RIS programs with their own packages and are skipped.
     let mut packages = Vec::new();
-    for n in listing(dir)? {
-        let lower = n.to_ascii_lowercase();
-        if lower.ends_with(".ypf") {
-            packages.push((n, false));
-        } else if lower.ends_with(".exe") && dir.join(&n).is_file() {
-            // Self-contained releases carry the base package in the program.
-            let full = dir.join(&n).canonicalize()?;
-            ensure!(full.starts_with(&root), "executable escapes game directory");
-            if has_embedded_ypf(&Reader(Mutex::new(SourceFile::open(full)?)))? {
-                packages.push((n, true));
+    for folder in ["", "pac"] {
+        let at = if folder.is_empty() { dir.to_path_buf() } else { dir.join(folder) };
+        if !at.is_dir() {
+            continue;
+        }
+        for n in listing(&at)? {
+            if n.to_ascii_lowercase().ends_with(".ypf") && at.join(&n).is_file() {
+                packages.push((if folder.is_empty() { n } else { format!("{folder}/{n}") }, false));
             }
         }
     }
-    packages.sort_by_key(|(n, exe)| (!exe, update(n), n.to_ascii_lowercase()));
+    let tool = |n: &str| {
+        let stem = n.to_ascii_lowercase();
+        let stem = stem.trim_end_matches(".exe");
+        ["inst", "install", "setup", "uninst", "unins000", "uninstall", "updchk"].contains(&stem)
+    };
+    if packages.is_empty() {
+        for n in listing(dir)? {
+            if n.to_ascii_lowercase().ends_with(".exe") && !tool(&n) && dir.join(&n).is_file() {
+                let full = dir.join(&n).canonicalize()?;
+                ensure!(full.starts_with(&root), "executable escapes game directory");
+                if has_embedded_ypf(&Reader(Mutex::new(SourceFile::open(full)?)))? {
+                    packages.push((n, true));
+                }
+            }
+        }
+    }
+    packages.sort_by_key(|(n, exe)| (!exe, update(n), n.rsplit('/').next().unwrap_or(n).to_ascii_lowercase()));
     for (source, exe) in packages {
         let full = dir.join(&source).canonicalize()?;
         ensure!(full.starts_with(&root), "YPF escapes game directory");

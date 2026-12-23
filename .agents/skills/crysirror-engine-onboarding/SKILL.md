@@ -14,10 +14,4 @@ Start at the [engine page](../../../docs/wiki/README.md). Follow
   keeps the maintained runtime behind an explicit host/storage/output
   seam; it does not own the host window, event loop or devices.
 - Keep the implementation in workspace crates with pinned provenance.
-  A source merge, detection hit, registration or title frame is not a
-  measured behavior claim.
-- Keep original artifacts read-only and private. Authorized static
-  inspection alone does not authorize running original code or tools.
-  Match profile and original call chain before changing native behavior.
-- Record failures, untested branches and bounded results next to the
-  engine. Use the [validation contract](../../../docs/ENGINE_ONBOARDING.md#validation-and-completion).
+- Record failures and untested branches next to the engine.

@@ -57,6 +57,7 @@ members = [
     "crates/crysirror-siglus-integrated",
     "crates/crysirror-asset",
     "crates/crysirror-engine",
+    "crates/crysirror-api-reference",
     "crates/crysirror-script-js",
     "crates/crysirror-ue-import",
     "crates/crysirror-video",

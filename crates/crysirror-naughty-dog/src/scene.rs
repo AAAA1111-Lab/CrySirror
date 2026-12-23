@@ -742,7 +742,7 @@ pub(crate) fn document_layers(name: &str, main: Layer<'_>, cloth: Option<Layer<'
 
             // The upper layer: a sampler, or the light grey the
             // `cliffwall-snow` programs compute (0.5 plus lighting terms;
-            // approximated, SATD-nd-retail-runtime); a height-mask blend
+            // approximated); a height-mask blend
             // also binds its mask.
             let layer = match layers {
                 Some(l) => {

@@ -270,7 +270,7 @@ pub struct Title {
 }
 
 impl Title {
-    // SATD-silky-mes-boot. Enter the native title controller at a reviewed
+    // mes boot. Enter the native title controller at a reviewed
     // checkpoint. This does not execute the preceding configuration and splash code.
     pub fn load(storage: &dyn ClientStorage, executable: &str) -> Result<Self> {
         let bytes = read(storage, executable, 8 << 20)?;

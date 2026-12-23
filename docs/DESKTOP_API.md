@@ -203,9 +203,7 @@ for prepared platform icon assets.
 ## Local validation
 
 `python3 tools/verify.py` runs Python tests plus release Cargo checks/tests.
-`--gpu` explicitly includes the ignored GPU smoke test. Test commands, failures,
-platform evidence and bounded game milestones belong in focused
-[validation notes](validation).
+`--gpu` explicitly includes the ignored GPU smoke test.
 
 ## GitHub build
 

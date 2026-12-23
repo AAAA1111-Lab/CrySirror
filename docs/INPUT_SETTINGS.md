@@ -230,7 +230,7 @@ String conventions. No new exported C/JNI symbol or reflective engine signature
 is required. The embedded Rust `clear_host_input()` addition discards pending
 edges at modal/lifecycle boundaries without pausing simulation.
 
-Verification and limits: [mobile input validation](validation/mobile-input-settings-2026-12-12.md).
+Verification and limits: mobile input validation.
 
 ## API compatibility
 

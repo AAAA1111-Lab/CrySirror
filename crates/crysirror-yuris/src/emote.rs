@@ -23,6 +23,16 @@ use std::{
 };
 
 pub(crate) const FIRST_LAYER: u32 = 0x7960;
+/// PSB key of the `emotedriver.dll` shipped with the YU-RIS 0.495 SDK
+/// (`system/forE-mote`), found by key search against its `emote_test.psb`;
+/// the driver derives it internally rather than storing it as a constant.
+pub(crate) const YURIS_SDK_EMOTE_KEY: u32 = 0x1750_58C9;
+
+/// The key for an E-mote PSB: the header-derived key, else the SDK driver
+/// key (plain PSBs ignore it).
+pub(crate) fn psb_key(data: &[u8]) -> u32 {
+    crysirror_puppet_eluna::emote_key_from_header(data).unwrap_or(YURIS_SDK_EMOTE_KEY)
+}
 const CHANNELS: usize = 8;
 const MAX_PSB_BYTES: usize = 32 * 1024 * 1024;
 const MAX_OPERATIONS: usize = 64;
@@ -347,7 +357,7 @@ fn load(storage: &dyn ClientStorage, root: &str, name: &str) -> Result<Loaded> {
         ensure!(n > 0 && n <= tail - offset, "incomplete ERIS PSB read");
         offset += n;
     }
-    let player = ElunaPuppet::from_psb(&[&data], None)?;
+    let player = ElunaPuppet::from_psb(&[&data], Some(psb_key(&data)))?;
     let count = player.texture_names().len();
     ensure!(count <= 64, "ERIS PSB texture count");
     let mut total = 0;

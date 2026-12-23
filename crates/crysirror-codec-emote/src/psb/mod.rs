@@ -698,7 +698,8 @@ fn decode_mdf(data: &[u8]) -> Result<Vec<u8>, PsbError> {
 
     let expected = read_u32_at(data, 4)? as usize;
     let mut decoder = ZlibDecoder::new(&data[8..]);
-    let mut out = Vec::with_capacity(expected);
+    // The declared size is a hint; zlib output beyond ~1032:1 is impossible.
+    let mut out = Vec::with_capacity(expected.min(data.len().saturating_mul(1032)));
     decoder
         .read_to_end(&mut out)
         .map_err(|_| PsbError::MdfDecompressionFailed)?;
@@ -1259,6 +1260,12 @@ fn read_uint_array(r: &mut Reader<'_>) -> Result<Vec<u64>, PsbError> {
     }
     let item_size = item_ty - PSB_TYPE_INTEGER_ARRAY_N;
 
+    // A corrupt or wrongly decrypted length must fail on the data bound,
+    // not by reserving memory for it.
+    let len_bytes = checked_usize(len)?.checked_mul(usize::from(item_size)).ok_or(PsbError::IntegerOverflow)?;
+    if len_bytes > r.data.len().saturating_sub(r.pos) {
+        return Err(PsbError::UnexpectedEof);
+    }
     let mut out = Vec::with_capacity(checked_usize(len)?);
     for _ in 0..len {
         out.push(r.read_partial_u64(item_size)?);

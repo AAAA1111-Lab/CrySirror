@@ -1,15 +1,6 @@
 # ADR 0072: worker-prepared media PCM and bounded decoder lifetimes
 
-Date: 2026-10-27. Status: implemented bounded profile; validation in [archived validation log](https://github.com/xmoezzz/CrySirror/blob/f838310b3951eebe49a072a7fe4813c2a8dcacec/STATUS.md).
-Follows ADR 0050 and 0069–0071.
-
-## Follow-up implementation (updated 2026-11-03)
-
-Final DSP and device output subsequently acquired worker ownership. Full-track movie PCM and independent device-clock/teardown limitations remain separate concerns.
-
-Follow-ups: [ADR 0079](0079-worker-final-audio-frames.md), [ADR 0080](0080-async-output-worker-and-bounded-pcm-transfer.md).
-The original checkpoint evidence and remaining-boundary paragraphs below retain
-their dated scope. They must not be read as an engine-wide current missing list.
+Status: accepted.
 
 ## Decision and ownership
 
@@ -76,18 +67,3 @@ frame maximum. Longer movies need a separate bounded streaming design.
 PTS alignment, late-start frame skipping, pause, EOF and loop clocks retain their
 existing policy. `audio_started` denotes an emitted playback update, not measured
 audio-device latency. Existing media snapshots remain unsupported.
-
-## Validation and initial checkpoint boundaries (follow-ups above)
-
-Standalone PCM tests validate conversion, rejection without partial mutation,
-long-track seek, sample-level controls, client Stop isolation and lease lifetime.
-Authored MPEG fixtures exercise Media → PlayPcm → shared offline mixer. Blocked
-provider probes verify owner progress, shared capability opening, cancellation,
-admission limits and transactional replacement. No game assets or audio device
-are necessary for these tests; actual results are recorded separately.
-
-Final mixing, owner scratch/control allocation, last-reference disposal, device
-output and final pool destruction remain synchronous. No hard realtime, complete
-engine async migration, original-game completion or platform/hardware result is
-implied. Native discovery/boot/image preparation and acoustic reflections/reverb
-remain separate work.

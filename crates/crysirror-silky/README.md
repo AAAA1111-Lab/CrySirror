@@ -43,7 +43,7 @@ Before running with `-- --include-ignored --test-threads=1`, supply the
 per-test local chapter checkpoints for both routes, particle references
 and movie inputs named in the ignored tests. Use fresh copies of saves
 and an isolated `--data-dir` for player runs.
-See [scope and limitations](SATD.md).
+See [scope and limitations].
 
 The [MES contract](ROOM_MES.md) documents operands, waits and chapter transfers.
 
@@ -58,3 +58,22 @@ the two other destinations. A transition from Music ends preview playback
 and restores the menu track. Exit returns to Bonus. Collection navigation
 does not grant progress. Six ending markers survive a return to MAIN and
 a subsequent restart. Synthetic cases exercise input, locking and lifecycle.
+
+## Known gaps
+
+This is a revision-specific adapter. Other Silky editions, unrestricted
+save interchange, every optional route and exact frame timing on all
+devices remain unverified. Unsupported program layouts and unknown services
+must remain explicit. Private reference drivers, captures, progress data and
+local checkpoint injection are outside the package.
+
+Windows checks cover one installed revision. The six ending checks use
+separate late-game saves. Voice completion, transition cadence, unmeasured
+animation phases and platform-specific shader behavior still require
+case-by-case evidence. Console hardware needs independent validation.
+Room history uses the existing backlog layout and starts afresh on a slot load.
+
+`SK02` resumes a matching suspended MES call in CrySirror. Native room
+slot import and export, including the companion flags, selections and
+thumbnails, remain outside this profile.
+

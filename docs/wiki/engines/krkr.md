@@ -6,9 +6,9 @@
 
 | Game or project | Status and evidence | What the test reached |
 | --- | --- | --- |
-| [AMBITIOUS MISSION](https://vndb.org/v33036) | [Story](../../validation/krkr-startup-confirm-rect.md) | The Windows PC release passed the first story click and rendered a scene. |
-| [AMBITIOUS MISSION After Episode 1 Kaguya & Atena](https://vndb.org/v42712) | [Story](../../validation/krkr-startup-confirm-rect.md) | The first story click rendered a scene on Windows with Vulkan. |
-| [AMBITIOUS MISSION After Episode 2 Yae & Nijimu & Charl](https://vndb.org/v46789) | [Story](../../validation/krkr-startup-confirm-rect.md) | The second episode also passed the first story click on Windows. |
+| [AMBITIOUS MISSION](https://vndb.org/v33036) | Story | The Windows PC release passed the first story click and rendered a scene. |
+| [AMBITIOUS MISSION After Episode 1 Kaguya & Atena](https://vndb.org/v42712) | Story | The first story click rendered a scene on Windows with Vulkan. |
+| [AMBITIOUS MISSION After Episode 2 Yae & Nijimu & Charl](https://vndb.org/v46789) | Story | The second episode also passed the first story click on Windows. |
 
 <!-- vndb:begin -->
 
@@ -40,6 +40,3 @@ At least one release uses the listed engine. **Unverified** means this page has 
 - [Technical reference](../../native-api/krkr.md)
 - [Implementation](../../../crates/crysirror-krkr/src)
 
-## Validation
-
-- [krkr startup confirm rect](../../validation/krkr-startup-confirm-rect.md)

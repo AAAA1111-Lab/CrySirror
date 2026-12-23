@@ -5,6 +5,37 @@ use std::collections::BTreeMap;
 
 pub(super) type Args = BTreeMap<String, String>;
 
+/// String literal state. YU-RIS literals are delimited by `"`, `'` or a
+/// backtick and end at the same delimiter: compiled scripts keep the
+/// authored delimiter (`'"'` in the ERIS font library).
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Quote(Option<char>);
+impl Quote {
+    /// Advance over `c`; true when `c` opens or closes a literal.
+    pub(crate) fn step(&mut self, c: char) -> bool {
+        match self.0 {
+            None if matches!(c, '"' | '\'' | '`') => {
+                self.0 = Some(c);
+                true
+            }
+            Some(q) if q == c => {
+                self.0 = None;
+                true
+            }
+            _ => false,
+        }
+    }
+    pub(crate) fn inside(self) -> bool {
+        self.0.is_some()
+    }
+}
+
+/// The body of a literal with any of the three delimiters.
+pub(crate) fn unquote(raw: &str) -> Option<&str> {
+    let first = raw.chars().next().filter(|c| matches!(c, '"' | '\'' | '`'))?;
+    (raw.len() >= 2).then(|| raw[1..].strip_suffix(first)).flatten()
+}
+
 /// Read space-separated KEY=VALUE arguments without cutting quoted strings
 /// or expressions which contain spaces or parentheses.
 pub(super) fn args(source: &str) -> Result<Args> {
@@ -30,12 +61,11 @@ pub(super) fn args(source: &str) -> Result<Args> {
         );
         let rest = source[equal + 1..].trim_start();
         let mut parens = 0i16;
-        let mut quoted = false;
+        let mut quoted = Quote::default();
         let mut end = rest.len();
         for (idx, c) in rest.char_indices() {
-            if c == '"' {
-                quoted = !quoted;
-            } else if !quoted {
+            if quoted.step(c) {
+            } else if !quoted.inside() {
                 match c {
                     '(' => parens += 1,
                     ')' => parens -= 1,
@@ -55,7 +85,7 @@ pub(super) fn args(source: &str) -> Result<Args> {
                 );
             }
         }
-        ensure!(!quoted && parens == 0 && end > 0, "incomplete YST argument");
+        ensure!(!quoted.inside() && parens == 0 && end > 0, "incomplete YST argument");
         ensure!(
             fields
                 .insert(key.to_ascii_uppercase(), rest[..end].trim().into())
@@ -68,9 +98,7 @@ pub(super) fn args(source: &str) -> Result<Args> {
 }
 
 pub(super) fn value(raw: &str) -> &str {
-    raw.strip_prefix('"')
-        .and_then(|v| v.strip_suffix('"'))
-        .unwrap_or(raw)
+    unquote(raw).unwrap_or(raw)
 }
 
 pub(super) fn command(line: &str) -> Result<Option<(&str, &str, &str)>> {
@@ -81,15 +109,15 @@ pub(super) fn command(line: &str) -> Result<Option<(&str, &str, &str)>> {
     // The authored prose interpolation _[expr] may start the line.
     if opcode.is_empty()
         || opcode == "_"
-        || !opcode.bytes().all(|c| c.is_ascii_alphabetic() || c == b'_')
+        || !opcode.as_bytes()[0].is_ascii_alphabetic()
+        || !opcode.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
     {
         return Ok(None);
     }
-    let mut quoted = false;
+    let mut quoted = Quote::default();
     for (i, ch) in line[open + 1..].char_indices() {
-        if ch == '"' {
-            quoted = !quoted;
-        } else if ch == ']' && !quoted {
+        if quoted.step(ch) {
+        } else if ch == ']' && !quoted.inside() {
             let end = open + 1 + i;
             return Ok(Some((
                 opcode,
@@ -106,11 +134,13 @@ pub(super) fn command(line: &str) -> Result<Option<(&str, &str, &str)>> {
 pub(super) fn assignment(source: &str) -> Result<(&str, &str)> {
     ensure!(source.starts_with(['@', '$']), "expected a YST assignment");
     let mut nesting = 0u8;
-    let mut quoted = false;
+    let mut quoted = Quote::default();
     for (i, c) in source.char_indices() {
+        if quoted.step(c) {
+            continue;
+        }
         match c {
-            '"' => quoted = !quoted,
-            _ if quoted => {}
+            _ if quoted.inside() => {}
             '(' => {
                 ensure!(nesting < 32, "YST assignment nesting budget");
                 nesting += 1;
@@ -127,16 +157,16 @@ pub(super) fn assignment(source: &str) -> Result<(&str, &str)> {
                 let rest = source[i..].trim_start();
                 let opcode_len = rest
                     .bytes()
-                    .take_while(|c| c.is_ascii_alphabetic() || *c == b'_')
+                    .take_while(|c| c.is_ascii_alphanumeric() || *c == b'_')
                     .count();
-                if opcode_len > 0 && rest[opcode_len..].starts_with('[') {
+                if opcode_len > 0 && rest.as_bytes()[0].is_ascii_alphabetic() && rest[opcode_len..].starts_with('[') {
                     return Ok((source[..i].trim_end(), rest));
                 }
             }
             _ => {}
         }
     }
-    ensure!(!quoted && nesting == 0, "unbalanced YST assignment");
+    ensure!(!quoted.inside() && nesting == 0, "unbalanced YST assignment");
     Ok((source, ""))
 }
 
@@ -160,6 +190,9 @@ impl Value {
     pub fn int(self) -> i64 {
         match self {
             Self::Int(i) => i,
+            // x87 `fistp` stores the integer-indefinite value for NaN,
+            // infinities and out-of-range values.
+            Self::Flt(f) if !f.is_finite() || f.abs() >= 9.223_372_036_854_776e18 => i64::MIN,
             Self::Flt(f) => f as i64,
         }
     }
@@ -177,14 +210,12 @@ impl Value {
                 "+" => Self::Int(a.wrapping_add(b)),
                 "-" => Self::Int(a.wrapping_sub(b)),
                 "*" => Self::Int(a.wrapping_mul(b)),
-                "/" => {
-                    ensure!(b != 0, "YST division by zero");
-                    Self::Int(a.wrapping_div(b))
-                }
-                "%" => {
-                    ensure!(b != 0, "YST remainder by zero");
-                    Self::Int(a.wrapping_rem(b))
-                }
+                // The release expression VM (`0x422d28`) yields 0 for a zero
+                // divisor instead of faulting.
+                "/" if b == 0 => Self::Int(0),
+                "/" => Self::Int(a.wrapping_div(b)),
+                "%" if b == 0 => Self::Int(0),
+                "%" => Self::Int(a.wrapping_rem(b)),
                 "&" => Self::Int(a & b),
                 "|" => Self::Int(a | b),
                 "^" => Self::Int(a ^ b),
@@ -204,14 +235,10 @@ impl Value {
             "+" => a + b,
             "-" => a - b,
             "*" => a * b,
-            "/" => {
-                ensure!(b != 0., "YST division by zero");
-                a / b
-            }
-            "%" => {
-                ensure!(b != 0., "YST remainder by zero");
-                a % b
-            }
+            "/" if b == 0. => 0.,
+            "/" => a / b,
+            "%" if b == 0. => 0.,
+            "%" => a % b,
             "&" | "|" | "^" => return Self::Int(self.int()).binary(Self::Int(other.int()), op),
             "||" => return Ok(truth(a != 0. || b != 0.)),
             "&&" => return Ok(truth(a != 0. && b != 0.)),
@@ -223,27 +250,117 @@ impl Value {
             ">" => return Ok(truth(a > b)),
             _ => bail!("unsupported YST arithmetic operation"),
         };
-        ensure!(n.is_finite(), "YST numeric range");
+        // x87 arithmetic in the release engines keeps infinities and NaN
+        // (MATH3D's pow() can overflow); integer conversion maps them to the
+        // integer-indefinite value (see `int`).
         Ok(Self::Flt(n))
     }
 }
 
-pub(super) fn expr(
-    source: &str,
-    var: impl Fn(&str, &[i64]) -> Result<Value>,
-) -> Result<Value> {
-    ensure!(source.len() <= 8192, "YST expression budget");
-    let mut p = Expr { rest: source, var };
+/// A typed expression value: numbers, CP932 strings (YU-RIS strings are
+/// byte strings; `$_CHR` bytes concatenate into double-byte characters).
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Term {
+    Num(Value),
+    Str(Vec<u8>),
+}
+
+/// Variable access for [`eval`].
+pub(super) trait Scope {
+    fn number(&self, name: &str, index: &[i64]) -> Result<Value>;
+    fn string(&self, name: &str, index: &[i64]) -> Result<Vec<u8>>;
+    /// `&@X` / `&$X(i)`: an integer handle naming the variable.
+    fn reference(&self, sigil: char, name: &str, index: &[i64]) -> Result<i64>;
+}
+
+/// Numeric text of a value as YU-RIS converts it (`$@X`, `$(expr)`).
+pub(super) fn number_text(v: Value) -> String {
+    match v {
+        Value::Int(i) => i.to_string(),
+        Value::Flt(f) if f.fract() == 0. && f.abs() < 1e15 => format!("{f:.0}"),
+        Value::Flt(f) => format!("{f}"),
+    }
+}
+
+/// String to number (`@$S`, `@(expr)`): an integer or decimal, else 0.
+pub(super) fn text_number(bytes: &[u8]) -> Value {
+    let text = String::from_utf8_lossy(bytes);
+    let t = text.trim();
+    t.parse::<i64>().map(Value::Int).or_else(|_| t.parse::<f64>().map(Value::Flt)).unwrap_or(Value::Int(0))
+}
+
+pub(super) fn cp932(s: &str) -> Vec<u8> {
+    encoding_rs::SHIFT_JIS.encode(s).0.into_owned()
+}
+
+/// Evaluate a YU-RIS expression with string operands.
+pub(super) fn eval(source: &str, scope: &dyn Scope) -> Result<Term> {
+    ensure!(source.len() <= 65_536, "YST expression budget");
+    let mut p = Parser { rest: source, scope };
     let n = p.parse(0, 0, true)?;
     ensure!(p.rest.trim().is_empty(), "invalid YST expression: {source}");
     Ok(n)
 }
 
-struct Expr<'a, F> {
-    rest: &'a str,
-    var: F,
+/// Numeric-only evaluation (variables through `var`).
+pub(super) fn expr(source: &str, var: impl Fn(&str, &[i64]) -> Result<Value>) -> Result<Value> {
+    struct Numbers<F>(F);
+    impl<F: Fn(&str, &[i64]) -> Result<Value>> Scope for Numbers<F> {
+        fn number(&self, name: &str, index: &[i64]) -> Result<Value> {
+            (self.0)(name, index)
+        }
+        fn string(&self, name: &str, _: &[i64]) -> Result<Vec<u8>> {
+            bail!("string variable ${name} in a numeric expression")
+        }
+        fn reference(&self, _: char, name: &str, _: &[i64]) -> Result<i64> {
+            bail!("reference to {name} in a numeric expression")
+        }
+    }
+    match eval(source, &Numbers(var))? {
+        Term::Num(v) => Ok(v),
+        Term::Str(_) => bail!("string result in a numeric YST expression: {source}"),
+    }
 }
-impl<F: Fn(&str, &[i64]) -> Result<Value>> Expr<'_, F> {
+
+impl Term {
+    fn num(self) -> Result<Value> {
+        match self {
+            Term::Num(v) => Ok(v),
+            Term::Str(_) => bail!("string operand where YST expects a number"),
+        }
+    }
+    fn truth(&self) -> bool {
+        matches!(self, Term::Num(v) if v.f64() != 0.)
+    }
+    fn binary(self, other: Self, op: &str) -> Result<Self> {
+        Ok(match (self, other) {
+            (Term::Str(a), Term::Str(b)) => {
+                let truth = |b: bool| Term::Num(Value::Int(i64::from(b)));
+                match op {
+                    "+" => {
+                        ensure!(a.len() + b.len() <= 1 << 20, "YST string budget");
+                        Term::Str([a, b].concat())
+                    }
+                    "==" => truth(a == b),
+                    "!=" => truth(a != b),
+                    "<" => truth(a < b),
+                    ">" => truth(a > b),
+                    "<=" => truth(a <= b),
+                    ">=" => truth(a >= b),
+                    _ => bail!("unsupported YST string operation {op}"),
+                }
+            }
+            (Term::Num(a), Term::Num(b)) => Term::Num(a.binary(b, op)?),
+            _ => bail!("YST {op} between a string and a number"),
+        })
+    }
+}
+
+struct Parser<'a> {
+    rest: &'a str,
+    scope: &'a dyn Scope,
+}
+impl Parser<'_> {
     fn take(&mut self, token: &str) -> bool {
         self.rest = self.rest.trim_start();
         if let Some(r) = self.rest.strip_prefix(token) {
@@ -253,73 +370,131 @@ impl<F: Fn(&str, &[i64]) -> Result<Value>> Expr<'_, F> {
             false
         }
     }
-    fn parse(&mut self, minimum: u8, depth: u8, evaluate: bool) -> Result<Value> {
-        ensure!(depth <= 64, "YST expression nesting budget");
-        let mut lhs = if self.take("(") {
+    fn name(&mut self) -> Result<String> {
+        let len = self.rest.bytes().take_while(|c| c.is_ascii_alphanumeric() || matches!(*c, b'_' | b'.')).count();
+        ensure!(len > 0, "missing YST variable name");
+        let name = self.rest[..len].to_ascii_uppercase();
+        self.rest = &self.rest[len..];
+        Ok(name)
+    }
+    fn indices(&mut self, depth: u8, evaluate: bool) -> Result<Vec<i64>> {
+        let mut out = Vec::new();
+        if self.rest.starts_with('(') {
+            self.take("(");
+            if self.take(")") {
+                return Ok(out);
+            }
+            loop {
+                ensure!(out.len() < 8, "YST variable selector budget");
+                out.push(if evaluate { self.parse(0, depth + 1, true)?.num()?.int() } else { self.parse(0, depth + 1, false).map(|_| 0)? });
+                if !self.take(",") {
+                    break;
+                }
+            }
+            ensure!(self.take(")"), "unclosed YST variable index");
+        }
+        Ok(out)
+    }
+    fn primary(&mut self, depth: u8, evaluate: bool) -> Result<Term> {
+        self.rest = self.rest.trim_start();
+        if self.take("(") {
             let n = self.parse(0, depth + 1, evaluate)?;
             ensure!(self.take(")"), "unclosed YST parenthesis");
-            n
-        } else if self.take("-") {
-            match self.parse(10, depth + 1, evaluate)? {
-                Value::Int(i) => Value::Int(i.wrapping_neg()),
-                Value::Flt(f) => Value::Flt(-f),
+            return Ok(n);
+        }
+        if self.take("-") {
+            return Ok(match self.parse(10, depth + 1, evaluate)?.num()? {
+                Value::Int(i) => Term::Num(Value::Int(i.wrapping_neg())),
+                Value::Flt(f) => Term::Num(Value::Flt(-f)),
+            });
+        }
+        if self.take("+") {
+            return self.parse(10, depth + 1, evaluate);
+        }
+        if let Some(q) = self.rest.chars().next().filter(|c| matches!(c, '"' | '\'' | '`')) {
+            let body = &self.rest[1..];
+            let end = body.find(q).context("unterminated YST string literal")?;
+            let bytes = cp932(&body[..end]);
+            self.rest = &body[end + 1..];
+            return Ok(Term::Str(bytes));
+        }
+        if self.take("&") {
+            // `&` of a non-variable operand (ERIS passes `&0` for "no
+            // variable") is the null handle 0.
+            if !self.rest.starts_with(['@', '$']) {
+                let _ = self.parse(10, depth + 1, evaluate)?;
+                return Ok(Term::Num(Value::Int(0)));
             }
-        } else if self.take("+") {
-            self.parse(10, depth + 1, evaluate)?
-        } else if self.take("@") {
-            let len = self
-                .rest
-                .bytes()
-                .take_while(|c| c.is_ascii_alphanumeric() || matches!(*c, b'_' | b'.'))
-                .count();
-            ensure!(len > 0, "missing YST variable name");
-            let name = self.rest[..len].to_ascii_uppercase();
-            self.rest = &self.rest[len..];
-            let mut indices = [0i64; 8];
-            let mut count = 0;
-            if self.take("(") {
-                loop {
-                    ensure!(count < indices.len(), "YST variable selector budget");
-                    indices[count] = self.parse(0, depth + 1, evaluate)?.int();
-                    count += 1;
-                    if !self.take(",") {
-                        break;
-                    }
-                }
-                ensure!(self.take(")"), "unclosed YST variable index");
+            let sigil = if self.take("@") { '@' } else if self.take("$") { '$' } else { bail!("YST reference needs @ or $") };
+            let name = self.name()?;
+            let index = self.indices(depth, evaluate)?;
+            return Ok(Term::Num(Value::Int(if evaluate { self.scope.reference(sigil, &name, &index)? } else { 0 })));
+        }
+        if self.take("@") {
+            // `@(expr)` / `@$S`: string to number.
+            if self.rest.starts_with('(') || self.rest.starts_with('$') {
+                let inner = if self.take("(") {
+                    let t = self.parse(0, depth + 1, evaluate)?;
+                    ensure!(self.take(")"), "unclosed YST conversion");
+                    t
+                } else {
+                    self.primary(depth + 1, evaluate)?
+                };
+                return Ok(Term::Num(match inner {
+                    Term::Str(b) => text_number(&b),
+                    Term::Num(v) => v,
+                }));
             }
-            if evaluate {
-                (self.var)(&name, &indices[..count])?
-            } else {
-                Value::Int(0)
+            let name = self.name()?;
+            let index = self.indices(depth, evaluate)?;
+            return Ok(Term::Num(if evaluate { self.scope.number(&name, &index)? } else { Value::Int(0) }));
+        }
+        if self.take("$") {
+            // `$(expr)` / `$@X`: number to string.
+            if self.rest.starts_with('(') || self.rest.starts_with('@') {
+                let inner = if self.take("(") {
+                    let t = self.parse(0, depth + 1, evaluate)?;
+                    ensure!(self.take(")"), "unclosed YST conversion");
+                    t
+                } else {
+                    self.primary(depth + 1, evaluate)?
+                };
+                return Ok(Term::Str(match inner {
+                    Term::Num(v) => number_text(v).into_bytes(),
+                    s @ Term::Str(_) => return Ok(s),
+                }));
             }
-        } else if self.take("0x") || self.take("0X") {
+            let name = self.name()?;
+            let index = self.indices(depth, evaluate)?;
+            return Ok(Term::Str(if evaluate { self.scope.string(&name, &index)? } else { Vec::new() }));
+        }
+        if self.take("0x") || self.take("0X") {
             let len = self.rest.bytes().take_while(u8::is_ascii_hexdigit).count();
             let value = u64::from_str_radix(&self.rest[..len], 16).context("YST hex literal")?;
             self.rest = &self.rest[len..];
-            Value::Int(value as i64)
+            return Ok(Term::Num(Value::Int(value as i64)));
+        }
+        let len = self.rest.bytes().take_while(|c| c.is_ascii_digit() || *c == b'.' || *c == b'e').count();
+        let literal = &self.rest[..len];
+        ensure!(len > 0, "invalid YST expression near {:?}", self.rest.chars().take(24).collect::<String>());
+        let value = if literal.contains(['.', 'e']) {
+            let f = literal.parse::<f64>().context("YST decimal literal")?;
+            ensure!(f.is_finite(), "YST literal range");
+            Value::Flt(f)
         } else {
-            let len = self
-                .rest
-                .bytes()
-                .take_while(|c| c.is_ascii_digit() || *c == b'.' || *c == b'e')
-                .count();
-            let literal = &self.rest[..len];
-            let value = if literal.contains(['.', 'e']) {
-                let f = literal.parse::<f64>().context("YST decimal literal")?;
-                ensure!(f.is_finite(), "YST literal range");
-                Value::Flt(f)
-            } else {
-                // Lowered i64::MIN is written as its negation's magnitude.
-                Value::Int(match literal.parse::<i64>() {
-                    Ok(i) => i,
-                    Err(_) if literal == "9223372036854775808" => i64::MIN,
-                    Err(_) => bail!("YST integer literal {literal}"),
-                })
-            };
-            self.rest = &self.rest[len..];
-            value
+            // Lowered i64::MIN is written as its negation's magnitude.
+            Value::Int(match literal.parse::<i64>() {
+                Ok(i) => i,
+                Err(_) if literal == "9223372036854775808" => i64::MIN,
+                Err(_) => bail!("YST integer literal {literal}"),
+            })
         };
+        self.rest = &self.rest[len..];
+        Ok(Term::Num(value))
+    }
+    fn parse(&mut self, minimum: u8, depth: u8, evaluate: bool) -> Result<Term> {
+        ensure!(depth <= 64, "YST expression nesting budget");
+        let mut lhs = self.primary(depth, evaluate)?;
         loop {
             self.rest = self.rest.trim_start();
             let Some((op, prec)) = [
@@ -348,11 +523,17 @@ impl<F: Fn(&str, &[i64]) -> Result<Value>> Expr<'_, F> {
                 break;
             }
             self.take(op);
-            let short_circuit =
-                (op == "||" && lhs.f64() != 0.) || (op == "&&" && lhs.f64() == 0.);
+            let short_circuit = (op == "||" && lhs.truth()) || (op == "&&" && !lhs.truth());
             let rhs = self.parse(prec + 1, depth + 1, evaluate && !short_circuit)?;
             if evaluate {
-                lhs = lhs.binary(rhs, op)?;
+                lhs = if matches!(op, "||" | "&&") {
+                    let truth = if op == "||" { lhs.truth() || rhs.truth() } else { lhs.truth() && rhs.truth() };
+                    Term::Num(Value::Int(i64::from(truth)))
+                } else {
+                    lhs.binary(rhs, op)?
+                };
+            } else {
+                lhs = Term::Num(Value::Int(0));
             }
         }
         Ok(lhs)
@@ -415,7 +596,9 @@ MACRO[NAME=CG STR="GOSUB[#=FADE PSTR=$_M PINT2=$_M2]" DEF="''" DEF2="0"]"#,
         assert_eq!(expr("7/3*4 == 8", resolve).unwrap(), Value::Int(1));
         assert_eq!(expr("2*(1.0+@REAL)", resolve).unwrap(), Value::Flt(3.02));
         assert_eq!(expr("@INDEXED(1+1) - 0x4", resolve).unwrap(), Value::Int(-2));
-        assert!(expr("1/0", resolve).is_err());
+        // Release expression VM: a zero divisor yields 0.
+        assert_eq!(expr("1/0", resolve).unwrap(), Value::Int(0));
+        assert_eq!(expr("1.5/0", resolve).unwrap(), Value::Flt(0.));
         assert!(expr("2 .. 3", resolve).is_err());
         assert_eq!(
             expr("1 || 0 && @SKIPPED(0,2)", resolve).unwrap(),
@@ -509,15 +692,11 @@ impl Macros {
         let mut args = Vec::new();
         if let Some(inner) = tail.strip_prefix('(') {
             let mut depth = 0;
-            let mut quote = false;
+            let mut quote = Quote::default();
             let mut start = 0;
             let mut end = None;
             for (i, c) in inner.char_indices() {
-                if c == '"' {
-                    quote = !quote;
-                    continue;
-                }
-                if quote {
+                if quote.step(c) || quote.inside() {
                     continue;
                 }
                 match c {

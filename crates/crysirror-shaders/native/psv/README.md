@@ -15,7 +15,7 @@ programs. Representative offscreen pixels currently pass 6 of 10 checks:
 presentation, plain quads, hardware-sampled filters, kind-0 transitions, basic
 mesh lighting and unoccluded BVH direct lighting. Four encoded/byte filter
 sampling cases still fail. See the
-[observed results](../../../../docs/validation/psv-shared-shaders-2026-11-15.md#native-gxm-validation).
+observed results.
 Compilation success must not be used as visual acceptance.
 
 | Rust API | Purpose |

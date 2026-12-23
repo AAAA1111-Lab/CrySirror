@@ -21,7 +21,7 @@ with the XOR key recovered from the scripts. They are lowered to YST
 statements and run by the same runtime. Opcode and system-variable names
 come from `ysc.ybn` or the stock per-release tables for 0.285–0.495
 ([contract](../../docs/native-api/yuris.md#compiled-ysbin-projects),
-[evidence](../../docs/validation/yuris-compiled-ysbin.md)). No original
+evidence). No original
 compiled title has been run yet.
 
 The `yuris-ys119` adapter runs the 2003 generation (`pac/*.ypf` version
@@ -33,7 +33,7 @@ the extras screens) and byte-compatible `save/NNN.dat`, `save/pk.dat`,
 `save/save000.dat` and `yu-ris.dat` files. Layers, masks, rules, glyphs,
 image edits, audio, movies and storage are CrySirror's
 ([contract](../../docs/native-api/yuris.md#script-version-119-2003-sydxmmexe),
-[evidence](../../docs/validation/yuris-ys119.md)).
+evidence).
 
 ```sh
 ./target/release/crysirror play '/path/to/system-folder' --detect-only
@@ -72,7 +72,7 @@ host does not reopen source files. Audio uses CrySirror's snapshot policy.
 
 | Target | Verification |
 | --- | --- |
-| macOS arm64 | See the [release matrix](../../docs/validation/yuris-eris-release-matrix.md). |
+| macOS arm64 | See the release matrix. |
 | Windows, Linux | No exercised run yet. |
 | Web, iOS, Android, Switch, PS Vita | No exercised integration; the source worker needs a platform-specific task admission decision. |
 

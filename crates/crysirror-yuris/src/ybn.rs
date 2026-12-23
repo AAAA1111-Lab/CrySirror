@@ -393,6 +393,8 @@ pub(crate) enum Initial {
 pub(crate) struct Variable {
     /// 1 global, 2 script static, 3 folder.
     pub scope: u8,
+    /// Save group 1–4 (`G_INT` … `G_INT4`); 1 before 0.481.
+    pub group: u8,
     pub script: u16,
     /// Ids below 1000 are the compiler's system variables.
     pub id: u16,
@@ -412,9 +414,7 @@ pub(crate) fn variables(b: &[u8]) -> Result<Vec<Variable>> {
     for _ in 0..count {
         let scope = c.u8()?;
         ensure!((1..=3).contains(&scope), "YSVR scope {scope}");
-        if version >= 481 {
-            c.u8()?;
-        }
+        let group = if version >= 481 { c.u8()? } else { 1 };
         let script = c.u16()?;
         let id = c.u16()?;
         let kind = c.u8()?;
@@ -434,7 +434,7 @@ pub(crate) fn variables(b: &[u8]) -> Result<Vec<Variable>> {
             }
             _ => bail!("YSVR variable type {kind}"),
         };
-        out.push(Variable { scope, script, id, kind, dims, initial });
+        out.push(Variable { scope, group, script, id, kind, dims, initial });
     }
     ensure!(c.done(), "YSVR trailing data");
     Ok(out)
@@ -574,15 +574,12 @@ fn binary(op: u8) -> Option<(&'static str, u8)> {
     })
 }
 
+/// Keep the authored delimiter when the body contains a double quote.
 fn quoted(raw: &[u8]) -> Result<String> {
     let text = sjis(raw)?;
-    let inner = text
-        .strip_prefix('"')
-        .and_then(|t| t.strip_suffix('"'))
-        .or_else(|| text.strip_prefix('\'').and_then(|t| t.strip_suffix('\'')))
-        .context("YBN string literal is not quoted")?;
-    ensure!(!inner.contains('"'), "YBN string literal contains a double quote");
-    Ok(format!("\"{inner}\""))
+    let inner = crate::yst_syntax::unquote(&text).context("YBN string literal is not quoted")?;
+    let delimiter = ['"', '\'', '`'].into_iter().find(|d| !inner.contains(*d)).context("YBN string literal uses every delimiter")?;
+    Ok(format!("{delimiter}{inner}{delimiter}"))
 }
 
 /// Decode expression bytecode into the equivalent YU-RIS source form.
@@ -783,7 +780,14 @@ pub(crate) fn lower(
             "RETURNCODE" => {
                 ensure!(argc == 1, "{}", at());
                 match ins.args[0].size {
-                    0 => {}
+                    // End of a source line that output text: the engine
+                    // queues the line-end codes and yields (`0x44c390` in
+                    // 0.495, `0x44b73c` in 0.555, `0x433cdc` in 0.292).
+                    0 if !text.is_empty() => {
+                        flush(&mut out, &mut text, text_line);
+                        out.push((line, Stmt::Code("RETURNCODE[]".into())));
+                    }
+                    0 => out.push((line, Stmt::Code("RETURNCODE[]".into()))),
                     1 => pending.push("PREP[TEXTVAL=1]".into()),
                     n => bail!("{}: RETURNCODE size {n}", at()),
                 }
@@ -853,6 +857,47 @@ pub(crate) fn lower(
 pub(crate) struct Project {
     pub scripts: Vec<(String, Vec<(usize, Stmt)>)>,
     pub globals: Vec<String>,
+    /// System variables the release defines (YSVR ids below 1000), with
+    /// their compiled initial values.
+    pub system: Vec<SystemVar>,
+    /// Global save group and type (1 int, 2 float, 3 string) by name `V<id>`.
+    pub groups: std::collections::BTreeMap<String, (u8, u8)>,
+    /// YSTB engine version (release number, e.g. 292, 495, 555).
+    pub version: u32,
+}
+
+/// One compiled system-variable slot: the engine stores system variables
+/// as ordinary variables; live state (input, time, call parameters)
+/// overrides the stored value when read.
+#[derive(Clone, Debug)]
+pub(crate) struct SystemVar {
+    pub name: String,
+    /// 1 integer, 2 float, 3 string.
+    pub kind: u8,
+    pub dims: Vec<usize>,
+    /// Lowered initial value expression, if any.
+    pub initial: Option<String>,
+}
+
+fn system_declarations(vars: &[Variable], names: &Names) -> Result<Vec<SystemVar>> {
+    let mut out = Vec::new();
+    for v in vars.iter().filter(|v| v.id < USER_VARIABLE_BASE && v.kind != 0) {
+        let Some((name, ..)) = names.system.get(usize::from(v.id)) else { continue };
+        if names.absent.contains(&v.id) || name.is_empty() {
+            continue;
+        }
+        let initial = match &v.initial {
+            Initial::Absent | Initial::Int(0) => None,
+            Initial::Float(f) if *f == 0. => None,
+            Initial::Int(n) => Some(n.to_string()),
+            Initial::Float(f) => Some(format!("{f:?}")),
+            Initial::Expr(e) if e.is_empty() => None,
+            Initial::Expr(e) => Some(expression(e, names)?).filter(|e| e != "\"\""),
+        };
+        ensure!(v.dims.len() <= 8, "YSVR system variable dimensions");
+        out.push(SystemVar { name: (*name).to_owned(), kind: v.kind, dims: v.dims.iter().map(|d| *d as usize).collect(), initial });
+    }
+    Ok(out)
 }
 
 fn global_declarations(vars: &[Variable], names: &Names) -> Result<Vec<String>> {
@@ -978,7 +1023,9 @@ pub(crate) fn project(read: &mut dyn FnMut(&str) -> Result<Option<Vec<u8>>>) -> 
         match lowered {
             Ok(scripts) => {
                 let globals = global_declarations(&vars, &names)?;
-                return Ok(Project { scripts, globals });
+                let system = system_declarations(&vars, &names)?;
+                let groups = vars.iter().filter(|v| v.id >= USER_VARIABLE_BASE && v.scope == 1).map(|v| (format!("V{}", v.id), (v.group.max(1), v.kind))).collect();
+                return Ok(Project { scripts, globals, system, groups, version });
             }
             Err(e) => failure = Some(e),
         }
@@ -1126,7 +1173,7 @@ pub(crate) mod tests {
         let text: Vec<_> = lines.into_iter().map(|(_, s)| s).collect();
         assert_eq!(
             text,
-            [code(r#"CG[FILE="cg/bg"]"#), code("@V1000 += 1"), Stmt::Text("本文".into()), code("#NEXT"), code("GO[#=NEXT]")]
+            [code(r#"CG[FILE="cg/bg"]"#), code("@V1000 += 1"), Stmt::Text("本文".into()), code("RETURNCODE[]"), code("#NEXT"), code("GO[#=NEXT]")]
         );
         let wrong = script(&bytes, [0; 4], &table_commands(495));
         assert!(wrong.is_err() || lower(&wrong.unwrap(), &table_commands(495), &n, &labels).is_err());
@@ -1331,6 +1378,9 @@ pub(crate) mod tests {
         println!("{}", sorted.iter().map(|(k, v)| format!("{k}:{v}")).collect::<Vec<_>>().join(" "));
         if let Ok(out) = std::env::var("CRYSIRROR_YBN_LOWERED") {
             let mut text = String::new();
+            for g in &p.globals {
+                text.push_str(&format!("ysv: {g}\n"));
+            }
             for (path, lines) in &p.scripts {
                 for (n, stmt) in lines {
                     let (Stmt::Code(s) | Stmt::Text(s)) = stmt;

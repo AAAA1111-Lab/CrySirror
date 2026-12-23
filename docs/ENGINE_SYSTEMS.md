@@ -8,7 +8,7 @@ resource policy, exact waits, native text rules and original save formats.
 ## Implemented systems
 
 This table describes source ownership, not test results. Actual compilation
-and behavior evidence belongs in [dated validation reports](validation/) for
+and behavior evidence belongs in dated validation reports for
 the matching build and hardware.
 
 | System | Engine implementation | Current limits |
@@ -148,7 +148,7 @@ repeatable new sessions, not an in-process live game control API.
 
 ## Validation and scope
 
-Implementation, compilation and behavior evidence are separated in [validation reports](validation/).
+Implementation, compilation and behavior evidence are separated in validation reports.
 GPU tests explicitly exercise dynamic extraction on both paths, actual blend
 pixels and clipping. CPU tests cover scoped/stale handles, hierarchy rollback,
 fixed steps, pause clocks, UI release/focus/modal/slider, input consumption,

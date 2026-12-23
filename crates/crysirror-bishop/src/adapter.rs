@@ -22,20 +22,19 @@
 //! pretending otherwise:
 //!
 //! - `boot.lua` requests six `LoadExScript` units whose bodies are in no shipped
-//!   `data/` file, so the boot script stops there with the unit's name
-//!   (`SATD-bishop-script-registry`).
+//!   `data/` file, so the boot script stops there with the unit's name.
 //! - Every BSXScript record the machine decodes fails with its program counter
 //!   and, for the two native-call forms, its target: the instruction effects are
-//!   not recovered (`SATD-bishop-opcodes`, `SATD-bishop-native-calls`).
-//! - `OutputData`/`InputData` have no recovered native stream contract
-//!   (`SATD-bishop-save-body`), so the original save cannot be produced from a
+//!   not recovered.
+//! - `OutputData`/`InputData` have no recovered native stream contract,
+//! so the original save cannot be produced from a
 //!   session. The **rewritten save — not a restoration** (design §02.10.10)
 //!   is the adapter's own schema-1 session snapshot on the client Save mount;
 //!   the title 读取 item and the two script bindings use that store, and the
 //!   Game scene has an in-game `F5`/`F9` entry (0–26 slot store).
 //!
 //! `snapshot`/`restore` refuse by name because the shared Lua VM exposes no
-//! state serialisation (`SATD-bishop-snapshot`): a snapshot that cannot restore
+//! state serialisation: a snapshot that cannot restore
 //! the script state would be a save file that silently loses the game.
 //!
 //! ## The rewritten entry and title scene (02.10g/h)
@@ -55,8 +54,8 @@
 //! flow meets (the `0x1B`/`0x1C` steps, the six comparison forms, the
 //! arithmetic/logic family, `0x1A`/`0x3D`, `temp[0]` jumps) run their
 //! recovered interpreter semantics, and unread compact commands stay recorded
-//! no-ops; every executed definition records one note per site
-//! (`SATD-bishop-game-execution`). **This is `rewritten game-scene execution —
+//! no-ops; every executed definition records one note per site.
+//! **This is `rewritten game-scene execution —
 //! not a restoration`**: the compact command effects and the retail scene
 //! selection are still unrecovered, and operators outside the table still stop
 //! the session with their names, which the `Blocked` state draws.
@@ -204,7 +203,7 @@ pub const PLAYABLE_GAPS: &[PlayableGap] = &[
     PlayableGap {
         id: "modal-overlay",
         state: GapState::Absent,
-        evidence: "the rewritten save is the immediate schema-1 store (F5/F9, no native save dialog, SATD-bishop-save-body): no save confirmation overlay face exists; the title ConfigOverlay/MuseumView own modal input on the menu plane",
+        evidence: "the rewritten save is the immediate schema-1 store (F5/F9, no native save dialog): no save confirmation overlay face exists; the title ConfigOverlay/MuseumView own modal input on the menu plane",
     },
 ];
 
@@ -221,9 +220,9 @@ pub fn unresolved_gaps(gaps: &[PlayableGap]) -> Vec<&'static str> {
 /// `VmAdapter` snapshot identifier.
 ///
 /// The two are distinct artefacts: `snapshot`/`restore` still refuse because
-/// the shared Lua VM exposes no state serialisation (`SATD-bishop-snapshot`),
+/// the shared Lua VM exposes no state serialisation,
 /// while the save face writes [`crate::save::SessionSnapshot`] through the
-/// client Save mount (`SATD-bishop-save`). Both identify their payloads with
+/// client Save mount. Both identify their payloads with
 /// this schema so a future format cannot collide with schema 1.
 pub use crate::save::SNAPSHOT_SCHEMA;
 
@@ -297,14 +296,14 @@ impl BishopVm {
         ensure!(
             matches!(self.scenes.scene(), Scene::Game),
             "Bishop rewritten save is taken in the Game scene only, not {:?}; the title scene \
-             carries no game progress (SATD-bishop-save)",
+             carries no game progress",
             self.scenes.scene()
         );
         ensure!(
             !self.machine.choice_wait(),
             "Bishop rewritten save is refused while a script select menu waits: schema 1 carries \
              no option rows or focus, so the restore would resume past the menu without a \
-             selection (SATD-bishop-save)"
+             selection"
         );
         let request = self
             .machine
@@ -312,7 +311,7 @@ impl BishopVm {
         ensure!(
             request == SaveRequest::Output { slot },
             "Bishop StoreCommonData recorded {request:?}, not the OutputData request for slot \
-             {slot} (SATD-bishop-save)"
+             {slot}"
         );
         let snapshot = SessionSnapshot::from_machine(
             &self.machine,
@@ -336,12 +335,11 @@ impl BishopVm {
         ensure!(
             request == SaveRequest::Input { slot },
             "Bishop RestoreCommonData recorded {request:?}, not the InputData request for slot \
-             {slot} (SATD-bishop-save)"
+             {slot}"
         );
         let snapshot = save::read_session(host, self.client, slot)?.with_context(|| {
             format!(
-                "Bishop rewritten save slot no{slot:03} holds no save; nothing to load \
-                 (SATD-bishop-save)"
+                "Bishop rewritten save slot no{slot:03} holds no save; nothing to load"
             )
         })?;
         // 07.4: the previous scene's text layers are reset before the session is
@@ -546,8 +544,7 @@ impl BishopVm {
                 let result = match slot {
                     Some(slot) => self.load_session(host, slot),
                     None => Err(anyhow!(
-                        "Bishop title 读取 reported a load without a listed slot \
-                         (SATD-bishop-save)"
+                        "Bishop title 读取 reported a load without a listed slot"
                     )),
                 };
                 match result {
@@ -580,8 +577,8 @@ impl BishopVm {
         }
     }
 
-    /// One `Blocked` tick: confirming starts the declared game text
-    /// (`SATD-bishop-game-scene`), anything else is a frame wait and the
+    /// One `Blocked` tick: confirming starts the declared game text,
+    /// anything else is a frame wait and the
     /// session stays alive.
     fn tick_blocked(
         &mut self,
@@ -640,7 +637,7 @@ pub const IN_GAME_LOAD_KEY: u64 = buttons::F9;
 /// In-game menu key (07.4): returns to the Title menu from the Game scene.
 ///
 /// The right mouse button is the adapter's declared menu-return action; the
-/// native key/mouse table is unreadable (`SATD-bishop-title-scene`).
+/// native key/mouse table is unreadable.
 pub const IN_GAME_MENU_KEY: u64 = buttons::MOUSE_RIGHT;
 /// The slot the in-game quick keys use.
 pub const IN_GAME_SAVE_SLOT: u32 = 0;
@@ -686,33 +683,30 @@ impl VmAdapter for BishopVm {
     fn snapshot(&self) -> crysirror_core::Result<Vec<u8>> {
         Err(Error::Unsupported(
             "Bishop snapshot: the shared Lua VM exposes no state serialisation, so a \
-             snapshot could not restore the script state (SATD-bishop-snapshot)",
+             snapshot could not restore the script state",
         ))
     }
 
     fn restore(&mut self, _bytes: &[u8]) -> crysirror_core::Result<()> {
         Err(Error::Unsupported(
-            "Bishop restore: the shared Lua VM exposes no state serialisation \
-             (SATD-bishop-snapshot)",
+            "Bishop restore: the shared Lua VM exposes no state serialisation",
         ))
     }
 
     /// The **original** native container is still unrecovered: its body layout
-    /// is not established (`SATD-bishop-save-body`), so nothing is exported
+    /// is not established, so nothing is exported
     /// rather than writing a guessed container into the user's Save mount. The
     /// rewritten session save (design §02.10.10) is the adapter's own format
     /// and is not offered as the original file.
     fn export_original_save(&mut self) -> crysirror_core::Result<Vec<u8>> {
         Err(Error::Unsupported(
-            "Bishop original save export: the native container's field layout is not recovered \
-             (SATD-bishop-save-body); the rewritten session save is a different format",
+            "Bishop original save export: the native container's field layout is not recovered; the rewritten session save is a different format",
         ))
     }
 
     fn import_original_save(&mut self, _bytes: &[u8]) -> crysirror_core::Result<()> {
         Err(Error::Unsupported(
-            "Bishop original save import: the native container's field layout is not recovered \
-             (SATD-bishop-save-body); the rewritten session save is a different format",
+            "Bishop original save import: the native container's field layout is not recovered; the rewritten session save is a different format",
         ))
     }
 
@@ -745,7 +739,7 @@ impl VmAdapter for BishopVm {
             "scene_diagnostics": scenes.diagnostics(),
             // The delivery's title face, named with the body it was measured
             // from: the retail `title` body carries no player surface, so the
-            // mode is the rewritten fallback (`SATD-bishop-title-scene`).
+            // mode is the rewritten fallback.
             "title_menu": scenes.title_body().map(|body| serde_json::json!({
                 "mode": "rewritten-fallback",
                 "label": body.label,
@@ -1433,7 +1427,7 @@ end
             vm.machine()
                 .execution_notes()
                 .iter()
-                .any(|note| note.contains("bg04001ac") && note.contains("SATD-bishop-game-scene")),
+                .any(|note| note.contains("bg04001ac") && note.contains("game scene")),
             "the missing background entry is a named note: {:?}",
             vm.machine().execution_notes()
         );

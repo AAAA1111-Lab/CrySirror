@@ -8117,6 +8117,18 @@
         },
         {
           "default": null,
+          "doc": "Exact 32-bit pixel comparison: equal pixels become transparent zero, others take the source (YU-RIS 0.555 CGACT XOR, `0x43a04c`). Composite-layer opacity must be 255.",
+          "name": "MatchClear",
+          "rust_type": ""
+        },
+        {
+          "default": null,
+          "doc": "Exact 32-bit pixel comparison: equal pixels are kept, others become transparent zero (YU-RIS 0.555 CGACT AND, `0x43a1f0`).",
+          "name": "MatchKeep",
+          "rust_type": ""
+        },
+        {
+          "default": null,
           "doc": "Photoshop-like colour blend (krkr `tvpps.c` tables); `hold_alpha` keeps the destination alpha, otherwise alpha is written as zero.",
           "name": "Ps",
           "rust_type": "blend: PsBlend, hold_alpha: bool"
@@ -8932,6 +8944,12 @@
         },
         {
           "default": null,
+          "doc": "Integer bitmap filters of the YU-RIS 0.555 CGACT family.",
+          "name": "bitmap_filter",
+          "rust_type": "spec: crate::bitmap_filter::BitmapFilterSpec"
+        },
+        {
+          "default": null,
           "doc": "Exact stored-channel bitmap kernels over two immutable resources.",
           "name": "integer_raster",
           "rust_type": "spec: crate::integer_raster::IntegerRaster"
@@ -9148,6 +9166,12 @@
         },
         {
           "default": null,
+          "doc": "Sample a seeded neighbour independently for every destination pixel. Each coordinate is bounded by the radius and clamped to the image.",
+          "name": "pixel_scatter",
+          "rust_type": "radius: u16, seed: u32"
+        },
+        {
+          "default": null,
           "doc": "",
           "name": "flip",
           "rust_type": "horizontal: bool, vertical: bool"
@@ -9169,6 +9193,12 @@
           "doc": "Bilinear resize of straight RGBA to a new size.",
           "name": "resize",
           "rust_type": "width: u32, height: u32"
+        },
+        {
+          "default": null,
+          "doc": "Resample the sub-pixel source rectangle `[x, y, width, height]` (edge-clamped) to `width`×`height`. `filter` selects nearest (default), `bilinear` (centre-aligned), `linear_aligned` (first and last samples on the range ends), `bicubic` (cubic convolution, a = -1) or `lanczos2` (sinc·sinc(x/2), widened when shrinking, mirrored edges); the last three map ends to ends.",
+          "name": "resize_region",
+          "rust_type": "source: [f64; 4], width: u32, height: u32, bilinear: bool, filter: Option<String>"
         },
         {
           "default": null,
@@ -17528,6 +17558,12 @@
         },
         {
           "default": null,
+          "doc": "Max 20111129 voice PCM16 splice, preserving the decoded sample rate and layout; short and stereo clips are not compressed.",
+          "name": "RealLiveMaxVoice",
+          "rust_type": "percent: u16, control_gain: u8"
+        },
+        {
+          "default": null,
           "doc": "Ordered integer stereo filter chain applied to the decoded PCM16 (at most 16 stages); see [`PcmFilter`].",
           "name": "PcmFilters",
           "rust_type": ""
@@ -21669,6 +21705,18 @@
         },
         {
           "default": null,
+          "doc": "Equal 32-bit pixels become zero, others take the source.",
+          "name": "match_clear",
+          "rust_type": ""
+        },
+        {
+          "default": null,
+          "doc": "Equal 32-bit pixels are kept, others become zero.",
+          "name": "match_keep",
+          "rust_type": ""
+        },
+        {
+          "default": null,
           "doc": "Conventional straight RGBA source-over, including destination alpha.",
           "name": "source_over",
           "rust_type": ""
@@ -22445,6 +22493,12 @@
           "rust_type": "Option<PostFogLayers>"
         },
         {
+          "default": null,
+          "doc": "The original opaque HDR screen fog pass, without reduced particles.",
+          "name": "native_scene_fog",
+          "rust_type": "bool"
+        },
+        {
           "default": 0.04,
           "doc": "Bloom mix strength (0 disables).",
           "name": "bloom",
@@ -22970,19 +23024,19 @@
         },
         {
           "default": null,
-          "doc": "Attributes, active effects, tags and abilities (ADR 0014).",
+          "doc": "Attributes, active effects, tags and abilities.",
           "name": "gameplay",
           "rust_type": "Option<crate::gameplay::GameplayState>"
         },
         {
           "default": null,
-          "doc": "Behaviour tree instance and blackboard (ADR 0014).",
+          "doc": "Behaviour tree instance and blackboard.",
           "name": "ai",
           "rust_type": "Option<crate::ai::AiState>"
         },
         {
           "default": null,
-          "doc": "Particle emitter (visual; ADR 0014).",
+          "doc": "Particle emitter (visual).",
           "name": "particles",
           "rust_type": "Option<crate::components::EmitterSpec>"
         },
@@ -24743,7 +24797,7 @@
       "used_by": "`ClientPhysicsScene.joints`"
     },
     {
-      "doc": "A CPU particle emitter (ADR 0014). The spec is saved; particle state is a visual simulation rebuilt by the renderer and never saved.",
+      "doc": "A CPU particle emitter. The spec is saved; particle state is a visual simulation rebuilt by the renderer and never saved.",
       "fields": [
         {
           "default": 20.0,
@@ -24864,7 +24918,7 @@
         }
       ],
       "name": "EmitterSpec",
-      "used_by": "`EntitySpec.particles`, `Entity.setParticles` (ADR 0014)"
+      "used_by": "`EntitySpec.particles`, `Entity.setParticles`"
     },
     {
       "doc": "A scoped multi-emitter effect with typed parameters and a fixed simulation clock.",
@@ -31756,7 +31810,7 @@
       "used_by": "UiEvent.widget client/local identity"
     }
   ],
-  "fingerprint": "127d16f4e4da3184",
+  "fingerprint": "bd8521f7c31c565d",
   "generated_by": "crysirror-engine api_doc (tests/api_docs.rs)",
   "globals": [
     {

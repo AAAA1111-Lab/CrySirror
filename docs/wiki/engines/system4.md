@@ -6,7 +6,7 @@
 
 | Game or project | Status and evidence | What the test reached |
 | --- | --- | --- |
-| [Sengoku Rance](https://vndb.org/v487) | [Startup](../../validation/system-nnn-alice-2026-11-09.md) | The recorded run played the opening movie, then stopped on a drawing operation. |
+| [Sengoku Rance](https://vndb.org/v487) | Startup | The recorded run played the opening movie, then stopped on a drawing operation. |
 
 <!-- vndb:begin -->
 
@@ -100,6 +100,3 @@ At least one release uses the listed engine. **Unverified** means this page has 
 - [Implementation](../../../crates/crysirror-system4/src)
 - [Installed-game detector](../../../crates/crysirror-launch/src/detect/system4.rs)
 
-## Validation
-
-- [System4 shared native (2026-11-09)](../../validation/system4-shared-native-2026-11-09.md)

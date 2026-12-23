@@ -29,7 +29,7 @@ crossfade even when its definition includes the β4.8 placeholder image.
 
 Source evidence: [vendor manual](https://yu-ris.net/manual/manual.html) and
 loose scripts in the packages listed in the
-[release matrix](../validation/yuris-eris-release-matrix.md). No third-party
+release matrix. No third-party
 script bodies or data are redistributed.
 
 ## Compiled `ysbin` projects
@@ -74,8 +74,56 @@ first lowered.
 The runtime evaluates with exact 64-bit integers and doubles, the nine
 assignment operators, bitwise operators and N-dimensional arrays.
 Commercial 0.555 projects ship their own `ysc.ybn`; their system-variable
-ids are resolved by the YSVR match above. Title-specific YPF swap tables are
-not supported. Releases before 0.255 have no evidence and fail visibly.
+ids are resolved by the YSVR match above. YPF version 500 packages use the
+version-500 name-length swap table on the inverted length byte; other
+title-specific tables are not supported. Releases before 0.255 have no
+evidence and fail visibly.
+
+## Commercial 0.555 runtime (compiled ERIS)
+
+Compiled programs (`Program::compiled`) address layers by ID path and route
+the layer, save, window, font, sound, task, movie, variable and `PRODUCT`
+families to dedicated modules (`yst_cg*.rs`, `yst_save.rs`, `yst_window.rs`,
+`yst_font.rs`, `yst_sound.rs`, `yst_tasks.rs`, `yst_movie.rs`,
+`yst_vars.rs`, `yst_product.rs`). Behaviour follows the 0.495 manual and,
+where the manual is silent, the release program `nekonin_spin.exe`
+(addresses below are that build; evidence stays local).
+
+| Area | Contract | Evidence |
+| --- | --- | --- |
+| Layers | Root `/`, window sets `/W0/`…; only the set bound to window 0 (`WINDOW[NO=0 CGID]`, default `/W0/`) is presented. Missing image files become a 1×1 0x808080 image; `FILE=""` is black, 1×1 or SX×SY when SX/SY are given (0.5xx text canvases; the 0.495 manual limits SX/SY to sets); CG attributes, CGINFO and CGACT on a missing layer are ignored (CGINFO returns 0). Positions beyond ±1e6 are clamped (off screen either way) | ERIS probes optional parts; host limits |
+| CGINFO ONMOUSE* | Without SET/SET2 the cursor position is tested; a layer or ancestor with E=0 or A=0 is not hit | Title fade layer must pass clicks |
+| CGACT ranges | X/Y/X2/Y2 (inclusive) default to the layer bounds when partly given; FX…/FSX… are 1/100 px. MERGE X/Y place the source in the destination. SIZE, SIZE2–SIZE5 = nearest, bilinear, bicubic (a = −1), end-aligned linear, Lanczos-2 (`0x43456c` modes 10/21/31/41/51) | `0x426080`, `0x43456c`, `0x465d04` |
+| Input | Mouse counters: press 1, +1 per held frame, release −1, then −1 per idle frame; script writes set the counter. Counters advance once per host frame. `WAIT[FRAME]` resumes within half a frame of its deadline | `0x45c8a8`–`0x45c8f8` |
+| Tasks | `TASK[ID # Z E TINT… RESTART]`, `@_TINT(n)`; `E=0` parks a task; TASKINFO EXIST/E/Z/FILE/LINE/FILENO/…; TASKEND | Manual + 0.5xx ysc |
+| Saves (YSSD) | Revision 0x1E0, 0x400-entry table, zlib or Snappy blocks (Snappy when `YSSnp.dll` ships). `SAVE[MEM=99999]` packs memory slots into DNO 1024. Image blocks (`SAVE/LOAD[ID]`): u32 1680, u32 w·h·4, the 1680-byte layer record (width +136, height +140, other fields written as zero), BGRA pixels. Writes are queued asynchronously; reads of a pending path see its bytes | `0x44b78c`, `0x44cc39`, `0x44d0dc` |
+| `TEXT[FILE LET=$A()]` | File + CR LF; every line ends with CR (CR LF, CR or LF); lines fill the declared array without resizing, then the tail and one empty element | `0x452974` |
+| `PRODUCT[COM=n]` | 1 → 502; 12 copy; 15 write line; 21 directory list and 24 package entries by 9-byte prefix in table order → `$_DROPFILE`; 22 scenario lexer (classes 0x0b/0x0c/0x10/0x1f/0x20/0x33–0x39, CR in the start state is 0x10, `-=`/`*=`/`/=` never match); 23 element lengths; 29 packed flag; 34 free space (fixed 1 TiB, no host query); 56/57 update-check mode in `yscfg.dat` u32[23]; 80/81, 27/28, 20011/20012 flags; 20013/20014 pause `@_OS_TIME(1..4)`. Unknown numbers are ignored like the release program; implemented-but-unported numbers (dialogs 10201/10205/21000, window 100/110, …) fail visibly | `0x4595d8`, `0x45a934` |
+| `MATH3D[INT FLT]` | Sprite projection into FLT[31..34] | `0x446e50` |
+| References | `&@X`/`&$X(i)` handles are `(slot << 32) | element`; `$_STR(h,i)`, `@_INT(h,i)` read relative elements | Release lexer writers |
+| Clocks and time | `@_OS_TIME(1..4)` exclude stopped (`SYSTEM[TIMECOUNT…]`) and paused time; `@_TIME(0|1,i)` from a host local-time sample refreshed every tick | `0x448308` |
+| Sound / movie | SOUND layers map to shared audio channels prepared with `begin_audio`; MOVIE plays through the shared media service above all layers until MOVIEEND | Manual |
+| DIALOG | Message box of STR (CR breaks lines) with OK/OKCANCEL/YESNO/YESNOCANCEL, LET = button position (Yes 1, No 2, Cancel 3). INPUT is the `IDD_YSI` box: caption, prompt STR, one edit field (DEFSTR, INPUTLIMIT), OK only; LET = 1, LETSTR = text. FILEOPEN returns at once; STR2–STR8, CHECKBOX, SLIDER, A*, E*, CHECK*, FILEEXT, FOLDER and NOWAIT are never read; ICON only picks the system icon | `0x43cd50`, `0x43d5f8` |
+| CGACT filters | Shared `crysirror_image::bitmap_filter`: SAIDO (mean-based saturation, gain capped per channel, SET ≤ 256), MEIDO (per-channel `0xRRGGBB` lightness tables), SEPIA (fixed-point luma), DIFFUSION (2×2 shuffles from a 24-entry permutation table, MSVC `rand()`), GRADATION (alpha ramps, modes 1/2), RASTER/2/3 (amplitude SET, phase SET2, degrees), WHIRLPOOL (strength SET/10 degrees, falling to the corners) | `0x406b28`, `0x406848`, `0x433f84`, `0x432e70`, `0x42e694`, `0x42def4`, `0x434120` |
+| CGACT geometry | ROTATION=1/2 and ROTATION2 rotate by SET degrees about the centre into a same-size result (ID2 when given) with 16.16 inverse mapping: 1 floors and clears outside, 2 truncates and keeps the destination, ROTATION2 is bilinear with 8-bit weights (quarter turns nearest); a region is refused. TRIM crops to alpha > SET2 on the sides in SET (8 top, 4 bottom, 2 left, 1 right). XOR/AND compare 32-bit pixels at X/Y: equal → 0 / kept, else source / 0. TEXCOPY gives ID2 ID's image and keeps ID2's attributes; TEXSSCOPY renders ID at its position into a backbuffer-sized image. Z2 is never read; BNO selects the FONT buffer for CGACT TEXT | `0x435a6c`, `0x437d18`, `0x43a395`, `0x43a04c`, `0x43a1f0`, `0x43aa84`, `0x43ab1c` |
+| FONT buffers | `FONT[BNO=n]` edits buffer n and then selects buffer 0 again; buffer 0 is also the message font; FONTINFO with BNO queries that buffer | `0x441784`, `0x4039d0` |
+| CG tone | SD (saturation, neutral 128) and MD (lightness, neutral 0x808080) are layer attributes applied when drawing, MD then SD, cached per (image, tone). SLX/SLY/SCX/SCY/RZ/RLX/RLY/RCX/RCY/SIP/RIP and MFILE are declared but never read. RID shares another layer's image (a missing layer stops the script) | `0x404a51`, CG handler |
+| CGINFO on sets | NUM = children; NO = n counts from the top of the draw order; NAME/LSET give that child's name / whether it is a set; SEARCH from NO finds a child whose LINT (and LINT2) match, −1 when none. TRIM=1/2/3/4 → top/bottom/left/right of alpha > SET2, −1 when empty | `0x43b450` |
+| FILEACT / FILEINFO | `FILEACT[ID FILE]` writes the layer: BMP=1 24-bit BMP, PNG default (SET 0–9, default 5), JPG quality 1–100 (default 90), WEBP 0–101 (default 90; written lossless, the shared encoder has no lossy mode); the extension is appended when missing. SOUNDCASH is never read; PARAM belongs to EXEC (host programs are not started). `FILEINFO[SOUNDFILE]` uses the SOUND extension search | `0x43de4c` |
+| WINDOW | MAXMODE/MINMODE gate a title-bar maximize/minimize request (otherwise only `_WINDOW_EXEC_MAX/MIN` is set). The host offers games no such buttons, so the values are stored and reported; their initial value (0 here) is not confirmed | `0x45d54c` |
+| FLASH | ENDFRAME is stored for `FLASHINFO[ENDFRAME]` (0 without a movie) and does not stop playback | FLASH/FLASHINFO handlers |
+
+Older-release keys without a program to check them: CG FRAME and CGINFO
+FRAME/TOTALFRAME/GIFLOOP/GIFWAIT use the shared GIF decoder with frames
+counted from 0 and delays in milliseconds; MNO/TNO number mask/texture
+layers like NO; VARINFO UTF8CODE (0.495) packs the first character's UTF-8
+bytes like SJISCODE. These follow the keyword names only. CG ME/MX/MY/MLINK
+(0.255 masks), TEXT CLICKBUTTON…/SKIPBUTTON…/WAIT/PAGE/RETURN (≤ 0.495,
+stored without effect), VARACT REDIM, MOVIE METHOD and SYSTEM SCREEN_*
+(0.255–0.292) still lack evidence; the CG keys fail visibly.
+
+Open: PRODUCT comment/folder dialogs, blend modes 4 and 6–18, YMV
+animations, EMOTE layers.
 
 ## Script version 119 (2003 `sydxmm.exe`)
 
@@ -85,8 +133,7 @@ first) holds `ysbin/yst.dat` with script version 119 and `ysbin/yscfg.dat`.
 The packages mount at the asset root as fallbacks below loose files, which
 is the engine's lookup order (loose file, `pac\update1.ypf`, named package).
 This generation predates the `ysbin/*.ybn` layout above and has its own
-fixed command set, so it is a separate VM, not a lowering to YST. Evidence:
-[validation note](../validation/yuris-ys119.md).
+fixed command set, so it is a separate VM, not a lowering to YST.
 
 | Item | Contract | Source |
 | --- | --- | --- |

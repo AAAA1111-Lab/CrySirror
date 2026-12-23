@@ -186,13 +186,13 @@ pub struct EntitySpec {
     /// Physics collider/body (ADR 0012).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub collider: Option<crate::components::ColliderSpec>,
-    /// Attributes, active effects, tags and abilities (ADR 0014).
+    /// Attributes, active effects, tags and abilities.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gameplay: Option<crate::gameplay::GameplayState>,
-    /// Behaviour tree instance and blackboard (ADR 0014).
+    /// Behaviour tree instance and blackboard.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ai: Option<crate::ai::AiState>,
-    /// Particle emitter (visual; ADR 0014).
+    /// Particle emitter (visual).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub particles: Option<crate::components::EmitterSpec>,
     /// Engine-owned modular visual effects system (ADR 0064).
@@ -267,16 +267,16 @@ pub struct World {
     /// them owns the environment asset reference.
     #[serde(default)]
     pub view: crate::view::View,
-    /// Gameplay effect/ability definitions shared by all entities (ADR 0014).
+    /// Gameplay effect/ability definitions shared by all entities.
     #[serde(default)]
     pub gameplay: crate::gameplay::GameplayDefs,
-    /// State machines and montages (ADR 0014).
+    /// State machines and montages.
     #[serde(default)]
     pub animation: crate::animgraph::AnimDefs,
-    /// Behaviour trees (ADR 0014).
+    /// Behaviour trees.
     #[serde(default)]
     pub ai: crate::ai::AiDefs,
-    /// Streaming volumes (ADR 0014).
+    /// Streaming volumes.
     #[serde(default)]
     pub streaming: BTreeMap<String, StreamingLevel>,
     clients: BTreeMap<u32, ClientWorld>,

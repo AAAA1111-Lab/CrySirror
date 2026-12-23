@@ -23,7 +23,7 @@ host directory outside guest mounts to relocate it. Set
 Missing developer tools, unavailable executable mappings or an unusable
 cache root leave the interpreter in control. Original PE and metadata
 loading, linking, and method validation still run on a cache hit. See the
-[cache contract and measurements](../../docs/validation/unity-llvm-leaves-2026-12-13.md).
+cache contract and measurements.
 
 For the Unity 2021.3 AMD64 player with a wrapped v29 table directory, the
 loader identifies the reader in the supplied PE and interprets its directory
@@ -132,7 +132,7 @@ before applying the original display settings. The desktop host currently
 starts with an empty XR display registry.
 
 Original-installation tests cover Unity 2020.3 v27 and Unity 6 v31.
-[Validation and commands](../../docs/validation/unity-player-bootstrap.md)
+Validation and commands
 
 
 For the verified v29 Windows AMD64 P/Invoke wrapper layouts, the loader

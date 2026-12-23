@@ -303,7 +303,9 @@ fn effect_output_size(mut size: [u32; 2], effects: &[ImageEffect]) -> Result<[u3
                     .and_then(|v| v.checked_add(spec.padding[3]))
                     .ok_or(Error::Limit("triangular blur output height"))?;
             }
-            ImageEffect::Resize { width, height } | ImageEffect::ResizeNearest { width, height } => {
+            ImageEffect::Resize { width, height }
+            | ImageEffect::ResizeNearest { width, height }
+            | ImageEffect::ResizeRegion { width, height, .. } => {
                 size = [*width, *height];
             }
             ImageEffect::RowDeform { spec } => {
@@ -1184,6 +1186,8 @@ fn load_inner(
                     }
                     ImageCompositeMath::OpaqueOnAlphaScalar256 => PixelMath::OpaqueOnAlphaScalar256,
                     ImageCompositeMath::AlphaOnAlphaScalar256 => PixelMath::AlphaOnAlphaScalar256,
+                    ImageCompositeMath::MatchClear => PixelMath::MatchClear,
+                    ImageCompositeMath::MatchKeep => PixelMath::MatchKeep,
                 };
                 // A bounded row is the cancellation granularity; no worker owns
                 // native VM state and publication occurs only after all rows.

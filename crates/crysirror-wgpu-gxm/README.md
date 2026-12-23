@@ -141,4 +141,3 @@ also logs per-tile means of the ray image and saves it as
 `selftest-rays.png`. The desktop reference comes from
 `cargo run --release -p crysirror-console-player --example selftest_gpu -- OUT`.
 
-Validation evidence is kept separately under `docs/validation/`.

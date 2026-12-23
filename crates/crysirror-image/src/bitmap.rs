@@ -36,6 +36,10 @@ pub enum PixelMath {
     /// Copy all four channels only when the source alpha is nonzero. Alpha
     /// selects coverage; it does not become an additional blend weight.
     CopyNonTransparent,
+    /// Equal 32-bit pixels become zero, others take the source.
+    MatchClear,
+    /// Equal 32-bit pixels are kept, others become zero.
+    MatchKeep,
     /// Conventional straight RGBA source-over, including destination alpha.
     SourceOver,
     /// Encoded-byte scalar interpolation /256; full opacity copies RGBA,
@@ -359,6 +363,14 @@ fn combine(d: &mut [u8], s: &[u8], opacity: u8, mode: PixelMath) {
                     as u8;
             }
             d[3] = 0;
+        }
+        PixelMath::MatchClear | PixelMath::MatchKeep => {
+            let equal = d[..4] == s[..4];
+            if equal == (mode == PixelMath::MatchClear) {
+                d[..4].fill(0);
+            } else {
+                d[..4].copy_from_slice(&s[..4]);
+            }
         }
         PixelMath::OpaqueOnAlphaScalar256 | PixelMath::AlphaOnAlphaScalar256 => {
             if mode == PixelMath::OpaqueOnAlphaScalar256 && opacity == 255 {

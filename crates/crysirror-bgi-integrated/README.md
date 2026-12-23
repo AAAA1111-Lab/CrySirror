@@ -48,7 +48,7 @@ The current source pin is `28c5294b80d554e6c7e6d49f6d16d9994b6bc66d`.
 The publisher's language selection applies to the canonical system bootstrap.
 A loose BP entry is read through the session's resource policy. Named archive
 entries use their requested archive. WaveMaster BW codec 2 is supported for
-short effects and streaming audio. See the [release checks](../../docs/validation/bgi-upstream-sync-2026-12-22.md).
+short effects and streaming audio. See the release checks.
 
 The runtime selects the `getchar` result layout from BGI version evidence.
 For ambiguous scripts, the optional `[game]` setting `api-set` in `config.toml`
@@ -88,7 +88,7 @@ native draw implementation. It is not enabled by the default desktop player.
 
 The current default host profile uses local or OS-mounted directories. Remote
 provider integration and other target/device behavior require their own work
-and evidence. See [the update validation](../../docs/validation/bgi-upstream-sync-2026-11-16.md)
+and evidence. See the update validation
 and [the engine guide](../../docs/BGI.md).
 
 ## Optional network resources

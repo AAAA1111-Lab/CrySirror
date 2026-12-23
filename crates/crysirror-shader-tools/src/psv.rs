@@ -1066,8 +1066,7 @@ fn export_one(
     // Level 3 produces unsupported Vita3K predicates/branches in the full
     // filtered fragments. Keep the stored integer blend family at level 3:
     // level 1 exceeds the bounded native compiler invocation for that family.
-    // Pixel acceptance remains scoped in the validation note, not implied by
-    // this compilation policy.
+    // Pixel acceptance is not implied by this compilation policy.
     Ok(
         json!({"name":format!("{module_name}-{original_entry}{variant}"),"module":module_name,"entry":original_entry,"distortion_variant":distortion,"sampling_variant":sampling,"compiler_optimization":if distortion.is_some() && original_entry!="fs_stored"{1}else{3},"wipe_variant":wipe_kind,"native_entry":"main","stage":stage,"status":"native_source_uncompiled","file":file,"bindings":bindings,"uniforms":uniforms,"wgsl_blake3":blake3::hash(source.as_bytes()).to_hex().to_string(),"filter_record":"one LayerFilter per draw, split batches by flat filter index","position":"vertex attributes / fragment WPOS, top-left pixel centers","loop_limits":[10,3,3,16],"compute_lowering":if original_stage==naga::ShaderStage::Compute{Some("three fragment passes: U8x4 high/low-byte RG/BA horizontal sums (extra.y=0/1), exact f32 long division vertically")}else{None}}),
     )

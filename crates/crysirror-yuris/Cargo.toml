@@ -11,6 +11,10 @@ description = "Native CrySirror adapter for a bounded loose-source YU-RIS / ERIS
 anyhow = "1"
 crysirror-core.workspace = true
 crysirror-runtime.workspace = true
+crysirror-resource.workspace = true
+crysirror-formats-arc.workspace = true
+crysirror-image.workspace = true
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 crysirror-puppet.workspace = true
 crysirror-puppet-eluna.workspace = true
 encoding_rs = "0.8"

@@ -9,7 +9,6 @@ mixer, window or event loop.
 
 Reference: [`docs/native-api/bishop.md`](../../docs/native-api/bishop.md)
 (ABI, execution order, denominator, dynamic dispatch, evidence).
-Behaviour evidence: [`docs/validation/bishop.md`](../../docs/validation/bishop.md).
 
 ## Profile
 
@@ -47,10 +46,8 @@ Boot order, as the engine performs it (`docs/native-api/bishop.md`
 3. `data/bsxx.dat` supplies the scenario flow as `bishop-bsx-3.3` records.
 
 Step 2 is where the retail boot stops: the six unit bodies are in no shipped
-`data/` file, so `LoadExScript` fails with the unit's name
-(`SATD-bishop-script-registry`) instead of returning nil. Step 3 decodes the
-record form and refuses every effect it has not recovered
-(`SATD-bishop-opcodes`, `SATD-bishop-native-calls`).
+`data/` file, so `LoadExScript` fails with the unit's name instead of returning nil. Step 3 decodes the
+record form and refuses every effect it has not recovered.
 
 ## Rewritten title scene
 
@@ -64,8 +61,7 @@ items, the captions are the adapter's own string table (开始/读取/设置/博
 开场/退出), the background decodes from `system/title/title_base.bsg` and draws
 through the shared `Visual::Sprite`, and the title confirm resumes the script at the title
 handoff's recorded continuation (the `opening` body). `opening` is a named skip
-that continues at its own continuation; `staffroll`/`map_main` stay named `Open`
-(`SATD-bishop-entry-rewrite`, `SATD-bishop-title-scene`). The layout, order,
+that continues at its own continuation; `staffroll`/`map_main` stay named `Open`. The layout, order,
 wording, input and behaviour are the rewrite's own; nothing here reconstructs
 the retail title UI.
 
@@ -87,13 +83,12 @@ into `temp[destTemp]`; `0x1A`/`0x3D` are neg/not; `0x05`/`0x06` branch on
 container's API-variable alias table (id 1000 → `#select_type` in the
 sample), and the script-variable file starts from the measured engine state
 (cell 0 `#day` `-1`, every other cell `0`), so a variable the program never
-writes reads as `0` (`SATD-bishop-select-family`,
-`SATD-bishop-variable-init`). Each executed definition notes its site once
+writes reads as `0`. Each executed definition notes its site once
 (`diagnostics.game_execution_notes`). The compact commands stay recorded
 no-ops (the runtime command table is recovered only at the opcode→vtable
 level), and every form outside the table keeps its named stop; so do unset
 temp cells, null variables a restored session carries, and the native `idiv`
-fault cases (`SATD-bishop-game-execution`).
+fault cases.
 
 Read-only retail evidence (`BISHOP_CENSUS_GAME`, re-run 2026-12-10): the flow
 from `prologue` crosses `main` → `morning` → `L07_001`'s seven lines →
@@ -110,7 +105,7 @@ is still not reconstructed.
 
 Since 02.10.10 (design §02.10.10) the save face is the adapter's own:
 **rewritten save — not a restoration**. The native container's body layout is
-still unread (`SATD-bishop-save-body`), so a session is saved as a schema-1
+still unread, so a session is saved as a schema-1
 `SessionSnapshot` under `bishop/rewrite/no000`..`no026` on the client Save
 mount — the script-variable table, argument/engine registers, return stack,
 the temp[0] condition predicate, Game-scene switch, started-text flag, displayed
@@ -118,7 +113,7 @@ line and wait flag, pc, current label, scene and title cursor. The envelope is
 `magic "BSXSAVE1" | schema | payload length | FNV-1a checksum | JSON payload`;
 reads validate every field before touching the session, and writes use
 `ClientStorage::write_atomic` (temporary file, fsync, rename). Corrupt, absent
-and wrong-schema slots fail by name (`SATD-bishop-save`) and leave the session
+and wrong-schema slots fail by name and leave the session
 untouched.
 
 The title 读取 item is implemented: it lists the first slot, a second confirm
@@ -127,14 +122,12 @@ missing save is a named diagnostic. The Game scene has an in-game entry too:
 `F5` saves and `F9` loads slot 0 through the same helper/store path; the keys
 are consumed before the script sees the frame, a failed write leaves the
 previous slot untouched and a corrupt slot is a named `last_error` diagnostic.
-The script surface is `boot.lua`'s own
-`StoreCommonData`/`RestoreCommonData` helpers: `OutputData`/`InputData` record
-one request and the adapter applies it at the tick boundary (slot = the helper's
-`_out`/`_in`, integer or decimal string; the data table is not interpreted).
-`VmAdapter::snapshot`/`restore` still refuse — a rewritten save is not a Lua VM
-image (`SATD-bishop-snapshot`, adjudicated `unsupported` in
-[`open-ledger.tsv`](open-ledger.tsv)). `export_original_save`/`import_original_save`
-still refuse the **native** container.
+The script surface is `boot.lua`'s own `StoreCommonData`/`RestoreCommonData`
+helpers: `OutputData`/`InputData` record one request and the adapter applies it
+at the tick boundary (slot = the helper's `_out`/`_in`, integer or decimal
+string; the data table is not interpreted).
+`export_original_save`/`import_original_save` still refuse the **native**
+container.
 
 ## Mounts
 
@@ -155,14 +148,14 @@ destination.
 (`crysirror-core::service`), through [`save`](src/save.rs). A native save file is
 a 32-byte ASCII-hex title prefix plus an opaque body; the body's field layout is
 not established, so it is carried byte for byte and a field-level read fails by
-name (`SATD-bishop-save-body`).
+name.
 
 The rewritten save writes only `bishop/rewrite/no###`; the native
 `save/no###` files are never touched. The **native** original container has no
 recovered body layout, so `export_original_save`/`import_original_save` still
-refuse by name (`SATD-bishop-save-body`) rather than writing a guessed
+refuse by name rather than writing a guessed
 container. `snapshot`/`restore` refuse one level up — the shared Lua VM exposes
-no state serialisation (`SATD-bishop-snapshot`); the rewritten save is not a VM
+no state serialisation; the rewritten save is not a VM
 snapshot.
 
 ## Encoding policy
@@ -184,19 +177,6 @@ it.
 
 ## Open ledger (M2)
 
-[`open-ledger.tsv`](open-ledger.tsv) is the M2 single truth for the terminal
-adjudication of the long-tail open items; source `Open` labels remain source
-labels (never a terminal category). Every one of the 633 API `Open` rows and
-the 47 Lua-bound native `Open` rows is adjudicated `unreachable` (zero
-reachable production call sites: the 580+53 `op 0x60` census is the Enigma
-record VM call surface, not `data/bsxx.dat`, which carries no host-call shape,
-and no production boot installs a record program — `Machine::with_record_program`
-is the test seam; the six native unit bodies are absent from shipped data and
-`boot.lua` calls only the three implemented bindings). `SATD-bishop-snapshot`
-is adjudicated `unsupported`. The non-API SATD sections are classified in
-[`SATD.md`](SATD.md) §M2 open-ledger adjudication and carry `bishop-satd/`
-ledger rows when open.
-
 ## Limits and remaining gaps
 
 - **The retail boot runs on rewritten units.** The six `LoadExScript` unit
@@ -206,40 +186,15 @@ ledger rows when open.
   adapter's rewrite, not the engine's scripts, and nothing here is a playable
   title.
 - **The native denominator is static.** 638 native targets: 580 distinct `op
-  0x60` immediate targets, 53 variable-operand records and 5 named host
-  entries. 5 are `Handled` (the three byte-verified string contracts and the two
-  save bindings), 633 are source-`Open` under ten SATD keys, none is `Partial`.
-  The 633 source-`Open` rows are adjudicated `unreachable` in
-  [`open-ledger.tsv`](open-ledger.tsv) (zero reachable production call sites:
-  the record-VM call surface is not fed by any production boot and
-  `data/bsxx.dat` carries no host-call shape). The
-  table comes from the unpacked
-  image; the copy's licence self-check stops the emulated runtime before it
-  reaches the `.bsa`/Lua stage, so no row is claimed from a run.
-- **Native targets are unbound.** A BSXScript record decodes its form and runs
-  its frozen effect (the 102-value catalogue) or fails with its program
-  counter; the two native-call forms materialise their target and route it
-  through `call_native`, whose every census row stays source-`Open`
-  (adjudicated `unreachable` in [`open-ledger.tsv`](open-ledger.tsv)), so the
-  call fails with the row id and its SATD key (`SATD-bishop-native-calls`).
-- **Layout panels are parsed, not published.** `.layout` documents and
-  `*_anim_sc.txt` playlists are read into typed geometry and a shared
-  `FrameSequenceClock`; turning a button into a layer needs the decoded `.bsg`
-  extent, which arrives only when the graphics volumes are mounted
-  (`SATD-bishop-layout`).
-- **The game text starts by declaration.** `0x1D` display messages execute —
-  variant, message-pool index and speaker index are measured, and the line is
-  the container's own UTF-16LE text (`bishop:bsxx.dat#msg:<index>`) published
-  through the shared text surface while the machine waits for input. Under the
+  0x60` immediate targets, 53 variable-operand records and 5 named host entries.
+  5 are `Handled` (the three byte-verified string contracts and the two save
+  bindings), 633 are source-`Open` under ten gaps, none is `Partial`. Under the
   Game-scene execution policy the retail flow out of `prologue` reaches
-  `L07_001`'s seven lines and crosses into `L02_000` (2026-12-09 gate, §02.10.9.6
-  semantics); outside
-  the policy the Game scene's first line is a declared start at the program's
-  first `0x1D` site (retail `#msg:0`) (`SATD-bishop-game-scene`).
+  `L07_001`'s seven lines and crosses into `L02_000` (2026-12-09 gate,
+  §02.10.9.6 semantics); outside the policy the Game scene's first line is a
+  declared start at the program's first `0x1D` site (retail `#msg:0`).
 - **No behaviour over the retail copy.** No screen, frame or sound from the
-  original program was observed. Anything a command has not produced is 未观察
-  (not observed) in `docs/validation/bishop.md`; this README makes no behaviour
-  claim of its own.
+  original program was observed; anything not exercised is not observed.
 - The engine image is never executed, and the private unpacking output (image,
   OEP report, per-target tables) stays outside every repository.
 
@@ -262,8 +217,7 @@ produced it).
 No cell is `behavior observed`: the retail runs are the read-only census
 (`examples/bishop_census.rs`) and the read-only script-flow gate
 (`bishop_retail_game_flow_crosses_a_scene`), both against an installed copy and
-neither a host/window run. Behaviour, when it exists, belongs in
-`docs/validation/bishop.md` with its command and date.
+neither a host/window run.
 
 The adapter owns no window, device, pixel decoder, PCM decoder, shader or clock:
 archives mount through `crysirror_resource`, `boot.lua` runs on

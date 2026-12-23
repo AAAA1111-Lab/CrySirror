@@ -234,6 +234,10 @@ pub enum ImageEffect {
     StoredMaskBlend {
         spec: crate::stored_mask::StoredMaskBlend,
     },
+    /// Integer bitmap filters of the YU-RIS 0.555 CGACT family.
+    BitmapFilter {
+        spec: crate::bitmap_filter::BitmapFilterSpec,
+    },
     /// Exact stored-channel bitmap kernels over two immutable resources.
     IntegerRaster {
         spec: crate::integer_raster::IntegerRaster,
@@ -388,6 +392,21 @@ pub enum ImageEffect {
         width: u32,
         height: u32,
     },
+    /// Resample the sub-pixel source rectangle `[x, y, width, height]`
+    /// (edge-clamped) to `width`×`height`. `filter` selects nearest
+    /// (default), `bilinear` (centre-aligned), `linear_aligned` (first and
+    /// last samples on the range ends), `bicubic` (cubic convolution,
+    /// a = -1) or `lanczos2` (sinc·sinc(x/2), widened when shrinking,
+    /// mirrored edges); the last three map ends to ends.
+    ResizeRegion {
+        source: [f64; 4],
+        width: u32,
+        height: u32,
+        #[serde(default)]
+        bilinear: bool,
+        #[serde(default)]
+        filter: Option<String>,
+    },
     /// Clockwise quarter turns; 90 and 270 swap width and height.
     Rotate {
         degrees: u16,
@@ -474,6 +493,7 @@ impl ImageEffect {
             Self::AlphaStamps { spec } => spec.validate()?,
             Self::RowDeform { spec } => spec.validate()?,
             Self::IntegerRaster { spec } => spec.validate()?,
+            Self::BitmapFilter { spec } => spec.validate()?,
             Self::ByteRaster { spec } => spec.validate()?,
             Self::StoredGradientSpans{spec}=>spec.validate()?,
             Self::StoredWordSpans{spec}=>spec.validate()?,
@@ -558,6 +578,16 @@ impl ImageEffect {
                     && *height > 0
                     && u64::from(*width) * u64::from(*height) <= MAX_EFFECT_PIXELS,
                 "resize extent"
+            ),
+            Self::ResizeRegion { source, width, height, filter, .. } => ensure!(
+                filter.as_deref().is_none_or(|f| matches!(f, "nearest" | "bilinear" | "linear_aligned" | "bicubic" | "lanczos2"))
+                    && *width > 0
+                    && *height > 0
+                    && u64::from(*width) * u64::from(*height) <= MAX_EFFECT_PIXELS
+                    && source.iter().all(|v| v.is_finite() && v.abs() <= 1e6)
+                    && source[2] > 0.
+                    && source[3] > 0.,
+                "resize region"
             ),
             Self::Rotate { degrees } => ensure!(
                 matches!(degrees, 90 | 180 | 270),
@@ -835,8 +865,19 @@ impl ImageSurface {
         if let ImageEffect::NinePatch{width,height}=effect{return crate::nine_patch::resize(self,[*width,*height],check);}
         if let ImageEffect::CoverageBitmap{spec}=effect{return spec.apply(check);}
         if let ImageEffect::GlyphCoverageBlur{radius,level}=effect{return crate::coverage_blur::blur_image(self,*radius,*level,check);}
+        if let ImageEffect::BitmapFilter { spec } = effect {
+            return spec.apply(self, check);
+        }
         if let ImageEffect::Resize { width, height } = effect {
             return self.resized(*width, *height, check);
+        }
+        if let ImageEffect::ResizeRegion { source, width, height, bilinear, filter } = effect {
+            return match filter.as_deref() {
+                Some(kind @ ("linear_aligned" | "bicubic" | "lanczos2")) => self.resized_kernel(*source, *width, *height, kind, check),
+                Some("bilinear") => self.resized_region(*source, *width, *height, true, check),
+                Some(_) => self.resized_region(*source, *width, *height, false, check),
+                None => self.resized_region(*source, *width, *height, *bilinear, check),
+            };
         }
         if let ImageEffect::Rotate { degrees } = effect {
             return self.rotated(*degrees, check);
@@ -1043,6 +1084,125 @@ impl ImageSurface {
             height,
             rgba: out,
         })
+    }
+    fn resized_region(&self, source: [f64; 4], width: u32, height: u32, bilinear: bool, check: &dyn Fn() -> Result<()>) -> Result<Self> {
+        let (w, h) = (self.width as usize, self.height as usize);
+        let (nw, nh) = (width as usize, height as usize);
+        let mut out = vec![0u8; nw * nh * 4];
+        if w == 0 || h == 0 {
+            return Ok(Self { width, height, rgba: out });
+        }
+        let axis = |at: usize, new: usize, origin: f64, span: f64, old: usize| {
+            if bilinear {
+                let s = (origin + (at as f64 + 0.5) * span / new as f64 - 0.5).clamp(0., (old - 1) as f64);
+                let low = s.floor() as usize;
+                (low, (low + 1).min(old - 1), s - low as f64)
+            } else {
+                let s = (origin + at as f64 * span / new as f64).floor().clamp(0., (old - 1) as f64) as usize;
+                (s, s, 0.)
+            }
+        };
+        for y in 0..nh {
+            check()?;
+            let (y0, y1, fy) = axis(y, nh, source[1], source[3], h);
+            for x in 0..nw {
+                let (x0, x1, fx) = axis(x, nw, source[0], source[2], w);
+                let to = (y * nw + x) * 4;
+                for c in 0..4 {
+                    let sample = |sy: usize, sx: usize| f64::from(self.rgba[(sy * w + sx) * 4 + c]);
+                    let top = sample(y0, x0) * (1. - fx) + sample(y0, x1) * fx;
+                    let bottom = sample(y1, x0) * (1. - fx) + sample(y1, x1) * fx;
+                    out[to + c] = (top * (1. - fy) + bottom * fy + 0.5) as u8;
+                }
+            }
+        }
+        Ok(Self { width, height, rgba: out })
+    }
+    /// Separable kernel resampling with end-aligned coordinates
+    /// (`x * (span - 1) / (new - 1)` from the range origin).
+    fn resized_kernel(&self, source: [f64; 4], width: u32, height: u32, kind: &str, check: &dyn Fn() -> Result<()>) -> Result<Self> {
+        let (w, h) = (self.width as usize, self.height as usize);
+        let (nw, nh) = (width as usize, height as usize);
+        if w == 0 || h == 0 {
+            return Ok(Self { width, height, rgba: vec![0; nw * nh * 4] });
+        }
+        fn sinc(x: f64) -> f64 {
+            if x.abs() < 1e-9 { 1. } else { (std::f64::consts::PI * x).sin() / (std::f64::consts::PI * x) }
+        }
+        let kernel = |x: f64| -> f64 {
+            let a = x.abs();
+            match kind {
+                "linear_aligned" => (1. - a).max(0.),
+                "bicubic" => {
+                    if a <= 1. { a * a * a - 2. * a * a + 1. } else if a < 2. { -a * a * a + 5. * a * a - 8. * a + 4. } else { 0. }
+                }
+                _ => if a >= 2. { 0. } else { sinc(a) * sinc(a / 2.) },
+            }
+        };
+        let radius = match kind { "linear_aligned" => 1., _ => 2. };
+        // Per output index: (first source index, weights) along one axis.
+        let taps = |new: usize, origin: f64, span: f64, old: usize| -> Vec<(i64, Vec<f64>)> {
+            let step = if new > 1 { (span - 1.) / (new as f64 - 1.) } else { 0. };
+            let scale = if kind == "lanczos2" && step > 1. { step } else { 1. };
+            (0..new)
+                .map(|i| {
+                    let centre = origin + i as f64 * step;
+                    let reach = radius * scale;
+                    let first = (centre - reach).floor() as i64;
+                    let last = (centre + reach).ceil() as i64;
+                    let mut weights: Vec<f64> = (first..=last).map(|s| kernel((s as f64 - centre) / scale)).collect();
+                    let sum: f64 = weights.iter().sum();
+                    if sum.abs() > 1e-12 {
+                        weights.iter_mut().for_each(|v| *v /= sum);
+                    }
+                    let _ = old;
+                    (first, weights)
+                })
+                .collect()
+        };
+        let mirror = |s: i64, n: usize| -> usize {
+            let n = n as i64;
+            let mut s = s;
+            if s < 0 { s = -s - 1; }
+            if s >= n { s = 2 * n - s - 1; }
+            s.clamp(0, n - 1) as usize
+        };
+        let xs = taps(nw, source[0], source[2], w);
+        let ys = taps(nh, source[1], source[3], h);
+        // Horizontal pass into f64 rows, then vertical.
+        let mut mid = vec![0f64; nw * h * 4];
+        for y in 0..h {
+            check()?;
+            for (x, (first, weights)) in xs.iter().enumerate() {
+                let mut acc = [0f64; 4];
+                for (k, wgt) in weights.iter().enumerate() {
+                    let sx = mirror(first + k as i64, w);
+                    let at = (y * w + sx) * 4;
+                    for c in 0..4 {
+                        acc[c] += f64::from(self.rgba[at + c]) * wgt;
+                    }
+                }
+                mid[(y * nw + x) * 4..(y * nw + x) * 4 + 4].copy_from_slice(&acc);
+            }
+        }
+        let mut out = vec![0u8; nw * nh * 4];
+        for (y, (first, weights)) in ys.iter().enumerate() {
+            check()?;
+            for x in 0..nw {
+                let mut acc = [0f64; 4];
+                for (k, wgt) in weights.iter().enumerate() {
+                    let sy = mirror(first + k as i64, h);
+                    let at = (sy * nw + x) * 4;
+                    for c in 0..4 {
+                        acc[c] += mid[at + c] * wgt;
+                    }
+                }
+                for c in 0..4 {
+                    out[(y * nw + x) * 4 + c] = acc[c].round().clamp(0., 255.) as u8;
+                }
+            }
+        }
+        Ok(Self { width, height, rgba: out })
     }
     fn rotated(&self, degrees: u16, check: &dyn Fn() -> Result<()>) -> Result<Self> {
         let (w, h) = (self.width as usize, self.height as usize);

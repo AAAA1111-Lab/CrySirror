@@ -80,6 +80,3 @@ At least one release uses the listed engine. **Unverified** means this page has 
 - [Implementation](../../../crates/crysirror-softpal/src)
 - [Installed-game detector](../../../crates/crysirror-launch/src/detect/softpal.rs)
 
-## Validation
-
-- [Integrated upstream sync (2026-12-10)](../../validation/integrated-upstream-sync-2026-12-10.md)

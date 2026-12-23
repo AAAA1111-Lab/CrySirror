@@ -10,14 +10,9 @@ distribution has been validated.
 The 2003 generation (YPF 118, script version 119) has its own VM and has
 been played headless with one retail title, including saves and the
 built-in menus.
+Commercial 0.555 projects (YPF 500) reach their titles and one of them has
+been played headless into its story with quick save and load.
 The original runtime is not embedded or called.
 
-- [history and per-release coverage inventory](../../validation/yuris-all-release-scope.md)
 - [adapter setup and limitations](../../../crates/crysirror-yuris/README.md)
 - [native source contracts](../../native-api/yuris.md)
-- [stock loose-project verification matrix](../../validation/yuris-eris-release-matrix.md)
-- [first stable β4.7 verification](../../validation/yuris-eris-beta47.md)
-- [E-mote bridge and authored plaintext-model verification](../../validation/yuris-eris-emote.md)
-- [standalone loose YST 0.276 profile](../../validation/yuris-yst-0276.md)
-- [compiled ysbin implementation and test evidence](../../validation/yuris-compiled-ysbin.md)
-- [2003 script version 119 (`yuris-ys119`) evidence](../../validation/yuris-ys119.md)

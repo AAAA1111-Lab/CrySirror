@@ -4,7 +4,7 @@ The shared shader library supplies canonical WGSL, native console sources and
 compiled program catalogs. Compilation and renderer/device behavior are separate
 requirements. The PSV shader ABI is documented beside its
 [programs](../crates/crysirror-shaders/native/psv/README.md); validation evidence
-belongs in [focused notes](validation/psv-shared-shaders-2026-11-15.md).
+belongs in focused notes.
 
 ## Source ownership
 
@@ -264,4 +264,4 @@ Runtime lookup still rejects missing programs.
 For a local Switch build, pass an absolute `SWITCH_PROGRAM_DIR` to make.
 This selects a separate `build/program-romfs` and `build/crysirror-local.nro`
 and forces a fresh cook. CI rejects that option. Keep generated game-specific
-sources and packages private. See the [offline verification procedure](validation/switch-shaders-2026-12-16.md).
+sources and packages private. See the offline verification procedure.

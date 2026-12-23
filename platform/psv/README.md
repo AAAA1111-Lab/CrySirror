@@ -20,7 +20,7 @@ text-segment return addresses found on the stack, for symbolisation with the
 unstripped ELF (`cargo vita build elf --release`).
 
 Adopted-engine results in Vita3K, with the defects found and fixed, are in
-[psv-adopted-engines-2026-11-15](../../docs/validation/psv-adopted-engines-2026-11-15.md).
+psv-adopted-engines-2026-11-15.
 
 The shared shader library supplies native GXM Cg/GXP programs for shared 2D,
 reduced 3D and stackless BVH software rays. No OpenGL/vitaGL path is used.

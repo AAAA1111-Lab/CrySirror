@@ -1975,6 +1975,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "crysirror-api-reference"
+version = "0.2.0"
+dependencies = [
+ "crysirror-acoustics",
+ "crysirror-audio",
+ "crysirror-engine",
+ "crysirror-image",
+ "crysirror-resource",
+ "crysirror-runtime",
+ "crysirror-scene",
+ "crysirror-vfx",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "crysirror-artemis"
 version = "0.2.0"
 dependencies = [
@@ -4130,10 +4147,14 @@ dependencies = [
  "anyhow",
  "crysirror-bgi-integrated",
  "crysirror-core",
+ "crysirror-formats-arc",
+ "crysirror-image",
  "crysirror-puppet",
  "crysirror-puppet-eluna",
+ "crysirror-resource",
  "crysirror-runtime",
  "encoding_rs",
+ "flate2",
  "serde",
  "serde_json",
  "sha2 0.10.9",

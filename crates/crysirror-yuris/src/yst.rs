@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Native standalone loose YST subset. ERIS is a separate profile.
 use super::{
-    source,
+    source, yssd,
     yst_input::Controls,
     yst_pointer::{Coverage, HitValue, Pointer},
     yst_raster::BitmapEdit,
@@ -28,6 +28,31 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     sync::mpsc,
 };
+
+#[path = "yst_vars.rs"]
+mod vars;
+#[path = "yst_cg.rs"]
+mod cg;
+#[path = "yst_cg_act.rs"]
+mod cg_act;
+#[path = "yst_save.rs"]
+mod saves;
+#[path = "yst_window.rs"]
+mod window;
+#[path = "yst_font.rs"]
+mod font;
+#[path = "yst_sound.rs"]
+mod sound;
+#[path = "yst_tasks.rs"]
+mod tasks;
+#[path = "yst_product.rs"]
+mod product;
+#[path = "yst_movie.rs"]
+mod movie;
+#[path = "yst_misc.rs"]
+mod misc;
+#[path = "yst_emote.rs"]
+mod emote_layers;
 
 pub const YST_ENGINE_ID: &str = "yuris-yst";
 pub const YST_PROJECT_CONFIG: &str = "config/projectconfig.txt";
@@ -158,7 +183,7 @@ struct Line {
     op: Op,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 enum Op {
     Label,
     Native(String, String),
@@ -179,7 +204,17 @@ struct Program {
     macros: syn::Macros,
     loop_end: BTreeMap<usize, usize>,
     globals: Vec<Line>,
+    /// Global save group and type by variable name (VARACT INIT, SAVE G_*).
+    groups: BTreeMap<String, (u8, u8)>,
+    /// Compiled script paths in `yst_list` order (`TASKINFO[FILENO]`).
+    files: Vec<String>,
+    /// Compiled system-variable slots (`ysv.ybn` ids below 1000).
+    system: Vec<super::ybn::SystemVar>,
     compiled: bool,
+    /// YSTB release of a compiled project (0 for loose sources).
+    release: u32,
+    /// Text lines of the compiled project (`@_TEXT_NUM`).
+    text_lines: i64,
     entry: usize,
     /// IFBREAK pc to its enclosing IFEND pcs, innermost first.
     if_break: BTreeMap<usize, Vec<usize>>,
@@ -207,11 +242,18 @@ impl Program {
             Ok(Some(bytes))
         };
         let project = super::ybn::project(&mut read)?;
-        let mut p = Self { compiled: true, ..Self::default() };
-        for line in &project.globals {
-            p.statements("ysbin/ysv.ybn", 0, line, true)?;
+        // `@_TEXT_NUM`: the text-line count in the `yst.ybn` header
+        // (dword 3; read by the 0.292 and 0.495 loaders).
+        let text_lines = read("yst.ybn")?
+            .filter(|b| b.len() >= 16 && b.starts_with(b"YSTD"))
+            .map_or(0, |b| i64::from(u32::from_le_bytes([b[12], b[13], b[14], b[15]])));
+        let mut p = Self { compiled: true, release: project.version, text_lines, system: project.system.clone(), groups: project.groups.clone(), ..Self::default() };
+        // Number the declarations so runtime errors name the variable.
+        for (i, line) in project.globals.iter().enumerate() {
+            p.statements("ysbin/ysv.ybn", i + 1, line, true)?;
         }
         for (path, lines) in project.scripts {
+            p.files.push(path.clone());
             for (number, stmt) in lines {
                 match stmt {
                     super::ybn::Stmt::Code(code) => p
@@ -495,7 +537,7 @@ impl LayerTransition {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Deserialize, Serialize)]
 struct Repeat {
     start: usize,
     end: usize,
@@ -592,7 +634,10 @@ pub(super) enum TaskId {
 }
 
 /// Native position data is intentionally opaque to script text operations.
-#[derive(Clone)]
+/// `SAVE[DNO SET=$pos]` stores it as a CrySirror-owned record (the
+/// original stores its own interpreter pointers, which have no portable
+/// meaning); `LOAD` restores it for `TASK[SCRIPTPOS]`.
+#[derive(Clone, Deserialize, Serialize)]
 struct ScriptPosition {
     pc: usize,
     repeats: Vec<Repeat>,
@@ -600,26 +645,115 @@ struct ScriptPosition {
 }
 enum ScriptString {
     Text(String),
-    Array(Vec<String>, Vec<usize>),
+    Array(StringArray, Vec<usize>),
     Position(ScriptPosition),
 }
 
-#[derive(Clone, Default)]
-struct CallFrame {
-    return_pc: usize,
-    ints: [f64; 8],
-    strings: [String; 8],
+/// A declared string array. Elements keep the declaration value until
+/// written; only written elements are stored (commercial 0.555 builds
+/// declare 21 × 11 × 15 × 250 tables of mostly empty strings).
+#[derive(Clone, Debug)]
+struct StringArray {
+    len: usize,
+    default: String,
+    written: BTreeMap<usize, String>,
+    /// Bytes held by the declaration value and written elements.
+    bytes: usize,
+}
+impl StringArray {
+    fn get(&self, i: usize) -> Option<&String> {
+        (i < self.len).then(|| self.written.get(&i).unwrap_or(&self.default))
+    }
+    /// Write element `i` (bounds are the caller's check).
+    fn set(&mut self, i: usize, value: String) -> Result<()> {
+        ensure!(i < self.len, "YST string array index out of bounds");
+        let old = self.written.get(&i).map_or(0, String::len);
+        let bytes = self.bytes - old + value.len();
+        ensure!(bytes <= 1 << 24 && (old > 0 || self.written.len() < ARRAY_ELEMENTS), "YST string array budget");
+        if value == self.default {
+            self.written.remove(&i);
+            self.bytes -= old;
+        } else {
+            self.bytes = bytes;
+            self.written.insert(i, value);
+        }
+        Ok(())
+    }
 }
 
+#[derive(Clone, Default, Deserialize, Serialize)]
+struct CallFrame {
+    return_pc: usize,
+    params: Params,
+}
+
+/// GOSUB parameters or RETURN results: 16 slots each of integers,
+/// floats and strings, and whether any of the three was given per slot
+/// (`@_PFLG`/`@_RFLG`).
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+struct Params {
+    ints: [i64; 16],
+    floats: [f64; 16],
+    strings: [String; 16],
+    given: [bool; 16],
+}
+impl Params {
+    /// Read `PINT…`/`PFLT…`/`PSTR…` (or `R…`) attributes; `prefix` is `P` or `R`.
+    fn read(rt: &Runtime, a: &syn::Args, prefix: char, skip: &[&str]) -> Result<Self> {
+        let mut out = Self::default();
+        for (key, arg) in a.iter().filter(|(k, _)| !skip.contains(&k.as_str())) {
+            let body = key.strip_prefix(prefix).with_context(|| format!("unsupported YST call argument {key}"))?;
+            let (kind, suffix) = body.split_at_checked(3).with_context(|| format!("unsupported YST call argument {key}"))?;
+            let slot = if suffix.is_empty() { 1 } else { suffix.parse::<usize>()? };
+            ensure!((1..=16).contains(&slot), "YST call slot {key}");
+            let i = slot - 1;
+            match kind {
+                "INT" => out.ints[i] = rt.value(arg)?.int(),
+                "FLT" => out.floats[i] = rt.value(arg)?.f64(),
+                "STR" => out.strings[i] = rt.string_expr(arg)?,
+                _ => bail!("unsupported YST call argument {key}"),
+            }
+            out.given[i] = true;
+        }
+        Ok(out)
+    }
+}
+
+/// Elements keep the declaration value until written; only written
+/// elements are stored.
 struct NumericArray {
-    values: Vec<syn::Value>,
+    len: usize,
+    default: syn::Value,
+    written: BTreeMap<usize, syn::Value>,
     float: bool,
     /// Declared extents; element selectors are flattened row-major.
     dims: Vec<usize>,
 }
+impl NumericArray {
+    fn get(&self, i: usize) -> Option<syn::Value> {
+        (i < self.len).then(|| *self.written.get(&i).unwrap_or(&self.default))
+    }
+    /// Write element `i` (bounds are the caller's check).
+    fn set(&mut self, i: usize, value: syn::Value) -> Result<()> {
+        ensure!(i < self.len, "YST array index out of bounds");
+        let value = value.as_type(self.float);
+        if value == self.default {
+            self.written.remove(&i);
+        } else {
+            ensure!(self.written.len() < ARRAY_ELEMENTS * 4 || self.written.contains_key(&i), "YST array element budget");
+            self.written.insert(i, value);
+        }
+        Ok(())
+    }
+}
 
 /// Elements across all declared numeric or string arrays of one scope.
 const ARRAY_ELEMENTS: usize = 1 << 20;
+/// String variables of one scope (commercial 0.555 builds declare ~1,300
+/// globals).
+const STRING_VARIABLES: usize = 16_384;
+/// Extent of one declared array (elements are stored sparsely).
+const STRING_ARRAY_EXTENT: usize = 1 << 26;
 
 fn flat_index(dims: &[usize], selector: &[usize]) -> Option<usize> {
     if selector.len() != dims.len() {
@@ -637,8 +771,8 @@ struct Fiber {
     nums: BTreeMap<String, syn::Value>,
     arrays: BTreeMap<String, NumericArray>,
     strings: BTreeMap<String, ScriptString>,
-    returns: [Option<String>; 8],
-    return_ints: [Option<i32>; 8],
+    /// Results of the last RETURN.
+    returned: Params,
     repeats: Vec<Repeat>,
     calls: Vec<CallFrame>,
     last: String,
@@ -649,9 +783,24 @@ struct Fiber {
     click: bool,
     done: bool,
     priority: i32,
+    /// `TASK[E=0]` parks the task.
+    disabled: bool,
+    /// `TASK[TINT…]` parameters (`@_TINT(n)`).
+    tints: [i64; 16],
+    /// `TASK[TFLT…]` / `TASK[TSTR…]` parameters (`@_TFLT(n)`, `$_TSTR(n)`).
+    tflts: [f64; 16],
+    tstrs: [String; 16],
+    /// `TASK[A]` flag (kept for TASKINFO).
+    task_a: i64,
+    /// `TASK[RESTART]`: end this slice without waiting for a frame.
+    yield_now: bool,
+    /// Waiting at RETURNCODE until the engine text output finishes.
+    text_wait: bool,
 }
 
 pub(crate) struct Runtime {
+    /// Handles issued for `&@X` / `&$X(i)` reference operands.
+    references: std::cell::RefCell<Vec<String>>,
     embedded: Option<Embedded>,
     id: ClientId,
     config: YstConfig,
@@ -683,12 +832,58 @@ pub(crate) struct Runtime {
     seed: Option<Box<dyn SessionSeedQuery>>,
     random: Option<u64>,
     civil_request: Option<Box<dyn CivilTimeQuery>>,
+    /// Compiled programs read local time synchronously: the latest host
+    /// sample with the runtime clock at sampling, the boot sample, and
+    /// the refresh query in flight.
+    civil_clock: Option<(CivilTime, u64)>,
+    civil_boot: Option<CivilTime>,
+    civil_refresh: Option<Box<dyn CivilTimeQuery>>,
     civil_sample: Option<CivilTime>,
     pointer: Pointer,
     coverage: Coverage,
+    /// ID layer tree of compiled (0.4xx+) projects.
+    cg: Option<Box<cg::CgTree>>,
+    cg_jobs: Vec<cg_act::CgJob>,
+    cg_graphs: u64,
+    saves: Option<Box<saves::SaveBook>>,
+    windows: [window::WindowState; 4],
+    font: font::FontState,
+    /// FONT buffers selected by BNO (buffer 0 is `font`).
+    font_banks: BTreeMap<i64, font::FontState>,
+    text_output: font::TextOutput,
+    /// Lines read by the last `TEXT[FILE]` (0.5xx `PRODUCT[COM=23]`).
+    text_file_lines: i64,
+    sounds: BTreeMap<String, sound::SoundLayer>,
+    sounds_created: u32,
+    /// `$_DROPFILE` table filled by `PRODUCT[COM=21/24]`.
+    drop_files: Vec<String>,
+    /// Package entry names in table order, by package path.
+    package_index: BTreeMap<String, std::sync::Arc<Vec<String>>>,
+    product_flags: product::ProductFlags,
+    movie: movie::Movie,
+    desktop: Option<misc::PendingDesktop>,
+    tray: misc::Tray,
+    emote_settings: BTreeMap<String, f64>,
+    /// E-mote players of `.psb` layers, by layer path.
+    emotes: BTreeMap<String, emote_layers::EmoteLayer>,
+    emote_load: Option<emote_layers::EmoteLoad>,
+    emote_textures: u32,
+    /// `.ymv` frame movies by layer path.
+    ymvs: BTreeMap<String, std::sync::Arc<crysirror_image::ymv::Ymv>>,
+    movie2: Option<movie::Movie2>,
+    /// MSVC-style random state for CGACT DIFFUSION seeds.
+    cg_rng: u32,
+    clocks: product::Clocks,
     bitmap: Option<(u32, Layer, ImageJob)>,
     owned_bitmaps: BTreeSet<String>,
     save_write: Option<Box<dyn StorageWrite>>,
+    /// Compiled-program file writes in flight: the engine's SAVE is
+    /// synchronous, so later reads of a pending path see its bytes and
+    /// the scheduler is not held while the host commits them.
+    save_queue: Vec<(VfsPath, std::sync::Arc<[u8]>, Box<dyn StorageWrite>)>,
+    /// Task whose pixel query is pending (its LET is written on resume).
+    coverage_task: Option<TaskId>,
+    pointer_sampled: Option<u64>,
     #[cfg(not(any(target_os = "vita", target_os = "horizon", target_arch = "wasm32")))]
     flash: Option<FlashMovie>,
     host_os: Option<String>,
@@ -708,6 +903,7 @@ struct FlashMovie {
     rect: [i32; 4],
     last_tick: Option<u64>,
     shown: bool,
+    end_frame: i64,
 }
 
 struct Embedded {
@@ -726,7 +922,9 @@ impl Runtime {
         let a = syn::args(raw)?;
         match name {
             "FLASH" => {
-                only(&a, &["FILE", "X", "Y", "SX", "SY", "PLAY"])?;
+                only(&a, &["FILE", "X", "Y", "SX", "SY", "PLAY", "ENDFRAME"])?;
+                // 0.555 keeps ENDFRAME for FLASHINFO only; playback ignores it.
+                let end_frame = a.get("ENDFRAME").map(|v| self.value(v).map(|v| v.int())).transpose()?.unwrap_or(0);
                 let asset = self.string_expr(a.get("FILE").context("YST FLASH needs FILE")?)?;
                 source::relative(&asset)?;
                 ensure!(
@@ -773,6 +971,7 @@ impl Runtime {
                     rect: [x, y, w, h],
                     last_tick: None,
                     shown: false,
+                    end_frame,
                 });
                 Ok(())
             }
@@ -781,15 +980,18 @@ impl Runtime {
                 self.end_flash(host)
             }
             "FLASHINFO" => {
-                let keys = ["PLAY", "FRAME", "TOTALFRAME", "X", "Y", "SX", "SY"];
+                let keys = ["PLAY", "FRAME", "TOTALFRAME", "X", "Y", "SX", "SY", "ENDFRAME"];
                 only(
                     &a,
-                    &["PLAY", "FRAME", "TOTALFRAME", "X", "Y", "SX", "SY", "LET"],
+                    &["PLAY", "FRAME", "TOTALFRAME", "X", "Y", "SX", "SY", "ENDFRAME", "LET"],
                 )?;
                 let mut fields = keys.into_iter().filter(|key| a.contains_key(*key));
                 let field = fields.next().context("missing YST FLASHINFO field")?;
                 ensure!(fields.next().is_none(), "multiple YST FLASHINFO fields");
                 self.arg(&a, field, 1, 1)?;
+                if field == "ENDFRAME" && self.flash.is_none() {
+                    return self.write_value(a.get("LET").context("missing YST FLASHINFO LET")?, 0.);
+                }
                 let film = self.flash.as_ref().context("YST FLASHINFO without movie")?;
                 let value = match field {
                     "PLAY" => i32::from(film.player.position.playing),
@@ -801,6 +1003,7 @@ impl Runtime {
                     "Y" => film.rect[1],
                     "SX" => film.rect[2],
                     "SY" => film.rect[3],
+                    "ENDFRAME" => film.end_frame as i32,
                     _ => unreachable!(),
                 };
                 self.write_value(
@@ -879,6 +1082,7 @@ impl Runtime {
     }
     fn new(id: ClientId, config: YstConfig) -> Self {
         Self {
+            references: Default::default(),
             id,
             config,
             embedded: None,
@@ -913,12 +1117,43 @@ impl Runtime {
             seed: None,
             random: None,
             civil_request: None,
+            civil_clock: None,
+            civil_boot: None,
+            civil_refresh: None,
             civil_sample: None,
             pointer: Pointer::default(),
             coverage: Coverage::default(),
+            cg: None,
+            cg_jobs: Vec::new(),
+            cg_graphs: 0,
+            saves: None,
+            windows: Default::default(),
+            font: Default::default(),
+            font_banks: BTreeMap::new(),
+            text_output: Default::default(),
+            text_file_lines: 0,
+            sounds: BTreeMap::new(),
+            sounds_created: 0,
+            drop_files: Vec::new(),
+            package_index: BTreeMap::new(),
+            product_flags: Default::default(),
+            movie: Default::default(),
+            desktop: None,
+            tray: Default::default(),
+            emote_settings: BTreeMap::new(),
+            emotes: BTreeMap::new(),
+            emote_load: None,
+            emote_textures: 0,
+            ymvs: BTreeMap::new(),
+            movie2: None,
+            cg_rng: 1,
+            clocks: Default::default(),
             bitmap: None,
             owned_bitmaps: BTreeSet::new(),
             save_write: None,
+            save_queue: Vec::new(),
+            coverage_task: None,
+            pointer_sampled: None,
             #[cfg(not(any(target_os = "vita", target_os = "horizon", target_arch = "wasm32")))]
             flash: None,
             host_os: None,
@@ -1004,12 +1239,44 @@ impl Runtime {
         Ok((y, None))
     }
 
+    /// Declare the compiled system-variable slots with their initial values.
+    fn install_system(&mut self, system: &[super::ybn::SystemVar]) -> Result<()> {
+        self.pointer.negative_idle = true;
+        for v in system {
+            let name = v.name.trim_start_matches(['@', '$']).to_ascii_uppercase();
+            if v.kind == 3 {
+                let value = v.initial.as_deref().map(|e| self.string_expr(e)).transpose()?.unwrap_or_default();
+                let slot = if v.dims.is_empty() {
+                    ScriptString::Text(value)
+                } else {
+                    let len = v.dims.iter().try_fold(1usize, |n, &d| n.checked_mul(d)).unwrap_or(0);
+                    ensure!(len > 0 && len <= STRING_ARRAY_EXTENT, "YSVR system string array extent");
+                    let bytes = value.len();
+                    ScriptString::Array(StringArray { len, default: value, written: BTreeMap::new(), bytes }, v.dims.clone())
+                };
+                self.shared_strings.insert(name, slot);
+            } else {
+                let float = v.kind == 2;
+                let value = v.initial.as_deref().map(|e| self.value(e)).transpose()?.unwrap_or(syn::Value::Int(0)).as_type(float);
+                if v.dims.is_empty() {
+                    self.globals.insert(name, value);
+                } else {
+                    let len = v.dims.iter().try_fold(1usize, |n, &d| n.checked_mul(d)).unwrap_or(0);
+                    ensure!(len > 0 && len <= STRING_ARRAY_EXTENT, "YSVR system array extent");
+                    self.global_arrays.insert(name, NumericArray { len, default: value, written: BTreeMap::new(), float, dims: v.dims.clone() });
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn boot(&mut self, host: &mut dyn HostServices) -> Result<()> {
         if let Some(receiver) = &self.boot {
             match receiver.try_recv() {
                 Ok(found) => {
                     let p = found?;
                     self.current.pc = p.entry;
+                    self.install_system(&p.system)?;
                     self.program = Some(p);
                     self.boot = None;
                 }
@@ -1035,7 +1302,24 @@ impl Runtime {
     }
     /// Exact evaluation: integers keep all 64 bits.
     fn value(&self, raw: &str) -> Result<syn::Value> {
-        syn::expr(raw, |name, index| {
+        match syn::eval(raw, self)? {
+            syn::Term::Num(v) => Ok(v),
+            // Compiled code converts a string operand as `@(…)` does
+            // (`@A(i) = ""` clears an element).
+            syn::Term::Str(s) if self.id_layers() => Ok(syn::text_number(&s)),
+            syn::Term::Str(_) => bail!("string value where YST expects a number: {raw}"),
+        }
+    }
+    /// Compiled 0.4xx+ projects address CG layers by ID path.
+    /// YSTB release of the compiled project (0 for loose sources).
+    fn release(&self) -> u32 {
+        self.program.as_ref().map_or(0, |p| p.release)
+    }
+    fn id_layers(&self) -> bool {
+        self.program.as_ref().is_some_and(|p| p.compiled)
+    }
+    fn number_var(&self, name: &str, index: &[i64]) -> Result<syn::Value> {
+        {
             // These describe CrySirror's virtual canvas, per-project sound
             // admission and writable save capability, not Windows APIs.
             let digital = |value: Option<i32>| {
@@ -1055,21 +1339,26 @@ impl Runtime {
                 (name, _) if name.starts_with("_PAD_") => {
                     bail!("unsupported YST pad selector @{name}")
                 }
-                ("_PINT", [index]) if (1..=8).contains(index) => Ok((
-                    self.current
-                        .calls
-                        .last()
-                        .context("YST parameter outside GOSUB")?
-                        .ints[*index as usize - 1],
-                    false,
-                )),
-                ("_RINT", [index @ 1..=8]) => Ok((
-                    f64::from(
-                        self.current.return_ints[*index as usize - 1]
-                            .context("unbound YST result integer")?,
-                    ),
-                    false,
-                )),
+                ("_TINT", [index @ 1..=16]) => Ok((self.current.tints[*index as usize - 1] as f64, false)),
+                ("_TFLT", [index @ 1..=16]) => Ok((self.current.tflts[*index as usize - 1], true)),
+                ("_PINT" | "_PFLT" | "_PFLG", [index @ 1..=16]) => {
+                    let p = &self.current.calls.last().context("YST parameter outside GOSUB")?.params;
+                    let i = *index as usize - 1;
+                    Ok(match name {
+                        "_PINT" => (p.ints[i] as f64, false),
+                        "_PFLT" => (p.floats[i], true),
+                        _ => (f64::from(u8::from(p.given[i])), false),
+                    })
+                }
+                ("_RINT" | "_RFLT" | "_RFLG", [index @ 1..=16]) => {
+                    let p = &self.current.returned;
+                    let i = *index as usize - 1;
+                    Ok(match name {
+                        "_RINT" => (p.ints[i] as f64, false),
+                        "_RFLT" => (p.floats[i], true),
+                        _ => (f64::from(u8::from(p.given[i])), false),
+                    })
+                }
                 ("_SCREEN_COLOR", []) => Ok((32., false)),
                 ("_OS_SOUND", []) => Ok((f64::from(u8::from(self.config.sound)), false)),
                 ("_OS_VERSION", []) => {
@@ -1084,15 +1373,23 @@ impl Runtime {
                 ("_INP", [code]) => digital(self.controls.code(*code)),
                 // CrySirror runs projects in release mode.
                 ("_DEBUGMODE", []) => Ok((0., false)),
+                // Saves always live in the client save folder ($_SAVE_PATH).
+                ("_SAVE_PATH_TYPE", []) => Ok((0., false)),
                 ("_MEDIA_READONLY", []) => Ok((0., false)),
                 ("_MOUSE_X", []) => Ok((f64::from(self.pointer.point[0]), false)),
                 ("_MOUSE_Y", []) => Ok((f64::from(self.pointer.point[1]), false)),
-                ("_MOUSE_L", []) => Ok((f64::from(self.pointer.left), false)),
+                ("_MOUSE_L", []) => {
+                    if self.pointer.left != 0 && std::env::var_os("CRYSIRROR_YURIS_TRACE_POS").is_some() {
+                        eprintln!("yuris mouse_l {} task {:?} at {}:{} pt {:?}", self.pointer.left, self.current_id, self.current.last, self.current.line, self.pointer.point);
+                    }
+                    Ok((f64::from(self.pointer.left), false))
+                }
                 ("_MOUSE_R", []) => Ok((f64::from(self.pointer.right), false)),
                 ("_MOUSELAST", []) => Ok((f64::from(self.pointer.last_button), false)),
                 ("_KEYLAST", []) => Ok((f64::from(self.controls.last_key()), false)),
 
                 ("_MENUCODE", []) => Ok((f64::from(self.menu_code), false)),
+                ("_TEXT_NUM", []) if self.id_layers() => Ok((self.program.as_ref().map_or(0, |p| p.text_lines) as f64, false)),
                 ("_PAI", []) => Ok((std::f64::consts::PI, true)),
                 ("_LC", []) => Ok((
                     f64::from(
@@ -1104,16 +1401,52 @@ impl Runtime {
                     ),
                     false,
                 )),
+                ("_TIME", [which @ (0 | 1), index]) if self.civil_clock.is_some() => {
+                    let t = if *which == 0 {
+                        let (t, at) = self.civil_clock.unwrap();
+                        let ms = t.unix_ms + self.now.saturating_sub(at) as i64;
+                        CivilTime::from_unix_ms(self.id, ms, t.utc_offset_seconds).context("YU-RIS local time")?
+                    } else {
+                        self.civil_boot.unwrap()
+                    };
+                    Ok((
+                        match index {
+                            0 => f64::from(t.year),
+                            1 => f64::from(t.month),
+                            2 => f64::from(t.day),
+                            3 => f64::from(t.weekday().unwrap_or(0)),
+                            4 => f64::from(t.hour),
+                            5 => f64::from(t.minute),
+                            6 => f64::from(t.second),
+                            7 => f64::from(t.millisecond),
+                            _ => 0.,
+                        },
+                        false,
+                    ))
+                }
                 ("_TIME", [0, index]) => {
                     let t = self
                         .civil_sample
                         .context("YST host time sample unavailable")?;
                     Ok((f64::from(Self::civil_field(t, *index)?), false))
                 }
-                ("_OS_TIME", [0 | 1]) => Ok((
-                    self.now.saturating_sub(self.start_ms.unwrap_or(self.now)) as f64,
-                    false,
-                )),
+                ("_OS_TIME", [0]) => Ok((self.now.saturating_sub(self.start_ms.unwrap_or(self.now)) as f64, false)),
+                ("_OS_TIME", [clock @ 1..=4]) => {
+                    let elapsed = self.now.saturating_sub(self.start_ms.unwrap_or(self.now));
+                    Ok((self.clocks.read(*clock as usize - 1, elapsed) as f64, false))
+                }
+                ("_INT" | "_FLT", [handle, i]) if self.id_layers() => {
+                    let (sigil, array, at) = self.dereference(*handle)?;
+                    ensure!(sigil == '@', "YU-RIS @{name} through a string handle");
+                    let at = at + usize::try_from(*i).context("YU-RIS indirect element")?;
+                    let v = match self.numeric_array(&array) {
+                        Some(a) => a.get(at).unwrap_or(syn::Value::Int(0)),
+                        None if at == 0 => self.number_var(&array, &[])?,
+                        None => syn::Value::Int(0),
+                    };
+                    Ok((v.f64(), matches!(v, syn::Value::Flt(_))))
+                }
+                ("_DROPFILE_NUM", []) => Ok((self.drop_files.len() as f64, false)),
                 (_, []) => {
                     return self
                         .current
@@ -1135,45 +1468,64 @@ impl Runtime {
                         .map(|&i| usize::try_from(i))
                         .collect::<Result<Vec<_>, _>>()?;
                     let value = flat_index(&array.dims, &selector)
-                        .and_then(|i| array.values.get(i))
+                        .and_then(|i| array.get(i))
                         .with_context(|| {
                             format!("YST array index out of bounds: @{name}{selector:?}")
                         })?;
-                    return Ok(*value);
+                    return Ok(value);
                 }
             }
             .map(|(v, float)| syn::Value::from_pair(v, float))
+        }
+    }
+    fn string_var(&self, name: &str, index: &[i64]) -> Result<Vec<u8>> {
+        let slot = |n: i64| -> Result<usize> {
+            ensure!((1..=16).contains(&n), "YST parameter slot {n}");
+            Ok(n as usize - 1)
+        };
+        Ok(match (name, index) {
+            ("_CHR", [code]) => {
+                ensure!((0..=255).contains(code), "YST $_CHR code {code}");
+                vec![*code as u8]
+            }
+            ("_PSTR", [n]) => syn::cp932(
+                &self.current.calls.last().context("YST string parameter outside GOSUB")?.params.strings[slot(*n)?],
+            ),
+            ("_RSTR", [n]) => syn::cp932(&self.current.returned.strings[slot(*n)?]),
+            ("_TEXT", []) if self.id_layers() => syn::cp932(&self.text_output.text),
+            ("_TEXT_FLAG", []) if self.id_layers() => self.text_output.entries.iter().map(|e| e.code).collect(),
+            ("_TEXT", []) => syn::cp932(&self.text.source_text),
+            // `$_STR(handle, i)`: element i past a `&$X(…)` handle (0.555).
+            ("_STR", [handle, i]) if self.id_layers() => {
+                let i = usize::try_from(*i).context("YU-RIS $_STR element")?;
+                syn::cp932(&self.handle_string(*handle, i)?.unwrap_or_default())
+            }
+            ("_TSTR", [n @ 1..=16]) => syn::cp932(&self.current.tstrs[*n as usize - 1]),
+            ("_DROPFILE", [i]) => usize::try_from(*i).ok().and_then(|i| self.drop_files.get(i)).map(|s| syn::cp932(s)).unwrap_or_default(),
+            // Capability paths stand in for the Windows folders: the game
+            // root and its save folder (see FILEACT/FILEINFO/SAVE).
+            ("_SYSTEM_PATH" | "_PROJECT_PATH", []) => Vec::new(),
+            ("_SAVE_PATH", []) => b"save\\".to_vec(),
+            ("_APPDATA_PATH" | "_PERSONAL_PATH", []) => b"save\\".to_vec(),
+            (_, []) => match self.read_string(name)? {
+                ScriptString::Text(text) => syn::cp932(text),
+                ScriptString::Array(a, _) => syn::cp932(a.get(0).context("empty YST string array")?),
+                ScriptString::Position(_) => bail!("YST script position is not displayable text"),
+            },
+            (_, selector) => {
+                let ScriptString::Array(values, dims) = self.read_string(name)? else {
+                    bail!("${name} is not a YST string array")
+                };
+                let selector = selector.iter().map(|&i| usize::try_from(i)).collect::<Result<Vec<_>, _>>()?;
+                syn::cp932(flat_index(dims, &selector).and_then(|i| values.get(i)).with_context(|| format!("YST string array index out of bounds: ${name}{selector:?}"))?)
+            }
         })
     }
     fn n(&self, raw: &str) -> Result<f64> {
-        if raw.trim_start().starts_with(['$', '"']) {
-            let mut quote = false;
-            let mut nesting = 0;
-            for (i, ch) in raw.char_indices() {
-                if ch == '"' {
-                    quote = !quote;
-                    continue;
-                }
-                if quote {
-                    continue;
-                }
-                if ch == '(' {
-                    nesting += 1;
-                } else if ch == ')' {
-                    nesting -= 1;
-                }
-                if nesting == 0 && (raw[i..].starts_with("==") || raw[i..].starts_with("!=")) {
-                    let left = self.string_expr(&raw[..i])?;
-                    let right = self.string_expr(&raw[i + 2..])?;
-                    return Ok(f64::from(u8::from((left == right) == (ch == '='))));
-                }
-            }
-            bail!("unsupported YST string comparison")
-        }
-        Ok(self.expr(raw)?.0)
+        Ok(self.value(raw)?.f64())
     }
     fn integer(&self, raw: &str, min: i32, max: i32) -> Result<i32> {
-        let x = if raw.trim_start().starts_with(['$', '"']) {
+        let x = if raw.trim_start().starts_with(['$', '"', '\'', '`']) {
             self.n(raw)? as i64
         } else {
             self.value(raw)?.int()
@@ -1192,7 +1544,6 @@ impl Runtime {
         ensure!(
             !var.is_empty()
                 && var.len() <= 64
-                && !var.starts_with('_')
                 && var.split('.').all(|part| {
                     !part.is_empty() && part.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
                 }),
@@ -1217,6 +1568,13 @@ impl Runtime {
         hint: Option<bool>,
         global: bool,
     ) -> Result<()> {
+        // Compiled scripts write the live mouse counters (`@_MOUSE_L = 2`
+        // marks a press consumed); the engine keeps counting from there.
+        if self.id_layers() && hint.is_none() && matches!(variable.as_str(), "_MOUSE_L" | "_MOUSE_R") {
+            let v = value.int().clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
+            if variable == "_MOUSE_L" { self.pointer.left = v } else { self.pointer.right = v }
+            return Ok(());
+        }
         if variable == "_MENUCODE" {
             ensure!(
                 hint.is_none() && value.f64() == 0.,
@@ -1225,6 +1583,11 @@ impl Runtime {
             self.menu_code = 0;
             return Ok(());
         }
+        // System variables exist only as the compiled slots.
+        ensure!(
+            !variable.starts_with('_') || (hint.is_none() && self.globals.contains_key(&variable)),
+            "YST assignment to system variable @{variable}"
+        );
         let dest = if global
             || (hint.is_none()
                 && !self.current.nums.contains_key(&variable)
@@ -1236,7 +1599,7 @@ impl Runtime {
         };
         let float = hint
             .or_else(|| dest.get(&variable).map(|v| v.is_float()))
-            .context("YST assignment to undeclared variable")?;
+            .with_context(|| format!("YST assignment to undeclared variable @{variable} (task {:?})", self.current_id))?;
         ensure!(
             dest.len() < 65_536 || dest.contains_key(&variable),
             "YST variable budget"
@@ -1278,10 +1641,13 @@ impl Runtime {
     /// Comma-separated element selectors or declared extents.
     fn selectors(&self, raw: &str) -> Result<Vec<usize>> {
         let mut out = Vec::new();
-        let (mut depth, mut quoted, mut start) = (0i32, false, 0);
+        let (mut depth, mut quote, mut start) = (0i32, syn::Quote::default(), 0);
         for (i, c) in raw.char_indices().chain([(raw.len(), ',')]) {
+            if quote.step(c) {
+                continue;
+            }
+            let quoted = quote.inside();
             match c {
-                '"' => quoted = !quoted,
                 '(' if !quoted => depth += 1,
                 ')' if !quoted => depth -= 1,
                 ',' if !quoted && depth == 0 => {
@@ -1341,30 +1707,29 @@ impl Runtime {
             &mut self.current.arrays
         };
         if let Some(float) = declare {
-            let prior = dest.get(&name).map_or(0, |a| a.values.len());
-            let allocated = dest.values().map(|a| a.values.len()).sum::<usize>() - prior;
             let len = index.iter().try_fold(1usize, |n, &d| n.checked_mul(d)).unwrap_or(0);
             ensure!(
-                len > 0 && allocated + len <= ARRAY_ELEMENTS,
+                len > 0 && len <= STRING_ARRAY_EXTENT && (dest.len() < STRING_VARIABLES || dest.contains_key(&name)),
                 "YST array allocation budget"
             );
             dest.insert(
                 name,
-                NumericArray {
-                    values: vec![value.as_type(float); len],
-                    float,
-                    dims: index,
-                },
+                NumericArray { len, default: value.as_type(float), written: BTreeMap::new(), float, dims: index },
             );
         } else {
             let array = dest
                 .get_mut(&name)
                 .with_context(|| format!("unbound YST array @{name}"))?;
-            let float = array.float;
-            let slot = flat_index(&array.dims, &index)
-                .and_then(|i| array.values.get_mut(i))
+            let i = flat_index(&array.dims, &index)
+                .filter(|i| *i < array.len)
                 .with_context(|| format!("YST array index out of bounds: @{name}{index:?}"))?;
-            *slot = value.as_type(float);
+            let value = value.as_type(array.float);
+            if value == array.default {
+                array.written.remove(&i);
+            } else {
+                ensure!(array.written.len() < ARRAY_ELEMENTS * 4 || array.written.contains_key(&i), "YST array element budget");
+                array.written.insert(i, value);
+            }
         }
         Ok(())
     }
@@ -1395,6 +1760,17 @@ impl Runtime {
             locals.insert(key, value);
             return Ok(());
         }
+        if declare.is_none()
+            && let Some(name) = left.trim().strip_prefix('@').and_then(|l| l.strip_suffix("()"))
+        {
+            // `@A() = v` writes every element (compiled 0.5xx).
+            ensure!(math.is_empty(), "YU-RIS whole-array compound assignment");
+            let value = self.value(rhs)?;
+            let array = self.numeric_array_mut(&name.to_ascii_uppercase()).with_context(|| format!("unbound YU-RIS array @{name}"))?;
+            array.default = value.as_type(array.float);
+            array.written.clear();
+            return Ok(());
+        }
         if left.contains('(') {
             return self.assign_array(left, Some(rhs), math, declare, global);
         }
@@ -1403,7 +1779,7 @@ impl Runtime {
         } else {
             Self::variable(left)?
         };
-        let next = if rhs.trim_start().starts_with(['$', '"']) {
+        let next = if rhs.trim_start().starts_with(['$', '"', '\'', '`']) {
             syn::Value::Flt(self.n(rhs)?)
         } else {
             self.compound(left, math, rhs)?
@@ -1431,126 +1807,12 @@ impl Runtime {
             .with_context(|| format!("unbound YST string ${name}"))
     }
     fn string_expr(&self, raw: &str) -> Result<String> {
-        let mut out = String::new();
-        let mut quote = false;
-        let mut depth = 0i32;
-        let mut start = 0;
-        // `$_CHR(n)` yields one byte; consecutive bytes form CP932 text.
-        let mut bytes: Vec<u8> = Vec::new();
-        let flush = |out: &mut String, bytes: &mut Vec<u8>| -> Result<()> {
-            if !bytes.is_empty() {
-                out.push_str(&source::decode(bytes).context("YST $_CHR byte sequence")?);
-                bytes.clear();
-            }
-            Ok(())
+        let bytes = match syn::eval(raw, self)? {
+            syn::Term::Str(b) => b,
+            syn::Term::Num(v) => return Ok(syn::number_text(v)),
         };
-        let plus = raw
-            .char_indices()
-            .filter_map(|(i, c)| {
-                match c {
-                    '"' => quote = !quote,
-                    '(' if !quote => depth += 1,
-                    ')' if !quote => depth -= 1,
-                    _ => {}
-                }
-                (c == '+' && !quote && depth == 0).then_some(i)
-            })
-            .chain(std::iter::once(raw.len()));
-        for i in plus {
-            let piece = raw[start..i].trim();
-            if let Some(code) = piece
-                .strip_prefix("$_CHR(")
-                .and_then(|p| p.strip_suffix(')'))
-            {
-                bytes.push(self.integer(code, 0, 255)? as u8);
-                start = i + 1;
-                continue;
-            }
-            flush(&mut out, &mut bytes)?;
-            if piece.starts_with('"') {
-                let text = piece
-                    .strip_prefix('"')
-                    .and_then(|p| p.strip_suffix('"'))
-                    .context("unsupported YST string literal")?;
-                ensure!(
-                    !text.contains('"'),
-                    "unexpected quote inside YST string literal"
-                );
-                out.push_str(text);
-            } else if let Some(numeric) = piece.strip_prefix('$').filter(|v| v.starts_with('@')) {
-                // 0.276 sample 009 renders FLASHINFO's integer frame counts
-                // through the original $@NAME decimal-text conversion.
-                Self::variable(numeric)?;
-                let (value, float) = self.expr(numeric)?;
-                ensure!(
-                    !float
-                        && value.is_finite()
-                        && value.fract() == 0.
-                        && (i32::MIN as f64..=i32::MAX as f64).contains(&value),
-                    "unsupported YST non-integer string conversion {piece}"
-                );
-                out.push_str(&(value as i32).to_string());
-            } else {
-                if let Some(index) = piece
-                    .strip_prefix("$_RSTR(")
-                    .and_then(|s| s.strip_suffix(')'))
-                {
-                    let slot = self.integer(index, 1, 8)? as usize - 1;
-                    out.push_str(
-                        self.current.returns[slot]
-                            .as_deref()
-                            .context("unbound YST result string")?,
-                    );
-                    ensure!(out.len() <= 8192, "YST string budget");
-                    start = i + 1;
-                    continue;
-                }
-                if let Some(index) = piece
-                    .strip_prefix("$_PSTR(")
-                    .and_then(|s| s.strip_suffix(')'))
-                {
-                    let slot = self.integer(index, 1, 8)? as usize - 1;
-                    out.push_str(
-                        &self
-                            .current
-                            .calls
-                            .last()
-                            .context("YST string parameter outside GOSUB")?
-                            .strings[slot],
-                    );
-                    ensure!(out.len() <= 8192, "YST string budget");
-                    start = i + 1;
-                    continue;
-                }
-                if piece.contains('(') {
-                    let (name, slot) = self.string_array_target(piece)?;
-                    let ScriptString::Array(values, dims) = self.read_string(&name)? else {
-                        bail!("unbound YST string array")
-                    };
-                    out.push_str(
-                        flat_index(dims, &slot)
-                            .and_then(|i| values.get(i))
-                            .context("YST string array index out of bounds")?,
-                    );
-                    ensure!(out.len() <= 8192, "YST string budget");
-                    start = i + 1;
-                    continue;
-                }
-                let name = Self::string_name(piece)?;
-                if name == "_TEXT" {
-                    out.push_str(&self.text.source_text);
-                } else {
-                    let ScriptString::Text(text) = self.read_string(&name)? else {
-                        bail!("YST script position is not displayable text");
-                    };
-                    out.push_str(text);
-                }
-            }
-            ensure!(out.len() <= 65_536, "YST string budget");
-            start = i + 1;
-        }
-        flush(&mut out, &mut bytes)?;
-        Ok(out)
+        ensure!(bytes.len() <= 1 << 20, "YST string budget");
+        source::decode(&bytes).context("YST string bytes")
     }
     fn put_string(&mut self, raw: &str, text: String, declare: bool, global: bool) -> Result<()> {
         self.put_string_value(raw, ScriptString::Text(text), declare, global)
@@ -1564,7 +1826,8 @@ impl Runtime {
     ) -> Result<()> {
         let name = Self::string_name(raw)?;
         ensure!(
-            !name.starts_with('_') && !matches!(&value, ScriptString::Text(s) if s.len() > 8192),
+            (!name.starts_with('_') || (!declare && self.shared_strings.contains_key(&name)))
+                && !matches!(&value, ScriptString::Text(s) if s.len() > 8192),
             "YST string assignment budget"
         );
         let dest = if global
@@ -1577,7 +1840,7 @@ impl Runtime {
             &mut self.current.strings
         };
         ensure!(
-            dest.contains_key(&name) || (declare && dest.len() < 256),
+            dest.contains_key(&name) || (declare && dest.len() < STRING_VARIABLES),
             "unbound YST string ${name}"
         );
         dest.insert(name, value);
@@ -1597,17 +1860,60 @@ impl Runtime {
         let (name, rhs) = raw
             .split_once('=')
             .map_or((raw, None), |(name, rhs)| (name, Some(rhs)));
-        let value = rhs
+        let mut value = rhs
             .map(|rhs| self.string_expr(rhs))
             .transpose()?
             .unwrap_or_default();
+        // `$S += expr` appends (compiled 0.5xx).
+        let name = match name.trim_end().strip_suffix('+') {
+            Some(target) if !declare => {
+                let target = target.trim_end();
+                value = self.string_expr(target)? + &value;
+                target
+            }
+            _ => name,
+        };
         ensure!(
             rhs.is_some() || declare,
             "missing YST string assignment value"
         );
+        self.store_string(name, value, declare, global)
+    }
+    /// Store `value` in a string variable or array element (`$S`, `$S(i)`).
+    fn store_string(&mut self, name: &str, value: String, declare: bool, global: bool) -> Result<()> {
+        // The engine text buffer (`0x4468e0` copies into it; the counts
+        // stay until TEXT[CLEAR]); here the assignment replaces it.
+        if !declare && self.id_layers() {
+            match name.trim().to_ascii_uppercase().as_str() {
+                "$_TEXT" => {
+                    self.text_output.text = value;
+                    return Ok(());
+                }
+                "$_TEXT_FLAG" => {
+                    let codes: Vec<u8> = value.bytes().collect();
+                    self.text_output.entries.truncate(codes.len());
+                    for (e, c) in self.text_output.entries.iter_mut().zip(&codes) {
+                        e.code = *c;
+                    }
+                    return Ok(());
+                }
+                _ => {}
+            }
+        }
+        if !declare
+            && let Some(array) = name.trim().strip_prefix('$').and_then(|l| l.strip_suffix("()"))
+        {
+            // `$A() = s` writes every element (compiled 0.5xx).
+            let (a, _) = self.string_array_mut(&array.to_ascii_uppercase()).with_context(|| format!("unbound YU-RIS string array ${array}"))?;
+            ensure!(value.len() <= 1 << 16, "YST string array budget");
+            a.bytes = value.len();
+            a.default = value;
+            a.written.clear();
+            return Ok(());
+        }
         if name.contains('(') {
             let (name, slot) = self.string_array_target(name)?;
-            ensure!(!name.starts_with('_'), "reserved YST string array");
+            ensure!(!name.starts_with('_') || (!declare && self.shared_strings.contains_key(&name)), "reserved YST string array");
             let dest = if global
                 || (!declare
                     && !self.current.strings.contains_key(&name)
@@ -1621,32 +1927,36 @@ impl Runtime {
                 let allocated: usize = dest
                     .iter()
                     .filter_map(|(k, v)| match v {
-                        ScriptString::Array(a, _) if k != &name => Some(a.len()),
+                        ScriptString::Array(a, _) if k != &name => Some(a.written.len() + 1),
                         _ => None,
                     })
                     .sum();
                 let len = slot.iter().try_fold(1usize, |n, &d| n.checked_mul(d)).unwrap_or(0);
                 ensure!(
                     len > 0
-                        && allocated + len <= ARRAY_ELEMENTS / 4
-                        && (dest.len() < 4096 || dest.contains_key(&name))
-                        && value.len().saturating_mul(len) <= 1 << 22,
-                    "YST declared string array budget"
+                        && len <= STRING_ARRAY_EXTENT
+                        && allocated <= ARRAY_ELEMENTS
+                        && (dest.len() < STRING_VARIABLES || dest.contains_key(&name))
+                        && value.len() <= 1 << 16,
+                    "YST declared string array budget (${name}{slot:?}, {allocated} already, {} arrays)", dest.len()
                 );
-                dest.insert(name, ScriptString::Array(vec![value; len], slot));
+                let bytes = value.len();
+                dest.insert(name, ScriptString::Array(StringArray { len, default: value, written: BTreeMap::new(), bytes }, slot));
             } else {
                 let Some(ScriptString::Array(a, dims)) = dest.get_mut(&name) else {
                     bail!("unbound YST string array ${name}")
                 };
-                let at = flat_index(dims, &slot);
-                ensure!(
-                    at.and_then(|i| a.get(i))
-                        .is_some_and(|old| a.iter().map(String::len).sum::<usize>() - old.len()
-                            + value.len()
-                            <= 1 << 22),
-                    "YST string array index or budget"
-                );
-                a[at.unwrap()] = value;
+                let at = flat_index(dims, &slot).filter(|i| *i < a.len);
+                let i = at.context("YST string array index out of bounds")?;
+                let old = a.written.get(&i).map_or(0, String::len);
+                let bytes = a.bytes - old + value.len();
+                ensure!(bytes <= 1 << 24 && (old > 0 || a.written.len() < ARRAY_ELEMENTS), "YST string array budget");
+                a.bytes = bytes;
+                if value == a.default {
+                    a.written.remove(&i);
+                } else {
+                    a.written.insert(i, value);
+                }
             }
             return Ok(());
         }
@@ -1848,6 +2158,7 @@ impl Runtime {
             ops.push(json!({"op":"put","layer":layer}));
             self.published.insert(id);
         }
+        ops.extend(self.cg_publish()?);
         if !ops.is_empty() {
             host.submit_engine(self.id, 1, &serde_json::to_vec(&json!({"layers":ops}))?)?;
             let expired = self
@@ -1858,6 +2169,7 @@ impl Runtime {
                         .layers
                         .values()
                         .any(|layer| layer.asset.as_ref() == Some(*path))
+                        && !self.cg.as_deref().is_some_and(|t| t.uses_image(path))
                 })
                 .cloned()
                 .collect::<Vec<_>>();
@@ -1866,6 +2178,8 @@ impl Runtime {
                 self.owned_bitmaps.remove(&path);
             }
         }
+        self.emote_present(host)?;
+        self.movie2_poll(host)?;
         Ok(())
     }
     fn canvas_layer(&mut self, raw: &str, host: &mut dyn HostServices) -> Result<()> {
@@ -2327,6 +2641,24 @@ impl Runtime {
             }
         }
     }
+    /// Wait `n` engine frames (WAIT[FRAME]); 0 does not wait.
+    fn wait_frames(&mut self, n: u64) {
+        if n == 0 {
+            return;
+        }
+        if self.current_id.is_none() {
+            self.controls_next = true;
+        }
+        let now = self.now.saturating_mul(1000);
+        // Carry sub-tick phase across consecutive WAITs
+        // instead of rounding every 60 Hz frame to 17 ms.
+        let base = self
+            .current
+            .wait_cursor_us
+            .filter(|p| now.saturating_sub(*p) <= 100_000)
+            .unwrap_or(now);
+        self.current.wait_us = Some(base.saturating_add((n * 1_000_000).div_ceil(u64::from(self.fps))));
+    }
     fn say(&mut self, line: &str) -> Result<()> {
         if self.text.clear_next {
             self.text.content.clear();
@@ -2622,10 +2954,37 @@ impl Runtime {
         }
         let mut consumed = host.ui_input_owned(self.id).unwrap_or(false);
         if let Some(dialog) = &self.dialog {
-            let Some(result) = dialog.poll(host, self.id)? else {
-                return Ok(VmYield::WaitForInput);
+            let (result, text) = if dialog.input.is_some() {
+                let Some(text) = Dialog::poll_input(host, self.id)? else {
+                    return Ok(VmYield::WaitForInput);
+                };
+                (1, Some(text))
+            } else {
+                let Some(result) = dialog.poll(host, self.id)? else {
+                    return Ok(VmYield::WaitForInput);
+                };
+                (result, None)
             };
             let dialog = self.dialog.take().unwrap();
+            if let (Some(Some(target)), Some(text)) = (&dialog.input, text.clone())
+                && target == product::COMMENT_TARGET
+            {
+                self.product_flags.comment = text;
+            } else if let (Some(Some(target)), Some(text)) = (&dialog.input, text) {
+                let target = target.clone();
+                match &dialog.from_task {
+                    Some(id) => {
+                        let id = id.clone();
+                        let task = self.tasks.get_mut(&id).context("missing YST dialog task")?;
+                        std::mem::swap(&mut self.current, task);
+                        let res = self.store_string(&target, text, false, false);
+                        let task = self.tasks.get_mut(&id).unwrap();
+                        std::mem::swap(&mut self.current, task);
+                        res?;
+                    }
+                    None => self.store_string(&target, text, false, false)?,
+                }
+            }
             if let Some(var) = dialog.destination {
                 if let Some(id) = dialog.from_task {
                     let task = self.tasks.get_mut(&id).context("missing YST dialog task")?;
@@ -2670,6 +3029,16 @@ impl Runtime {
                 SessionSeedState::Cancelled => bail!("YST RNG seed cancelled"),
             }
         }
+        let mut i = 0;
+        while i < self.save_queue.len() {
+            match self.save_queue[i].2.poll()? {
+                StorageWriteState::Pending => i += 1,
+                StorageWriteState::Ready => {
+                    self.save_queue.remove(i);
+                }
+                StorageWriteState::Failed(error) => bail!("YU-RIS file write {}: {error}", self.save_queue[i].0.relative()),
+            }
+        }
         if let Some(save) = &mut self.save_write {
             match save.poll()? {
                 StorageWriteState::Pending => return Ok(VmYield::BudgetExhausted),
@@ -2681,9 +3050,39 @@ impl Runtime {
         if self.flash_pending() {
             return Ok(VmYield::BudgetExhausted);
         }
+        // A CG E-mote model load stops the scripts like the original's
+        // synchronous load.
+        if self.emote_pump(host)? {
+            self.publish(host)?;
+            return Ok(VmYield::WaitUntil(self.now.saturating_add(1)));
+        }
         self.menus.poll(host, self.id)?;
         if self.menu_code == 0 {
             self.menu_code = self.menus.next().unwrap_or(0);
+        }
+        self.cg_pump(host, None)?;
+        if self.id_layers() {
+            self.sound_pump(host)?;
+            self.movie_poll(host)?;
+            if self.desktop_pump()? {
+                return Ok(VmYield::BudgetExhausted);
+            }
+            if self.civil_refresh.is_none() {
+                self.civil_refresh = Some(host.begin_civil_time(self.id)?);
+            }
+            match self.civil_refresh.as_mut().unwrap().poll()? {
+                CivilTimeState::Pending => {}
+                CivilTimeState::Failed(msg) => bail!("YU-RIS host local time: {msg}"),
+                CivilTimeState::Ready(t) => {
+                    ensure!(t.client == self.id, "foreign YU-RIS civil time");
+                    self.civil_refresh = None;
+                    self.civil_boot.get_or_insert(t);
+                    self.civil_clock = Some((t, self.now));
+                }
+            }
+            if self.civil_clock.is_none() {
+                return Ok(VmYield::BudgetExhausted);
+            }
         }
         if let Some((_, _, job)) = &mut self.bitmap {
             match job.poll()? {
@@ -2704,14 +3103,30 @@ impl Runtime {
             let Some((dest, alpha)) = self.coverage.poll()? else {
                 return Ok(VmYield::BudgetExhausted);
             };
-            self.write_value(&dest, f64::from(alpha))?;
+            match self.coverage_task.take() {
+                Some(id) if self.tasks.contains_key(&id) => {
+                    let task = self.tasks.get_mut(&id).unwrap();
+                    std::mem::swap(&mut self.current, task);
+                    let res = if self.id_layers() { self.store_number(&dest, syn::Value::Int(i64::from(alpha))) } else { self.write_value(&dest, f64::from(alpha)) };
+                    let task = self.tasks.get_mut(&id).unwrap();
+                    std::mem::swap(&mut self.current, task);
+                    res?;
+                }
+                Some(_) => {}
+                None if self.id_layers() => self.store_number(&dest, syn::Value::Int(i64::from(alpha)))?,
+                None => self.write_value(&dest, f64::from(alpha))?,
+            }
         }
-        if !resuming_coverage {
+        // Input counters advance once per host frame, not per step call
+        // (a frame can take several steps when the budget runs out).
+        if !resuming_coverage && self.pointer_sampled != Some(self.now) {
             self.pointer.sample(input, self.mouse_enabled);
+            self.pointer_sampled = Some(self.now);
         }
         let mut order = self
             .tasks
             .iter()
+            .filter(|(_, f)| !f.disabled)
             .map(|(k, f)| (f.priority, Some(k.clone())))
             .collect::<Vec<_>>();
         order.push((100, None));
@@ -2817,11 +3232,28 @@ impl Runtime {
             self.current.wait_cursor_us = None;
         }
         if let Some(at) = self.current.wait_us {
-            if self.now.saturating_mul(1000) < at {
-                return Ok(VmYield::WaitUntil(at.div_ceil(1000)));
+            // Compiled programs wait in engine frames: a host tick within
+            // half a frame of the deadline is that frame, so 60 Hz waits
+            // do not skip ticks when the host clock steps by whole ms.
+            let slack = if self.id_layers() { 500_000 / u64::from(self.fps.max(1)) } else { 0 };
+            let due = at.saturating_sub(slack);
+            if self.now.saturating_mul(1000) < due {
+                return Ok(VmYield::WaitUntil(due.div_ceil(1000)));
             }
             self.current.wait_us = None;
             self.current.wait_cursor_us = Some(at);
+        }
+        if self.current.text_wait {
+            if self.current_id.is_none() && self.controls_next {
+                self.controls.advance();
+                self.controls_next = false;
+            }
+            if !self.text_output_step(host)? {
+                self.wait_frames(1);
+                let due = self.current.wait_us.unwrap_or(0);
+                return Ok(VmYield::WaitUntil(due.div_ceil(1000)));
+            }
+            self.current.text_wait = false;
         }
         if self.current_id.is_none() && self.controls_next {
             self.controls.advance();
@@ -2848,7 +3280,13 @@ impl Runtime {
                 return Ok(VmYield::WaitUntil(at.div_ceil(1000)));
             }
         }
-        for _ in 0..budget.min(2048) {
+        // The engine runs a script until it waits; compiled ERIS start-up
+        // loops execute tens of thousands of statements in one frame.
+        let cap = if self.id_layers() { 50_000 } else { budget.min(2048) };
+        if std::env::var_os("CRYSIRROR_YURIS_TRACE_POS").is_some() {
+            eprintln!("yuris pos {:?} {}:{} t={}", self.current_id, self.current.last, self.current.line, self.now);
+        }
+        for _ in 0..cap {
             let p = self.program.as_ref().unwrap();
             let global = self.current_id.is_none() && self.init < p.globals.len();
             let at = self.current.pc;
@@ -2865,6 +3303,16 @@ impl Runtime {
                 self.current.pc += 1;
                 line
             };
+            if let Some(spec) = std::env::var_os("CRYSIRROR_YURIS_TRACE_RANGE") {
+                // "<from ms>:<to ms>:<task name or SYSTEM>"
+                let spec = spec.to_string_lossy().into_owned();
+                let mut it = spec.splitn(3, ':');
+                let (from, to, task) = (it.next().and_then(|v| v.parse::<u64>().ok()).unwrap_or(0), it.next().and_then(|v| v.parse::<u64>().ok()).unwrap_or(u64::MAX), it.next().unwrap_or(""));
+                let me = match &self.current_id { Some(TaskId::Name(n)) => n.clone(), Some(TaskId::Number(n)) => n.to_string(), None => "SYSTEM".into() };
+                if self.now >= from && self.now <= to && (task.is_empty() || task == me) {
+                    eprintln!("yuris stmt t={} {me} {}:{} {:?}", self.now, line.path, line.number, line.op);
+                }
+            }
             self.current.last = line.path;
             self.current.line = line.number;
             if let Op::Text(text) = &line.op {
@@ -2878,6 +3326,9 @@ impl Runtime {
             }
             self.execute(host, at, global, line.op)
                 .with_context(|| format!("YST {}:{}", self.current.last, self.current.line))?;
+            if std::mem::take(&mut self.current.yield_now) {
+                return Ok(VmYield::BudgetExhausted);
+            }
             self.civil_sample = None;
             if self.coverage.pending()
                 || self.bitmap.is_some()
@@ -2907,7 +3358,7 @@ impl Runtime {
     /// expression such as `$S + ".OVER"`.
     fn label_target(&self, raw: &str) -> Result<String> {
         let p = self.program.as_ref().context("YST label before program load")?;
-        let name = if p.compiled && raw.contains(['$', '"']) && raw.contains('+')
+        let name = if p.compiled && raw.contains(['$', '"', '\'', '`']) && raw.contains('+')
             || p.compiled && raw.starts_with('$')
         {
             self.string_expr(raw)?
@@ -3032,22 +3483,31 @@ impl Runtime {
                 .transpose()
                 .map(|v| v.unwrap_or(default))
         };
-        let d = MenuDecl {
-            id: syn::value(a.get("ID").context("missing YST MENU id")?).into(),
-            label: self.string_expr(a.get("NAME").context("missing YST MENU name")?)?,
-            enabled: get("A", 256, 0, 256)? != 0,
-            visible: get("E", 1, 0, 1)? != 0,
-            checked: get("CHECK", 0, 0, 1)? != 0,
-            order: get("Z", 0, -10000, 10000)?,
-            code: a
-                .get("CODE")
-                .map(|v| self.integer(v, 1, i32::MAX))
-                .transpose()?,
+        let raw_id = a.get("ID").context("missing YST MENU id")?;
+        let id: String = if self.id_layers() { self.cg_text(raw_id)? } else { syn::value(raw_id).into() };
+        // Without NAME, MENU changes the given attributes of an existing
+        // item (`MENU[ID="SAVE" A=0]` greys it out).
+        let base = match a.get("NAME") {
+            Some(name) => MenuDecl { id: id.clone(), label: self.string_expr(name)?, enabled: true, visible: true, checked: false, order: 0, code: None },
+            None => self.menus.existing(&id).with_context(|| format!("YST MENU {id} without NAME does not exist"))?,
         };
+        let d = MenuDecl {
+            id,
+            label: base.label,
+            enabled: a.get("A").map(|v| self.integer(v, 0, 256)).transpose()?.map_or(base.enabled, |v| v != 0),
+            visible: a.get("E").map(|v| self.integer(v, 0, 1)).transpose()?.map_or(base.visible, |v| v != 0),
+            checked: a.get("CHECK").map(|v| self.integer(v, 0, 1)).transpose()?.map_or(base.checked, |v| v != 0),
+            order: a.get("Z").map(|v| self.integer(v, -10000, 10000)).transpose()?.unwrap_or(base.order),
+            code: a.get("CODE").map(|v| self.integer(v, 1, i32::MAX)).transpose()?.or(base.code),
+        };
+        let _ = get;
         self.menus.define(d)
     }
     fn dialog(&mut self, raw: &str, host: &mut dyn HostServices) -> Result<()> {
         let a = syn::args(raw)?;
+        if self.id_layers() {
+            return self.dialog_compiled(&a, host);
+        }
         only(&a, &["STR", "CAPTION", "YESNO", "LET", "DEFBUTTON"])?;
         let message = self.string_expr(a.get("STR").context("missing YST dialog text")?)?;
         let caption = a
@@ -3071,6 +3531,8 @@ impl Runtime {
             from_task: self.current_id.clone(),
             destination,
             yes_no,
+            labels: Vec::new(),
+            input: None,
         };
         ensure!(self.dialog.is_none(), "YST dialog already open");
         dialog.open(host, self.id, &caption, &message, &self.text.font, default)?;
@@ -3078,6 +3540,50 @@ impl Runtime {
         Ok(())
     }
 
+    /// 0.5xx DIALOG (`0x43cd50`): a message box of STR with OK /
+    /// OKCANCEL / YESNO / YESNOCANCEL (LET = 1-based button from the left)
+    /// or, with INPUT, the `IDD_YSI` input box (LET = 1, LETSTR = text).
+    /// FILEOPEN returns at once; STR2–STR8, CHECKBOX, SLIDER, A*, E*,
+    /// CHECK*, FILEEXT, FOLDER and NOWAIT are declared but never read.
+    /// ICON only picks the message box icon.
+    fn dialog_compiled(&mut self, a: &syn::Args, host: &mut dyn HostServices) -> Result<()> {
+        let flag = |k: &str| -> Result<bool> { a.get(k).map(|v| self.value(v).map(|v| v.int() != 0)).transpose().map(|v| v.unwrap_or(false)) };
+        if a.contains_key("FILEOPEN") {
+            return Ok(());
+        }
+        let text = |rt: &Self, k: &str| -> Result<String> { a.get(k).map(|v| rt.string_expr(v)).transpose().map(|v| v.unwrap_or_default()) };
+        if flag("INPUT")? {
+            let caption = text(self, "CAPTION")?;
+            let prompt = text(self, "STR")?;
+            let default = text(self, "DEFSTR")?;
+            let limit = a.get("INPUTLIMIT").map(|v| self.value(v).map(|v| v.int())).transpose()?.unwrap_or(0).clamp(0, 30_000) as u32;
+            ensure!(self.dialog.is_none(), "YST dialog already open");
+            let destination = a.get("LET").map(|v| Self::variable(v)).transpose()?;
+            let letstr = a.get("LETSTR").cloned();
+            Dialog::open_input(host, self.id, self.config.canvas, &caption, &prompt, &default, limit, &self.text.font)?;
+            self.dialog = Some(Dialog { from_task: self.current_id.clone(), destination, yes_no: false, labels: Vec::new(), input: Some(letstr) });
+            return Ok(());
+        }
+        // `$_CHR(13)` breaks lines in Win32 message boxes.
+        let lines = vec![text(self, "STR")?.replace("\r\n", "\n").replace('\r', "\n")];
+        let caption = a.get("CAPTION").map(|v| self.string_expr(v)).transpose()?.unwrap_or_default();
+        let labels: Vec<&'static str> = if flag("YESNOCANCEL")? {
+            vec!["はい", "いいえ", "キャンセル"]
+        } else if flag("YESNO")? {
+            vec!["はい", "いいえ"]
+        } else if flag("OKCANCEL")? {
+            vec!["OK", "キャンセル"]
+        } else {
+            vec!["OK"]
+        };
+        let default = a.get("DEFBUTTON").map(|v| self.value(v).map(|v| v.int())).transpose()?.unwrap_or(1).clamp(1, labels.len() as i64) as u32;
+        let destination = a.get("LET").map(|v| Self::variable(v)).transpose()?;
+        let dialog = Dialog { from_task: self.current_id.clone(), destination, yes_no: false, labels, input: None };
+        ensure!(self.dialog.is_none(), "YST dialog already open");
+        dialog.open(host, self.id, &caption, &lines.join("\n"), &self.text.font, default)?;
+        self.dialog = Some(dialog);
+        Ok(())
+    }
     fn select_else(&self, at: usize) -> Result<usize> {
         let p = self.program.as_ref().unwrap();
         let mut test = p.branch_next[&at];
@@ -3099,26 +3605,57 @@ impl Runtime {
         mixed ^ (mixed >> 31)
     }
     fn math(&mut self, host: &mut dyn HostServices, raw: &str, at: usize) -> Result<()> {
-        const OPS: [&str; 4] = ["SIN", "COS", "ATAN2", "RND"];
+        const OPS: [&str; 19] = [
+            "SIN", "ASIN", "SINH", "COS", "ACOS", "COSH", "TAN", "ATAN", "ATAN2", "TANH", "SQRT", "ABS", "EXP", "LOG", "LOG10",
+            "POW", "RND", "FLOOR", "CEIL",
+        ];
         let a = syn::args(raw)?;
-        only(&a, &["SIN", "COS", "ATAN2", "RND", "LET", "SET", "SET2"])?;
-        let mut selected = OPS.into_iter().filter(|key| a.contains_key(*key));
+        for key in ["HASH", "CALC"] {
+            if a.get(key).is_some_and(|v| self.n(v).is_ok_and(|n| n != 0.)) {
+                let out = a.get("LET").context("missing YST MATH destination")?.clone();
+                let text = a.get("SETSTR").map(|v| self.string_expr(v)).transpose()?.unwrap_or_default();
+                let value = if key == "HASH" {
+                    // `0x41c068`: CRC-32 (reflected 0xEDB88320) of the bytes.
+                    let mut crc = !0u32;
+                    for b in syn::cp932(&text) {
+                        crc ^= u32::from(b);
+                        for _ in 0..8 {
+                            crc = if crc & 1 != 0 { (crc >> 1) ^ 0xEDB8_8320 } else { crc >> 1 };
+                        }
+                    }
+                    syn::Value::Int(i64::from(!crc))
+                } else {
+                    // CALC evaluates the string as an expression.
+                    self.value(&text)?
+                };
+                return if self.id_layers() { self.store_number(&out, value) } else { self.write_value(&out, value.f64()) };
+            }
+        }
+        let mut selected = OPS.into_iter().filter(|key| a.contains_key(*key) && a.get(*key).is_some_and(|v| self.n(v).is_ok_and(|n| n != 0.)));
         let op = selected.next().context("missing YST MATH operation")?;
         ensure!(selected.next().is_none(), "multiple YST MATH operations");
-        self.arg(&a, op, 1, 1)?;
         let out = a.get("LET").context("missing YST MATH destination")?;
         let first = a.get("SET").context("missing YST MATH value")?;
         let second = a.get("SET2");
+        let unary = |f: fn(f64) -> f64| -> Result<f64> { Ok(f(self.n(first)?)) };
         let value = match op {
-            "SIN" | "COS" => {
-                ensure!(second.is_none(), "unexpected YST trigonometric argument");
-                let angle = self.n(first)?;
-                if op == "SIN" {
-                    angle.sin()
-                } else {
-                    angle.cos()
-                }
-            }
+            "SIN" => unary(f64::sin)?,
+            "ASIN" => unary(f64::asin)?,
+            "SINH" => unary(f64::sinh)?,
+            "COS" => unary(f64::cos)?,
+            "ACOS" => unary(f64::acos)?,
+            "COSH" => unary(f64::cosh)?,
+            "TAN" => unary(f64::tan)?,
+            "ATAN" => unary(f64::atan)?,
+            "TANH" => unary(f64::tanh)?,
+            "SQRT" => unary(f64::sqrt)?,
+            "ABS" => unary(f64::abs)?,
+            "EXP" => unary(f64::exp)?,
+            "LOG" => unary(f64::ln)?,
+            "LOG10" => unary(f64::log10)?,
+            "FLOOR" => unary(f64::floor)?,
+            "CEIL" => unary(f64::ceil)?,
+            "POW" => self.n(first)?.powf(self.n(second.context("missing YST POW exponent")?)?),
             "ATAN2" => self
                 .n(first)?
                 .atan2(self.n(second.context("missing YST ATAN2 denominator")?)?),
@@ -3170,6 +3707,7 @@ impl Runtime {
                     self.assign(&s, None, false)?;
                 }
             }
+            Op::Text(s) if self.id_layers() => self.text_word(&s)?,
             Op::Text(s) => self.say(&s)?,
             Op::ErisReturn(label) => {
                 ensure!(
@@ -3194,6 +3732,25 @@ impl Runtime {
             }
 
             Op::Native(name, raw) => {
+                // 0.2xx scripts address layers, sounds and tasks by number:
+                // NO/NO2/NO3 become the IDs "<n>" of the compiled modules.
+                let raw = if self.id_layers()
+                    && matches!(name.as_str(), "CG" | "CGEND" | "CGINFO" | "CGACT" | "SOUND" | "SOUNDINFO" | "SOUNDEND" | "TASK" | "TASKINFO" | "TASKEND" | "FILEACT" | "SAVE" | "LOAD")
+                    && raw.contains("NO")
+                {
+                    number_ids(&raw)?
+                } else {
+                    raw
+                };
+                // SOUND/TASK families take IDNO as an "ID.n" suffix.
+                let raw = if self.id_layers()
+                    && matches!(name.as_str(), "SOUND" | "SOUNDINFO" | "SOUNDEND" | "TASK" | "TASKINFO" | "TASKEND")
+                    && raw.contains("IDNO")
+                {
+                    fold_idno(&raw)?
+                } else {
+                    raw
+                };
                 if global {
                     ensure!(
                         matches!(name.as_str(), "G_INT" | "G_FLT" | "G_STR"),
@@ -3202,6 +3759,32 @@ impl Runtime {
                 }
                 match name.as_str() {
                     "FLASH" | "FLASHINFO" | "FLASHEND" => self.flash_command(&name, &raw, host)?,
+                    "CG" if self.id_layers() => self.cg_command(&raw, host)?,
+                    "CGEND" if self.id_layers() => self.cg_end(&raw)?,
+                    "CGINFO" if self.id_layers() => self.cg_info(&raw, host)?,
+                    "CGACT" if self.id_layers() => self.cg_act(&raw, host)?,
+                    "SAVE" if self.id_layers() => self.save_command(&raw, host)?,
+                    "LOAD" if self.id_layers() => self.load_command(&raw, host)?,
+                    "SAVEEND" if self.id_layers() => self.save_end(),
+                    "FILEINFO" if self.id_layers() => self.file_info(&raw, host)?,
+                    "FILEACT" if self.id_layers() => self.file_act(&raw, host)?,
+                    "WINDOW" if self.id_layers() => self.window_command(&raw, host)?,
+                    "WINDOWINFO" if self.id_layers() => self.window_info(&raw)?,
+                    "WINDOWEND" if self.id_layers() => self.window_end(&raw)?,
+                    "SYSTEM" if self.id_layers() => self.system_command(&raw)?,
+                    "FONT" if self.id_layers() => self.font_command(&raw, host)?,
+                    "FONTINFO" if self.id_layers() => self.font_info(&raw, host)?,
+                    "TEXT" if self.id_layers() => self.text_command(&raw, host)?,
+                    "RETURNCODE" if self.id_layers() => self.text_line_end(),
+                    "TEXTINFO" if self.id_layers() => self.text_info(&raw)?,
+                    "PRODUCT" if self.id_layers() => self.product(&raw, host)?,
+                    "MATH3D" if self.id_layers() => self.math3d_command(&raw)?,
+                    "MOVIE" if self.id_layers() => self.movie_command(&raw, host)?,
+                    "MOVIEINFO" if self.id_layers() => self.movie_info(&raw, host)?,
+                    "MOVIEEND" if self.id_layers() => self.movie_end(host)?,
+                    "SOUND" if self.id_layers() => self.sound_command(&raw, host)?,
+                    "SOUNDINFO" if self.id_layers() => self.sound_info(&raw, host)?,
+                    "SOUNDEND" if self.id_layers() => self.sound_end(&raw, host)?,
                     "CG" => self.canvas_layer(&raw, host)?,
                     "CGACT" => self.canvas_edit(&raw, host, at)?,
                     "CGINFO" | "CGCOLOR" => {
@@ -3262,35 +3845,8 @@ impl Runtime {
                             self.assign(&raw, None, false)?;
                         }
                     }
-                    "VARINFO" => {
-                        let a = syn::args(&raw)?;
-                        only(&a, &["LENGTH", "SET", "LET"])?;
-                        self.arg(&a, "LENGTH", 1, 1)?;
-                        let n = self
-                            .string_expr(a.get("SET").context("missing YST VARINFO string")?)?
-                            .chars()
-                            .count();
-                        self.write(
-                            Self::variable(a.get("LET").context("missing YST VARINFO output")?)?,
-                            n as f64,
-                            None,
-                            false,
-                        )?;
-                    }
-                    "VARACT" => {
-                        let a = syn::args(&raw)?;
-                        only(&a, &["TYPE", "SET", "LET"])?;
-                        self.arg(&a, "TYPE", 1, 1)?;
-                        let text = self
-                            .n(a.get("SET").context("missing YST VARACT numeric source")?)?
-                            .to_string();
-                        self.put_string(
-                            a.get("LET").context("missing YST VARACT output")?,
-                            text,
-                            false,
-                            false,
-                        )?;
-                    }
+                    "VARINFO" => self.var_info(&raw)?,
+                    "VARACT" => self.var_act(&raw)?,
                     "TEXTINFO" => {
                         let a = syn::args(&raw)?;
                         only(&a, &["CX", "CY", "LET"])?;
@@ -3328,6 +3884,9 @@ impl Runtime {
                             false,
                         )?;
                     }
+                    "TASK" if self.id_layers() => self.compiled_task(&raw)?,
+                    "TASKINFO" if self.id_layers() => self.compiled_task_info(&raw)?,
+                    "TASKEND" if self.id_layers() => self.compiled_task_end(&raw)?,
                     "TASK" => self.start_task(&raw)?,
                     "TASKINFO" => self.task_info(&raw)?,
                     "MENU" => self.menu(&raw)?,
@@ -3404,6 +3963,9 @@ impl Runtime {
                             only(&a, &["#"])?;
                         }
                         let target = self.label_target(a.get("#").context("missing YST label")?)?;
+                        if std::env::var_os("CRYSIRROR_YURIS_TRACE_LABELS").is_some() {
+                            eprintln!("yuris {name} {target} task {:?} t={}", self.current_id, self.now);
+                        }
                         let pc = *self
                             .program
                             .as_ref()
@@ -3413,30 +3975,8 @@ impl Runtime {
                             .with_context(|| format!("unknown YST label {target}"))?;
                         if name == "GOSUB" {
                             ensure!(self.current.calls.len() < 32, "YST call nesting");
-                            let mut frame = CallFrame {
-                                return_pc: self.current.pc,
-                                ..Default::default()
-                            };
-                            for (key, arg) in a.iter().filter(|(k, _)| k.as_str() != "#") {
-                                let (kind, suffix) = key
-                                    .split_at_checked(4)
-                                    .context("unsupported YST GOSUB argument")?;
-                                let slot = if suffix.is_empty() {
-                                    0
-                                } else {
-                                    suffix
-                                        .parse::<usize>()?
-                                        .checked_sub(1)
-                                        .context("YST GOSUB slot")?
-                                };
-                                ensure!(slot < 8, "YST GOSUB slot");
-                                match kind {
-                                    "PINT" => frame.ints[slot] = self.n(arg)?.trunc(),
-                                    "PSTR" => frame.strings[slot] = self.string_expr(arg)?,
-                                    _ => bail!("unsupported YST GOSUB argument {key}"),
-                                }
-                            }
-                            self.current.calls.push(frame);
+                            let params = Params::read(self, &a, 'P', &["#"])?;
+                            self.current.calls.push(CallFrame { return_pc: self.current.pc, params });
                         } else {
                             while self.current.repeats.last().is_some_and(|r| {
                                 r.call_depth == self.current.calls.len()
@@ -3449,39 +3989,9 @@ impl Runtime {
                     }
                     "RETURN" => {
                         let a = syn::args(&raw)?;
-                        let mut returned = [const { None }; 8];
-                        let mut returned_int = [None; 8];
-                        for (key, value) in &a {
-                            let (slot, string) = key
-                                .strip_prefix("RSTR")
-                                .map(|v| (v, true))
-                                .or_else(|| key.strip_prefix("RINT").map(|v| (v, false)))
-                                .context("unsupported YST RETURN value")?;
-                            let slot = if slot.is_empty() {
-                                1
-                            } else {
-                                slot.parse::<usize>()?
-                            };
-                            ensure!((1..=8).contains(&slot), "unsupported YST result slot");
-                            let index = slot - 1;
-                            if string {
-                                ensure!(
-                                    returned[index].is_none(),
-                                    "duplicate YST string result slot"
-                                );
-                                returned[index] = Some(self.string_expr(value)?);
-                            } else {
-                                ensure!(
-                                    returned_int[index].is_none(),
-                                    "duplicate YST numeric result slot"
-                                );
-                                returned_int[index] =
-                                    Some(self.integer(value, i32::MIN, i32::MAX)?);
-                            }
-                        }
+                        let returned = Params::read(self, &a, 'R', &[])?;
                         if let Some(frame) = self.current.calls.pop() {
-                            self.current.returns = returned;
-                            self.current.return_ints = returned_int;
+                            self.current.returned = returned;
                             self.current
                                 .repeats
                                 .retain(|r| r.call_depth <= self.current.calls.len());
@@ -3615,24 +4125,20 @@ impl Runtime {
                     "MATH" => self.math(host, &raw, at)?,
                     "WAIT" => {
                         let a = syn::args(&raw)?;
-                        only(&a, &["FRAME"])?;
-                        let n = self.arg(&a, "FRAME", 0, i32::MAX)? as u64;
-                        if n > 0 {
+                        let timed = self.id_layers() && a.contains_key("TIME");
+                        if timed {
+                            // 0.5xx `WAIT[TIME=ms]`.
+                            only(&a, &["TIME"])?;
+                            let ms = self.value(a.get("TIME").unwrap())?.int().max(0) as u64;
                             if self.current_id.is_none() {
                                 self.controls_next = true;
                             }
-                            let now = self.now.saturating_mul(1000);
-                            // Carry sub-tick phase across consecutive WAITs
-                            // instead of rounding every 60 Hz frame to 17 ms.
-                            let base = self
-                                .current
-                                .wait_cursor_us
-                                .filter(|p| now.saturating_sub(*p) <= 100_000)
-                                .unwrap_or(now);
-                            self.current.wait_us = Some(
-                                base.saturating_add((n * 1_000_000).div_ceil(u64::from(self.fps))),
-                            );
+                            self.current.wait_us = Some(self.now.saturating_add(ms).saturating_mul(1000));
+                        } else {
+                            only(&a, &["FRAME"])?;
                         }
+                        let n = if timed { 0 } else { self.arg(&a, "FRAME", 0, i32::MAX)? as u64 };
+                        self.wait_frames(n);
                     }
                     "FPS" => {
                         let a = syn::args(&raw)?;
@@ -3645,17 +4151,49 @@ impl Runtime {
                     }
                     "MOUSE" => {
                         let a = syn::args(&raw)?;
-                        only(&a, &["MODE", "TIME"])?;
-                        let mode = self.arg(&a, "MODE", 0, 2)?;
-                        host.submit_engine(
-                            self.id,
-                            1,
-                            &serde_json::to_vec(&json!({
-                                "ui": [{"op":"set_cursor_visible", "visible": mode != 0}],
-                            }))?,
-                        )?;
+                        only(&a, &["MODE", "TIME", "X", "Y", "MOVE", "CLICK", "WHEEL", "CURSOR", "ID", "HX", "HY"])?;
+                        let mut ui = Vec::new();
+                        if a.contains_key("MODE") {
+                            // 1 hides the cursor after keyboard input for TIME ms
+                            // and shows it on mouse input; it starts visible.
+                            let mode = self.arg(&a, "MODE", 0, 2)?;
+                            ui.push(json!({"op":"set_cursor_visible", "visible": mode != 0}));
+                        }
                         if let Some(t) = a.get("TIME") {
-                            self.integer(t, 0, 60_000)?;
+                            self.integer(t, 0, 3_600_000)?;
+                        }
+                        for key in ["MOVE", "CLICK", "WHEEL"] {
+                            if a.contains_key(key) {
+                                self.arg(&a, key, 0, 1)?;
+                            }
+                        }
+                        if a.contains_key("X") || a.contains_key("Y") {
+                            let x = a.get("X").map(|v| self.integer(v, -65_536, 65_536)).transpose()?.unwrap_or(self.pointer.point[0]);
+                            let y = a.get("Y").map(|v| self.integer(v, -65_536, 65_536)).transpose()?.unwrap_or(self.pointer.point[1]);
+                            ui.push(json!({"op":"warp_pointer","position":[x,y]}));
+                        }
+                        if a.contains_key("CURSOR") {
+                            let shape = match self.arg(&a, "CURSOR", 0, 13)? {
+                                1 => "text",
+                                2 => "wait",
+                                3 => "crosshair",
+                                5 => "nwse_resize",
+                                6 => "nesw_resize",
+                                7 => "ew_resize",
+                                8 => "ns_resize",
+                                9 => "move",
+                                10 => "not_allowed",
+                                11 => "pointer",
+                                12 => "progress",
+                                13 => "help",
+                                // 0 arrow; 4 (up arrow) has no platform-neutral shape.
+                                _ => "default",
+                            };
+                            ui.push(json!({"op":"set_cursor","cursor":{"kind":"standard","shape":shape}}));
+                        }
+                        // 0.5xx custom cursor images (ID/HX/HY) keep the standard arrow.
+                        if !ui.is_empty() {
+                            host.submit_engine(self.id, 1, &serde_json::to_vec(&json!({"ui": ui}))?)?;
                         }
                     }
                     "INPUT" => {
@@ -3677,6 +4215,7 @@ impl Runtime {
                         ensure!(raw.is_empty(), "unexpected YST END arguments");
                         self.halt = true;
                     }
+                    other if self.id_layers() && self.misc_command(other, &raw, host)? => {}
                     _ => bail!("unsupported standalone YST command {name}"),
                 }
             }
@@ -3695,6 +4234,53 @@ const ADVANCE: u64 = buttons::MOUSE_LEFT | buttons::ENTER | buttons::SPACE;
 
 fn error(e: anyhow::Error) -> Error {
     Error::Io(format!("{e:#}"))
+}
+
+impl syn::Scope for Runtime {
+    fn number(&self, name: &str, index: &[i64]) -> Result<syn::Value> {
+        self.number_var(name, index)
+    }
+    fn string(&self, name: &str, index: &[i64]) -> Result<Vec<u8>> {
+        self.string_var(name, index)
+    }
+    /// A `&@X` / `&$X(i…)` handle: the engine's (variable slot << 32 |
+    /// element) form, with slots allocated per referenced variable, so
+    /// natives that take a handle address consecutive elements from it.
+    fn reference(&self, sigil: char, name: &str, index: &[i64]) -> Result<i64> {
+        let key = format!("{sigil}{name}");
+        let dims = match sigil {
+            '$' => self.string_array(name).map(|(_, d)| d.clone()),
+            _ => self.numeric_array(name).map(|a| a.dims.clone()),
+        };
+        let flat = match dims {
+            Some(dims) if !index.is_empty() => {
+                let selector = index.iter().map(|i| usize::try_from(*i)).collect::<Result<Vec<_>, _>>()?;
+                flat_index(&dims, &selector).with_context(|| format!("YU-RIS reference {sigil}{name}{index:?} out of bounds"))?
+            }
+            _ => 0,
+        };
+        let mut refs = self.references.borrow_mut();
+        let at = match refs.iter().position(|r| *r == key) {
+            Some(at) => at,
+            None => {
+                ensure!(refs.len() < 65_536, "YST reference budget");
+                refs.push(key);
+                refs.len() - 1
+            }
+        };
+        Ok(((at as i64 + 1) << 32) | flat as i64)
+    }
+}
+
+impl Runtime {
+    /// The variable and element addressed by a reference handle.
+    fn dereference(&self, handle: i64) -> Result<(char, String, usize)> {
+        let refs = self.references.borrow();
+        let key = usize::try_from(handle >> 32).ok().and_then(|i| i.checked_sub(1)).and_then(|i| refs.get(i)).with_context(|| format!("invalid YU-RIS reference handle {handle:#x}"))?;
+        let mut chars = key.chars();
+        let sigil = chars.next().unwrap();
+        Ok((sigil, chars.as_str().to_owned(), (handle & 0xffff_ffff) as usize))
+    }
 }
 
 impl VmAdapter for Runtime {
@@ -3817,4 +4403,35 @@ mod branch_tests {
         .unwrap();
         assert!(p.link("SYSTEM_START").is_err());
     }
+}
+
+/// Rewrite `NO=e`, `NO2=e`, `NO3=e` to `ID=$(e)`, … when no ID is given.
+fn number_ids(raw: &str) -> Result<String> {
+    let mut a = syn::args(raw)?;
+    let mut changed = false;
+    // 0.2xx also numbers mask and texture layers (MNO, TNO).
+    for (no, id, idno) in [("NO", "ID", "IDNO"), ("NO2", "ID2", "IDNO2"), ("NO3", "ID3", "IDNO3"), ("MNO", "MID", "MIDNO"), ("TNO", "TID", "TIDNO")] {
+        let Some(v) = a.remove(no) else { continue };
+        changed = true;
+        if a.contains_key(id) {
+            // With an ID, NO numbers it like the later IDNO ("ID.n").
+            a.insert(idno.to_owned(), v);
+        } else {
+            a.insert(id.to_owned(), format!("$({v})"));
+        }
+    }
+    if !changed {
+        return Ok(raw.to_owned());
+    }
+    Ok(a.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(" "))
+}
+
+/// `ID=x IDNO=n` → `ID=x + "." + $(n)` for commands without IDNO support.
+fn fold_idno(raw: &str) -> Result<String> {
+    let mut a = syn::args(raw)?;
+    let (Some(no), Some(id)) = (a.remove("IDNO"), a.get("ID").cloned()) else { return Ok(raw.to_owned()) };
+    let id = id.trim();
+    let id = if id.starts_with(['"', '\'', '`', '$', '(']) { id.to_owned() } else { format!("\"{id}\"") };
+    a.insert("ID".into(), format!("{id} + \".\" + $({no})"));
+    Ok(a.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(" "))
 }

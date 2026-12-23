@@ -34,7 +34,7 @@ Source: [TJS2 VM](../../crates/crysirror-tjs2/src/vm/),
 [KAG parser](../../crates/crysirror-kag/src/parser.rs),
 [native adapter](../../crates/crysirror-krkr/src/).
 Compatibility and supported plug-ins: [KiriKiri guide](../KIRIKIRI.md).
-Behavior: [bitmap batch validation](../validation/krkr-bitmap-batches.md).
+Behavior: bitmap batch validation.
 Native rectangle reference: [KiriKiri Z RectItf.cpp](https://github.com/krkrz/krkrz/blob/fd5c4baa6a2ef5978db1bd043634351f48667daf/visual/RectItf.cpp) and [ComplexRect.cpp](https://github.com/krkrz/krkrz/blob/fd5c4baa6a2ef5978db1bd043634351f48667daf/visual/ComplexRect.cpp).
 
 <!-- BEGIN GENERATED DISPATCH TABLES -->
@@ -1499,7 +1499,7 @@ Native API names use the Rust registration receiver when the native class is sel
 
 Patterns retain their source namespace and guards. `_` is the fallback of that table. Boolean/optional results follow the function's return contract. Call-site names identify the implementation to inspect, including indirect service calls.
 
-### parser.rs / KagParser::capture_macro_body
+### Parser.rs / KagParser::capture_macro_body
 
 ```rust
 fn capture_macro_body(&mut self, opening_tag: &Tag) -> Result<String>
@@ -1510,7 +1510,7 @@ fn capture_macro_body(&mut self, opening_tag: &Tag) -> Result<String>
 | `tag.tagname.as_str()` | `"endmacro"` | Local state/value operations | Handled | [1984](../../crates/crysirror-kag/src/parser.rs#L1984) |
 | `tag.tagname.as_str()` | `_` | self.recorded_macro_fragment | Handled | [1988](../../crates/crysirror-kag/src/parser.rs#L1988) |
 
-### parser.rs / KagParser::define_macro
+### Parser.rs / KagParser::define_macro
 
 ```rust
 fn define_macro(&mut self, tag: Tag) -> Result<()>
@@ -1520,7 +1520,7 @@ fn define_macro(&mut self, tag: Tag) -> Result<()>
 | --- | --- | --- | --- | --- |
 | `condition` | `name == "name" \|\| name == "tagname"` | Local state/value operations | Handled | [1943](../../crates/crysirror-kag/src/parser.rs#L1943) |
 
-### parser.rs / KagParser::handle_condition_tag
+### Parser.rs / KagParser::handle_condition_tag
 
 ```rust
 fn handle_condition_tag(&mut self, tag: &Tag, host: &mut H) -> Result<bool>
@@ -1530,7 +1530,7 @@ fn handle_condition_tag(&mut self, tag: &Tag, host: &mut H) -> Result<bool>
 | --- | --- | --- | --- | --- |
 | `tag.tagname.as_str()` | `_` | Local state/value operations | Return only: Boolean/optional result interpreted by the caller | [1870](../../crates/crysirror-kag/src/parser.rs#L1870) |
 
-### parser.rs / KagParser::handle_special_tag
+### Parser.rs / KagParser::handle_special_tag
 
 ```rust
 fn handle_special_tag(&mut self, tag: Tag, host: &mut H) -> Result<bool>
@@ -1540,7 +1540,7 @@ fn handle_special_tag(&mut self, tag: Tag, host: &mut H) -> Result<bool>
 | --- | --- | --- | --- | --- |
 | `tag.tagname.as_str()` | `_` | self.macros.contains_key, self.expand_macro | Handled | [1920](../../crates/crysirror-kag/src/parser.rs#L1920) |
 
-### parser/ext.rs / KagParser::handle_ext_loop
+### Parser/ext.rs / KagParser::handle_ext_loop
 
 ```rust
 fn handle_ext_loop(&mut self, tag: &Tag, host: &mut H) -> Result<bool>
@@ -1556,7 +1556,7 @@ fn handle_ext_loop(&mut self, tag: &Tag, host: &mut H) -> Result<bool>
 | `tag.tagname.as_str()` | `"endwhile" \| "continue" \| "break"` | self.is_executing, self.parse_error, self.condition_stack.len, self.expand_parameter_macros, self.apply_macro_arguments | Handled | [368](../../crates/crysirror-kag/src/parser/ext.rs#L368) |
 | `tag.tagname.as_str()` | `_` | Local state/value operations | Return only: Boolean/optional result interpreted by the caller | [428](../../crates/crysirror-kag/src/parser/ext.rs#L428) |
 
-### parser/ext.rs / KagParser::handle_ext_tag
+### Parser/ext.rs / KagParser::handle_ext_tag
 
 ```rust
 fn handle_ext_tag(&mut self, tag: &Tag, host: &mut H) -> Result<bool>
@@ -1571,7 +1571,7 @@ fn handle_ext_tag(&mut self, tag: &Tag, host: &mut H) -> Result<bool>
 | `tag.tagname.as_str()` | `"pmacro"` | self.ext.as_mut, KagError::host | Handled | [456](../../crates/crysirror-kag/src/parser/ext.rs#L456) |
 | `tag.tagname.as_str()` | `_` | Local state/value operations | Return only: Boolean/optional result interpreted by the caller | [472](../../crates/crysirror-kag/src/parser/ext.rs#L472) |
 
-### parser/ext.rs / KagParser::validate_ext_condition
+### Parser/ext.rs / KagParser::validate_ext_condition
 
 ```rust
 fn validate_ext_condition(&self, tag: &Tag) -> Result<()>
@@ -1581,7 +1581,7 @@ fn validate_ext_condition(&self, tag: &Tag) -> Result<()>
 | --- | --- | --- | --- | --- |
 | `condition` | `self.ext.is_some() && matches!( tag.tagname.as_str(), "elsif" \| "else" \| "endif" \| "endignore" )` | self.condition_stack.len, self.parse_error | Handled | [300](../../crates/crysirror-kag/src/parser/ext.rs#L300) |
 
-### adapter.rs / KrkrVm::enqueue_timers
+### Adapter.rs / KrkrVm::enqueue_timers
 
 ```rust
 fn enqueue_timers(&mut self, now: u64) -> Result<()>
@@ -1593,7 +1593,7 @@ fn enqueue_timers(&mut self, now: u64) -> Result<()>
 | `mode` | `2` | Local state/value operations | Handled | [651](../../crates/crysirror-krkr/src/adapter.rs#L651) |
 | `mode` | `_` | Local state/value operations | Handled | [652](../../crates/crysirror-krkr/src/adapter.rs#L652) |
 
-### adapter.rs / KrkrVm::execute
+### Adapter.rs / KrkrVm::execute
 
 ```rust
 fn execute(&mut self, h: &mut dyn HostServices, input: InputFrame) -> Result<VmYield>
@@ -1609,7 +1609,7 @@ fn execute(&mut self, h: &mut dyn HostServices, input: InputFrame) -> Result<VmY
 | `kind` | `_` | Local state/value operations | Handled | [895](../../crates/crysirror-krkr/src/adapter.rs#L895) |
 | `condition` | `has_member(rt, ObjectHandle(id), "onPaint")` | self.call | Handled | [967](../../crates/crysirror-krkr/src/adapter.rs#L967) |
 
-### adapter.rs / KrkrVm::hit_candidate
+### Adapter.rs / KrkrVm::hit_candidate
 
 ```rust
 fn hit_candidate(&mut self, id: usize, lx: i64, ly: i64) -> Result<Option<bool>>
@@ -1622,7 +1622,7 @@ fn hit_candidate(&mut self, id: usize, lx: i64, ly: i64) -> Result<Option<bool>>
 | `condition; under receiver=else: kind == 1` | `kind == 0` | i64::from | Handled | [533](../../crates/crysirror-krkr/src/adapter.rs#L533) |
 | `condition; under receiver=else: kind == 1 / receiver=kind == 0` | `layer.kind == 1` | Local state/value operations | Handled | [544](../../crates/crysirror-krkr/src/adapter.rs#L544) |
 
-### alpha_movie.rs / drive
+### Alpha_movie.rs / drive
 
 ```rust
 fn drive(rt: &mut Rt, host: &mut dyn HostServices, client: ClientId) -> anyhow::Result<()>
@@ -1634,7 +1634,7 @@ fn drive(rt: &mut Rt, host: &mut dyn HostServices, client: ClientId) -> anyhow::
 | `host.media_request(client, MediaRequest::Stop { id: media }); under request=Request::Stop(id)` | `Err(e) if e.to_string().contains("media handle not found")` | Local state/value operations | Empty handler: Original no-op status not established | [263](../../crates/crysirror-krkr/src/alpha_movie.rs#L263) |
 | `host.media_request(client, MediaRequest::Stop { id: media }); under request=Request::Stop(id)` | `Err(e)` | Local state/value operations | Unsupported: Unconditional rejection | [264](../../crates/crysirror-krkr/src/alpha_movie.rs#L264) |
 
-### async_trigger.rs / install
+### Async_trigger.rs / install
 
 ```rust
 fn install(rt: &mut Rt) -> ()
@@ -1647,7 +1647,7 @@ fn install(rt: &mut Rt) -> ()
 | `rt.object_member(h, "mode").to_integer()?` | `2` | Local state/value operations | Handled | [38](../../crates/crysirror-krkr/src/async_trigger.rs#L38) |
 | `rt.object_member(h, "mode").to_integer()?` | `_` | TjsError::runtime | Unsupported: invalid AsyncTrigger.mode | [39](../../crates/crysirror-krkr/src/async_trigger.rs#L39) |
 
-### audio_plugin.rs / link
+### Audio_plugin.rs / link
 
 ```rust
 fn link(rt: &mut Rt, name: &str) -> Result<()>
@@ -1660,7 +1660,7 @@ fn link(rt: &mut Rt, name: &str) -> Result<()>
 | `name` | `"wumsadp.dll"` | Local state/value operations | Handled | [11](../../crates/crysirror-krkr/src/audio_plugin.rs#L11) |
 | `name` | `_` | TjsError::runtime | Unsupported: unknown native audio codec module | [12](../../crates/crysirror-krkr/src/audio_plugin.rs#L12) |
 
-### d2d_view.rs / attach
+### D2d_view.rs / attach
 
 ```rust
 fn attach(rt: &mut Rt, window: ObjectHandle, layer: ObjectHandle) -> ()
@@ -1677,7 +1677,7 @@ fn attach(rt: &mut Rt, window: ObjectHandle, layer: ObjectHandle) -> ()
 | `key` | `"order"` | Local state/value operations | Handled | [127](../../crates/crysirror-krkr/src/d2d_view.rs#L127) |
 | `key` | `_` | Local state/value operations | Handled | [128](../../crates/crysirror-krkr/src/d2d_view.rs#L128) |
 
-### d2d_view.rs / sync_window_zoom
+### D2d_view.rs / sync_window_zoom
 
 ```rust
 fn sync_window_zoom(rt: &mut Rt, window: ObjectHandle) -> ()
@@ -1688,7 +1688,7 @@ fn sync_window_zoom(rt: &mut Rt, window: ObjectHandle) -> ()
 | `rt.object_member(window, key)` | `Variant::Integer(n) if n > 0` | Local state/value operations | Handled | [52](../../crates/crysirror-krkr/src/d2d_view.rs#L52) |
 | `rt.object_member(window, key)` | `_` | Local state/value operations | Handled | [53](../../crates/crysirror-krkr/src/d2d_view.rs#L53) |
 
-### draw_plugin.rs / draw
+### Draw_plugin.rs / draw
 
 ```rust
 fn draw(rt: &mut Rt, t: Option<ObjectHandle>, name: &str, a: Vec<Variant>) -> Result<Variant>
@@ -1700,7 +1700,7 @@ fn draw(rt: &mut Rt, t: Option<ObjectHandle>, name: &str, a: Vec<Variant>) -> Re
 | `condition` | `name == "drawRectangle" \|\| name == "drawLine"` | Local state/value operations | Handled | [224](../../crates/crysirror-krkr/src/draw_plugin.rs#L224) |
 | `condition` | `name == "drawPath"` | Local state/value operations | Handled | [247](../../crates/crysirror-krkr/src/draw_plugin.rs#L247) |
 
-### draw_plugin.rs / install
+### Draw_plugin.rs / install
 
 ```rust
 fn install(rt: &mut Rt) -> ()
@@ -1716,7 +1716,7 @@ fn install(rt: &mut Rt) -> ()
 | `condition` | `name.starts_with("set") \|\| name.starts_with("reset")` | Local state/value operations | Handled | [551](../../crates/crysirror-krkr/src/draw_plugin.rs#L551) |
 | `condition` | `!matches!(mode, 2 \| 4)` | Local state/value operations | Unsupported: non-AA GDI mode / shared vector antialias policy | [585](../../crates/crysirror-krkr/src/draw_plugin.rs#L585) |
 
-### draw_plugin.rs / install_appearance
+### Draw_plugin.rs / install_appearance
 
 ```rust
 fn install_appearance(rt: &mut Rt, h: ObjectHandle) -> ()
@@ -1726,7 +1726,7 @@ fn install_appearance(rt: &mut Rt, h: ObjectHandle) -> ()
 | --- | --- | --- | --- | --- |
 | `condition` | `object_arg(&a[0]).is_some()` | Local state/value operations | Unsupported: GDI brush object / solid ARGB brush | [309](../../crates/crysirror-krkr/src/draw_plugin.rs#L309) |
 
-### draw_plugin.rs / install_path
+### Draw_plugin.rs / install_path
 
 ```rust
 fn install_path(rt: &mut Rt, h: ObjectHandle) -> ()
@@ -1738,7 +1738,7 @@ fn install_path(rt: &mut Rt, h: ObjectHandle) -> ()
 | `condition` | `name == "drawLine" \|\| name == "drawLines"` | vector::append_polyline | Handled | [389](../../crates/crysirror-krkr/src/draw_plugin.rs#L389) |
 | `condition` | `p.commands.len() + commands.len() > 8192` | Local state/value operations | Unsupported: Path command budget | [400](../../crates/crysirror-krkr/src/draw_plugin.rs#L400) |
 
-### draw_plugin.rs / shape
+### Draw_plugin.rs / shape
 
 ```rust
 fn shape(rt: &Rt, name: &str, a: &[Variant], skip: usize) -> Result<Vec<C>>
@@ -1752,7 +1752,7 @@ fn shape(rt: &Rt, name: &str, a: &[Variant], skip: usize) -> Result<Vec<C>>
 | `name` | `"drawLines"` | vector::polygon | Handled | [208](../../crates/crysirror-krkr/src/draw_plugin.rs#L208) |
 | `name` | `_` | Local state/value operations | Unsupported: solid rectangle/polygon/line path profile | [212](../../crates/crysirror-krkr/src/draw_plugin.rs#L212) |
 
-### edit_dialog.rs / set_item_text
+### Edit_dialog.rs / set_item_text
 
 ```rust
 fn set_item_text(
@@ -1766,7 +1766,7 @@ fn set_item_text(
 | --- | --- | --- | --- | --- |
 | `condition` | `rt.object_member(owner, "__editControl") == Variant::Integer(id)` | Local state/value operations | Handled | [84](../../crates/crysirror-krkr/src/edit_dialog.rs#L84) |
 
-### exe_options.rs / parse
+### Exe_options.rs / parse
 
 ```rust
 fn parse(exe: &[u8]) -> Result<Vec<(String, String)>>
@@ -1776,7 +1776,7 @@ fn parse(exe: &[u8]) -> Result<Vec<(String, String)>>
 | --- | --- | --- | --- | --- |
 | `condition` | `let Some(options) = PeData::parse(exe).ok() .and_then(\|pe\| pe.raw_resources(&PeResourceName::Name("TEXT".into()), &\|\| Ok(())).ok()) .and_then(\|resources\| resources.into_iter().find(\|r\| r.name == PeResourceName::Id(139)))` | Local state/value operations | Handled | [24](../../crates/crysirror-krkr/src/exe_options.rs#L24) |
 
-### font_resources.rs / signature
+### Font_resources.rs / signature
 
 ```rust
 fn signature(rt: &mut Rt, font: ObjectHandle) -> Result<String>
@@ -1786,7 +1786,7 @@ fn signature(rt: &mut Rt, font: ObjectHandle) -> Result<String>
 | --- | --- | --- | --- | --- |
 | `condition` | `key.len() > 4096` | TjsError::runtime | Unsupported: native font binding signature length | [32](../../crates/crysirror-krkr/src/font_resources.rs#L32) |
 
-### host.rs / encode_native_text
+### Host.rs / encode_native_text
 
 ```rust
 fn encode_native_text(text:&str,mode:&str) -> TjsResult<Vec<u8>>
@@ -1800,7 +1800,7 @@ fn encode_native_text(text:&str,mode:&str) -> TjsResult<Vec<u8>>
 | `mode` | `mode if mode.len()==2&&mode.starts_with('z')&&mode.as_bytes()[1].is_ascii_digit()` | Local state/value operations | Handled | [1233](../../crates/crysirror-krkr/src/host.rs#L1233) |
 | `mode` | `_` | TjsError::runtime | Unsupported: native text offset/unknown compression mode is unsupported | [1234](../../crates/crysirror-krkr/src/host.rs#L1234) |
 
-### host.rs / KrkrHost::bind_reserved_layer
+### Host.rs / KrkrHost::bind_reserved_layer
 
 ```rust
 fn bind_reserved_layer(&mut self, handle: ObjectHandle, window: usize, parent: Option<usize>) -> TjsResult<()>
@@ -1810,7 +1810,7 @@ fn bind_reserved_layer(&mut self, handle: ObjectHandle, window: usize, parent: O
 | --- | --- | --- | --- | --- |
 | `condition` | `id==handle.0` | TjsError::runtime | Unsupported: native parent cycle | [582](../../crates/crysirror-krkr/src/host.rs#L582) |
 
-### host.rs / KrkrHost::canvas_op
+### Host.rs / KrkrHost::canvas_op
 
 ```rust
 fn canvas_op(&mut self, mut op: Value) -> ()
@@ -1826,7 +1826,7 @@ fn canvas_op(&mut self, mut op: Value) -> ()
 | `op["op"].as_str()` | `Some("draw") if l.full_alpha == Some(255)` | Local state/value operations | Handled | [469](../../crates/crysirror-krkr/src/host.rs#L469) |
 | `op["op"].as_str()` | `_` | Local state/value operations | Handled | [470](../../crates/crysirror-krkr/src/host.rs#L470) |
 
-### host.rs / KrkrHost::sync
+### Host.rs / KrkrHost::sync
 
 ```rust
 fn sync(&mut self) -> TjsResult<()>
@@ -1836,7 +1836,7 @@ fn sync(&mut self) -> TjsResult<()>
 | --- | --- | --- | --- | --- |
 | `condition` | `l.kind == 0` | Local state/value operations | Handled | [944](../../crates/crysirror-krkr/src/host.rs#L944) |
 
-### host.rs / KrkrHost::write_binary
+### Host.rs / KrkrHost::write_binary
 
 ```rust
 fn write_binary(&mut self, name: &str, mode: &str, bytes: &[u8]) -> TjsResult<()>
@@ -1846,7 +1846,7 @@ fn write_binary(&mut self, name: &str, mode: &str, bytes: &[u8]) -> TjsResult<()
 | --- | --- | --- | --- | --- |
 | `condition` | `mode != "b"` | TjsError::runtime | Unsupported: native binary stream mode is unsupported | [1175](../../crates/crysirror-krkr/src/host.rs#L1175) |
 
-### http_plugin.rs / members
+### Http_plugin.rs / members
 
 ```rust
 fn members(rt: &mut Rt, h: ObjectHandle) -> ()
@@ -1861,7 +1861,7 @@ fn members(rt: &mut Rt, h: ObjectHandle) -> ()
 | `a[0].to_tjs_string()?.to_ascii_uppercase().as_str()` | `"HEAD"` | Local state/value operations | Handled | [141](../../crates/crysirror-krkr/src/http_plugin.rs#L141) |
 | `a[0].to_tjs_string()?.to_ascii_uppercase().as_str()` | `other` | TjsError::runtime | Unsupported: unsupported HTTP method {other} | [142](../../crates/crysirror-krkr/src/http_plugin.rs#L142) |
 
-### image_api.rs / begin_chain
+### Image_api.rs / begin_chain
 
 ```rust
 fn begin_chain(
@@ -1876,7 +1876,7 @@ fn begin_chain(
 | `condition` | `!matches!(kind, 1 \| 2)` | Local state/value operations | Unsupported: native image processing blend type / straight-alpha/opaque image profile | [107](../../crates/crysirror-krkr/src/image_api.rs#L107) |
 | `condition` | `matches!(kind, 1 \| 2)` | Local state/value operations | Guard / allowlist: Predicate only; execution is defined by its caller | [107](../../crates/crysirror-krkr/src/image_api.rs#L107) |
 
-### image_api.rs / prepare_hit_image
+### Image_api.rs / prepare_hit_image
 
 ```rust
 fn prepare_hit_image(
@@ -1888,7 +1888,7 @@ fn prepare_hit_image(
 | --- | --- | --- | --- | --- |
 | `condition` | `kind!=0 \|\| !(1..256).contains(&threshold) \|\| !layer.has_image \|\| layer.kind==1 \|\| layer.full_alpha.is_some() \|\| px<0 \|\| py<0 \|\| px>=layer.image_width \|\| py>=layer.image_height` | Local state/value operations | Handled | [427](../../crates/crysirror-krkr/src/image_api.rs#L427) |
 
-### image_api.rs / queue_chain
+### Image_api.rs / queue_chain
 
 ```rust
 fn queue_chain(
@@ -1903,7 +1903,7 @@ fn queue_chain(
 | --- | --- | --- | --- | --- |
 | `condition` | `e["kind"] == "flip"` | Local state/value operations | Handled | [512](../../crates/crysirror-krkr/src/image_api.rs#L512) |
 
-### image_api.rs / save_format
+### Image_api.rs / save_format
 
 ```rust
 fn save_format(mode:&str) -> Option<SaveFormat>
@@ -1917,7 +1917,7 @@ fn save_format(mode:&str) -> Option<SaveFormat>
 | `mode.to_ascii_lowercase().trim_start_matches('.')` | `"png"` | Local state/value operations | Handled | [258](../../crates/crysirror-krkr/src/image_api.rs#L258) |
 | `mode.to_ascii_lowercase().trim_start_matches('.')` | `_` | Local state/value operations | Return only: Boolean/optional result interpreted by the caller | [259](../../crates/crysirror-krkr/src/image_api.rs#L259) |
 
-### image_api.rs / save_layer_image
+### Image_api.rs / save_layer_image
 
 ```rust
 fn save_layer_image(rt:&mut Rt,t:Option<ObjectHandle>,args:Vec<Variant>) -> Result<Variant>
@@ -1927,7 +1927,7 @@ fn save_layer_image(rt:&mut Rt,t:Option<ObjectHandle>,args:Vec<Variant>) -> Resu
 | --- | --- | --- | --- | --- |
 | `condition` | `matches!(mode.to_ascii_lowercase().trim_start_matches('.'),"jpg"\|"jpeg"\|"tlg"\|"tlg5"\|"tlg6")` | Local state/value operations | Handled | [271](../../crates/crysirror-krkr/src/image_api.rs#L271) |
 
-### input_delivery.rs / Delivery::posted
+### Input_delivery.rs / Delivery::posted
 
 ```rust
 fn posted(
@@ -1943,7 +1943,7 @@ fn posted(
 | --- | --- | --- | --- | --- |
 | `condition` | `method == "onKeyPress"` | Local state/value operations | Handled | [68](../../crates/crysirror-krkr/src/input_delivery.rs#L68) |
 
-### kag.rs / install
+### Kag.rs / install
 
 ```rust
 fn install(rt: &mut Rt) -> ()
@@ -1958,7 +1958,7 @@ fn install(rt: &mut Rt) -> ()
 | `name` | `"curStorage"` | Local state/value operations | Handled | [494](../../crates/crysirror-krkr/src/kag.rs#L494) |
 | `name` | `_` | Local state/value operations | Unsupported: read-only KAG parser property | [502](../../crates/crysirror-krkr/src/kag.rs#L502) |
 
-### kag_ext.rs / install
+### Kag_ext.rs / install
 
 ```rust
 fn install(rt: &mut Rt) -> ()
@@ -1984,7 +1984,7 @@ fn install(rt: &mut Rt) -> ()
 | `name` | `"returnErrorStorage"` | Local state/value operations | Handled | [433](../../crates/crysirror-krkr/src/kag_ext.rs#L433) |
 | `name` | `_` | Local state/value operations | Unsupported: ExtKAGParser {name} is read-only | [443](../../crates/crysirror-krkr/src/kag_ext.rs#L443) |
 
-### kag_ext.rs / prepare_tag_values
+### Kag_ext.rs / prepare_tag_values
 
 ```rust
 fn prepare_tag_values(
@@ -1999,7 +1999,7 @@ fn prepare_tag_values(
 | --- | --- | --- | --- | --- |
 | `condition` | `name != "tagname" && name != "cond" && resolved .attributes .iter() .any(\|a\| a.name() == Some(name.as_str()))` | Local state/value operations | Handled | [192](../../crates/crysirror-krkr/src/kag_ext.rs#L192) |
 
-### kag_ext_save.rs / decode
+### Kag_ext_save.rs / decode
 
 ```rust
 fn decode(rt: &Rt, h: ObjectHandle) -> Result<(NativeExtControl, Vec<Vec<Attribute>>)>
@@ -2009,7 +2009,7 @@ fn decode(rt: &Rt, h: ObjectHandle) -> Result<(NativeExtControl, Vec<Vec<Attribu
 | --- | --- | --- | --- | --- |
 | `condition` | `number(rt, sentinel, key, 4 * 1024 * 1024)? != value` | Local state/value operations | Unsupported: native Ext call/while sentinel mismatch | [200](../../crates/crysirror-krkr/src/kag_ext_save.rs#L200) |
 
-### kaicho_plugin.rs / effect
+### Kaicho_plugin.rs / effect
 
 ```rust
 fn effect(rt: &mut Rt, name: &str, options: ObjectHandle) -> Result<SubtreeTransitionEffect>
@@ -2020,7 +2020,7 @@ fn effect(rt: &mut Rt, name: &str, options: ObjectHandle) -> Result<SubtreeTrans
 | `condition` | `name == "blur"` | Local state/value operations | Handled | [57](../../crates/crysirror-krkr/src/kaicho_plugin.rs#L57) |
 | `condition` | `name == "blur"` | Local state/value operations | Handled | [75](../../crates/crysirror-krkr/src/kaicho_plugin.rs#L75) |
 
-### layer_ex.rs / glitch_transition
+### Layer_ex.rs / glitch_transition
 
 ```rust
 fn glitch_transition(rt: &mut Rt, name: &str, options: ObjectHandle, has_source: bool) -> Result<GlitchStart>
@@ -2031,7 +2031,7 @@ fn glitch_transition(rt: &mut Rt, name: &str, options: ObjectHandle, has_source:
 | `condition` | `name == "loopglitch"` | Local state/value operations | Handled | [273](../../crates/crysirror-krkr/src/layer_ex.rs#L273) |
 | `condition` | `name == "glitch"` | Local state/value operations | Handled | [289](../../crates/crysirror-krkr/src/layer_ex.rs#L289) |
 
-### menus.rs / sync
+### Menus.rs / sync
 
 ```rust
 fn sync(host: &mut KrkrHost) -> Result<()>
@@ -2041,7 +2041,7 @@ fn sync(host: &mut KrkrHost) -> Result<()>
 | --- | --- | --- | --- | --- |
 | `condition` | `!specs.iter().any(\|s\| old["id"] == s.id)` | host.ui_op | Handled | [264](../../crates/crysirror-krkr/src/menus.rs#L264) |
 
-### modal_window.rs / KrkrVm::modal_input
+### Modal_window.rs / KrkrVm::modal_input
 
 ```rust
 fn modal_input(
@@ -2057,7 +2057,7 @@ fn modal_input(
 | `condition` | `let Some(bit) = event .kind .strip_prefix("modal_press_") .and_then(\|s\| s.parse::<u64>().ok())` | Local state/value operations | Handled | [267](../../crates/crysirror-krkr/src/modal_window.rs#L267) |
 | `condition` | `let Some(bit) = event .kind .strip_prefix("modal_release_") .and_then(\|s\| s.parse::<u64>().ok())` | Local state/value operations | Handled | [277](../../crates/crysirror-krkr/src/modal_window.rs#L277) |
 
-### motion_plugin.rs / install_player
+### Motion_plugin.rs / install_player
 
 ```rust
 fn install_player(rt: &mut Rt, c: ObjectHandle) -> ()
@@ -2090,7 +2090,7 @@ fn install_player(rt: &mut Rt, c: ObjectHandle) -> ()
 | `key` | `"maskMode" if n == 1. \|\| n == 2.` | Local state/value operations | Empty handler: Original no-op status not established | [586](../../crates/crysirror-krkr/src/motion_plugin.rs#L586) |
 | `key` | `_` | Local state/value operations | Unsupported: Motion.Player.{key}={n} / supported motion property profile | [587](../../crates/crysirror-krkr/src/motion_plugin.rs#L587) |
 
-### motion_plugin.rs / State::invalidate
+### Motion_plugin.rs / State::invalidate
 
 ```rust
 fn invalidate(&mut self, id: usize) -> ()
@@ -2100,7 +2100,7 @@ fn invalidate(&mut self, id: usize) -> ()
 | --- | --- | --- | --- | --- |
 | `condition` | `self .loading .as_ref() .is_some_and(\|p\| p.manager == id \|\| p.result.0 == id)` | self.loading.take | Handled | [214](../../crates/crysirror-krkr/src/motion_plugin.rs#L214) |
 
-### native_extra.rs / post_input
+### Native_extra.rs / post_input
 
 ```rust
 fn post_input(rt: &mut Rt, t: Option<ObjectHandle>, a: Vec<Variant>) -> Result<Variant>
@@ -2114,7 +2114,7 @@ fn post_input(rt: &mut Rt, t: Option<ObjectHandle>, a: Vec<Variant>) -> Result<V
 | `name.as_str()` | `_` | TjsError::runtime | Unsupported: Specified event name is unknown: {name} | [273](../../crates/crysirror-krkr/src/native_extra.rs#L273) |
 | `condition` | `method == "onKeyPress"` | Local state/value operations | Handled | [284](../../crates/crysirror-krkr/src/native_extra.rs#L284) |
 
-### native_extra.rs / release_touch
+### Native_extra.rs / release_touch
 
 ```rust
 fn release_touch(
@@ -2128,7 +2128,7 @@ fn release_touch(
 | --- | --- | --- | --- | --- |
 | `condition` | `rt.host().extra.touches.get(&id) == Some(&h.0)` | Local state/value operations | Handled | [233](../../crates/crysirror-krkr/src/native_extra.rs#L233) |
 
-### native_extra.rs / State::invalidate
+### Native_extra.rs / State::invalidate
 
 ```rust
 fn invalidate(&mut self, h: ObjectHandle) -> ()
@@ -2138,7 +2138,7 @@ fn invalidate(&mut self, h: ObjectHandle) -> ()
 | --- | --- | --- | --- | --- |
 | `condition` | `self.attention.is_some_and(\|(id, _)\| id == h.0)` | Local state/value operations | Handled | [22](../../crates/crysirror-krkr/src/native_extra.rs#L22) |
 
-### native_members.rs / default_key_down
+### Native_members.rs / default_key_down
 
 ```rust
 fn default_key_down(rt: &mut Rt, h: ObjectHandle, key: i64, shift: i64) -> Result<()>
@@ -2148,7 +2148,7 @@ fn default_key_down(rt: &mut Rt, h: ObjectHandle, key: i64, shift: i64) -> Resul
 | --- | --- | --- | --- | --- |
 | `condition` | `(key == VK_TAB && shift & TVP_SS_SHIFT != 0 && shift & (TVP_SS_ALT \| TVP_SS_CTRL) == 0) \|\| matches!(key, VK_LEFT \| VK_UP)` | Local state/value operations | Handled | [299](../../crates/crysirror-krkr/src/native_members.rs#L299) |
 
-### native_pad.rs / install
+### Native_pad.rs / install
 
 ```rust
 fn install(rt: &mut Rt) -> ()
@@ -2162,7 +2162,7 @@ fn install(rt: &mut Rt) -> ()
 | `condition` | `key == "fontSize"` | Variant::Integer | Handled | [217](../../crates/crysirror-krkr/src/native_pad.rs#L217) |
 | `condition` | `key == "fontHeight"` | Variant::Integer | Handled | [223](../../crates/crysirror-krkr/src/native_pad.rs#L223) |
 
-### native_pad.rs / poll
+### Native_pad.rs / poll
 
 ```rust
 fn poll(rt: &mut Rt, host: &mut dyn HostServices, client: ClientId) -> anyhow::Result<()>
@@ -2172,7 +2172,7 @@ fn poll(rt: &mut Rt, host: &mut dyn HostServices, client: ClientId) -> anyhow::R
 | --- | --- | --- | --- | --- |
 | `condition` | `number(&rt.host().pads.objects[&id], "showScrollBars") & 2 != 0` | serde_json::from_slice, host.query_engine, EngineQuery::UiInteraction, EngineQuery::UiWidget | Handled | [347](../../crates/crysirror-krkr/src/native_pad.rs#L347) |
 
-### native_rect.rs / edges
+### Native_rect.rs / edges
 
 ```rust
 fn edges(rt: &Rt, object: ObjectHandle) -> Result<Edges>
@@ -2182,7 +2182,7 @@ fn edges(rt: &Rt, object: ObjectHandle) -> Result<Edges>
 | --- | --- | --- | --- | --- |
 | `condition` | `!rt.object_valid(object) \|\| !rt.has_object_member(object, FIELDS[0]) \|\| !rt .object_class_infos(object) .iter() .any(\|name\| name == "Rect")` | TjsError::runtime | Unsupported: Rect instance required | [20](../../crates/crysirror-krkr/src/native_rect.rs#L20) |
 
-### native_rect.rs / install
+### Native_rect.rs / install
 
 ```rust
 fn install(rt: &mut Rt) -> ()
@@ -2202,7 +2202,7 @@ fn install(rt: &mut Rt) -> ()
 | `name` | `"equal"` | Local state/value operations | Handled | [232](../../crates/crysirror-krkr/src/native_rect.rs#L232) |
 | `name` | `_` | Local state/value operations | Handled | [233](../../crates/crysirror-krkr/src/native_rect.rs#L233) |
 
-### natives.rs / composite_source
+### Natives.rs / composite_source
 
 ```rust
 fn composite_source(
@@ -2228,7 +2228,7 @@ fn composite_source(
 | `(replace, dest.kind == 1, alpha_source)` | `(false, true, true)` | Local state/value operations | Handled | [3529](../../crates/crysirror-krkr/src/natives.rs#L3529) |
 | `(replace, dest.kind == 1, alpha_source)` | `(false, true, false)` | Local state/value operations | Handled | [3530](../../crates/crysirror-krkr/src/natives.rs#L3530) |
 
-### natives.rs / draw_face
+### Natives.rs / draw_face
 
 ```rust
 fn draw_face(rt: &Rt, h: ObjectHandle) -> i64
@@ -2240,7 +2240,7 @@ fn draw_face(rt: &Rt, h: ObjectHandle) -> i64
 | `rt.host().layers.get(&h.0).map_or(2, \|l\| l.kind)` | `12` | Local state/value operations | Handled | [2896](../../crates/crysirror-krkr/src/natives.rs#L2896) |
 | `rt.host().layers.get(&h.0).map_or(2, \|l\| l.kind)` | `_` | Local state/value operations | Handled | [2897](../../crates/crysirror-krkr/src/natives.rs#L2897) |
 
-### natives.rs / font_properties
+### Natives.rs / font_properties
 
 ```rust
 fn font_properties(rt: &mut Rt, font: ObjectHandle) -> ()
@@ -2252,7 +2252,7 @@ fn font_properties(rt: &mut Rt, font: ObjectHandle) -> ()
 | `*name` | `"height"` | Variant::Integer | Handled | [1703](../../crates/crysirror-krkr/src/natives.rs#L1703) |
 | `*name` | `_` | Variant::Integer | Handled | [1704](../../crates/crysirror-krkr/src/natives.rs#L1704) |
 
-### natives.rs / install_layer
+### Natives.rs / install_layer
 
 ```rust
 fn install_layer(rt: &mut Rt) -> ()
@@ -2263,7 +2263,7 @@ fn install_layer(rt: &mut Rt) -> ()
 | `condition` | `!(0..=31).contains(&kind)` | TjsError::runtime | Unsupported: invalid Layer.type | [1906](../../crates/crysirror-krkr/src/natives.rs#L1906) |
 | `condition` | `id == h.0` | TjsError::runtime | Unsupported: native parent cycle | [2637](../../crates/crysirror-krkr/src/natives.rs#L2637) |
 
-### natives.rs / install_scripts
+### Natives.rs / install_scripts
 
 ```rust
 fn install_scripts(rt: &mut Rt) -> ()
@@ -2273,7 +2273,7 @@ fn install_scripts(rt: &mut Rt) -> ()
 | --- | --- | --- | --- | --- |
 | `condition` | `name.to_ascii_lowercase().ends_with(".pbd") \|\| rt.host().storage()?.resolve(&name).is_some()` | Local state/value operations | Handled | [900](../../crates/crysirror-krkr/src/natives.rs#L900) |
 
-### natives.rs / install_window
+### Natives.rs / install_window
 
 ```rust
 fn install_window(rt: &mut Rt) -> ()
@@ -2286,7 +2286,7 @@ fn install_window(rt: &mut Rt) -> ()
 | `name` | `"maxWidth"` | Local state/value operations | Handled | [1259](../../crates/crysirror-krkr/src/natives.rs#L1259) |
 | `name` | `_` | Local state/value operations | Handled | [1260](../../crates/crysirror-krkr/src/natives.rs#L1260) |
 
-### natives.rs / layer_copy
+### Natives.rs / layer_copy
 
 ```rust
 fn layer_copy(
@@ -2311,7 +2311,7 @@ fn layer_copy(
 | `(atop, mode)` | `(true, m)` | Local state/value operations | Unsupported: {member} holdAlpha mode {m} / keep-alpha canvas blend for this operation mode | [3297](../../crates/crysirror-krkr/src/natives.rs#L3297) |
 | `condition` | `!matches!(mode, 2 \| 128) && atop_mode.is_none()` | Local state/value operations | Unsupported: {member} mode {mode} / canvas blend operation modes | [3314](../../crates/crysirror-krkr/src/natives.rs#L3314) |
 
-### natives.rs / layer_get_layer_at
+### Natives.rs / layer_get_layer_at
 
 ```rust
 fn layer_get_layer_at(rt: &mut Rt, t: Option<ObjectHandle>, a: Vec<Variant>) -> Result<Variant>
@@ -2323,7 +2323,7 @@ fn layer_get_layer_at(rt: &mut Rt, t: Option<ObjectHandle>, a: Vec<Variant>) -> 
 | `condition` | `kind == 1` | TjsError::runtime | Handled | [2817](../../crates/crysirror-krkr/src/natives.rs#L2817) |
 | `condition; under receiver=else: kind == 1` | `layer.kind == 1` | Local state/value operations | Handled | [2825](../../crates/crysirror-krkr/src/natives.rs#L2825) |
 
-### natives.rs / layer_instance_defaults
+### Natives.rs / layer_instance_defaults
 
 ```rust
 fn layer_instance_defaults(rt: &mut Rt, h: ObjectHandle, window: ObjectHandle) -> Result<()>
@@ -2333,7 +2333,7 @@ fn layer_instance_defaults(rt: &mut Rt, h: ObjectHandle, window: ObjectHandle) -
 | --- | --- | --- | --- | --- |
 | `condition` | `key == "__preLeft"` | Local state/value operations | Handled | [1800](../../crates/crysirror-krkr/src/natives.rs#L1800) |
 
-### natives.rs / layer_node_enabled_plain
+### Natives.rs / layer_node_enabled_plain
 
 ```rust
 fn layer_node_enabled_plain(rt: &Rt, h: ObjectHandle) -> Result<bool>
@@ -2343,7 +2343,7 @@ fn layer_node_enabled_plain(rt: &Rt, h: ObjectHandle) -> Result<bool>
 | --- | --- | --- | --- | --- |
 | `condition` | `!rt.object_member(ObjectHandle(id), "__lp_enabled").is_truthy()` | Local state/value operations | Handled | [148](../../crates/crysirror-krkr/src/natives.rs#L148) |
 
-### natives.rs / layer_operate_affine
+### Natives.rs / layer_operate_affine
 
 ```rust
 fn layer_operate_affine(rt: &mut Rt, t: Option<ObjectHandle>, a: Vec<Variant>) -> Result<Variant>
@@ -2353,7 +2353,7 @@ fn layer_operate_affine(rt: &mut Rt, t: Option<ObjectHandle>, a: Vec<Variant>) -
 | --- | --- | --- | --- | --- |
 | `condition` | `!matches!(mode, 2 \| 128)` | Local state/value operations | Unsupported: {M} mode {mode} / canvas blend operation modes | [3882](../../crates/crysirror-krkr/src/natives.rs#L3882) |
 
-### natives.rs / layer_operate_stretch
+### Natives.rs / layer_operate_stretch
 
 ```rust
 fn layer_operate_stretch(rt: &mut Rt, t: Option<ObjectHandle>, a: Vec<Variant>) -> Result<Variant>
@@ -2363,7 +2363,7 @@ fn layer_operate_stretch(rt: &mut Rt, t: Option<ObjectHandle>, a: Vec<Variant>) 
 | --- | --- | --- | --- | --- |
 | `condition` | `!matches!(mode, 2 \| 128)` | Local state/value operations | Unsupported: {M} mode {mode} / canvas blend operation modes | [3776](../../crates/crysirror-krkr/src/natives.rs#L3776) |
 
-### natives.rs / ps_blend
+### Natives.rs / ps_blend
 
 ```rust
 fn ps_blend(mode: i64) -> Option<crysirror_core::image_processing::PsBlend>
@@ -2389,7 +2389,7 @@ fn ps_blend(mode: i64) -> Option<crysirror_core::image_processing::PsBlend>
 | `mode` | `28` | Local state/value operations | Handled | [3426](../../crates/crysirror-krkr/src/natives.rs#L3426) |
 | `mode` | `_` | Local state/value operations | Return only: Boolean/optional result interpreted by the caller | [3427](../../crates/crysirror-krkr/src/natives.rs#L3427) |
 
-### piled_copy.rs / copy
+### Piled_copy.rs / copy
 
 ```rust
 fn copy(rt: &mut Rt, this: Option<ObjectHandle>, args: Vec<Variant>) -> Result<Variant>
@@ -2399,7 +2399,7 @@ fn copy(rt: &mut Rt, this: Option<ObjectHandle>, args: Vec<Variant>) -> Result<V
 | --- | --- | --- | --- | --- |
 | `condition` | `!raw_image && rt.host().layer(source)?.kind == 1` | Local state/value operations | Handled | [82](../../crates/crysirror-krkr/src/piled_copy.rs#L82) |
 
-### piled_copy.rs / validate_visible_profile
+### Piled_copy.rs / validate_visible_profile
 
 ```rust
 fn validate_visible_profile(
@@ -2418,7 +2418,7 @@ fn validate_visible_profile(
 | `kind` | `0 if !root && (layer.blank \|\| !layer.has_image)` | Local state/value operations | Empty handler: Original no-op status not established | [274](../../crates/crysirror-krkr/src/piled_copy.rs#L274) |
 | `kind` | `_` | Local state/value operations | Unsupported: Layer.piledCopy source type={kind} / normal-alpha or proven opaque source content | [275](../../crates/crysirror-krkr/src/piled_copy.rs#L275) |
 
-### plugin_ports/packinone.rs / data_pack_storage_name
+### Plugin_ports/packinone.rs / data_pack_storage_name
 
 ```rust
 fn data_pack_storage_name(name: &str) -> String
@@ -2428,7 +2428,7 @@ fn data_pack_storage_name(name: &str) -> String
 | --- | --- | --- | --- | --- |
 | `condition` | `name .rsplit_once('.') .is_some_and(\|(_, extension)\| extension.eq_ignore_ascii_case("pbd"))` | Local state/value operations | Handled | [1259](../../crates/crysirror-krkr/src/plugin_ports/packinone.rs#L1259) |
 
-### plugin_ports/packinone.rs / walk_png
+### Plugin_ports/packinone.rs / walk_png
 
 ```rust
 fn walk_png(bytes: &[u8], mut segment: impl FnMut(usize, &[u8], &[u8]) -> Option<()>) -> Option<usize>
@@ -2438,7 +2438,7 @@ fn walk_png(bytes: &[u8], mut segment: impl FnMut(usize, &[u8], &[u8]) -> Option
 | --- | --- | --- | --- | --- |
 | `condition` | `kind == b"IEND"` | Local state/value operations | Handled | [1251](../../crates/crysirror-krkr/src/plugin_ports/packinone.rs#L1251) |
 
-### plugin_ports/scripts_ex.rs / clone_scripts_value
+### Plugin_ports/scripts_ex.rs / clone_scripts_value
 
 ```rust
 fn clone_scripts_value(
@@ -2452,7 +2452,7 @@ fn clone_scripts_value(
 | --- | --- | --- | --- | --- |
 | `condition` | `!matches!(runtime.object_member(source, "clone"), Variant::Void) && let Ok(result) = runtime.call_object_method(source, "clone", Vec::new())` | Local state/value operations | Handled | [662](../../crates/crysirror-krkr/src/plugin_ports/scripts_ex.rs#L662) |
 
-### plugin_ports/win32_dialog.rs / message_box
+### Plugin_ports/win32_dialog.rs / message_box
 
 ```rust
 fn message_box(
@@ -2474,7 +2474,7 @@ fn message_box(
 | `kind & 0xF` | `other` | crate::natives::unsupported | Unsupported: {M} button set {other} / Win32 message box button sets 0..=6 | [441](../../crates/crysirror-krkr/src/plugin_ports/win32_dialog.rs#L441) |
 | `condition` | `kind & 0x4000 != 0` | crate::natives::unsupported | Unsupported: {M} MB_HELP / a dialog help callback | [448](../../crates/crysirror-krkr/src/plugin_ports/win32_dialog.rs#L448) |
 
-### plugin_ports/window_ex.rs / menu_item_property_get
+### Plugin_ports/window_ex.rs / menu_item_property_get
 
 ```rust
 fn menu_item_property_get(
@@ -2489,7 +2489,7 @@ fn menu_item_property_get(
 | `name` | `"rightJustify"` | Variant::Integer, i64::from | Handled | [1464](../../crates/crysirror-krkr/src/plugin_ports/window_ex.rs#L1464) |
 | `name` | `_` | Variant::Integer | Handled | [1468](../../crates/crysirror-krkr/src/plugin_ports/window_ex.rs#L1468) |
 
-### plugin_ports/window_ex.rs / menu_item_property_set
+### Plugin_ports/window_ex.rs / menu_item_property_set
 
 ```rust
 fn menu_item_property_set(
@@ -2509,7 +2509,7 @@ fn menu_item_property_set(
 | `name` | `"bmpUnchecked"` | Local state/value operations | Handled | [1530](../../crates/crysirror-krkr/src/plugin_ports/window_ex.rs#L1530) |
 | `name` | `_` | Local state/value operations | Handled | [1531](../../crates/crysirror-krkr/src/plugin_ports/window_ex.rs#L1531) |
 
-### plugin_ports/window_ex.rs / window_property_get
+### Plugin_ports/window_ex.rs / window_property_get
 
 ```rust
 fn window_property_get(
@@ -2526,7 +2526,7 @@ fn window_property_get(
 | `name` | `"exSystemMenu"` | Local state/value operations | Handled | [1398](../../crates/crysirror-krkr/src/plugin_ports/window_ex.rs#L1398) |
 | `name` | `_` | Local state/value operations | Handled | [1402](../../crates/crysirror-krkr/src/plugin_ports/window_ex.rs#L1402) |
 
-### plugin_ports/window_ex.rs / window_property_set
+### Plugin_ports/window_ex.rs / window_property_set
 
 ```rust
 fn window_property_set(
@@ -2548,7 +2548,7 @@ fn window_property_set(
 | `name` | `"exSystemMenu"` | Local state/value operations | Handled | [1437](../../crates/crysirror-krkr/src/plugin_ports/window_ex.rs#L1437) |
 | `name` | `_` | Local state/value operations | Empty handler: Original no-op status not established | [1445](../../crates/crysirror-krkr/src/plugin_ports/window_ex.rs#L1445) |
 
-### plugins.rs / canonical
+### Plugins.rs / canonical
 
 ```rust
 fn canonical(name: &str) -> Result<String>
@@ -2558,7 +2558,7 @@ fn canonical(name: &str) -> Result<String>
 | --- | --- | --- | --- | --- |
 | `condition` | `name.is_empty() \|\| name.len() > 128 \|\| name.contains('\0')` | TjsError::runtime | Unsupported: invalid native plugin name | [16](../../crates/crysirror-krkr/src/plugins.rs#L16) |
 
-### plugins.rs / install
+### Plugins.rs / install
 
 ```rust
 fn install(rt: &mut Rt, plugins: crysirror_tjs2::runtime::ObjectHandle) -> ()
@@ -2568,7 +2568,7 @@ fn install(rt: &mut Rt, plugins: crysirror_tjs2::runtime::ObjectHandle) -> ()
 | --- | --- | --- | --- | --- |
 | `condition` | `matches!(name.as_str(), "motionplayer.dll" \| "motionplayer_nod3d.dll" \| "emoteplayer.dll")` | crate::motion_plugin::install | Handled | [159](../../crates/crysirror-krkr/src/plugins.rs#L159) |
 
-### pointer.rs / apply
+### Pointer.rs / apply
 
 ```rust
 fn apply(rt: &mut Rt, target: ObjectHandle) -> ()
@@ -2578,7 +2578,7 @@ fn apply(rt: &mut Rt, target: ObjectHandle) -> ()
 | --- | --- | --- | --- | --- |
 | `condition` | `let Variant::Integer(v) = rt.object_member(ObjectHandle(id), "__cursor") && v != 0` | Local state/value operations | Handled | [292](../../crates/crysirror-krkr/src/pointer.rs#L292) |
 
-### pointer.rs / install
+### Pointer.rs / install
 
 ```rust
 fn install(rt: &mut Rt) -> ()
@@ -2591,7 +2591,7 @@ fn install(rt: &mut Rt) -> ()
 | `key` | `437..=479` | Local state/value operations | Handled | [181](../../crates/crysirror-krkr/src/pointer.rs#L181) |
 | `key` | `_` | Local state/value operations | Handled | [182](../../crates/crysirror-krkr/src/pointer.rs#L182) |
 
-### protect_plugin.rs / construct
+### Protect_plugin.rs / construct
 
 ```rust
 fn construct(rt: &mut Rt, h: ObjectHandle, a: Vec<Variant>) -> Result<()>
@@ -2601,7 +2601,7 @@ fn construct(rt: &mut Rt, h: ObjectHandle, a: Vec<Variant>) -> Result<()>
 | --- | --- | --- | --- | --- |
 | `condition` | `kind.is_empty() \|\| !kind.chars().all(\|c\| c.is_ascii_lowercase()) \|\| kind == "file"` | Local state/value operations | Unsupported: CompoundStorageMedia: invalid media type | [479](../../crates/crysirror-krkr/src/protect_plugin.rs#L479) |
 
-### psd_plugin.rs / PsdIndex::lookup
+### Psd_plugin.rs / PsdIndex::lookup
 
 ```rust
 fn lookup(&self, name: &str) -> Option<usize>
@@ -2611,7 +2611,7 @@ fn lookup(&self, name: &str) -> Option<usize>
 | --- | --- | --- | --- | --- |
 | `condition` | `let Some(rest) = name.strip_prefix("id/")` | self.ids.get | Handled | [79](../../crates/crysirror-krkr/src/psd_plugin.rs#L79) |
 
-### sound.rs / install
+### Sound.rs / install
 
 ```rust
 fn install(rt: &mut Rt) -> ()
@@ -2644,7 +2644,7 @@ fn install(rt: &mut Rt) -> ()
 | `name` | `"frequency"` | Local state/value operations | Handled | [569](../../crates/crysirror-krkr/src/sound.rs#L569) |
 | `name` | `_` | Local state/value operations | Unsupported: read-only sound property | [579](../../crates/crysirror-krkr/src/sound.rs#L579) |
 
-### sound.rs / Sounds::invalidate
+### Sound.rs / Sounds::invalidate
 
 ```rust
 fn invalidate(&mut self, object: usize) -> ()
@@ -2654,7 +2654,7 @@ fn invalidate(&mut self, object: usize) -> ()
 | --- | --- | --- | --- | --- |
 | `condition` | `matches!(op, Op::Release(id) if *id == object)` | Local state/value operations | Guard / allowlist: Predicate only; execution is defined by its caller | [83](../../crates/crysirror-krkr/src/sound.rs#L83) |
 
-### storage.rs / Storage::full_uri
+### Storage.rs / Storage::full_uri
 
 ```rust
 fn full_uri(&self, name: &str) -> Result<String>
@@ -2665,7 +2665,7 @@ fn full_uri(&self, name: &str) -> Result<String>
 | `condition` | `name.as_bytes().get(1) == Some(&b':')` | self.media.as_ref, self.root.is_empty | Partial: drive-relative native paths unsupported | [244](../../crates/crysirror-krkr/src/storage.rs#L244) |
 | `condition` | `name.starts_with("file://./")` | Local state/value operations | Handled | [272](../../crates/crysirror-krkr/src/storage.rs#L272) |
 
-### storage_plugins.rs / install_save_struct
+### Storage_plugins.rs / install_save_struct
 
 ```rust
 fn install_save_struct(rt: &mut Rt) -> ()
@@ -2675,7 +2675,7 @@ fn install_save_struct(rt: &mut Rt) -> ()
 | --- | --- | --- | --- | --- |
 | `condition` | `class_name == "Scripts" && method == "saveStruct2"` | Local state/value operations | Handled | [69](../../crates/crysirror-krkr/src/storage_plugins.rs#L69) |
 
-### text_render_plugin.rs / install
+### Text_render_plugin.rs / install
 
 ```rust
 fn install(rt: &mut Rt) -> ()
@@ -2690,7 +2690,7 @@ fn install(rt: &mut Rt) -> ()
 | `name` | `"timeScale"` | markup::finite | Handled | [371](../../crates/crysirror-krkr/src/text_render_plugin.rs#L371) |
 | `name` | `_` | Local state/value operations | Handled | [372](../../crates/crysirror-krkr/src/text_render_plugin.rs#L372) |
 
-### text_render_plugin.rs / output
+### Text_render_plugin.rs / output
 
 ```rust
 fn output(rt: &mut Rt, t: Option<ObjectHandle>, name: &str) -> Result<Variant>
@@ -2710,7 +2710,7 @@ fn output(rt: &mut Rt, t: Option<ObjectHandle>, name: &str) -> Result<Variant>
 | `name` | `"maxScrollOffset"` | Local state/value operations | Handled | [199](../../crates/crysirror-krkr/src/text_render_plugin.rs#L199) |
 | `name` | `_` | Variant::Integer | Handled | [200](../../crates/crysirror-krkr/src/text_render_plugin.rs#L200) |
 
-### transitions.rs / begin
+### Transitions.rs / begin
 
 ```rust
 fn begin(rt: &mut Rt, t: Option<ObjectHandle>, args: Vec<Variant>) -> Result<Variant>
@@ -2721,7 +2721,7 @@ fn begin(rt: &mut Rt, t: Option<ObjectHandle>, args: Vec<Variant>) -> Result<Var
 | `condition` | `name != "crossfade" && name != "universal" && !kaicho && !glitch` | Local state/value operations | Unsupported: transition {name} / an engine transition implementation | [68](../../crates/crysirror-krkr/src/transitions.rs#L68) |
 | `condition` | `name == "universal"` | TjsError::runtime | Handled | [125](../../crates/crysirror-krkr/src/transitions.rs#L125) |
 
-### transitions.rs / exchange_tree
+### Transitions.rs / exchange_tree
 
 ```rust
 fn exchange_tree(rt:&mut Rt,a:ObjectHandle,b:ObjectHandle,keep:bool) -> Result<()>
@@ -2735,7 +2735,7 @@ fn exchange_tree(rt:&mut Rt,a:ObjectHandle,b:ObjectHandle,keep:bool) -> Result<(
 | `condition` | `next[&child].0==Some(id)` | Local state/value operations | Handled | [373](../../crates/crysirror-krkr/src/transitions.rs#L373) |
 | `condition` | `next[&child].0==Some(id)&&!children.contains(&child)` | Local state/value operations | Handled | [376](../../crates/crysirror-krkr/src/transitions.rs#L376) |
 
-### varfile_plugin.rs / parts
+### Varfile_plugin.rs / parts
 
 ```rust
 fn parts(name: &str) -> Result<Vec<&str>>
@@ -2745,7 +2745,7 @@ fn parts(name: &str) -> Result<Vec<&str>>
 | --- | --- | --- | --- | --- |
 | `condition` | `name.len() > 4096 \|\| name.contains('\0') \|\| !is_uri(name)` | Local state/value operations | Unsupported: invalid URI | [21](../../crates/crysirror-krkr/src/varfile_plugin.rs#L21) |
 
-### varfile_plugin.rs / request
+### Varfile_plugin.rs / request
 
 ```rust
 fn request(rt: &mut Rt, request: StorageRequest) -> Result<Variant>
@@ -2756,7 +2756,7 @@ fn request(rt: &mut Rt, request: StorageRequest) -> Result<Variant>
 | `condition; under request.action=StorageAction::ReadBinary` | `!matches!(request.mode.as_str(), "" \| "b")` | Local state/value operations | Unsupported: offset/read stream modes are not mapped | [121](../../crates/crysirror-krkr/src/varfile_plugin.rs#L121) |
 | `condition; under request.action=StorageAction::WriteBinary(bytes)` | `!matches!(request.mode.as_str(), "" \| "b")` | Local state/value operations | Unsupported: offset/append stream modes are not mapped | [136](../../crates/crysirror-krkr/src/varfile_plugin.rs#L136) |
 
-### video.rs / drive
+### Video.rs / drive
 
 ```rust
 fn drive(rt: &mut Rt, host: &mut dyn HostServices, client: ClientId) -> anyhow::Result<()>
@@ -2768,7 +2768,7 @@ fn drive(rt: &mut Rt, host: &mut dyn HostServices, client: ClientId) -> anyhow::
 | `host.media_request(client, MediaRequest::Stop { id: media }); under request=Request::Stop(id)` | `Err(e) if e.to_string().contains("media handle not found")` | Local state/value operations | Empty handler: Original no-op status not established | [596](../../crates/crysirror-krkr/src/video.rs#L596) |
 | `host.media_request(client, MediaRequest::Stop { id: media }); under request=Request::Stop(id)` | `Err(e)` | Local state/value operations | Unsupported: Unconditional rejection | [597](../../crates/crysirror-krkr/src/video.rs#L597) |
 
-### video.rs / present
+### Video.rs / present
 
 ```rust
 fn present(rt: &mut Rt, h: ObjectHandle) -> anyhow::Result<()>
@@ -2778,7 +2778,7 @@ fn present(rt: &mut Rt, h: ObjectHandle) -> anyhow::Result<()>
 | --- | --- | --- | --- | --- |
 | `condition` | `mode == 1` | Local state/value operations | Handled | [482](../../crates/crysirror-krkr/src/video.rs#L482) |
 
-### wf_plugins.rs / oscillator
+### Wf_plugins.rs / oscillator
 
 ```rust
 fn oscillator(rt: &Rt, h: ObjectHandle, depth: u32) -> Result<Oscillator>
@@ -2798,7 +2798,7 @@ fn oscillator(rt: &Rt, h: ObjectHandle, depth: u32) -> Result<Oscillator>
 | `kind.as_str()` | `"loop"` | crate::wv_decoder::mono, f64::from | Handled | [471](../../crates/crysirror-krkr/src/wf_plugins.rs#L471) |
 | `kind.as_str()` | `other` | Local state/value operations | Unsupported: unknown oscillator kind {other} | [475](../../crates/crysirror-krkr/src/wf_plugins.rs#L475) |
 
-### wf_plugins.rs / stage
+### Wf_plugins.rs / stage
 
 ```rust
 fn stage(rt: &Rt, f: ObjectHandle, depth: u32) -> Result<Option<WaveFilter>>
@@ -2818,7 +2818,7 @@ fn stage(rt: &Rt, f: ObjectHandle, depth: u32) -> Result<Option<WaveFilter>>
 | `kind.as_str()` | `"vocoder"` | Local state/value operations | Handled | [638](../../crates/crysirror-krkr/src/wf_plugins.rs#L638) |
 | `kind.as_str()` | `other` | Local state/value operations | Unsupported: unknown wave filter kind {other} | [645](../../crates/crysirror-krkr/src/wf_plugins.rs#L645) |
 
-### compiler/mir.rs / MirModule::validate
+### Compiler/mir.rs / MirModule::validate
 
 ```rust
 fn validate(&self) -> Result<()>
@@ -2828,7 +2828,7 @@ fn validate(&self) -> Result<()>
 | --- | --- | --- | --- | --- |
 | `condition` | `self .sources .get(span.file.0 as usize) .is_none_or(\|source\| source.id != span.file)` | TjsError::mir | Unsupported: source span references an invalid file | [60](../../crates/crysirror-tjs2/src/compiler/mir.rs#L60) |
 
-### compiler/mir.rs / MirObject::validate_slot
+### Compiler/mir.rs / MirObject::validate_slot
 
 ```rust
 fn validate_slot(&self, slot: SlotId) -> Result<()>
@@ -2839,7 +2839,7 @@ fn validate_slot(&self, slot: SlotId) -> Result<()>
 | `condition; under slot=SlotId::Temp(id)` | `self .frame .temps .get(id.0 as usize) .is_some_and(\|temp\| temp.id == id)` | Local state/value operations | Handled | [604](../../crates/crysirror-tjs2/src/compiler/mir.rs#L604) |
 | `condition; under slot=SlotId::Local(id)` | `self .frame .locals .get(id.0 as usize) .is_some_and(\|local\| local.id == id)` | Local state/value operations | Handled | [616](../../crates/crysirror-tjs2/src/compiler/mir.rs#L616) |
 
-### frontend/hir.rs / Analyzer::find_binding
+### Frontend/hir.rs / Analyzer::find_binding
 
 ```rust
 fn find_binding(&self, name: &str) -> Option<syntax::BindingId>
@@ -2849,7 +2849,7 @@ fn find_binding(&self, name: &str) -> Option<syntax::BindingId>
 | --- | --- | --- | --- | --- |
 | `condition` | `self.bindings[binding.0].name == name` | Local state/value operations | Handled | [639](../../crates/crysirror-tjs2/src/frontend/hir.rs#L639) |
 
-### frontend/hir.rs / Analyzer::push_expr_tasks
+### Frontend/hir.rs / Analyzer::push_expr_tasks
 
 ```rust
 fn push_expr_tasks(
@@ -2864,7 +2864,7 @@ fn push_expr_tasks(
 | `condition; under &mut expr.kind=syntax::ExprKind::Unary { op, expr: inner }` | `matches!( op, syntax::UnaryOp::Delete \| syntax::UnaryOp::Increment \| syntax::UnaryOp::Decrement )` | Local state/value operations | Guard / allowlist: Predicate only; execution is defined by its caller | [536](../../crates/crysirror-tjs2/src/frontend/hir.rs#L536) |
 | `condition; under &mut expr.kind=syntax::ExprKind::Postfix { op, expr: inner }` | `matches!(op, syntax::UnaryOp::Increment \| syntax::UnaryOp::Decrement)` | Local state/value operations | Guard / allowlist: Predicate only; execution is defined by its caller | [584](../../crates/crysirror-tjs2/src/frontend/hir.rs#L584) |
 
-### frontend/lexer.rs / token_can_be_member_name
+### Frontend/lexer.rs / token_can_be_member_name
 
 ```rust
 fn token_can_be_member_name(kind: &TokenKind) -> bool
@@ -2874,7 +2874,7 @@ fn token_can_be_member_name(kind: &TokenKind) -> bool
 | --- | --- | --- | --- | --- |
 | `condition` | `matches!( kind, TokenKind::Ident(_) \| TokenKind::KwBreak \| TokenKind::KwCase \| TokenKind::KwCatch \| TokenKind::KwClass \| TokenKind::KwConst \| TokenKind::KwContinue \| TokenKind::KwDebugger \| TokenKind::KwDefault \| TokenKind::KwDelete \| TokenKind::KwDo \| TokenKind::KwElse \| TokenKind::KwEnum \| TokenKind::KwExport \| TokenKind::KwExtends \| TokenKind::KwFalse \| TokenKind::KwFinally \| TokenKind::KwFor \| TokenKind::KwFunction \| TokenKind::KwGlobal \| TokenKind::KwGoto \| TokenKind::KwGetter \| TokenKind::KwIf \| TokenKind::KwImport \| TokenKind::KwIn \| TokenKind::KwInContextOf \| TokenKind::KwInfinity \| TokenKind::KwInstanceOf \| TokenKind::KwInt \| TokenKind::KwInvalidate \| TokenKind::KwIsValid \| TokenKind::KwNan \| TokenKind::KwNew \| TokenKind::KwNull \| TokenKind::KwOctet \| TokenKind::KwPrivate \| TokenKind::KwProperty \| TokenKind::KwProtected \| TokenKind::KwPublic \| TokenKind::KwReal \| TokenKind::KwReturn \| TokenKind::KwSetter \| TokenKind::KwStatic \| TokenKind::KwString \| TokenKind::KwSuper \| TokenKind::KwSwitch \| TokenKind::KwSynchronized \| TokenKind::KwThis \| TokenKind::KwThrow \| TokenKind::KwTrue \| TokenKind::KwTry \| TokenKind::KwTypeOf \| TokenKind::KwVar \| TokenKind::KwVoid \| TokenKind::KwWhile \| TokenKind::KwWith )` | Local state/value operations | Guard / allowlist: Predicate only; execution is defined by its caller | [1699](../../crates/crysirror-tjs2/src/frontend/lexer.rs#L1699) |
 
-### frontend/lexer.rs / token_starts_case_header
+### Frontend/lexer.rs / token_starts_case_header
 
 ```rust
 fn token_starts_case_header(kind: &TokenKind, was_statement_start: bool) -> bool
@@ -2884,7 +2884,7 @@ fn token_starts_case_header(kind: &TokenKind, was_statement_start: bool) -> bool
 | --- | --- | --- | --- | --- |
 | `condition` | `matches!(kind, TokenKind::KwCase \| TokenKind::KwDefault)` | Local state/value operations | Guard / allowlist: Predicate only; execution is defined by its caller | [1884](../../crates/crysirror-tjs2/src/frontend/lexer.rs#L1884) |
 
-### frontend/lexer.rs / token_starts_control_header
+### Frontend/lexer.rs / token_starts_control_header
 
 ```rust
 fn token_starts_control_header(kind: &TokenKind, was_statement_start: bool) -> bool
@@ -2894,7 +2894,7 @@ fn token_starts_control_header(kind: &TokenKind, was_statement_start: bool) -> b
 | --- | --- | --- | --- | --- |
 | `condition` | `matches!( kind, TokenKind::KwIf \| TokenKind::KwWhile \| TokenKind::KwFor \| TokenKind::KwWith \| TokenKind::KwSwitch \| TokenKind::KwCatch \| TokenKind::KwSynchronized )` | Local state/value operations | Guard / allowlist: Predicate only; execution is defined by its caller | [1867](../../crates/crysirror-tjs2/src/frontend/lexer.rs#L1867) |
 
-### frontend/lexer.rs / token_starts_for_header
+### Frontend/lexer.rs / token_starts_for_header
 
 ```rust
 fn token_starts_for_header(kind: &TokenKind, was_statement_start: bool) -> bool
@@ -2904,7 +2904,7 @@ fn token_starts_for_header(kind: &TokenKind, was_statement_start: bool) -> bool
 | --- | --- | --- | --- | --- |
 | `condition` | `matches!(kind, TokenKind::KwFor)` | Local state/value operations | Guard / allowlist: Predicate only; execution is defined by its caller | [1880](../../crates/crysirror-tjs2/src/frontend/lexer.rs#L1880) |
 
-### frontend/lexer.rs / token_starts_statement_after
+### Frontend/lexer.rs / token_starts_statement_after
 
 ```rust
 fn token_starts_statement_after(
@@ -2919,7 +2919,7 @@ fn token_starts_statement_after(
 | --- | --- | --- | --- | --- |
 | `condition` | `matches!( kind, TokenKind::Semicolon \| TokenKind::LeftBrace \| TokenKind::RightBrace \| TokenKind::KwDo \| TokenKind::KwElse \| TokenKind::KwFinally \| TokenKind::KwPrivate \| TokenKind::KwProtected \| TokenKind::KwPublic \| TokenKind::KwStatic )` | Local state/value operations | Guard / allowlist: Predicate only; execution is defined by its caller | [1899](../../crates/crysirror-tjs2/src/frontend/lexer.rs#L1899) |
 
-### frontend/lexer.rs / CaseHeaderContext::observe
+### Frontend/lexer.rs / CaseHeaderContext::observe
 
 ```rust
 fn observe(&mut self, kind: &TokenKind) -> bool
@@ -2935,7 +2935,7 @@ fn observe(&mut self, kind: &TokenKind) -> bool
 | `kind` | `TokenKind::RightBracket` | self.bracket_depth.saturating_sub | Handled | [257](../../crates/crysirror-tjs2/src/frontend/lexer.rs#L257) |
 | `kind` | `_` | Local state/value operations | Empty handler: Original no-op status not established | [260](../../crates/crysirror-tjs2/src/frontend/lexer.rs#L260) |
 
-### frontend/parser.rs / Parser::call_arg_trailing_star_pos
+### Frontend/parser.rs / Parser::call_arg_trailing_star_pos
 
 ```rust
 fn call_arg_trailing_star_pos(&self) -> Option<usize>
@@ -2945,7 +2945,7 @@ fn call_arg_trailing_star_pos(&self) -> Option<usize>
 | --- | --- | --- | --- | --- |
 | `condition` | `paren_depth == 0 && bracket_depth == 0 && brace_depth == 0 && matches!( &token.kind, TokenKind::Comma \| TokenKind::RightParen \| TokenKind::Eof )` | Local state/value operations | Handled | [1459](../../crates/crysirror-tjs2/src/frontend/parser.rs#L1459) |
 
-### frontend/parser.rs / Parser::parse_function_expression
+### Frontend/parser.rs / Parser::parse_function_expression
 
 ```rust
 fn parse_function_expression(&mut self) -> Result<Expr>
@@ -2955,7 +2955,7 @@ fn parse_function_expression(&mut self) -> Result<Expr>
 | --- | --- | --- | --- | --- |
 | `condition` | `matches!(self.nth(1).kind, TokenKind::Ident(_))` | TjsError::parse, self.nth | Unsupported: function expressions are anonymous in TJS2 | [1105](../../crates/crysirror-tjs2/src/frontend/parser.rs#L1105) |
 
-### runtime/builtins.rs / array_sort
+### Runtime/builtins.rs / array_sort
 
 ```rust
 fn array_sort(
@@ -2969,7 +2969,7 @@ fn array_sort(
 | --- | --- | --- | --- | --- |
 | `condition` | `!runtime.heap[handle.0].array_sort_by(\|lhs, rhs\| array_sort_less(lhs, rhs, mode))?` | TjsError::runtime | Unsupported: Array.sort called on a non-array object | [886](../../crates/crysirror-tjs2/src/runtime/builtins.rs#L886) |
 
-### runtime/mod.rs / Runtime<H>::is_dictionary_instance
+### Runtime/mod.rs / Runtime<H>::is_dictionary_instance
 
 ```rust
 fn is_dictionary_instance(&self, object: ObjectHandle) -> bool
@@ -2979,7 +2979,7 @@ fn is_dictionary_instance(&self, object: ObjectHandle) -> bool
 | --- | --- | --- | --- | --- |
 | `condition` | `matches!( self.heap[object.0].kind, ObjectKind::NativeFunction { .. } \| ObjectKind::VmNativeFunction { .. } \| ObjectKind::InterCode { context: BytecodeContextType::Class, .. } )` | Local state/value operations | Handled | [625](../../crates/crysirror-tjs2/src/runtime/mod.rs#L625) |
 
-### runtime/mod.rs / Runtime<H>::set_shared_native
+### Runtime/mod.rs / Runtime<H>::set_shared_native
 
 ```rust
 fn set_shared_native(
@@ -2995,7 +2995,7 @@ fn set_shared_native(
 | --- | --- | --- | --- | --- |
 | `condition; under self.shared_natives.get(key)=None` | `let ObjectKind::NativeFunction { id, .. } = self.heap[handle.0].kind` | self.native_call_trace.native_names.get_mut | Handled | [1791](../../crates/crysirror-tjs2/src/runtime/mod.rs#L1791) |
 
-### runtime/mod.rs / Runtime<H>::write_storage_binary
+### Runtime/mod.rs / Runtime<H>::write_storage_binary
 
 ```rust
 fn write_storage_binary(&mut self, name: &str, mode: &str, bytes: &[u8]) -> Result<()>
@@ -3005,7 +3005,7 @@ fn write_storage_binary(&mut self, name: &str, mode: &str, bytes: &[u8]) -> Resu
 | --- | --- | --- | --- | --- |
 | `condition` | `!name.split_once("://").is_some_and(\|(scheme, _)\| { self.storage_media .contains_key(&scheme.to_ascii_lowercase()) })` | self.host.write_binary | Handled | [515](../../crates/crysirror-tjs2/src/runtime/mod.rs#L515) |
 
-### runtime/mod.rs / Runtime<H>::write_storage_text
+### Runtime/mod.rs / Runtime<H>::write_storage_text
 
 ```rust
 fn write_storage_text(&mut self, name: &str, mode: &str, text: &str) -> Result<()>
@@ -3015,7 +3015,7 @@ fn write_storage_text(&mut self, name: &str, mode: &str, text: &str) -> Result<(
 | --- | --- | --- | --- | --- |
 | `condition` | `!name.split_once("://").is_some_and(\|(scheme, _)\| { self.storage_media .contains_key(&scheme.to_ascii_lowercase()) })` | self.host.write_text | Handled | [501](../../crates/crysirror-tjs2/src/runtime/mod.rs#L501) |
 
-### runtime/object.rs / Object::get_raw
+### Runtime/object.rs / Object::get_raw
 
 ```rust
 fn get_raw(&self, name: &str) -> Option<Variant>
@@ -3025,7 +3025,7 @@ fn get_raw(&self, name: &str) -> Option<Variant>
 | --- | --- | --- | --- | --- |
 | `condition; under &self.kind=ObjectKind::Array { elements }` | `name == "count" \|\| name == "length"` | Variant::Integer | Handled | [70](../../crates/crysirror-tjs2/src/runtime/object.rs#L70) |
 
-### runtime/object.rs / Object::set
+### Runtime/object.rs / Object::set
 
 ```rust
 fn set(&mut self, name: impl Into<String>, value: Variant) -> ()
@@ -3035,7 +3035,7 @@ fn set(&mut self, name: impl Into<String>, value: Variant) -> ()
 | --- | --- | --- | --- | --- |
 | `condition` | `let ObjectKind::Array { elements } = &mut self.kind && (name == "count" \|\| name == "length")` | self.sync_array_members | Handled | [151](../../crates/crysirror-tjs2/src/runtime/object.rs#L151) |
 
-### vm/dispatch.rs / Vm<'bc, 'rt, H>::call_primary_class_method
+### Vm/dispatch.rs / Vm<'bc, 'rt, H>::call_primary_class_method
 
 ```rust
 fn call_primary_class_method(
@@ -3050,7 +3050,7 @@ fn call_primary_class_method(
 | --- | --- | --- | --- | --- |
 | `condition` | `!matches!( self.runtime.heap[class_handle.0].kind, ObjectKind::InterCode { context: BytecodeContextType::Class, .. } )` | Local state/value operations | Handled | [2143](../../crates/crysirror-tjs2/src/vm/dispatch.rs#L2143) |
 
-### vm/dispatch.rs / Vm<'bc, 'rt, H>::call_secondary_class_method
+### Vm/dispatch.rs / Vm<'bc, 'rt, H>::call_secondary_class_method
 
 ```rust
 fn call_secondary_class_method(
@@ -3065,7 +3065,7 @@ fn call_secondary_class_method(
 | --- | --- | --- | --- | --- |
 | `condition` | `!matches!( self.runtime.heap[class_handle.0].kind, ObjectKind::InterCode { context: BytecodeContextType::Class, .. } )` | Local state/value operations | Handled | [2094](../../crates/crysirror-tjs2/src/vm/dispatch.rs#L2094) |
 
-### vm/dispatch.rs / Vm<'bc, 'rt, H>::call_string_method
+### Vm/dispatch.rs / Vm<'bc, 'rt, H>::call_string_method
 
 ```rust
 fn call_string_method(
@@ -3094,7 +3094,7 @@ fn call_string_method(
 | `name` | `"repeat"` | TjsError::bad_param_count, Variant::String, String::new | Handled | [2964](../../crates/crysirror-tjs2/src/vm/dispatch.rs#L2964) |
 | `name` | `_` | TjsError::member_not_found | Unsupported: Unconditional rejection | [2978](../../crates/crysirror-tjs2/src/vm/dispatch.rs#L2978) |
 
-### vm/dispatch.rs / Vm<'bc, 'rt, H>::class_chain_owner
+### Vm/dispatch.rs / Vm<'bc, 'rt, H>::class_chain_owner
 
 ```rust
 fn class_chain_owner(
@@ -3108,7 +3108,7 @@ fn class_chain_owner(
 | --- | --- | --- | --- | --- |
 | `condition` | `self.runtime.heap[class_handle.0].get_raw(name).is_some()` | Local state/value operations | Handled | [1987](../../crates/crysirror-tjs2/src/vm/dispatch.rs#L1987) |
 
-### vm/dispatch.rs / Vm<'bc, 'rt, H>::class_chain_provides_member
+### Vm/dispatch.rs / Vm<'bc, 'rt, H>::class_chain_provides_member
 
 ```rust
 fn class_chain_provides_member(&mut self, handle: ObjectHandle, name: &str) -> Result<bool>
@@ -3118,7 +3118,7 @@ fn class_chain_provides_member(&mut self, handle: ObjectHandle, name: &str) -> R
 | --- | --- | --- | --- | --- |
 | `condition` | `self.runtime.heap[class_handle.0].get_raw(name).is_some()` | Local state/value operations | Handled | [2702](../../crates/crysirror-tjs2/src/vm/dispatch.rs#L2702) |
 
-### vm/dispatch.rs / Vm<'bc, 'rt, H>::class_member_for_call
+### Vm/dispatch.rs / Vm<'bc, 'rt, H>::class_member_for_call
 
 ```rust
 fn class_member_for_call(
@@ -3133,7 +3133,7 @@ fn class_member_for_call(
 | --- | --- | --- | --- | --- |
 | `condition` | `let Some(member) = self.runtime.heap[class_handle.0].get_raw(name)` | self.bind_proxy_value | Handled | [2006](../../crates/crysirror-tjs2/src/vm/dispatch.rs#L2006) |
 
-### vm/dispatch.rs / Vm<'bc, 'rt, H>::class_member_owner
+### Vm/dispatch.rs / Vm<'bc, 'rt, H>::class_member_owner
 
 ```rust
 fn class_member_owner(
@@ -3148,7 +3148,7 @@ fn class_member_owner(
 | --- | --- | --- | --- | --- |
 | `condition` | `self.runtime.heap[class_handle.0].get_raw(name).is_some()` | Local state/value operations | Handled | [1881](../../crates/crysirror-tjs2/src/vm/dispatch.rs#L1881) |
 
-### vm/dispatch.rs / Vm<'bc, 'rt, H>::default_prop_get
+### Vm/dispatch.rs / Vm<'bc, 'rt, H>::default_prop_get
 
 ```rust
 fn default_prop_get(
@@ -3163,7 +3163,7 @@ fn default_prop_get(
 | `condition` | `let ObjectKind::InterCode { file_id, object_index, context: BytecodeContextType::Property, } = self.runtime.heap[handle.0].kind` | self.runtime.script_file, self.effective_member_this, self.execute_file_object_with_this, Vec::new, TjsError::access_denied | Unsupported: Unconditional rejection | [786](../../crates/crysirror-tjs2/src/vm/dispatch.rs#L786) |
 | `condition` | `let ObjectKind::NativeProperty { id, access } = self.runtime.heap[handle.0].kind` | TjsError::access_denied, TjsError::runtime, self.effective_member_this | Handled | [808](../../crates/crysirror-tjs2/src/vm/dispatch.rs#L808) |
 
-### vm/dispatch.rs / Vm<'bc, 'rt, H>::default_prop_set
+### Vm/dispatch.rs / Vm<'bc, 'rt, H>::default_prop_set
 
 ```rust
 fn default_prop_set(
@@ -3179,7 +3179,7 @@ fn default_prop_set(
 | `condition` | `let ObjectKind::InterCode { file_id, object_index, context: BytecodeContextType::Property, } = self.runtime.heap[handle.0].kind` | self.runtime.script_file, self.effective_member_this, self.execute_file_object_with_this, TjsError::access_denied | Unsupported: Unconditional rejection | [835](../../crates/crysirror-tjs2/src/vm/dispatch.rs#L835) |
 | `condition` | `let ObjectKind::NativeProperty { id, access } = self.runtime.heap[handle.0].kind` | TjsError::access_denied, TjsError::runtime, self.effective_member_this | Handled | [852](../../crates/crysirror-tjs2/src/vm/dispatch.rs#L852) |
 
-### vm/dispatch.rs / Vm<'bc, 'rt, H>::execute_update_property
+### Vm/dispatch.rs / Vm<'bc, 'rt, H>::execute_update_property
 
 ```rust
 fn execute_update_property(
@@ -3197,7 +3197,7 @@ fn execute_update_property(
 | `inst.opcode` | `21 \| 25` | self.default_prop_get, self.default_prop_set | Handled | [1198](../../crates/crysirror-tjs2/src/vm/dispatch.rs#L1198) |
 | `inst.opcode` | `_` | Local state/value operations | Handled | [1209](../../crates/crysirror-tjs2/src/vm/dispatch.rs#L1209) |
 
-### vm/dispatch.rs / Vm<'bc, 'rt, H>::handle_class_name_matches
+### Vm/dispatch.rs / Vm<'bc, 'rt, H>::handle_class_name_matches
 
 ```rust
 fn handle_class_name_matches(&self, handle: ObjectHandle, name: &str) -> bool
@@ -3207,7 +3207,7 @@ fn handle_class_name_matches(&self, handle: ObjectHandle, name: &str) -> bool
 | --- | --- | --- | --- | --- |
 | `condition` | `self.runtime.heap[handle.0] .class_infos .iter() .any(\|info\| info == name)` | Local state/value operations | Handled | [3182](../../crates/crysirror-tjs2/src/vm/dispatch.rs#L3182) |
 
-### vm/dispatch.rs / Vm<'bc, 'rt, H>::instance_of
+### Vm/dispatch.rs / Vm<'bc, 'rt, H>::instance_of
 
 ```rust
 fn instance_of(&mut self, value: &Variant, class_name: &str) -> Result<bool>
@@ -3217,7 +3217,7 @@ fn instance_of(&mut self, value: &Variant, class_name: &str) -> Result<bool>
 | --- | --- | --- | --- | --- |
 | `condition` | `class_name == "Class" && matches!( self.runtime.heap[handle.0].kind, ObjectKind::InterCode { context: BytecodeContextType::Class, .. } )` | Local state/value operations | Handled | [3288](../../crates/crysirror-tjs2/src/vm/dispatch.rs#L3288) |
 
-### vm/dispatch.rs / Vm<'bc, 'rt, H>::is_class_in_instance_chain
+### Vm/dispatch.rs / Vm<'bc, 'rt, H>::is_class_in_instance_chain
 
 ```rust
 fn is_class_in_instance_chain(
@@ -3231,7 +3231,7 @@ fn is_class_in_instance_chain(
 | --- | --- | --- | --- | --- |
 | `condition` | `matches!( self.runtime.heap[class_handle.0].kind, ObjectKind::InterCode { context: BytecodeContextType::Class, .. } )` | Local state/value operations | Handled | [2046](../../crates/crysirror-tjs2/src/vm/dispatch.rs#L2046) |
 
-### vm/dispatch.rs / Vm<'bc, 'rt, H>::member_in_super_chain
+### Vm/dispatch.rs / Vm<'bc, 'rt, H>::member_in_super_chain
 
 ```rust
 fn member_in_super_chain(
@@ -3245,7 +3245,7 @@ fn member_in_super_chain(
 | --- | --- | --- | --- | --- |
 | `condition` | `let Some(value) = self.runtime.heap[class_handle.0].get_raw(name)` | Local state/value operations | Handled | [768](../../crates/crysirror-tjs2/src/vm/dispatch.rs#L768) |
 
-### vm/dispatch.rs / Vm<'bc, 'rt, H>::octet_property
+### Vm/dispatch.rs / Vm<'bc, 'rt, H>::octet_property
 
 ```rust
 fn octet_property(&self, value: &[u8], member: MemberKind<'_>) -> Result<Variant>
@@ -3255,7 +3255,7 @@ fn octet_property(&self, value: &[u8], member: MemberKind<'_>) -> Result<Variant
 | --- | --- | --- | --- | --- |
 | `condition; under member=MemberKind::Name(name)` | `name == "length"` | Variant::Integer | Handled | [1098](../../crates/crysirror-tjs2/src/vm/dispatch.rs#L1098) |
 
-### vm/dispatch.rs / Vm<'bc, 'rt, H>::operate_property
+### Vm/dispatch.rs / Vm<'bc, 'rt, H>::operate_property
 
 ```rust
 fn operate_property(
@@ -3272,7 +3272,7 @@ fn operate_property(
 | --- | --- | --- | --- | --- |
 | `condition` | `self.runtime.is_dictionary_instance(handle) && !self.runtime.heap[handle.0].call_missing && self.runtime.heap[handle.0].get_raw(&name).is_none()` | self.prop_set, DispatchFlags::ensure | Handled | [1322](../../crates/crysirror-tjs2/src/vm/dispatch.rs#L1322) |
 
-### vm/dispatch.rs / Vm<'bc, 'rt, H>::prop_get_handle
+### Vm/dispatch.rs / Vm<'bc, 'rt, H>::prop_get_handle
 
 ```rust
 fn prop_get_handle(
@@ -3292,7 +3292,7 @@ fn prop_get_handle(
 | `condition` | `let Some(this_obj) = bind_this && !flags.must_exist && !flags.no_bound_instance_fallback && let Some(value) = self.runtime.heap[this_obj.0].get_raw(name) && !self.runtime.variant_is_property(&value)` | Local state/value operations | Handled | [272](../../crates/crysirror-tjs2/src/vm/dispatch.rs#L272) |
 | `condition` | `bind_this.is_none() && let Variant::Object(native) = &value && matches!( self.runtime.heap[native.0].kind, ObjectKind::NativeFunction { constructable: false, .. } \| ObjectKind::VmNativeFunction { .. } )` | self.is_class_object, self.bind_proxy_value | Handled | [319](../../crates/crysirror-tjs2/src/vm/dispatch.rs#L319) |
 
-### vm/dispatch.rs / Vm<'bc, 'rt, H>::prop_set_handle
+### Vm/dispatch.rs / Vm<'bc, 'rt, H>::prop_set_handle
 
 ```rust
 fn prop_set_handle(
@@ -3312,7 +3312,7 @@ fn prop_set_handle(
 | `condition` | `let Some(existing) = self.runtime.heap[class_handle.0].get_raw(name) && self .property_setter(existing, value.clone(), receiver)? .is_some()` | Local state/value operations | Handled | [590](../../crates/crysirror-tjs2/src/vm/dispatch.rs#L590) |
 | `condition` | `self.runtime.heap[handle.0].array_negative_index_after_wrap(name)` | TjsError::member_not_found | Unsupported: Unconditional rejection | [629](../../crates/crysirror-tjs2/src/vm/dispatch.rs#L629) |
 
-### vm/dispatch.rs / Vm<'bc, 'rt, H>::register_object_members
+### Vm/dispatch.rs / Vm<'bc, 'rt, H>::register_object_members
 
 ```rust
 fn register_object_members(
@@ -3326,7 +3326,7 @@ fn register_object_members(
 | --- | --- | --- | --- | --- |
 | `condition` | `self.runtime.heap[dest.0].call_missing && self.runtime.heap[dest.0].get_raw(&name).is_none() && self.call_set_missing(dest, &name, value.clone())?` | Local state/value operations | Handled | [3379](../../crates/crysirror-tjs2/src/vm/dispatch.rs#L3379) |
 
-### vm/dispatch.rs / Vm<'bc, 'rt, H>::secondary_class_member_for_call
+### Vm/dispatch.rs / Vm<'bc, 'rt, H>::secondary_class_member_for_call
 
 ```rust
 fn secondary_class_member_for_call(
@@ -3343,7 +3343,7 @@ fn secondary_class_member_for_call(
 | `condition` | `!matches!( self.runtime.heap[class_handle.0].kind, ObjectKind::InterCode { context: BytecodeContextType::Class, .. } )` | Local state/value operations | Handled | [1811](../../crates/crysirror-tjs2/src/vm/dispatch.rs#L1811) |
 | `condition` | `let Some(member) = self.runtime.heap[class_handle.0].get_raw(name)` | self.bind_proxy_value | Handled | [1820](../../crates/crysirror-tjs2/src/vm/dispatch.rs#L1820) |
 
-### vm/dispatch.rs / Vm<'bc, 'rt, H>::string_property
+### Vm/dispatch.rs / Vm<'bc, 'rt, H>::string_property
 
 ```rust
 fn string_property(&self, value: &str, member: MemberKind<'_>) -> Result<Variant>
@@ -3353,7 +3353,7 @@ fn string_property(&self, value: &str, member: MemberKind<'_>) -> Result<Variant
 | --- | --- | --- | --- | --- |
 | `condition; under member=MemberKind::Name(name)` | `name == "length"` | Variant::Integer | Handled | [1055](../../crates/crysirror-tjs2/src/vm/dispatch.rs#L1055) |
 
-### vm/mod.rs / Vm<'bc, 'rt, H>::execute_instruction
+### Vm/mod.rs / Vm<'bc, 'rt, H>::execute_instruction
 
 ```rust
 fn execute_instruction(&mut self, ctx: InstructionContext<'_>) -> Result<Step>
@@ -3369,7 +3369,7 @@ fn execute_instruction(&mut self, ctx: InstructionContext<'_>) -> Result<Step>
 | `condition; under inst.opcode=125` | `let Ok(getter_handle) = self.resolve_object(info.clone()) && matches!( self.runtime.heap[object_handle.0].kind, ObjectKind::InterCode { context: BytecodeContextType::Class, .. } ) && matches!( self.runtime.heap[getter_handle.0].kind, ObjectKind::InterCode { context: BytecodeContextType::SuperClassGetter, .. } )` | TjsError::runtime, self.apply_class_extender, Step::Next | Handled | [1186](../../crates/crysirror-tjs2/src/vm/mod.rs#L1186) |
 | `inst.opcode` | `_` | TjsError::runtime | Unsupported: opcode {} ({}) is not implemented in the VM | [1238](../../crates/crysirror-tjs2/src/vm/mod.rs#L1238) |
 
-### vm/mod.rs / Vm<'bc, 'rt, H>::merge_nested_suspend
+### Vm/mod.rs / Vm<'bc, 'rt, H>::merge_nested_suspend
 
 ```rust
 fn merge_nested_suspend(&mut self, stack: &mut Vec<CallFrame>, outer: CallFrame, pc: usize) -> ()
@@ -3379,7 +3379,7 @@ fn merge_nested_suspend(&mut self, stack: &mut Vec<CallFrame>, outer: CallFrame,
 | --- | --- | --- | --- | --- |
 | `condition` | `forward && matches!(inst.opcode, 99..=101)` | Local state/value operations | Handled | [800](../../crates/crysirror-tjs2/src/vm/mod.rs#L800) |
 
-### vm/mod.rs / Vm<'bc, 'rt, H>::run_call_stack
+### Vm/mod.rs / Vm<'bc, 'rt, H>::run_call_stack
 
 ```rust
 fn run_call_stack(&mut self, mut stack: Vec<CallFrame>, base_depth: usize) -> Result<Variant>
@@ -3390,7 +3390,7 @@ fn run_call_stack(&mut self, mut stack: Vec<CallFrame>, base_depth: usize) -> Re
 | `condition; under self.execute_instruction(InstructionContext { object: &call_frame.object, object_handle: call_frame.object_handle, frame: &mut call_frame.frame, inst: &call_frame.instructions[pc], index: pc, next_pc, jump: &call_frame.jump, })=Ok(Step::Next(next))` | `matches!(inst_opcode, 103 \| 107 \| 115)` | Local state/value operations | Handled | [374](../../crates/crysirror-tjs2/src/vm/mod.rs#L374) |
 | `condition; under self.execute_instruction(InstructionContext { object: &call_frame.object, object_handle: call_frame.object_handle, frame: &mut call_frame.frame, inst: &call_frame.instructions[pc], index: pc, next_pc, jump: &call_frame.jump, })=Err(error)` | `self.runtime.suspended_call.is_some() && matches!(inst_opcode, 99..=102)` | self.merge_nested_suspend | Handled | [422](../../crates/crysirror-tjs2/src/vm/mod.rs#L422) |
 
-### vm/opcode.rs / binary_family
+### Vm/opcode.rs / binary_family
 
 ```rust
 fn binary_family(opcode: u8) -> BinaryFamily
@@ -3414,7 +3414,7 @@ fn binary_family(opcode: u8) -> BinaryFamily
 | `(opcode - 26) / 4` | `13` | Local state/value operations | Handled | [77](../../crates/crysirror-tjs2/src/vm/opcode.rs#L77) |
 | `(opcode - 26) / 4` | `_` | Local state/value operations | Handled | [78](../../crates/crysirror-tjs2/src/vm/opcode.rs#L78) |
 
-### vm/opcode.rs / opcode_form
+### Vm/opcode.rs / opcode_form
 
 ```rust
 fn opcode_form(opcode: u8) -> OpcodeForm

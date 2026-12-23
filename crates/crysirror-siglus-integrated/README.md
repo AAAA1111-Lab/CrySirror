@@ -49,7 +49,7 @@ storage providers, native desktop configuration/tool windows, full raw gamepad/
 IME forwarding and optimized GPU interop need their own host work and evidence.
 The retained legacy platform-shell modules are not the CrySirror app entry point.
 Compilation/launch is not a claim of exhaustive game or hardware compatibility.
-See [the dated validation](../../docs/validation/siglus-integrated.md) for observed
+See the dated validation for observed
 release/offscreen results.
 
 The previous `crysirror-siglus-vm` extraction implementation remains available

@@ -1,15 +1,6 @@
 # ADR 0077: immutable audio resources and native retained-source replay
 
-Date: 2026-10-27. Status: implemented bounded profile.
-Follows ADR 0050 and 0069–0076. Actual local results are recorded in [archived validation log](https://github.com/xmoezzz/CrySirror/blob/f838310b3951eebe49a072a7fe4813c2a8dcacec/STATUS.md).
-
-## Follow-up implementation (updated 2026-11-03)
-
-Native PCM/SE/KOE/PCMCH, worker mixing/output, geometry instances and direct Doppler were added later. Full native discovery, DSP-history snapshots and higher-order transport remain open.
-
-Follow-ups: [ADR 0078](0078-mix-groups-and-siglus-pcm-se.md), [ADR 0079](0079-worker-final-audio-frames.md), [ADR 0080](0080-async-output-worker-and-bounded-pcm-transfer.md), [ADR 0081](0081-prepared-voice-compression-and-siglus-koe.md), [ADR 0082](0082-acoustic-instance-snapshots.md), [ADR 0083](0083-shared-transport-and-siglus-pcmch.md), [ADR 0084](0084-kinematic-doppler-and-motion-capture.md).
-The original checkpoint evidence and remaining-boundary paragraphs below retain
-their dated scope. They must not be read as an engine-wide current missing list.
+Status: accepted.
 
 ## Engine ownership
 

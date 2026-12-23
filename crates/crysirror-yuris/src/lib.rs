@@ -14,6 +14,7 @@ mod yst_input;
 mod yst_pointer;
 mod yst_raster;
 mod yst_syntax;
+mod yssd;
 mod yst_ui;
 
 use anyhow::{Result, ensure};

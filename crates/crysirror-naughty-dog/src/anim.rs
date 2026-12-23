@@ -867,7 +867,7 @@ pub fn joint_partners(names: &[String]) -> Vec<usize> {
 /// and `apReference` are reflected the same way. The mirrored states'
 /// clips (`ledge-shimmy-left` plays `ledge-grab-shuffle-r-hurt`) are
 /// built this way; the native `SKELETON_FLIPDATA` joint-pair programs are
-/// not decoded (SATD-nd-retail-runtime).
+/// not decoded.
 pub fn mirror(clip: &Clip, skel: &crate::skeleton::Skeleton) -> Clip {
     use glam::Mat4;
     let n = skel.names.len();

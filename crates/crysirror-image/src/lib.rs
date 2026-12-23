@@ -22,6 +22,7 @@ pub mod pna;
 pub mod psd;
 pub mod pvr;
 pub mod nine_slice;
+pub mod ymv;
 use anyhow::{Result, ensure};
 use std::{collections::BTreeMap, io::Cursor, sync::Arc};
 mod exhibit_gyu;
@@ -490,6 +491,8 @@ pub mod row_color;
 pub mod shift_rows;
 pub mod masked_add;
 pub mod rect_resample;
+pub mod bitmap_filter;
+pub mod gif_animation;
 pub mod shape_mask;
 pub mod triangular_blur;
 
@@ -586,3 +589,27 @@ pub mod fragment_grid;
 pub mod floating_polygon_fragments;
 pub mod overlap_resample;
 pub mod keyed_over;
+
+/// Lossless WebP of an RGBA surface (the bundled encoder has no lossy mode).
+pub fn encode_webp_lossless(surface: &ImageSurface) -> Result<Vec<u8>> {
+    use image::ImageEncoder;
+    surface.validate()?;
+    let mut out = Vec::new();
+    image::codecs::webp::WebPEncoder::new_lossless(&mut out).write_image(&surface.rgba, surface.width, surface.height, image::ColorType::Rgba8)?;
+    Ok(out)
+}
+
+/// PNG with a zlib-style compression level 0–9 (0 store, 9 best).
+pub fn encode_png_level(surface: &ImageSurface, level: u8) -> Result<Vec<u8>> {
+    use image::ImageEncoder;
+    use image::codecs::png::{CompressionType, FilterType, PngEncoder};
+    surface.validate()?;
+    let compression = match level {
+        0..=2 => CompressionType::Fast,
+        3..=6 => CompressionType::Default,
+        _ => CompressionType::Best,
+    };
+    let mut out = Vec::new();
+    PngEncoder::new_with_quality(&mut out, compression, FilterType::Adaptive).write_image(&surface.rgba, surface.width, surface.height, image::ColorType::Rgba8)?;
+    Ok(out)
+}

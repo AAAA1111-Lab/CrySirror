@@ -10,7 +10,7 @@ No original executable is executed.
 
 The crate is GPL-3.0-or-later because its binary layouts are translated from
 pylivemaker (GPL-3.0-or-later). Provenance is in [SOURCE.json](SOURCE.json);
-registered gaps are in [SATD.md](SATD.md).
+known gaps are on the [wiki page](../../docs/wiki/engines/livemaker.md#known-gaps).
 
 ## Evidence base
 
@@ -77,14 +77,14 @@ The configured canvas and project properties determine the scene size. Chart str
 | Graphics | Component order, root screen, parent position and opacity determine shared layer submissions. Captions use font metrics or an authored glyph sheet. |
 | Text and input | Text boxes raise playback and event callbacks. The shared UI editor supplies text and selection for Edit and Memo. Mouse button releases track the pressed object. |
 | Audio | Shared channels play original assets. A native volume of 1000 gives unity gain. |
-| Saves | Status values, read marks and persistent tables live in the native `save.dat` (`STATUSSAVEDATA`), written by GameSave and at shutdown after the project's exit chart; other entries of an existing `save.dat` are kept. `status.json`/`read-pages.json` from earlier CrySirror builds are read only when no `save.dat` exists. Game slots use the adapter's binary format (`slotNNNNN.sav`: magic `CSLMSAV2`, then bincode 1.3 `DefaultOptions` of the VM state, at most 256 MiB) by owner decision; native `GAMESAVEDATA` slots are not interchanged (SATD item 1). |
+| Saves | Status values, read marks and persistent tables live in the native `save.dat` (`STATUSSAVEDATA`), written by GameSave and at shutdown after the project's exit chart; other entries of an existing `save.dat` are kept. `status.json`/`read-pages.json` from earlier CrySirror builds are read only when no `save.dat` exists. Game slots use the adapter's binary format (`slotNNNNN.sav`: magic `CSLMSAV2`, then bincode 1.3 `DefaultOptions` of the VM state, at most 256 MiB) by owner decision; native `GAMESAVEDATA` slots are not interchanged (known gaps 1). |
 | Shutdown | Terminate and a window close run the LPB exit chart (engine destructor 0x1964B8), then halt. |
 
 ## Platform matrix
 
 | Target | State |
 | --- | --- |
-| macOS desktop | release compiled; prior synthetic and retail observations (docs/validation/livemaker-2026-12-09.md) |
+| macOS desktop | release compiled; prior synthetic and retail observations |
 | Windows / Linux desktop | source implemented, not compiled or run here |
 | iOS / Android / browser | not connected (no host evidence) |
 | PS Vita / Switch | not connected |

@@ -6,11 +6,11 @@
 
 | Game or project | Status and evidence | What the test reached |
 | --- | --- | --- |
-| QLIE-5 test installation | [Save / load](../../validation/qlie-saves-effects-2026-11-06.md) | Reached dialogue, saved, loaded and continued across scenes. The report does not establish the game's VNDB identity. |
+| QLIE-5 test installation | Save / load | Reached dialogue, saved, loaded and continued across scenes. The report does not establish the game's VNDB identity. |
 
 [PR #82](https://github.com/xmoezzz/CrySirror/pull/82) covers generated-script jumps and checkpoint tests. These checks do not establish progress in individual games.
 
-[Issue #24 integration checks](../../validation/qlie-issue-24-2026-12-17.md) cover QLIE scripts, local overrides, save callbacks, snapshots and output recovery with generated inputs.
+Issue #24 integration checks cover QLIE scripts, local overrides, save callbacks, snapshots and output recovery with generated inputs.
 
 <!-- vndb:begin -->
 
@@ -117,6 +117,3 @@ At least one release uses the listed engine. **Unverified** means this page has 
 - [Implementation](../../../crates/crysirror-qlie/src)
 - [Installed-game detector](../../../crates/crysirror-launch/src/detect/qlie.rs)
 
-## Validation
-
-- [Qlie issue24 (2026-12-12)](../../validation/qlie-issue24-2026-12-12.md)

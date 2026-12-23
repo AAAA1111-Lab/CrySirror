@@ -406,7 +406,7 @@ fn bishop_audio_commands_reach_the_shared_channels() {
         machine
             .execution_notes()
             .iter()
-            .any(|note| note.contains("SATD-bishop-audio")),
+            .any(|note| note.contains("audio")),
         "the executed audio sites record their channels"
     );
 }
@@ -443,7 +443,7 @@ fn bishop_audio_missing_entry_is_a_visible_miss() {
     let misses = machine.audio().misses();
     assert_eq!(misses.len(), 1, "{misses:?}");
     assert!(misses[0].contains("missing"), "{misses:?}");
-    assert!(misses[0].contains("SATD-bishop-audio"), "{misses:?}");
+    assert!(misses[0].contains("audio"), "{misses:?}");
     assert!(
         machine
             .execution_notes()

@@ -9,7 +9,7 @@ or re-register the existing BGI VM adapter (ADR 0039).
 For adding a format, use the
 [archive-onboarding skill](../.agents/skills/crysirror-archive-onboarding/SKILL.md).
 For existing specifications or parser implementations, start with
-[engine research](../.agents/skills/crysirror-engine-research/SKILL.md). Matching
+[reverse-engineering skill](../.agents/skills/crysirror-reverse-engineering/SKILL.md). Matching
 official material is preferred; without it, original-program reverse evidence
 governs rather than an unverified third-party unpacker's behavior.
 
@@ -21,8 +21,8 @@ The optional plugin implements all **289 named upstream decoder IDs**: 152
 archives, 96 images, 16 audio decoders and 25 encoded-file converters. The
 reviewed inventory records **258 ported and 31 partial** implementations;
 registration is not a claim that every version, encrypted title or game works.
-[arc-resource-support.json](arc-resource-support.json) records archive/audio/file
-variants and evidence; [arc-image-support.json](arc-image-support.json) retains
+[arc-resource-support.json](../tools/data/arc-resource-support.json) records archive/audio/file
+variants and evidence; [arc-image-support.json](../tools/data/arc-image-support.json) retains
 image-specific boundaries. Unsupported variants and missing native profiles
 fail explicitly. There is no pending ID hidden behind a registered stub.
 
@@ -42,7 +42,7 @@ formats; pending formats are never registered as working decoders.
 This ledger describes this migration only. Existing CrySirror image, audio and
 native BGI decoding capabilities remain available through their existing APIs.
 
-The independently implemented `sony/psarc` reader mounts the plain PSARC 1.3 zlib profile with 64 KiB blocks. Uncharted 2 uses it for levels, actors, localization and audio. [Installed-data results and supported boundaries](validation/uncharted2.md)
+The independently implemented `sony/psarc` reader mounts the plain PSARC 1.3 zlib profile with 64 KiB blocks. Uncharted 2 uses it for levels, actors, localization and audio. Installed-data results and supported boundaries
 
 Rust, JS/TS and inspection tools use the same `Resources` class:
 
@@ -71,17 +71,17 @@ include QNT/PMS/AJP/DCF, TLG5/6, G00/PDT, CBG, RCT/RC8, PGD, NVSG, PB3,
 ERI, GIM/GTF/XTX and the remaining native IDs recorded in the ledger. Standard
 PNG/JPEG/BMP/DDS/TGA/WebP codecs reuse shared implementations where appropriate.
 ExHibit stored GYU images use the built-in image registry. See the
-[GYU profile and pixel tests](validation/exhibit-gyu.md).
+GYU profile and pixel tests.
 CMVS MSK0 (`purple-software/msk0`) and PB2A (`purple-software/pb2`) use
 native layout evidence outside the pinned arc_unpacker inventory. MSK0 reads
 its grayscale plane from the offset in the header. The PB2A registry entry
 decodes the native unnamed memory-image profile, including frame zero of type
-5. The named and animated entry points are tracked in
-[the format SATD record](../crates/crysirror-formats-arc/SATD.md#satd-formats-arc-pb2-selection).
+5. The named and animated entry points are listed under the known archive
+   format gaps below.
 The PB3 registry entry also reads interleaved LZSS pixels in type 7 and a
 scoped `.pb3` base plus tile replacements in type 8. Set the decode parameter
 `purple-software/pb3-native-base` to `true` to apply the native base requirement
-to type 6. See [PB3 selection SATD](../crates/crysirror-formats-arc/SATD.md#satd-formats-arc-pb3-selection).
+to type 6.
 CMVS save previews use the separate `cmvs_image` memory profile. It applies
 the original BMP row origin, indexed PNG expansion and BGR upload rules,
 alongside the unnamed PB2A and PB3B image profiles.
@@ -273,3 +273,9 @@ the original C++ expression has undefined out-of-range conversion behavior.
 YLZ is rejected, as it is unimplemented in the pinned source. Other partial
 families, including Unity serialized-file versions and palette variants, remain
 listed individually in the ledgers.
+
+## Known archive format gaps
+
+- **Arc pb2 selection.** Expose named type 6 entries through scoped resource selection. Type 6 reads a name at payload offset 36, decodes base planes and applies a matching entry's tile overlay when the requested name differs from the base.
+- **Arc pb3 selection.** Implement scoped type 4 named base and overlay selection. Complete the original layout audit for types 1 through 3 and type 5 and verify the images under the original adapter's resource search and upload rules.
+- **Arc krkr madocrypt nana installed.** Determine which initializer layout the retail Nana game uses and demonstrate automatic recovery from that layout. The published PR #3 accepts a supplied profile.

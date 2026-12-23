@@ -20,6 +20,7 @@ pub mod krkr_pbd;
 pub mod signature;
 pub mod npf;
 pub mod sniff;
+pub mod snappy;
 pub mod pe;
 pub mod checksum;
 pub mod pe_menu;

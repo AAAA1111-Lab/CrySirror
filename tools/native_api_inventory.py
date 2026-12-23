@@ -1124,7 +1124,7 @@ def _srpgstudio_catalogue(inv, root_dir, allow_empty):
                 statically_str = _str_expr(args[3 + offset], consts)
                 inferred_str = _str_expr(args[4 + offset], consts)
                 status_name = _enum_variant(text(args[5 + offset]))
-                satd_str = _str_expr(args[6 + offset], consts)
+                gap_str = _str_expr(args[6 + offset], consts)
             else:
                 fields = _struct_fields(item)
                 name_str = prefix + _str_expr(fields.get("name"), consts)
@@ -1132,9 +1132,9 @@ def _srpgstudio_catalogue(inv, root_dir, allow_empty):
                 statically_str = _str_expr(fields.get("statically"), consts)
                 inferred_str = _str_expr(fields.get("inferred"), consts)
                 status_name = _enum_variant(text(fields.get("status")))
-                satd_str = _str_expr(fields.get("satd"), consts)
+                gap_str = _str_expr(fields.get("gap"), consts)
             state = status_map.get(status_name, status_name)
-            gap = "—" if state in ("Handled", "Original no-op") else (satd_str or "Open")
+            gap = "—" if state in ("Handled", "Original no-op") else (gap_str or "Open")
             inv.add(section, name_str, name_str, inferred_str or statically_str, state, gap,
                     host_api_path, item.start_point[0] + 1, cond)
 
