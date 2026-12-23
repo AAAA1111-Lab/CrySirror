@@ -74,6 +74,8 @@ mod province_ex;
 mod system_ex;
 mod binary_stream;
 mod memfile_plugin;
+mod media;
+mod minizip_plugin;
 mod wv_decoder;
 mod multitrack;
 mod msdf_plugin;

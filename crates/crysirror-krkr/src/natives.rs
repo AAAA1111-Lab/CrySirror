@@ -756,12 +756,8 @@ fn install_storages(rt: &mut Rt) {
                 rt.host_mut().before_batch_item()?;
                 let name = string(&a, 0, "Storages.isExistentStorage")?;
                 crate::wrapper_plugins::sync_proxy(rt)?;
-                let found = if crate::varfile_plugin::is_uri(&name) {
-                    crate::varfile_plugin::exists(rt,&name)?
-                } else if crate::memfile_plugin::is_uri(&name) {
-                    crate::memfile_plugin::exists(rt, &name)?
-                } else if crate::psbfile_plugin::is_uri(&name) {
-                    crate::psbfile_plugin::exists(rt, &name)?
+                let found = if let Some(found) = crate::media::exists(rt, &name) {
+                    found?
                 } else {
                     let storage = rt.host().storage()?;
                     storage.resolve(&name).is_some() || storage.save_exists(&name)
@@ -774,11 +770,12 @@ fn install_storages(rt: &mut Rt) {
             ("getPlacedPath", |rt, _, a| {
                 let name = string(&a, 0, "Storages.getPlacedPath")?;
                 crate::wrapper_plugins::sync_proxy(rt)?;
-                if crate::varfile_plugin::is_uri(&name) {
-                    return Ok(Variant::String(if crate::varfile_plugin::exists(rt,&name)? {name} else {String::new()}));
-                }
-                if crate::memfile_plugin::is_uri(&name) {
-                    return Ok(Variant::String(if crate::memfile_plugin::exists(rt, &name)? { name } else { String::new() }));
+                if crate::varfile_plugin::is_uri(&name)
+                    || crate::memfile_plugin::is_uri(&name)
+                    || crate::minizip_plugin::is_uri(&name)
+                {
+                    let found = crate::media::exists(rt, &name).unwrap_or(Ok(false))?;
+                    return Ok(Variant::String(if found { name } else { String::new() }));
                 }
                 Ok(Variant::String(rt.host().storage()?.placed_path(&name).unwrap_or_default()))
             }),
@@ -788,7 +785,7 @@ fn install_storages(rt: &mut Rt) {
                     crate::varfile_plugin::validate_uri(&name)?;
                     return Ok(Variant::String(name));
                 }
-                if crate::memfile_plugin::is_uri(&name) {
+                if crate::memfile_plugin::is_uri(&name) || crate::minizip_plugin::is_uri(&name) {
                     return Ok(Variant::String(name));
                 }
                 let full = rt
@@ -2949,7 +2946,7 @@ fn layer_load_images(rt: &mut Rt, t: Option<ObjectHandle>, a: Vec<Variant>) -> R
     rt.host_mut().before_image_work()?;
     let h = this_of(rt, t, "Layer.loadImages")?;
     let name = string(&a, 0, "Layer.loadImages")?;
-    if crate::varfile_plugin::is_uri(&name) || crate::memfile_plugin::is_uri(&name) {
+    if crate::media::decodes_images(&name) {
         if int(&a,1,0x1fffffff)?!=0x1fffffff { return Err(unsupported("Layer.loadImages colour key","colour-keyed image decoding")); }
         return crate::varfile_plugin::load_image(rt,h,&name);
     }

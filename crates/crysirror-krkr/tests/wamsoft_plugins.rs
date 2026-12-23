@@ -2,7 +2,11 @@
 // This Source Code Form is subject to the terms of the Mozilla Public
 // License, v. 2.0. A copy is available at https://mozilla.org/MPL/2.0/.
 //! wamsoft plugin facades driven from TJS through the real adapter.
-use crysirror_core::service::InputFrame;
+use crysirror_core::{
+    path::{Mount, VfsPath},
+    service::{HostServices, InputFrame},
+    state::ClientId,
+};
 use crysirror_runtime::{AdapterRegistry, Runtime};
 use serde_json::json;
 
@@ -180,4 +184,67 @@ fn memfile_media_backs_storage_readers_writers_and_queries() {
     "#,
     );
     finish(&mut runtime, "memfile-complete");
+}
+
+#[test]
+fn minizip_writes_lists_extracts_and_mounts_archives() {
+    let text: Vec<u8> = b"zip member ".repeat(50);
+    let (dir, mut runtime) = fixture_with(
+        r#"
+        function check(ok, what) { if(!ok) throw new Exception(what); }
+        Plugins.link("minizip.dll");
+        Plugins.link("fstat.dll");
+        var z = new Zip();
+        z.open("savedata/out.zip");
+        check(z.add("data.txt", "docs/data.txt"), "add deflate");
+        check(z.add("data.txt", "plain.txt", 0, void, Zip.CompressionMethodDeflate, 1), "add stored");
+        var bad = false; try { z.add("missing.txt", "x"); } catch(e) { bad = true; }
+        check(bad, "missing source");
+        bad = false; try { z.add("data.txt", "x", 6, "secret"); } catch(e) { bad = true; }
+        check(bad, "encryption fails visibly");
+        z.close();
+        bad = false; try { z.open("savedata/out.zip"); } catch(e) { bad = (e.message.indexOf("exists.") >= 0); }
+        check(bad, "existing archive needs overwrite");
+        z.open("savedata/out.zip", 2);
+        check(z.add("data.txt", "late.txt", 9), "append");
+        z.close();
+
+        var u = new Unzip();
+        u.open("savedata/out.zip");
+        var list = u.list();
+        check(list.count == 3, "three members");
+        check(list[0].filename == "docs/data.txt" && list[0].deflated == 1 && list[0].uncompressed_size == 550, "deflated member");
+        check(list[1].deflated == 0 && list[1].compressed_size == 550 && list[1].date === void, "stored member without date");
+        check(list[2].deflateLevel == 1 && list[2].date instanceof "Date", "level bits and date");
+        check(u.extract("DOCS\\DATA.TXT", "savedata/copy.txt"), "case-insensitive extract");
+        check(!u.extract("absent.txt", "savedata/none.txt"), "absent member");
+        u.close();
+        check(Storages.isExistentStorage("savedata/copy.txt"), "extracted");
+
+        check(Storages.mountZip("arc", "savedata/out.zip"), "mount");
+        check(Storages.isExistentStorage("zip://arc/docs/data.txt"), "media exists");
+        check(!Storages.isExistentStorage("zip://other/docs/data.txt"), "unknown domain");
+        var lines = [].load("zip://arc/plain.txt");
+        check(lines[0].substr(0, 10) == "zip member", "media text read");
+        var root = Storages.dirlist("zip://arc/");
+        check(root.count == 2 && root[0] == "plain.txt", "root listing");
+        check(Storages.dirlist("zip://arc/docs/")[0] == "data.txt", "sub listing");
+        bad = false; try { ["x"].save("zip://arc/new.txt"); } catch(e) { bad = true; }
+        check(bad, "read-only media");
+        check(Storages.unmountZip("arc") && !Storages.unmountZip("arc"), "unmount");
+        Debug.message("minizip-complete");
+    "#,
+        &[("data.txt", &text)],
+    );
+    finish(&mut runtime, "minizip-complete");
+    let storage = runtime.host.storage(ClientId(1)).unwrap();
+    let saved = storage.read(&VfsPath::new(Mount::Save, "out.zip").unwrap()).unwrap();
+    // Readable by an independent reader: the end record names three members.
+    let end = saved.len() - 22;
+    assert_eq!(&saved[end..end + 4], b"PK\x05\x06");
+    assert_eq!(u16::from_le_bytes([saved[end + 10], saved[end + 11]]), 3);
+    if let Some(path) = std::env::var_os("CRYSIRROR_MINIZIP_OUT") {
+        std::fs::write(path, &saved).unwrap();
+    }
+    drop(dir);
 }

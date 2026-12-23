@@ -121,6 +121,7 @@ const FACADES: &[Facade] = &[
     }),
     facade!("binarystream.dll", "BinaryStream over the storage service: whole-file atomic commits, shared zlib/Adler-32/MD5", |rt, _| { crate::binary_stream::install(rt); Ok(()) }),
     facade!("memfile.dll", "mem://./ client-owned in-memory storage tree through portable storage media", |rt, _| crate::memfile_plugin::install(rt)),
+    facade!("minizip.dll", "Zip/Unzip and read-only zip:// media over the shared crysirror_resource::zip reader/writer", |rt, _| crate::minizip_plugin::install(rt)),
     facade!("systemex.dll", "System environment/URL/registry/known-folder members over per-client overlays and the save capability root", |rt, _| { crate::system_ex::install_plugin(rt); Ok(()) }),
     facade!("psd.dll", "PSD class and psd:// layer media over the shared crysirror_image::psd decoder", |rt, _| crate::psd_plugin::install(rt)),
     facade!("httprequest.dll", "HttpRequest over the engine's owner-authorized HTTP service", |rt, _| { crate::http_plugin::install(rt); Ok(()) }),
