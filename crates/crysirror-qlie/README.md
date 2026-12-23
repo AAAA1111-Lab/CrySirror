@@ -1,5 +1,7 @@
 # QLIE
 
+Integration mode is `adopt`.
+
 [Opcode and syscall implementation list](../../docs/native-api/qlie.md).
 
 The native `.s` interpreter calls CrySirror's resource, Layer, Canvas, UI,
@@ -122,6 +124,37 @@ Format and syntax references:
 [QlieScript.cs](https://github.com/arcusmaximus/VNTranslationTools/blob/main/VNTextPatch.Shared/Scripts/QlieScript.cs),
 [qlie-unpack](https://github.com/rafi441/qlie-unpack),
 [QlieKit](https://github.com/Inori/FuckGalEngine/tree/master/QLIE).
+
+## Script and display compatibility
+
+The VM resolves ordinary and once-only (`@@@!`) include sites in source
+order. A fallthrough header resumes at its include site. A jump out of a
+textual include unwinds synthetic frames and preserves the calling routine.
+Raw `@@` labels retain punctuation. Commands that produce results read
+their inputs before clearing the previous result banks.
+
+On first launch the adapter can seed settings from a shipped
+`GameData/System/config.txt`. Existing profiles keep user settings.
+An unnamed default `Font[0]` entry can inherit shipped font settings while
+retaining a custom line interval. Writes go to client save storage.
+
+QLIE uses [rasterized glyph views](../../docs/FRAME_PIPELINE.md#glyph-views)
+for surface-wide rules. The shared CPU effect limit is 12,582,912 pixels.
+Queued filters retain their input until admission. Memory pressure allows
+three retries, then the adapter warns and keeps the last completed image.
+The shared video queue permits up to 256 MiB. Active frames keep their
+reservation until the last copy drops. If retained frames alone prevent
+the next frame from fitting for one second, the affected stream fails
+and the VM can continue.
+
+## Inspecting assets
+
+Run `cargo run --release -p crysirror-desktop --example qlie_dump -- GAME OUT .s`
+to export scripts through the player's QLIE mounts. Choose the game directory
+or an executable inside it. Use a separate output directory. A leading dot
+selects a file suffix, other filters match substrings, and omitting the
+filter selects the whole catalog. When a directory lacks a launch plan,
+the tool can still read standalone packs. Export uses temporary save storage.
 
 ## Fan translations
 

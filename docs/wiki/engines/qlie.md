@@ -10,7 +10,11 @@
 
 [PR #82](https://github.com/xmoezzz/CrySirror/pull/82) covers generated-script jumps and checkpoint tests. These checks do not establish progress in individual games.
 
-Issue #24 integration checks cover QLIE scripts, local overrides, save callbacks, snapshots and output recovery with generated inputs.
+[Issue #24](https://github.com/xmoezzz/CrySirror/issues/24) covers QLIE scripts,
+local overrides, save callbacks, snapshots and output recovery with generated
+inputs. See [script and display compatibility](../../../crates/crysirror-qlie/README.md#script-and-display-compatibility)
+for include order, font settings, rule masks and media limits. Native precedence
+for duplicate labels across both include kinds still needs game verification.
 
 [Fan translation settings](../../../crates/crysirror-qlie/README.md#fan-translations)
 enable CP932-delimited GBK and relaxed ruby tags independently for a game.
