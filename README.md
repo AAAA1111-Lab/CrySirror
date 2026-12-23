@@ -49,19 +49,20 @@ and engine-owned resources.
 Open an installed game with `crysirror play "/path/to/game"`. Select an engine
 to find games, VNDB links and the furthest point verified in CrySirror.
 
-| A–Co | Cr–N-System | N2–RPG | RS–W |
+| A–Cr | Cu–N | N–Si | So–Y |
 | --- | --- | --- | --- |
-| [AliceSoft System 4](docs/wiki/engines/system4.md) | [CrySirror Script v1](docs/wiki/engines/crysirror-script-v1.md) | [N2System](docs/wiki/engines/n2system.md) | [RScript](docs/wiki/engines/rscript.md) |
-| [AmanatsuLocation](docs/wiki/engines/amanatsu.md) | [Custom Maid 3D 2](docs/wiki/engines/cm3d2.md) | [Naughty Dog / Uncharted 2](docs/wiki/engines/naughty-dog.md) | [Siglus](docs/wiki/engines/siglus.md) |
-| [Aoi / AGS](docs/wiki/engines/aoi.md) | [Custom Order Maid 3D 2](docs/wiki/engines/com3d2.md) | [NScripter](docs/wiki/engines/nscripter.md) | [SoftPAL](docs/wiki/engines/softpal.md) |
-| [Artemis](docs/wiki/engines/artemis.md) | [ExHibit](docs/wiki/engines/exhibit.md) | [Pasture / Prison](docs/wiki/engines/pasture.md) | [SRPG Studio](docs/wiki/engines/srpgstudio.md) |
-| [AVG32](docs/wiki/engines/avg32.md) | [Flash](docs/wiki/engines/flash.md) | [QLIE](docs/wiki/engines/qlie.md) | [SugarPot](docs/wiki/engines/sugarpot.md) |
-| [BGI / Ethornell](docs/wiki/engines/bgi.md) | [KiriKiri / TJS / KAG](docs/wiki/engines/krkr.md) | [RealLive](docs/wiki/engines/reallive.md) | [System-NNN](docs/wiki/engines/system-nnn.md) |
-| [Bishop / BSXX](docs/wiki/engines/bishop.md) | [LiveMaker](docs/wiki/engines/livemaker.md) | [Ren'Py](docs/wiki/engines/renpy.md) | [TyranoScript](docs/wiki/engines/tyrano.md) |
-| [CatSystem2](docs/wiki/engines/catsystem2.md) | [Majiro](docs/wiki/engines/majiro.md) | [RFVP / FAVORITE View Point](docs/wiki/engines/rfvp.md) | [Unity](docs/wiki/engines/unity.md) |
-| [Circus](docs/wiki/engines/circus.md) | [Malie](docs/wiki/engines/malie.md) | [RPG Maker 2000 / 2003](docs/wiki/engines/rpg2k.md) | [Visual Novel Maker](docs/wiki/engines/vnm.md) |
-| [CMVS / CVNS](docs/wiki/engines/cmvs.md) | [minori](docs/wiki/engines/minori.md) | [RPG Maker MV / MZ](docs/wiki/engines/rmmv.md) | [WillPlus / AdvHD](docs/wiki/engines/willplus.md) |
-| [Cocos2d](docs/wiki/engines/cocos2d.md) | [N-System](docs/wiki/engines/nsystem.md) | [RPG Maker XP / VX / VX Ace](docs/wiki/engines/rgss.md) | [WOLF RPG Editor](docs/wiki/engines/wolf.md) |
+| [AliceSoft System 4](docs/wiki/engines/system4.md) | [Custom Maid 3D 2](docs/wiki/engines/cm3d2.md) | [N-System](docs/wiki/engines/nsystem.md) | [SoftPAL](docs/wiki/engines/softpal.md) |
+| [AmanatsuLocation](docs/wiki/engines/amanatsu.md) | [Custom Order Maid 3D 2](docs/wiki/engines/com3d2.md) | [Pasture / Prison](docs/wiki/engines/pasture.md) | [SRPG Studio](docs/wiki/engines/srpgstudio.md) |
+| [Aoi / AGS](docs/wiki/engines/aoi.md) | [ExHibit](docs/wiki/engines/exhibit.md) | [QLIE](docs/wiki/engines/qlie.md) | [SugarPot](docs/wiki/engines/sugarpot.md) |
+| [Artemis](docs/wiki/engines/artemis.md) | [Flash](docs/wiki/engines/flash.md) | [RealLive](docs/wiki/engines/reallive.md) | [System-NNN](docs/wiki/engines/system-nnn.md) |
+| [AVG32](docs/wiki/engines/avg32.md) | [KiriKiri / TJS / KAG](docs/wiki/engines/krkr.md) | [Ren'Py](docs/wiki/engines/renpy.md) | [TyranoScript](docs/wiki/engines/tyrano.md) |
+| [BGI / Ethornell](docs/wiki/engines/bgi.md) | [LiveMaker](docs/wiki/engines/livemaker.md) | [RFVP / FAVORITE View Point](docs/wiki/engines/rfvp.md) | [Unity](docs/wiki/engines/unity.md) |
+| [Bishop / BSXX](docs/wiki/engines/bishop.md) | [Majiro](docs/wiki/engines/majiro.md) | [RPG Maker 2000 / 2003](docs/wiki/engines/rpg2k.md) | [Visual Novel Maker](docs/wiki/engines/vnm.md) |
+| [CatSystem2](docs/wiki/engines/catsystem2.md) | [Malie](docs/wiki/engines/malie.md) | [RPG Maker MV / MZ](docs/wiki/engines/rmmv.md) | [WillPlus / AdvHD](docs/wiki/engines/willplus.md) |
+| [Circus](docs/wiki/engines/circus.md) | [minori](docs/wiki/engines/minori.md) | [RPG Maker XP / VX / VX Ace](docs/wiki/engines/rgss.md) | [WOLF RPG Editor](docs/wiki/engines/wolf.md) |
+| [CMVS / CVNS](docs/wiki/engines/cmvs.md) | [N2System](docs/wiki/engines/n2system.md) | [RScript](docs/wiki/engines/rscript.md) | [YU-RIS / ERIS](docs/wiki/engines/yuris.md) |
+| [Cocos2d](docs/wiki/engines/cocos2d.md) | [Naughty Dog / Uncharted](docs/wiki/engines/naughty-dog.md) | [Siglus](docs/wiki/engines/siglus.md) |  |
+| [CrySirror Script v1](docs/wiki/engines/crysirror-script-v1.md) | [NScripter](docs/wiki/engines/nscripter.md) | [Silky MES](docs/wiki/engines/silky.md) |  |
 
 ## Try CrySirror
 

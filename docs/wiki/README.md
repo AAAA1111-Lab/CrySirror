@@ -33,7 +33,7 @@ adapter, not that every release, feature or platform has been tested.
 
 | Engine | Adapter ID |
 | --- | --- |
-| [Naughty Dog / Uncharted 2](engines/naughty-dog.md) | `naughty-dog` |
+| [Naughty Dog / Uncharted](engines/naughty-dog.md) | `naughty-dog` |
 | [Unity](engines/unity.md) | `unity` |
 | [Custom Maid 3D 2](engines/cm3d2.md) | `cm3d2` |
 | [Custom Order Maid 3D 2](engines/com3d2.md) | `com3d2` |
@@ -67,6 +67,7 @@ adapter, not that every release, feature or platform has been tested.
 | [Ren'Py](engines/renpy.md) | `renpy` |
 | [RFVP / FAVORITE View Point](engines/rfvp.md) | `rfvp` |
 | [RScript](engines/rscript.md) | `rscript` |
+| [Silky MES](engines/silky.md) | `silky` |
 | [Siglus](engines/siglus.md) | `siglus` |
 | [SoftPAL](engines/softpal.md) | `softpal` |
 | [SugarPot](engines/sugarpot.md) | `sugarpot` |
@@ -86,8 +87,7 @@ adapter, not that every release, feature or platform has been tested.
 
 ## Reading game status
 
-Click a game title for its VNDB entry. Click its status for the test record.
-Where a title has no reliable match, the name appears without a VNDB link.
+Click a game title for its VNDB entry. Where a title has no reliable match, the name appears without a VNDB link.
 Check the edition in the notes before applying a result to your copy.
 
 | Status | What the record establishes |
@@ -135,6 +135,5 @@ The generator removes those IDs from that page's unverified list.
 
 Start at the engine page, then follow its implementation or native reference.
 Keep calling conventions and format details with the code. For a behavioral
-claim, cite a matching validation run and state its build, profile, platform
-and tested path. Use the [desktop registry](../../crates/crysirror-launch/src/core.rs)
+claim, state its build, profile, platform and tested path on the engine page. Use the [desktop registry](../../crates/crysirror-launch/src/core.rs)
 to check page coverage; do not infer game coverage from registration or API counts.
