@@ -823,6 +823,7 @@ impl KrkrVm {
             crate::video::observe(self.rt.as_mut().unwrap(), h, self.client)?;
             crate::alpha_movie::observe(self.rt.as_mut().unwrap(), h, self.client)?;
             crate::layer_movie::observe(self.rt.as_mut().unwrap(),h,self.client)?;
+            crate::sigcheck_plugin::poll(self.rt.as_mut().unwrap())?;
             while let Some((target, method, args)) = self.rt.as_mut().unwrap().host_mut().http.events.pop_front() {
                 self.call(target, method, args)?;
             }

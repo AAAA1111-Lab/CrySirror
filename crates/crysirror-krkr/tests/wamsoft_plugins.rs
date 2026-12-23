@@ -286,3 +286,66 @@ fn area_average_and_long_exposure_work_on_layer_pixels() {
     );
     finish(&mut runtime, "layer-plugins-complete");
 }
+
+/// Test-only 1024-bit key; signatures made with OpenSSL RSA-PSS/SHA-256, salt 32.
+const SIG_PUBLIC_KEY: &str = "-----BEGIN PUBLIC KEY-----\nMIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQClsC3XoIAyGz5tFQo2mbkc5+Nz\nBzRSnLnIwh4BCb1D24RThO0V28W/sk1+9tQcyv8Jv0XgXWOoX8OAuY2AzuJKWEmX\n7WzJs6PC5MJTVkHbjA0Z6ZzBreHZbg9idKX0w2+HbrgZOo0z+50YnPf+Aqcq/LMl\nZap9YeQBztKB2YaxkwIDAQAB\n-----END PUBLIC KEY-----\n";
+const SIG_DATA: &str = "C48w2FVMwXAmTN3VEKGvq+1jmVkfeBneX5Rv6jrFDeQqF86OXHZFkQiiUiQ/Icq4aM7lIPJhgCv7qDkVRIdci2+LfnPrcY2pH0Dz2DjJH3gL6wzTf8B3XBFXWWAZ8r4vA/dnRpz+Ldr2wiElOMryrTa2bhyk0Eb7yzfRIAtYZqY=";
+const SIG_EXE: &str = "oZpaMrsBzvAvB0veIwEsUlqCF+b/jSGTla9HxyWyTOi50UwKADQJs1Z5hXVfolTyGHpU05u4EoHIUKffP/UrkYQcmd6vKEH2yVJxcCbDmxZ7RwAReXE14FmYX3M8KtkGXx0fG68ZVbkAwcNBx6F/8d2ej1YzNxiQfmY3bryHc4s=";
+
+#[test]
+fn sigcheck_verifies_separate_and_embedded_signatures_on_workers() {
+    let header = "-- SIGNATURE - SHA256/PSS/RSA --";
+    let separate = format!("{header}\n{SIG_DATA}\n");
+    let mut exe = b"MZ".to_vec();
+    exe.resize(64, 0);
+    exe.extend_from_slice(b"XOPT_EMBED_AREA_");
+    exe.resize(128, 0);
+    exe.extend_from_slice(b"XRELEASE_SIG____\0\0\0\0");
+    exe.extend_from_slice(format!("{header}{SIG_EXE}").as_bytes());
+    exe.push(0);
+    exe.resize(1024, 0);
+    exe.extend_from_slice(b"XP3\x0d\x0a\x20\x0a\x1a\x8b\x67\x01archive tail");
+    let key = SIG_PUBLIC_KEY.replace('\n', "\\n");
+    let source = format!(
+        r#"
+        function check(ok, what) {{ if(!ok) throw new Exception(what); }}
+        Plugins.link("sigcheck.dll");
+        var key = "{key}";
+        var w = new Window();
+        var results = %[], progress = [];
+        w.onCheckSignatureProgress = function(h, info, p) {{ progress.add(info + ":" + p); }};
+        w.onCheckSignatureDone = function(h, info, result, msg) {{
+            results[info] = result + (msg === void ? "" : ":" + msg);
+            if (results.data !== void && results.exe !== void
+                && results.bad !== void && results.missing !== void && results.nokey !== void) {{
+                check(results.data == "1", "separate " + results.data);
+                check(results.exe == "1", "embedded " + results.exe);
+                check(results.bad == "0", "mismatch " + results.bad);
+                check(results.missing == "-2:not exist:none.bin", "missing " + results.missing);
+                check(results.nokey == "-2:Specify public key", "no key " + results.nokey);
+                check(progress.find("data:0") >= 0 && progress.find("data:100") >= 0, "progress " + progress.join(","));
+                check(results.stopped === void, "stopped check delivered an event");
+                Debug.message("sigcheck-complete");
+            }}
+        }};
+        var h0 = w.checkSignature("data.bin", key, "data");
+        var h1 = w.checkSignature("game.exe", key, "exe");
+        var h2 = w.checkSignature("other.bin", key, "bad");
+        var h3 = w.checkSignature("none.bin", key, "missing");
+        var h4 = w.checkSignature("data.bin", "", "nokey");
+        check(h0 == 0 && h1 == 1 && h4 == 4, "handlers");
+        var h5 = w.checkSignature("data.bin", key, "stopped");
+        w.stopCheckSignature(h5);
+        w.cancelCheckSignature(99);
+    "#
+    );
+    let files: [(&str, &[u8]); 5] = [
+        ("data.bin", b"crysirror sigcheck payload\n"),
+        ("data.bin.sig", separate.as_bytes()),
+        ("other.bin", b"crysirror sigcheck payload?\n"),
+        ("other.bin.sig", separate.as_bytes()),
+        ("game.exe", &exe),
+    ];
+    let (_dir, mut runtime) = fixture_with(&source, &files);
+    finish(&mut runtime, "sigcheck-complete");
+}
