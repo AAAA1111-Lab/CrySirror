@@ -753,7 +753,7 @@ fn krkr(dir: &SourcePath, names: &[String], name: &str, explicit_exe: Option<&st
                         if prmi {
                             let mut shells = vec!["prmi.tpm"];
                             // The reviewed Prumai scripts only register krflash.
-                            // SATD-krkr-prumai-krflash tracks its absent Flash APIs.
+                            // Its Flash objects and playback are not implemented.
                             if exe.eq_ignore_ascii_case("プラマイウォーズ.exe") {
                                 if prumai_krflash_revision(dir) {
                                     shells.push("krflash.dll");

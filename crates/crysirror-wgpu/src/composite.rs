@@ -574,7 +574,7 @@ impl Renderer {
                         }
                         SubtreeTransitionEffect::Scroll { from, stationary } => {
                             use crysirror_scene::layer::{ScrollEdge, ScrollInput};
-                            // SATD-wgpu-scroll-console-shaders
+                            // The Vita GXP and Switch DKSH packages lack this sampling mode yet.
                             ensure!(
                                 !cfg!(any(target_os = "vita", target_os = "horizon")),
                                 "scroll requires an updated native composite shader"
@@ -598,7 +598,7 @@ impl Renderer {
                             mode = 6.;
                         }
                         SubtreeTransitionEffect::ZoomFade { .. } => {
-                            // SATD-wgpu-zoom-fade-console-shaders
+                            // The Vita GXP and Switch DKSH packages lack this composite mode yet.
                             ensure!(
                                 !cfg!(any(target_os = "vita", target_os = "horizon")),
                                 "zoom fade requires an updated native composite shader"

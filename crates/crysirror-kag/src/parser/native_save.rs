@@ -368,7 +368,8 @@ impl KagParser {
             // CanReturn in ExtKAGParser 0.1.4.3 tries the ten following
             // lines before the ten preceding lines. Resolve the same target
             // during preflight, before replacing the live parser state.
-            // SATD-kag-native-return-policy tracks live script replacements.
+            // A scenario replaced after the call was pushed is not relocated, and
+            // the returnErrorStorage path is not implemented yet.
             if self.fuzzy_return() {
                 (1..=10)
                     .filter_map(|delta| line.checked_add(delta))

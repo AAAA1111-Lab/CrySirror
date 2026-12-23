@@ -10,6 +10,11 @@
 | [AMBITIOUS MISSION After Episode 1 Kaguya & Atena](https://vndb.org/v42712) | Story | The first story click rendered a scene on Windows with Vulkan. |
 | [AMBITIOUS MISSION After Episode 2 Yae & Nijimu & Charl](https://vndb.org/v46789) | Story | The second episode also passed the first story click on Windows. |
 
+Known gaps: `KAGParserExb` attribute-name macros and alias saves; native ExtKAGParser
+restore of a scenario replaced after a call and the `returnErrorStorage` path; WebP save
+modes of `krglhwebp.dll`; Flash objects of `krflash.dll`; scroll and zoom-fade subtree
+transitions on the Vita and Switch shader packages.
+
 <!-- vndb:begin -->
 
 ## Unverified games (4,707)

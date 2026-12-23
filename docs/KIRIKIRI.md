@@ -38,10 +38,8 @@ modules. The complete inflated directory must match the archive's name
 tokens and Adler-32 values. The existing CXDEC module reader supplies the
 Cabbage content parameters and control table. Every protected resource is
 checksum-verified before it is returned. This layout can be read directly
-from the original files. The tested retail build of Loca-Love: My Shrine
-Crush required matching local companions to reach gameplay on Windows.
-See [SATD-formats-arc-krkr-madocrypt-nana-installed](../crates/crysirror-formats-arc/SATD.md#satd-formats-arc-krkr-madocrypt-nana-installed)
-for the clean-install boundary.
+from the original files. A retail Nana title also needs its local profile
+companions, described in [resources](RESOURCES.md).
 
 For other layouts with independently recovered parameters, the
 [xp3-brute PR #3 profile format](https://github.com/xmoezzz/xp3-brute/pull/3)
@@ -132,7 +130,7 @@ before startup scripts, in filename order.
 | --- | --- | --- |
 | `KAGParser.dll` | KAG scenario parsing, labels, macros and scenario execution. | Game-specific tags still need a matching handler. |
 | `KAGParserEx.dll` | Extended KAG parser and tag-list access. | Supports the tag-list interface used by the scenario parser. |
-| `KAGParserExb.dll` | Exb multiline tags, parameter macros, ordered tag names and native parser checkpoints. | Attribute-name macros and remaining Exb parser parity are tracked in [the KAG ledger](../crates/crysirror-kag/SATD.md#satd-kag-exb-parser). |
+| `KAGParserExb.dll` | Exb multiline tags, parameter macros, ordered tag names and native parser checkpoints. | Attribute-name macros, script access to the alias dictionary and saves with aliases are unavailable. |
 | `prmi.tpm` | The reviewed XP3-only module is registered after the shared archive reader verifies its rotating Adler-XOR profile. | The native Windows module supplies no TJS methods. The launcher checks the reviewed module revision. |
 | `ExtKAGParser.dll` | Extended scenarios with `while`, local dictionaries, multiline commands and parameter macros. Native save restore can relocate a saved return line within ten lines when `fuzzyReturn` is enabled. | Native restore of active while loops, `enableNP` and alternate return-error storage are unavailable. |
 | `ScriptsEx.dll` | Script reflection and structure helpers. | — |
@@ -170,7 +168,7 @@ before startup scripts, in filename order.
 | `fftgraph.dll` | Fire and LCD spectrum graphs from playing audio, with peak hold and decay. | Source decoding and rasterization run on shared workers. |
 | `krmovie.dll` | VideoOverlay movie playback. | Playback depends on the movie's supported container and codecs. |
 | `extNagano.dll` | `zoomfade` with centered scaling and a byte-domain dissolve. | On the WGSL renderer. `zoom1` defaults to 100% and `zoom2` to 200%. |
-| `krglhwebp.dll` | WebP loading through the shared image decoder. | WebP save modes are tracked in [SATD-krkr-webp-save](../crates/crysirror-krkr/SATD.md#satd-krkr-webp-save). |
+| `krglhwebp.dll` | WebP loading through the shared image decoder. | WebP save modes are unavailable. |
 | `getSample.dll` | Play-cursor amplitude for voice lip sync, including compressed voices supported by the shared audio decoder. | Reads a bounded PCM window on a worker. The first query can return zero while awaiting the decoded samples. |
 | `DrawDeviceD2Dm.dll` | Presents an additional primary layer through `viewState`. Supports destination rectangles, window zoom, visibility, opacity and layer-manager order. | Rectangle mode 0. The shared renderer controls texture filtering. Exchanging an additional view root during a transition is unsupported. |
 | `DrawDeviceForSteam.dll` | `DrawDeviceForSteam` presents through the shared retained-layer renderer. | Steam API state is handled separately by `krkrsteam.dll`. |
@@ -234,8 +232,8 @@ Other launchers use their reported startup capabilities.
 The inspected Prumai Wars install uses the shared rotating Adler-XOR XP3
 reader. The launcher registers its verified archive-only `prmi.tpm` and
 recognizes the reviewed Simplified Chinese patch for host font selection.
-The release links its bundled `krflash.dll` during startup. See
-[the registration boundary](../crates/crysirror-krkr/SATD.md#satd-krkr-prumai-krflash).
+The release links its bundled `krflash.dll` during startup; only that registration
+is accepted, and its Flash objects and playback are unavailable.
 
 Fonts, save locations, window behaviour and SMB/NFS game paths are described in
 the [desktop guide](DESKTOP_API.md). See [all supported engines](NATIVE_ADAPTERS.md)

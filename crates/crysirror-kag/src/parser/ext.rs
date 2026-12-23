@@ -502,7 +502,7 @@ impl KagParser {
                 Ok(true)
             }
             "amacro" | "eraseamacro" if self.exb => {
-                // SATD-kag-exb-parser
+                // Exb 1.02 expands attribute names recursively; not implemented yet.
                 Err(self.parse_error(tag.span, "KAGParserExb attribute-name macros are unsupported"))
             }
             _ => Ok(false),
