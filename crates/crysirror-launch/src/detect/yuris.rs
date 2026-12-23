@@ -123,7 +123,19 @@ const YBN_CONFIG: &str = "ysbin/yscfg.ybn";
 /// accepted as a YU-RIS project.
 fn detect_compiled(dir: &SourcePath, name: &str) -> Result<Option<Plan>> {
     let root = dir.canonicalize()?;
+    // A development-layout release keeps `ysbin` in the project folder named
+    // by `system/ysconfig.txt` (usually `data`); that folder is the engine's
+    // asset root, so the client's asset view is scoped to it.
+    let mut prefix = String::new();
+    if !dir.join(YBN_LIST).is_file() && dir.join("system/ysconfig.txt").is_file() {
+        let folder = yuris::project_folder(&bounded(dir, "system/ysconfig.txt")?)?;
+        if !folder.is_empty() && dir.join(&folder).join(YBN_LIST).is_file() {
+            prefix = folder;
+        }
+    }
     let read_loose = |path: &str| -> Result<Option<Vec<u8>>> {
+        let path = if prefix.is_empty() { path.to_owned() } else { format!("{prefix}/{path}") };
+        let path = path.as_str();
         if !dir.join(path).is_file() {
             return Ok(None);
         }
@@ -137,7 +149,7 @@ fn detect_compiled(dir: &SourcePath, name: &str) -> Result<Option<Plan>> {
     let mut mounts = Vec::new();
     let mut list = read_loose(YBN_LIST)?;
     let mut config = read_loose(YBN_CONFIG)?;
-    let mut evidence = list.as_ref().map(|_| YBN_LIST.to_owned());
+    let mut evidence = list.as_ref().map(|_| if prefix.is_empty() { YBN_LIST.to_owned() } else { format!("{prefix}/{YBN_LIST}") });
     let format = crysirror_formats_arc::legacy_archive("yuris/ypf")
         .context("YU-RIS YPF shared format unavailable")?;
     let cx = DecodeContext::new(crysirror_core::state::ClientId(0));
@@ -229,9 +241,13 @@ fn detect_compiled(dir: &SourcePath, name: &str) -> Result<Option<Plan>> {
         compiled: Some("ysbin".into()),
     };
     config.validate()?;
+    let mut project = project(name, canvas, yuris::YST_ENGINE_ID, serde_json::to_value(config)?);
+    if !prefix.is_empty() {
+        project["clients"][0]["asset_prefix"] = json!(prefix);
+    }
     Ok(Some(Plan {
         engine: "YU-RIS (compiled ysbin)",
-        project: project(name, canvas, yuris::YST_ENGINE_ID, serde_json::to_value(config)?),
+        project,
         evidence: evidence
             .into_iter()
             .map(|path| FileEvidence { path, identity: None })

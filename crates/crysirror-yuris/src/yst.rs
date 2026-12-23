@@ -1812,7 +1812,7 @@ impl Runtime {
             syn::Term::Num(v) => return Ok(syn::number_text(v)),
         };
         ensure!(bytes.len() <= 1 << 20, "YST string budget");
-        source::decode(&bytes).context("YST string bytes")
+        Ok(source::decode_bytes(&bytes))
     }
     fn put_string(&mut self, raw: &str, text: String, declare: bool, global: bool) -> Result<()> {
         self.put_string_value(raw, ScriptString::Text(text), declare, global)

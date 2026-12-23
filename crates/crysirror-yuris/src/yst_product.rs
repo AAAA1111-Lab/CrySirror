@@ -205,7 +205,7 @@ impl Runtime {
         ensure!(sigil == '$', "PRODUCT string reference to {sigil}{name}");
         Ok(match self.string_array(&name) {
             Some((a, _)) => a.get(at + offset).cloned(),
-            None if at + offset == 0 => Some(super::source::decode(&self.string_var(&name, &[])?)?),
+            None if at + offset == 0 => Some(super::source::decode_bytes(&self.string_var(&name, &[])?)),
             None => None,
         })
     }
@@ -355,10 +355,10 @@ impl Runtime {
                 let count = tokens.len();
                 for (i, t) in tokens.into_iter().enumerate() {
                     self.handle_set_number(classes, i, t.class)?;
-                    self.handle_set_string(texts, i, super::source::decode(&t.text)?)?;
+                    self.handle_set_string(texts, i, super::source::decode_bytes(&t.text))?;
                 }
                 if let Some(g) = ghost {
-                    self.handle_set_string(texts, count, super::source::decode(&g)?)?;
+                    self.handle_set_string(texts, count, super::source::decode_bytes(&g))?;
                 }
                 self.handle_set_number(state, 0, i64::from(comment))?;
                 let_number(self, count as i64)?;

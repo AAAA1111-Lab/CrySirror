@@ -119,7 +119,7 @@ impl Runtime {
         let whole = t.strip_suffix("()");
         if t.starts_with('$') {
             let yssd::Data::Strings(items) = value.data else { bail!("LOAD of a number into {t}") };
-            let decode = |b: &[u8]| super::source::decode(b).unwrap_or_default();
+            let decode = |b: &[u8]| super::source::decode_bytes(b);
             if let Some(name) = whole {
                 let name = name[1..].to_ascii_uppercase();
                 let in_current = matches!(self.current.strings.get(&name), Some(ScriptString::Array(..)));

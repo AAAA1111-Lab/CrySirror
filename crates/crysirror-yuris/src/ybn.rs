@@ -67,9 +67,8 @@ fn header(b: &[u8], magic: &[u8; 4]) -> Result<u32> {
 }
 
 pub(crate) fn sjis(b: &[u8]) -> Result<String> {
-    let (text, _, bad) = encoding_rs::SHIFT_JIS.decode(b);
-    ensure!(!bad, "invalid CP932 in compiled YU-RIS data");
-    Ok(text.into_owned())
+    // Compiled strings are engine bytes; keep unassigned codes losslessly.
+    Ok(crate::source::decode_bytes(b))
 }
 
 /// MurmurHash2 with the byte length as seed, as used for YSLB label ids.

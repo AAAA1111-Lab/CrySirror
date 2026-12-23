@@ -232,7 +232,7 @@ impl Runtime {
         let Some(ScriptString::Array(array, _)) = slot else { bail!("CSV into an undeclared array ${name}") };
         // Elements past the array are dropped (`0x45bab8` bounds check).
         for (i, f) in fields.into_iter().enumerate().take(array.len) {
-            array.set(i, super::source::decode(&f).unwrap_or_default())?;
+            array.set(i, super::source::decode_bytes(&f))?;
         }
         Ok(())
     }

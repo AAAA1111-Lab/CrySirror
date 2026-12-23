@@ -149,7 +149,9 @@ fn ypf_at(s: &dyn AssetReader, cx: &DecodeContext, base: u64) -> Result<Vec<Row>
         return ypf_118(s, cx, base, count);
     }
     let table = index(s, cx, base + 0x20, u64::from(le32(&h, 12)?))?;
-    let extra = if version == 0xDE {
+    // Trailing record bytes: 12 for the 0.2xx packages (versions 220 and 222
+    // witnessed), 8 from 0x1D9, 4 in between.
+    let extra = if version < 0xFF {
         12
     } else if version >= 0x1D9 {
         8

@@ -7,7 +7,7 @@ use super::{NumericArray, Runtime, ScriptString, StringArray, syn};
 use anyhow::{Context, Result, bail, ensure};
 
 fn cp932(s: &str) -> Vec<u8> {
-    encoding_rs::SHIFT_JIS.encode(s).0.into_owned()
+    super::source::encode_text(s)
 }
 
 /// `@A()` / `$A()`: a whole-array operand.

@@ -290,7 +290,7 @@ pub(super) fn text_number(bytes: &[u8]) -> Value {
 }
 
 pub(super) fn cp932(s: &str) -> Vec<u8> {
-    encoding_rs::SHIFT_JIS.encode(s).0.into_owned()
+    super::source::encode_text(s)
 }
 
 /// Evaluate a YU-RIS expression with string operands.

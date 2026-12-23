@@ -13,6 +13,61 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<String> {
     Ok(decoded.into_owned())
 }
 
+/// Plane-15 private-use base for bytes that are not CP932 characters.
+const RAW: u32 = 0xF0000;
+
+/// Lossless CP932 for runtime strings. The engine handles strings as bytes;
+/// scripts build private codes such as `$_CHR(239) + $_CHR(240)` that no
+/// code page assigns. Undecodable pairs become U+F0000 + (lead << 8 | trail)
+/// and stray bytes U+F0000 + byte, so [`encode_text`] restores them.
+pub(crate) fn decode_bytes(bytes: &[u8]) -> String {
+    let (decoded, _, errors) = encoding_rs::SHIFT_JIS.decode(bytes);
+    if !errors {
+        return decoded.into_owned();
+    }
+    let mut out = String::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        let lead = matches!(b, 0x81..=0x9F | 0xE0..=0xFC);
+        let n = if lead && i + 1 < bytes.len() { 2 } else { 1 };
+        let (one, bad) = encoding_rs::SHIFT_JIS.decode_without_bom_handling(&bytes[i..i + n]);
+        if !bad {
+            out.push_str(&one);
+        } else {
+            let code = if n == 2 { u32::from(b) << 8 | u32::from(bytes[i + 1]) } else { u32::from(b) };
+            out.push(char::from_u32(RAW + code).unwrap_or('\u{FFFD}'));
+        }
+        i += n;
+    }
+    out
+}
+
+/// Inverse of [`decode_bytes`].
+pub(crate) fn encode_text(text: &str) -> Vec<u8> {
+    if !text.chars().any(|c| (RAW..=RAW + 0xFFFF).contains(&u32::from(c))) {
+        return encoding_rs::SHIFT_JIS.encode(text).0.into_owned();
+    }
+    let mut out = Vec::with_capacity(text.len());
+    let mut run = String::new();
+    for c in text.chars() {
+        let v = u32::from(c);
+        if (RAW..=RAW + 0xFFFF).contains(&v) {
+            out.extend_from_slice(&encoding_rs::SHIFT_JIS.encode(&run).0);
+            run.clear();
+            let v = v - RAW;
+            if v > 0xFF {
+                out.push((v >> 8) as u8);
+            }
+            out.push(v as u8);
+        } else {
+            run.push(c);
+        }
+    }
+    out.extend_from_slice(&encoding_rs::SHIFT_JIS.encode(&run).0);
+    out
+}
+
 pub(crate) fn relative(path: &str) -> Result<()> {
     ensure!(
         VfsPath::new(Mount::Asset, path)?.relative() == path,
@@ -351,5 +406,13 @@ mod tests {
         assert!(!err);
         assert_eq!(decode(&bytes).unwrap(), input);
         assert!(decode(&[0x82]).is_err());
+    }
+
+    #[test]
+    fn runtime_strings_keep_unassigned_cp932_bytes() {
+        for bytes in [&[0xEF, 0xF0][..], &[0x82], &[b'a', 0xEF, 0xF0, 0x82, 0xA0, 0xFF], &[0x82, 0xA0]] {
+            assert_eq!(encode_text(&decode_bytes(bytes)), bytes);
+        }
+        assert_eq!(decode_bytes(&[0x82, 0xA0]), "\u{3042}");
     }
 }
