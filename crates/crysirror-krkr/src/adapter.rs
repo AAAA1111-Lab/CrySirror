@@ -855,6 +855,9 @@ impl KrkrVm {
                     None => rt.host_mut().exit_requested = true,
                 }}
             }
+            if !crate::host_plugins::admit_pass(self.rt.as_mut().unwrap(), now) {
+                return Ok(VmYield::BudgetExhausted);
+            }
             let menus = h
                 .query_engine(
                     self.client,

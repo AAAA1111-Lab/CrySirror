@@ -349,3 +349,52 @@ fn sigcheck_verifies_separate_and_embedded_signatures_on_workers() {
     let (_dir, mut runtime) = fixture_with(&source, &files);
     finish(&mut runtime, "sigcheck-complete");
 }
+
+#[test]
+fn host_boundary_plugins_answer_native_failure_values_and_gate_passes() {
+    let (_dir, mut runtime) = fixture(
+        r#"
+        function check(ok, what) { if(!ok) throw new Exception(what); }
+        Plugins.link("fpslimit.dll");
+        Plugins.link("stdio.dll");
+        Plugins.link("console.dll");
+        Plugins.link("shellExecute.dll");
+        Plugins.link("process.dll");
+        check(System.fpslimit == 1000, "default limit");
+        System.fpslimit = 0;
+        check(System.fpslimit == 1000, "zero is 1000");
+        System.fpslimit = 10;
+        check(System.stdioState == 6, "stdio state");
+        System.stdout("hello out");
+        System.stderr("hello err");
+        check(System.stdin() == "", "stdin");
+        var w = new Window();
+        check(w.shellExecute("notepad.exe", "") == -1, "window launch");
+        check(w.commandExecute("cmd.exe", "/c dir") == -1, "window command");
+        var r = System.commandExecute("cmd.exe", "/c dir");
+        check(r.status == "error" && r.stdout.count == 0 && r.exitcode === void, "system command");
+        var p = new Process();
+        check(!p.execute("a.exe") && p.status == 0 && !p.sendSignal(false), "process");
+        var ticks = 0;
+        System.addContinuousHandler(function(tick) {
+            if (++ticks == 3) { Debug.message("passes:" + ticks); }
+        });
+        Debug.message("host-plugins-linked");
+    "#,
+    );
+    finish(&mut runtime, "host-plugins-linked");
+    // At 10 fps, passes start at most every 100 ms of host time.
+    for _ in 0..25 {
+        runtime.tick(10, InputFrame::default()).unwrap();
+    }
+    let tail = runtime.inspect()["sessions"][0]["native"]["log_tail"].to_string();
+    assert!(tail.contains("[stdout] hello out") && tail.contains("[stderr] hello err"), "{tail}");
+    assert!(tail.contains("attach console failed"), "{tail}");
+    assert!(tail.contains("declined by the player"), "{tail}");
+    assert!(!tail.contains("passes:3"), "fpslimit admitted too many passes: {tail}");
+    for _ in 0..20 {
+        runtime.tick(10, InputFrame::default()).unwrap();
+    }
+    let tail = runtime.inspect()["sessions"][0]["native"]["log_tail"].to_string();
+    assert!(tail.contains("passes:3"), "{tail}");
+}
