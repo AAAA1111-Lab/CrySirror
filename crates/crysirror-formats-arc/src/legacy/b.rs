@@ -175,10 +175,15 @@ fn ypf_at(s: &dyn AssetReader, cx: &DecodeContext, base: u64) -> Result<Vec<Row>
         }
         Ok(out)
     };
-    let records = ypf_tables()
-        .iter()
-        .find_map(|t| parse(t).ok())
-        .context("Failed to guess name size permutation table")?;
+    let tables = ypf_tables();
+    let records = match tables.iter().find_map(|t| parse(t).ok()) {
+        Some(records) => records,
+        None => {
+            let sizes = infer_ypf_lengths(&table, count, extra, base, file_len, &tables)
+                .context("Failed to guess name size permutation table")?;
+            parse(&sizes)?
+        }
+    };
     // The key puts a '.' before a 3- or 4-letter ASCII extension;
     // vote over all names (packed font/system names are often non-ASCII).
     let mut votes = [0usize; 256];
@@ -207,6 +212,106 @@ fn ypf_at(s: &dyn AssetReader, cx: &DecodeContext, base: u64) -> Result<Vec<Row>
             .meta(serde_json::json!({"version": version, "name_key": key})))
         })
         .collect()
+}
+
+/// Recovers a title-specific name-length table from the index structure.
+/// The table is a bijection on `!encoded`; a candidate length must leave a
+/// record whose compression flag is 0/1 and whose stored bytes lie after the
+/// records and inside the file (equal sizes when stored raw). The records
+/// must end at the declared index size, which 0.500 titles count from the
+/// file start (header included) and older fixtures from 0x20. Lengths already fixed by earlier records are reused;
+/// otherwise identity and the stock tables' choices are tried first, then the
+/// rest, backtracking within a step budget.
+fn infer_ypf_lengths(
+    table: &[u8],
+    count: usize,
+    extra: usize,
+    base: u64,
+    file_len: u64,
+    stock: &[[u8; 256]],
+) -> Option<[u8; 256]> {
+    const UNSET: u16 = 0x100;
+    let fixed = 4 + 1 + 2 + 12 + extra;
+    let fits = |pos: usize, len: usize| -> Option<(usize, u64)> {
+        let at = pos + 5 + len;
+        let end = pos + fixed + len;
+        if end > table.len() || table[at + 1] > 1 {
+            return None;
+        }
+        let word = |o: usize| u64::from(u32::from_le_bytes(table[at + o..at + o + 4].try_into().unwrap()));
+        let (size, stored, offset) = (word(2), word(6), base + word(10));
+        let raw_ok = table[at + 1] == 1 || size == stored;
+        (raw_ok && offset >= base + 0x20 + end as u64 && offset + stored <= file_len).then_some((end, offset))
+    };
+    let order = |e: u8| -> Vec<u8> {
+        let mut v = vec![e];
+        v.extend(stock.iter().map(|t| t[usize::from(e)]));
+        v.extend(0..=255u8);
+        let mut seen = [false; 256];
+        v.retain(|&l| !std::mem::replace(&mut seen[usize::from(l)], true));
+        v
+    };
+    let mut map = [UNSET; 256];
+    let mut used = [false; 256];
+    // (record start, encoded byte, candidates, next candidate, assigned here)
+    let mut stack: Vec<(usize, u8, Vec<u8>, usize, bool)> = Vec::with_capacity(count);
+    let mut pos = 0usize;
+    let mut budget = 2_000_000u32;
+    loop {
+        if stack.len() == count {
+            let ends = pos == table.len() || pos + 0x20 == table.len();
+            let data = base + 0x20 + pos as u64;
+            if ends && stack.iter().all(|f| fits(f.0, usize::from(map[usize::from(f.1)] as u8)).is_some_and(|(_, o)| o >= data)) {
+                break;
+            }
+        } else if pos + fixed <= table.len() {
+            let e = table[pos + 4] ^ 0xFF;
+            let cands = match map[usize::from(e)] {
+                UNSET => order(e),
+                l => vec![l as u8],
+            };
+            stack.push((pos, e, cands, 0, false));
+        }
+        // Advance the top frame to its next viable candidate, backtracking.
+        loop {
+            budget = budget.checked_sub(1)?;
+            let (start, e, cands, next, assigned) = stack.last_mut()?;
+            if *assigned {
+                used[usize::from(map[usize::from(*e)] as u8)] = false;
+                map[usize::from(*e)] = UNSET;
+                *assigned = false;
+            }
+            let fresh = map[usize::from(*e)] == UNSET;
+            let found = cands[*next..].iter().position(|&l| (!fresh || !used[usize::from(l)]) && fits(*start, usize::from(l)).is_some());
+            match found {
+                Some(i) => {
+                    let l = cands[*next + i];
+                    *next += i + 1;
+                    if fresh {
+                        map[usize::from(*e)] = u16::from(l);
+                        used[usize::from(l)] = true;
+                        *assigned = true;
+                    }
+                    pos = fits(*start, usize::from(l))?.0;
+                    break;
+                }
+                None => {
+                    stack.pop();
+                }
+            }
+        }
+    }
+    // Unseen codes keep a bijection: fill them with the unused lengths.
+    let mut free = (0..=255u8).filter(|&l| !used[usize::from(l)]);
+    let mut out = [0u8; 256];
+    for (e, slot) in out.iter_mut().enumerate() {
+        *slot = match map[e] {
+            UNSET => free.next().unwrap_or(0),
+            l => l as u8,
+        };
+    }
+    // `parse` indexes the table by `!encoded`.
+    Some(out)
 }
 
 /// The 2003 layout (version 118): fixed 288-byte records holding a plain

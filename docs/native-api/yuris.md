@@ -74,9 +74,20 @@ first lowered.
 The runtime evaluates with exact 64-bit integers and doubles, the nine
 assignment operators, bitwise operators and N-dimensional arrays.
 Commercial 0.555 projects ship their own `ysc.ybn`; their system-variable
-ids are resolved by the YSVR match above. YPF version 500 packages use the
-version-500 name-length swap table on the inverted length byte; other
-title-specific tables are not supported. Releases before 0.255 have no
+ids are resolved by the YSVR match above.
+
+YPF name lengths are stored as the inverted length byte passed through a
+swap table, and names are XORed by one byte. The reader tries the four stock
+tables (including the version-500 one) first. A title-specific table is
+recovered from the index itself: each encoded byte maps to one length
+(a bijection), and a length is accepted only when the rest of the record is
+consistent (compression flag 0/1, raw entries with equal sizes, data after the
+records and inside the file) and the records end at the declared index size,
+which version-500 files count from the file start and older ones from 0x20.
+The search backtracks within a fixed step budget and fails visibly when no
+consistent table exists. The name key is voted from file extensions. On the
+three Whirlpool 0.555 titles, the recovered tables reproduce the stock
+version-500 listing for all 29 archives. Releases before 0.255 have no
 evidence and fail visibly.
 
 ## Commercial 0.555 runtime (compiled ERIS)

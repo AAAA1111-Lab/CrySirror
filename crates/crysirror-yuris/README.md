@@ -66,8 +66,9 @@ host does not reopen source files. Audio uses CrySirror's snapshot policy.
   scenario operations stop at the source filename and line.
 - Custom layouts, speaker boxes, text styling/reveal, backlog, native
   saves, richer sprite/audio effects, movie and E-mote are not equivalent.
-- Title-specific YPF swap tables, releases older than 0.285 and releases
-  without `ysc.ybn` or a stock table are rejected. A YPF appended to an
+- Title-specific YPF name-length tables are recovered from the archive
+  index. Releases older than 0.255 (other than the 2003 script-version-119
+  generation) and releases without `ysc.ybn` or a stock table are rejected. A YPF appended to an
   executable is read as data; no Windows executable is launched.
 
 | Target | Verification |

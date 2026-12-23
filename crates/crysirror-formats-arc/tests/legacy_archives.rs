@@ -321,6 +321,26 @@ fn yuris_ypf_guesses_name_table_and_key() {
 }
 
 #[test]
+fn yuris_ypf_recovers_title_specific_name_length_table() {
+    // A swap table outside the stock set: 0x12<->0x40 and 0x06<->0x07.
+    let swap = |n: u8| match n {
+        0x12 => 0x40,
+        0x40 => 0x12,
+        0x06 => 0x07,
+        0x07 => 0x06,
+        n => n,
+    };
+    let (ypf, body) = ypf_fixture_with("ysbin/yst00000.ybn", swap);
+    assert_eq!(
+        extract("yuris/ypf", ypf, true),
+        vec![
+            ("ysbin/yst00000.ybn".into(), body),
+            ("cg.png".into(), b"PNG".to_vec())
+        ]
+    );
+}
+
+#[test]
 fn yuris_ypf_in_executable_overlay_uses_yser_offset_and_slash_paths() {
     let (ypf, body) = ypf_fixture("ysbin\\yst00000.ybn");
     let mut exe = vec![0u8; 0x40];
@@ -380,6 +400,10 @@ fn yuris_ypf_118_reads_fixed_plain_records() {
 }
 
 fn ypf_fixture(first: &str) -> (Vec<u8>, Vec<u8>) {
+    ypf_fixture_with(first, |n| n)
+}
+
+fn ypf_fixture_with(first: &str, encode_len: impl Fn(u8) -> u8) -> (Vec<u8>, Vec<u8>) {
     let key = 0x5Au8;
     let mut table = Vec::new();
     let body = b"ybn script".to_vec();
@@ -404,11 +428,7 @@ fn ypf_fixture(first: &str) -> (Vec<u8>, Vec<u8>) {
         offset += stored;
     }
     for ((name, compressed, size, stored), rel) in entries.iter().zip(&offsets) {
-        // Name lengths below 0x03 are untouched by every swap table.
-        let mut n = name.len() as u8;
-        if n == 0x12 {
-            n = 0x12;
-        }
+        let n = encode_len(name.len() as u8);
         table.extend(le(0));
         table.push(n ^ 0xFF);
         table.extend(name.bytes().map(|b| b ^ key));
