@@ -3159,10 +3159,10 @@ impl Runtime {
             self.pointer.sample(input, self.mouse_enabled);
             self.pointer_sampled = Some(self.now);
         }
+        // Every task is listed; its enable flag is read when its turn comes.
         let mut order = self
             .tasks
             .iter()
-            .filter(|(_, f)| !f.disabled)
             .map(|(k, f)| (f.priority, Some(k.clone())))
             .collect::<Vec<_>>();
         order.push((100, None));
@@ -3174,6 +3174,13 @@ impl Runtime {
         let mut next = VmYield::WaitForInput;
         for (_, id) in order {
             let result = if let Some(id) = id {
+                // A higher-priority task can pause or resume it earlier in
+                // the same frame: ERIS `es.TX.101` pauses the scenario task
+                // before it resumes from RETURNCODE, and `es.TX.Final`
+                // resumes it so that it empties the finished line at once.
+                if self.tasks.get(&id).is_none_or(|t| t.disabled) {
+                    continue;
+                }
                 let Some(task) = self.tasks.remove(&id) else {
                     continue;
                 };
@@ -3216,7 +3223,7 @@ impl Runtime {
         } else if self.dialog.is_some() {
             VmYield::WaitForInput
         } else if std::iter::once(&self.current)
-            .chain(self.tasks.values())
+            .chain(self.tasks.values().filter(|f| !f.disabled))
             .any(|f| !f.click && f.wait_us.is_none())
         {
             // A task created during this pass was not in its priority list.
@@ -4449,7 +4456,7 @@ mod branch_tests {
 
     #[test]
     fn manual_line_lifetime_follows_compiler_generation() {
-        for (release, expected) in [(220, "次"), (225, "次"), (238, "次"), (480, "前次"), (555, "次")] {
+        for release in [220, 225, 238, 480, 555] {
             let mut rt = Runtime::new(ClientId(1), YstConfig {
                 scripts: vec![], canvas: [800, 600], sound: false, compiled: Some("ysbin".into()),
             });
@@ -4461,8 +4468,8 @@ mod branch_tests {
             assert_eq!(rt.text_output.entries.len(), 2);
             rt.text_clear();
             rt.text_word("次").unwrap();
-            assert_eq!(rt.text_output.text, expected, "release {release}");
-            assert_eq!(rt.text_output.entries.len(), if release == 480 { 3 } else { 1 });
+            assert_eq!(rt.text_output.text, "次", "release {release}");
+            assert_eq!(rt.text_output.entries.len(), 1);
         }
     }
 

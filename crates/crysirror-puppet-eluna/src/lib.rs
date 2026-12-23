@@ -17,7 +17,7 @@
 pub mod inertia;
 pub mod modulation;
 pub mod motion;
-pub use eluna::emote_key_from_header;
+pub use eluna::{derive_emote_key, emote_key_from_body, emote_key_from_header};
 use anyhow::{bail, ensure, Context, Result};
 use crysirror_puppet::{FramePart, MotionInfo, ParameterInfo, PartBlend, PlayOptions, PuppetFrame, PuppetSource};
 use eluna::{EmoteDrawPass, EmoteStaticScene, EmoteStaticSprite, TimelinePlayMode};

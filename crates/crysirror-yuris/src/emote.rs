@@ -28,10 +28,12 @@ pub(crate) const FIRST_LAYER: u32 = 0x7960;
 /// the driver derives it internally rather than storing it as a constant.
 pub(crate) const YURIS_SDK_EMOTE_KEY: u32 = 0x1750_58C9;
 
-/// The key for an E-mote PSB: the header-derived key, else the SDK driver
-/// key (plain PSBs ignore it).
+/// The key for an E-mote PSB: the key derived from the file (encrypted
+/// header, or a plain v2 header over an encrypted body as in 0.480 titles,
+/// whose `emotedriver.dll` keys differ per product), else the SDK driver key
+/// (plain PSBs ignore it).
 pub(crate) fn psb_key(data: &[u8]) -> u32 {
-    crysirror_puppet_eluna::emote_key_from_header(data).unwrap_or(YURIS_SDK_EMOTE_KEY)
+    crysirror_puppet_eluna::derive_emote_key(data).unwrap_or(YURIS_SDK_EMOTE_KEY)
 }
 const CHANNELS: usize = 8;
 const MAX_PSB_BYTES: usize = 32 * 1024 * 1024;

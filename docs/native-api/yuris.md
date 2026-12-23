@@ -214,7 +214,33 @@ stored without effect), VARACT REDIM, MOVIE METHOD and SYSTEM SCREEN_*
 (0.255–0.292) still lack evidence; the CG keys fail visibly.
 
 Open: PRODUCT comment/folder dialogs, blend modes 4 and 6–18, YMV
-animations, EMOTE layers.
+animations.
+
+### Task turns and manual text
+
+Compiled tasks resume on one engine-frame grid and are visited in
+priority order once per frame. A task's enable flag is read when its turn
+comes, not when the frame starts: ERIS `es.TX.101` (main task) pauses the
+scenario task with `TASK[E=0]` before the scenario resumes from
+RETURNCODE, and `es.TX.Final` resumes it in the same frame so that it
+empties the finished line before the main task reads `$_TEXT` again.
+
+With manual output (`TEXT[OUTPUTMODE=0]`) RETURNCODE queues `E`, the line
+is finished, and the task's next wake empties `$_TEXT`/`$_TEXT_FLAG`.
+ERIS 0.285 to 0.495 inserts `Z` after `E` in its own copy and
+`es.TX.OUTPUT.Z` resets every read position to 1, so a buffer kept across
+lines is read again from its start.
+
+### E-mote layers
+
+`CG[FILE=….psb]` creates an E-mote layer drawn by the shared player. The
+key is derived from the file: header-encrypted PSBs from their first two
+header words, and plain v2 headers over an encrypted body (0.480 titles,
+whose `emotedriver.dll` keys differ per product) from the name-table
+array that opens the body, filtered by the root object tag and confirmed
+by a full parse (about 0.1 s). The 0.495 SDK key remains the fallback.
+The decryptor draws a new keystream word whenever the remaining bytes of
+the current word are zero, so the stream is walked byte by byte.
 
 ## Script version 119 (2003 `sydxmm.exe`)
 

@@ -1459,6 +1459,108 @@ pub fn emote_key_from_header(data: &[u8]) -> Option<u32> {
     }
     None
 }
+/// Recover the private word of a PSB whose header is plain and whose body
+/// (`name_offset..resource_offset`) is encrypted, as in the v2 models of YU-RIS
+/// 0.480 titles. The body opens with the name-table offsets array: a type byte
+/// (0x0D: one-byte count, 0x0E: two-byte count), the count, then the item-width
+/// byte 0x0D..=0x10. Each candidate first DWORD inverts to one key (as in
+/// [`emote_key_from_header`]). The keystream is consumed byte by byte and a new
+/// word is drawn whenever the remaining bytes of the current word are zero, so
+/// a candidate is checked by walking the stream to the type byte after the
+/// first array and to the root object tag, then confirmed by a full parse.
+pub fn emote_key_from_body(data: &[u8]) -> Option<u32> {
+    let header = PsbHeader::read(data).ok()?;
+    if header.flags & PSB_FLAG_HEADER_ENCRYPTED != 0 || validate_header_offsets(data, header).is_err() {
+        return None;
+    }
+    if header.flags & PSB_FLAG_BODY_ENCRYPTED == 0 && root_code_is_plain_object(data, header.root_offset) {
+        return None;
+    }
+    let at = header.name_offset as usize;
+    let end = header.resource_offset as usize;
+    let cipher = u32::from_le_bytes(data.get(at..at + 4)?.try_into().ok()?);
+    const SEED0: u32 = 0x075B_CD15;
+    let mix = SEED0 ^ SEED0.wrapping_shl(11);
+    let invert = |plain: u32| {
+        let target = cipher ^ plain ^ mix ^ (mix >> 8);
+        let mut key = target;
+        for _ in 0..3 {
+            key = target ^ (key >> 19);
+        }
+        key
+    };
+    let root = (header.root_offset as usize).checked_sub(at).filter(|r| at + r < end);
+    // Plain bytes at body offsets `checks` (ascending), walked in one pass.
+    let matches = |key: u32, checks: &[(usize, std::ops::RangeInclusive<u8>)]| {
+        let mut cipher = PsbDecryptor::new(PsbDecryptionKey::emote_key(key));
+        let mut pos = 0;
+        let mut byte = [0u8];
+        for (rel, want) in checks {
+            while pos <= *rel {
+                byte[0] = data[at + pos];
+                cipher.decrypt(&mut byte);
+                pos += 1;
+            }
+            if !want.contains(&byte[0]) {
+                return false;
+            }
+        }
+        true
+    };
+    let check = |plain: u32, first_end: usize| -> Option<u32> {
+        if at + first_end >= end {
+            return None;
+        }
+        let key = invert(plain);
+        let mut checks = vec![(first_end, 0x0D..=0x10)];
+        if let Some(r) = root.filter(|r| *r > 3) {
+            checks.push((r, PSB_TYPE_OBJECT..=PSB_TYPE_OBJECT));
+        }
+        checks.sort_by_key(|c| c.0);
+        (matches(key, &checks) && emote_key_candidate_fast_check(data, key) && emote_key_candidate_full_check(data, key)).then_some(key)
+    };
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).clamp(1, 32) as u32;
+    for width in [0x0Eu32, 0x0D, 0x0F, 0x10] {
+        let item = (width - 0x0C) as usize;
+        let found = std::thread::scope(|s| {
+            let workers: Vec<_> = (0..threads)
+                .map(|t| {
+                    let check = &check;
+                    s.spawn(move || {
+                        let mut count = 1 + t;
+                        while count <= 0xFFFF {
+                            if let Some(k) = check(0x0E | count << 8 | width << 24, 4 + count as usize * item) {
+                                return Some(k);
+                            }
+                            count += threads;
+                        }
+                        let mut n = t;
+                        while n < 0x100 * 0xFF {
+                            let (count, first) = (1 + n / 0x100, n % 0x100);
+                            if let Some(k) = check(0x0D | count << 8 | width << 16 | first << 24, 3 + count as usize * item) {
+                                return Some(k);
+                            }
+                            n += threads;
+                        }
+                        None
+                    })
+                })
+                .collect();
+            workers.into_iter().filter_map(|w| w.join().ok().flatten()).next()
+        });
+        if found.is_some() {
+            return found;
+        }
+    }
+    None
+}
+
+/// The key of an encrypted E-mote PSB derived from the file alone: the
+/// header-encrypted layouts first, then the plain-header body layout.
+pub fn derive_emote_key(data: &[u8]) -> Option<u32> {
+    emote_key_from_header(data).or_else(|| emote_key_from_body(data))
+}
+
 #[cfg(test)]
 mod key_tests {
     use super::*;
@@ -1474,5 +1576,35 @@ mod key_tests {
         }
         assert_eq!(emote_key_from_header(&bytes), Some(key));
         assert_eq!(emote_key_from_header(b"not a psb header"), None);
+    }
+
+    #[test]
+    fn the_key_comes_back_from_an_encrypted_v2_body() {
+        // Plain v2 header; names, strings and an empty root object encrypted.
+        let mut data = vec![0u8; 0x28];
+        data[..4].copy_from_slice(&PSB_SIGNATURE.to_le_bytes());
+        data[4..6].copy_from_slice(&2u16.to_le_bytes());
+        data[8..12].copy_from_slice(&0x28u32.to_le_bytes());
+        let mut put = |data: &mut Vec<u8>, field: usize, section: &[u8]| {
+            let offset = data.len() as u32;
+            data[field..field + 4].copy_from_slice(&offset.to_le_bytes());
+            data.extend_from_slice(section);
+        };
+        let empty = [0x0d, 0, 0x0d];
+        put(&mut data, 12, &[0x0e, 1, 0, 0x0d, 0, 0x0d, 1, 0x0d, 0, 0x0d, 1, 0x0d, 0]);
+        put(&mut data, 16, &empty);
+        put(&mut data, 20, &[]);
+        put(&mut data, 36, &[PSB_TYPE_OBJECT, 0x0d, 0, 0x0d, 0x0d, 0, 0x0d]);
+        put(&mut data, 24, &empty);
+        put(&mut data, 28, &empty);
+        put(&mut data, 32, &[]);
+        let plain = data.clone();
+        assert!(PsbFile::parse(&plain).is_ok());
+        let key = 0x0B7F_AB46;
+        let (start, end) = (0x28, u32::from_le_bytes(data[24..28].try_into().unwrap()) as usize);
+        PsbDecryptor::new(PsbDecryptionKey::emote_key(key)).decrypt(&mut data[start..end]);
+        assert_eq!(emote_key_from_header(&data), None);
+        assert_eq!(derive_emote_key(&data), Some(key));
+        assert_eq!(emote_key_from_body(&plain), None);
     }
 }

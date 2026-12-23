@@ -2,17 +2,22 @@
 
 [Engine Wiki](../README.md) · Adapter IDs: `yuris` (ERIS), `yuris-yst` (standalone loose YST), `yuris-ys119` (2003 script version 119) · Mode: `adopt`
 
-Behavior support is scoped to **unprotected loose-source** authoring
-witnesses from five ERIS releases and the separate 0.276 standalone YST
-demo bundle. Compiled `ysbin` scripts (loose or in YPF) are implemented
-and tested with self-encoded containers only; no commercial or compiled
-distribution has been validated.
+Loose-source support covers five ERIS releases and the separate 0.276
+standalone YST demo bundle. Compiled `ysbin` projects (loose or in YPF)
+have been played headless with retail and free titles: the 0.220 trial
+of *Kaketa Tsuki wa Modoranai* and the 0.238 *Inakoi! Fan Disc* to
+dialogue, choices and saves; the 0.480 *Justice* through both endings,
+including its E-mote stand sprite; and the 0.555 *Nekonin Exheart SPIN*
+titles into their stories with quick save and load.
 The 2003 generation (YPF 118, script version 119) has its own VM and has
 been played headless with one retail title, including saves and the
 built-in menus.
-Commercial 0.555 projects (YPF 500) reach their titles and one of them has
-been played headless into its story with quick save and load.
 The original runtime is not embedded or called.
+
+Known gaps: 0.225 and releases between the witnessed ones have no real
+sample; YMV animations; PRODUCT comment/folder dialogs; blend modes 4 and
+6–18; 0.555 save tabs 05/13, the config SOUND tab and the in-game toolbar
+trigger; the 2003 opening MPEG does not present in headless runs.
 
 - [adapter setup and limitations](../../../crates/crysirror-yuris/README.md)
 - [native source contracts](../../native-api/yuris.md)
