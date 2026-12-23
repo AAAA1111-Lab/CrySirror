@@ -295,7 +295,7 @@ fn detect_layout(dir: &SourcePath, explicit_exe: Option<&str>, _unity_executable
     if let Some(plan) = system_nnn::detect(dir, &names, &name)? { return Ok(plan); }
     if let Some(plan) = bgi::detect(dir,&names,&name)? {return Ok(plan);}
     if let Some(plan) = softpal::detect(dir,&names,&name)? {return Ok(plan);}
-    if let Some(plan) = qlie::detect(dir,&names,&name)? {return Ok(plan);}
+    if let Some(plan) = qlie::detect(dir,&names,&name,explicit_exe)? {return Ok(plan);}
     if let Some(plan) = minori::detect(dir, &names, &name)? { return Ok(plan); }
     if let Some(plan) = sugarpot::detect(dir,&names,&name)? {return Ok(plan);}
     if let Some(plan) = nsystem::detect(dir,&names,&name)? {return Ok(plan);}
