@@ -213,8 +213,7 @@ bytes like SJISCODE. These follow the keyword names only. CG ME/MX/MY/MLINK
 stored without effect), VARACT REDIM, MOVIE METHOD and SYSTEM SCREEN_*
 (0.255–0.292) still lack evidence; the CG keys fail visibly.
 
-Open: PRODUCT comment/folder dialogs, blend modes 4 and 6–18, YMV
-animations.
+Open: PRODUCT comment/folder dialogs, blend modes 4 and 6–18.
 
 ### Task turns and manual text
 
