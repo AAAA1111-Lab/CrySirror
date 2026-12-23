@@ -248,3 +248,41 @@ fn minizip_writes_lists_extracts_and_mounts_archives() {
     }
     drop(dir);
 }
+
+#[test]
+fn area_average_and_long_exposure_work_on_layer_pixels() {
+    let (_dir, mut runtime) = fixture(
+        r#"
+        function check(ok, what) { if(!ok) throw new Exception(what); }
+        Plugins.link("layerExAreaAverage.dll");
+        Plugins.link("layerExLongExposure.dll");
+        var w = new Window(); var base = new Layer(w, null);
+        var src = new Layer(w, base); src.setImageSize(4, 2); src.fillRect(0, 0, 4, 2, 0xffc80000);
+        var dst = new Layer(w, base); dst.setImageSize(2, 1); dst.fillRect(0, 0, 2, 1, 0xff000000);
+        dst.stretchCopyAA(0, 0, 2, 1, src, 0, 0, 4, 2);
+        check(dst.getMainPixel(0, 0) == 0xc80000, "area average " + "%06x".sprintf(dst.getMainPixel(0, 0)));
+        var bad = false; try { dst.stretchCopyAA(0, 0, 8, 1, src, 0, 0, 4, 2); } catch(e) { bad = true; }
+        check(bad, "enlargement");
+
+        var e = new Layer(w, base); e.setImageSize(2, 1);
+        bad = false; try { e.snapExposure(); } catch(x) { bad = true; }
+        check(bad, "snap before init");
+        e.fillRect(0, 0, 2, 1, 0xff102030);
+        e.initExposure(); e.snapExposure();
+        e.fillRect(0, 0, 2, 1, 0xff302010);
+        e.snapExposure();
+        var st = e.statExposure();
+        check(st.min_r == 0x40 && st.max_r == 0x40 && st.max_a == 510, "stat");
+        e.copyExposure(%[min_r:0, max_r:0x80, min_g:0, max_g:0x40, min_b:0, max_b:0x40, min_a:0, max_a:510]);
+        check(e.getMainPixel(0, 0) == 0x7fffff, "copy " + "%06x".sprintf(e.getMainPixel(0, 0)));
+        e.copyExposure();
+        check(e.getMainPixel(1, 0) == 0xffffff, "equal range renders 0xff");
+        e.setImageSize(3, 1);
+        bad = false; try { e.snapExposure(); } catch(x) { bad = true; }
+        check(bad, "size change");
+        e.termExposure();
+        Debug.message("layer-plugins-complete");
+    "#,
+    );
+    finish(&mut runtime, "layer-plugins-complete");
+}

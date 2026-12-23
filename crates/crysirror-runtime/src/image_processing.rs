@@ -448,6 +448,7 @@ fn validate_effect_context(input: &ImageInput, effects: &[ImageEffect]) -> Resul
                 | ImageEffect::DiscCopies { .. }
                 | ImageEffect::AlphaClipRect { .. }
                 | ImageEffect::ShrinkCopy { .. }
+                | ImageEffect::StretchCopyAa { .. }
                 | ImageEffect::OverwrapRect { .. }
                 | ImageEffect::StitchWrappedCopy { .. }
                 | ImageEffect::GlitchCopy { .. }
@@ -481,6 +482,7 @@ fn validate_effect_context(input: &ImageInput, effects: &[ImageEffect]) -> Resul
                     | ImageEffect::DiscCopies { .. }
                     | ImageEffect::AlphaClipRect { .. }
                     | ImageEffect::ShrinkCopy { .. }
+                    | ImageEffect::StretchCopyAa { .. }
                     | ImageEffect::OverwrapRect { .. }
                 | ImageEffect::StitchWrappedCopy { .. }
                 | ImageEffect::GlitchCopy { .. }
@@ -669,6 +671,9 @@ fn process_input(
         } else if let ImageEffect::ChannelShiftBlocks { spec } = &effect {
             cancel.check()?;
             spec.apply(&image, other.as_ref().ok_or_else(|| anyhow::anyhow!("channel shift source absent"))?)?
+        } else if let ImageEffect::StretchCopyAa { spec } = &effect {
+            cancel.check()?;
+            spec.apply(&image, other.as_ref().ok_or_else(|| anyhow::anyhow!("stretchCopyAA source absent"))?)?
         } else if let ImageEffect::GlitchCopy { spec } = &effect {
             cancel.check()?;
             spec.apply(&image, other.as_ref().ok_or_else(|| anyhow::anyhow!("glitchCopy source absent"))?)?

@@ -41,6 +41,8 @@ pub mod wipe_mask;
 pub use png::{encode_png_uncompressed, png_uncompressed_len};
 pub mod alpha_clip;
 pub mod layer_ex;
+pub mod area_average;
+pub mod exposure;
 pub mod resample_byte256;
 pub mod resample_byte255;
 /// Longest decoded image edge. Original sprite sheets exceed 8192 (Little

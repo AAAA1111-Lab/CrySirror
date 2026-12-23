@@ -297,6 +297,8 @@ pub enum ImageEffect {
     StitchWrappedCopy { spec: crate::layer_ex::StitchWrappedCopy },
     /// Two-input block/line displacement with channel splitting (GlitchEffect).
     GlitchCopy { spec: crate::layer_ex::GlitchCopy },
+    /// Two-input fixed-point area-average reduction (layerExAreaAverage).
+    StretchCopyAa { spec: crate::area_average::StretchCopyAa },
     /// Two-input block glitch with per-channel horizontal offsets.
     ChannelShiftBlocks { spec: crate::channel_shift::ChannelShiftBlocks },
     /// Three immutable inputs, two independent masks and exact14bit products.
@@ -532,6 +534,7 @@ impl ImageEffect {
             Self::DiscCopies { spec } => spec.validate()?,
             Self::AlphaClipRect { spec } => spec.validate()?,
             Self::ShrinkCopy { spec } => spec.validate()?,
+            Self::StretchCopyAa { spec } => spec.validate()?,
             Self::ShrinkFast { spec } => ensure!(spec.step[0] > 0 && spec.step[1] > 0, "shrink factor"),
             Self::BlueToAlpha { .. } | Self::FillAlpha { .. } | Self::OverwrapRect { .. } | Self::StitchWrappedCopy { .. } | Self::GlitchCopy { .. } => {}
             Self::ChannelShiftBlocks { spec } => spec.validate()?,
@@ -716,6 +719,7 @@ impl ImageSurface {
                 | ImageEffect::DiscCopies { .. }
                 | ImageEffect::AlphaClipRect { .. }
                 | ImageEffect::ShrinkCopy { .. }
+                | ImageEffect::StretchCopyAa { .. }
                 | ImageEffect::OverwrapRect { .. }
                 | ImageEffect::StitchWrappedCopy { .. }
                 | ImageEffect::GlitchCopy { .. }

@@ -206,6 +206,7 @@ pub struct KrkrHost {
     pub(crate) binary_stream: crate::binary_stream::State,
     pub(crate) memfile: crate::memfile_plugin::State,
     pub(crate) minizip: crate::minizip_plugin::State,
+    pub(crate) exposures: BTreeMap<usize, crysirror_image::exposure::Exposure>,
     pub videos: crate::video::Videos,
     pub alpha_movies: crate::alpha_movie::AlphaMovies,
     pub layer_movies: crate::layer_movie::LayerMovies,
@@ -369,6 +370,7 @@ impl KrkrHost {
             binary_stream: Default::default(),
             memfile: Default::default(),
             minizip: Default::default(),
+            exposures: Default::default(),
             videos: Default::default(),
             alpha_movies: Default::default(),
             layer_movies: Default::default(),
@@ -1174,6 +1176,7 @@ impl TjsHost for KrkrHost {
         self.line_parser.invalidate(handle.0);
         self.binary_stream.invalidate(handle.0);
         self.minizip.invalidate(handle.0);
+        self.exposures.remove(&handle.0);
         self.text_render.invalidate(handle.0);
     }
 
