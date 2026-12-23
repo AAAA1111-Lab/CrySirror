@@ -252,10 +252,8 @@ impl Program {
         for (i, line) in project.globals.iter().enumerate() {
             p.statements("ysbin/ysv.ybn", i + 1, line, true)?;
         }
-        // Early TASKINFO[FILENO] reads the one-based YST index, including
-        // holes for macro-only sources (0x42bfd7).
-        p.files = project.source_paths;
         for (path, lines) in project.scripts {
+            p.files.push(path.clone());
             for (number, stmt) in lines {
                 match stmt {
                     super::ybn::Stmt::Code(code) => p
