@@ -27320,7 +27320,7 @@
           "default": null,
           "doc": "A positioned-glyph source view. Geometry/filter/opacity belong to this layer; content and reveal state remain owned by the source layer.",
           "name": "glyph_view",
-          "rust_type": "source: u32, range: Option<[usize;2]>"
+          "rust_type": "source: u32, range: Option<[usize;2]>, raster_size: Option<[u32;2]>"
         },
         {
           "default": null,
@@ -31810,7 +31810,7 @@
       "used_by": "UiEvent.widget client/local identity"
     }
   ],
-  "fingerprint": "bd8521f7c31c565d",
+  "fingerprint": "1d177d926cb66e10",
   "generated_by": "crysirror-engine api_doc (tests/api_docs.rs)",
   "globals": [
     {
