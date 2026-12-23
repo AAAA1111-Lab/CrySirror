@@ -109,6 +109,7 @@ members = [
     "crates/crysirror-nsystem",
     "crates/crysirror-n2system",
     "crates/crysirror-malie",
+    "crates/crysirror-kid",
     "crates/crysirror-squirrel",
     "crates/crysirror-rscript",
     "crates/crysirror-willplus",
@@ -157,6 +158,7 @@ crysirror-nsystem = { path = "crates/crysirror-nsystem" }
 crysirror-n2system = { path = "crates/crysirror-n2system" }
 crysirror-squirrel = { path = "crates/crysirror-squirrel" }
 crysirror-malie = { path = "crates/crysirror-malie" }
+crysirror-kid = { path = "crates/crysirror-kid" }
 crysirror-rscript = { path = "crates/crysirror-rscript" }
 crysirror-qlie = { path = "crates/crysirror-qlie" }
 crysirror-network = { path = "crates/crysirror-network", default-features = false }

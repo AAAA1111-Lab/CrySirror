@@ -15,6 +15,7 @@ smb = ["crysirror-network/smb", "crysirror-siglus-integrated/smb", "crysirror-bg
 crysirror-translation.workspace = true
 crysirror-unity = {workspace=true, optional=true, features=["player"]}
 crysirror-malie.workspace = true
+crysirror-kid.workspace = true
 crysirror-cm3d2 = { workspace = true, features = ["runtime"] }
 crysirror-cocos2d.workspace = true
 crysirror-tyrano.workspace = true

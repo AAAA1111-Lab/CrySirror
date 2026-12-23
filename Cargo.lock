@@ -2732,6 +2732,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "crysirror-kid"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "crysirror-core",
+ "crysirror-runtime",
+ "encoding_rs",
+ "log",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "crysirror-krkr"
 version = "0.2.0"
 dependencies = [
@@ -2785,6 +2798,7 @@ dependencies = [
  "crysirror-engine",
  "crysirror-exhibit",
  "crysirror-formats-arc",
+ "crysirror-kid",
  "crysirror-krkr",
  "crysirror-livemaker",
  "crysirror-majiro",

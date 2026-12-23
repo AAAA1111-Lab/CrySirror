@@ -53,6 +53,7 @@ adapter, not that every release, feature or platform has been tested.
 | [Circus](engines/circus.md) | `circus` |
 | [CMVS / CVNS](engines/cmvs.md) | `cmvs` |
 | [ExHibit](engines/exhibit.md) | `exhibit` |
+| [KID](engines/kid.md) | `kid` |
 | [KiriKiri / TJS / KAG](engines/krkr.md) | `krkr` |
 | [LiveMaker](engines/livemaker.md) | `livemaker` |
 | [Majiro](engines/majiro.md) | `majiro` |

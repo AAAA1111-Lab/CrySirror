@@ -1,0 +1,834 @@
+// SPDX-License-Identifier: MPL-2.0
+//! What differs between the games of the engine, as data. Supporting another game
+//! means describing it here; decoding and playback only read these tables.
+
+/// One instruction: group and operation, operand layout, meaning if known.
+///
+/// Layout letters: `b` byte, `w` word, `a` expression, `e` event block, `d` data
+/// block, `f` file, `s` string, `l` number of 32 bits, `z` zero byte, digit: raw bytes,
+/// `.`: ends the block.
+/// `z` and `.` are not operands. Groups `fe` and `ff` have no operation byte.
+pub type Instruction = (u16, &'static str, Option<Op>);
+
+/// Meanings. The numbers are operand positions; `transition` is one whose value
+/// [`Profile::transitions`] explains.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Op {
+    End,
+    /// Marks a place; there is nothing to do.
+    Mark,
+    Jump(usize),
+    /// The table is a data block of words.
+    JumpTable {
+        index: usize,
+        table: usize,
+    },
+    JumpIf {
+        wanted: usize,
+        value: usize,
+        target: usize,
+    },
+    Call(usize),
+    Return,
+    /// Puts a script file into a numbered slot. The name is a data block.
+    Load {
+        slot: usize,
+        name: usize,
+    },
+    /// To a block of the script in a slot.
+    FarJump {
+        slot: usize,
+        target: usize,
+    },
+    FarCall {
+        slot: usize,
+        target: usize,
+    },
+    /// Keeps a value for the [`Op::Case`] instructions behind it.
+    Switch(usize),
+    Case {
+        value: usize,
+        target: usize,
+    },
+    /// Runs an expression that stores.
+    Store(usize),
+    /// Ends the thread.
+    Exit,
+    /// Starts a thread in a block of the script in a slot.
+    Thread {
+        group: usize,
+        slot: usize,
+        target: usize,
+    },
+    /// Ends, pauses or resumes all threads of a group.
+    Group {
+        group: usize,
+        action: usize,
+    },
+    /// Jumps back until it was reached `count` times.
+    Loop {
+        target: usize,
+        count: usize,
+    },
+    SetFlag(usize),
+    ClearFlag(usize),
+    FlagJump {
+        wanted: usize,
+        flag: usize,
+        target: usize,
+    },
+    /// Waits as long as the flag has this value.
+    FlagWait {
+        value: usize,
+        flag: usize,
+    },
+    /// Jumps if one of the buttons is pressed.
+    KeyJump {
+        buttons: usize,
+        target: usize,
+    },
+    /// Writes a variable of the running thread.
+    Own {
+        index: usize,
+        value: usize,
+    },
+    Talk(usize),
+    Script(usize),
+    CallScript(usize),
+    ChoiceResult {
+        address: usize,
+        id: Option<usize>,
+    },
+    Image {
+        file: usize,
+        view: View,
+        transition: Option<usize>,
+        /// Characters stay in front of the new image.
+        keep: bool,
+    },
+    /// Without a background image this only takes its time.
+    Pan {
+        view: View,
+        ticks: usize,
+        scale: i32,
+    },
+    Fill {
+        color: usize,
+        transition: usize,
+    },
+    Characters {
+        list: &'static [Character],
+        transition: Option<usize>,
+    },
+    RemoveCharacter {
+        slot: usize,
+        transition: Option<usize>,
+    },
+    /// The value of `slots` is a sum of slot numbers; without it all go.
+    RemoveCharacters {
+        slots: Option<usize>,
+        transition: Option<usize>,
+    },
+    /// Three operands from here on: slots as powers of two, front to back.
+    Order(usize),
+    /// How many ticks the next transition takes.
+    TransitionTime(usize),
+    HideBox,
+    Effect(usize),
+    /// The value is a group in [`Profile::groups`].
+    EffectStop(usize),
+    Clock(usize, usize),
+    /// The clock from two variables.
+    ClockVariables(i32, i32),
+    Perspective(usize),
+    /// The number of the scene that begins.
+    Section(usize),
+    /// The name of the chapter that begins.
+    Chapter(usize),
+    Delay(usize),
+    Movie(usize),
+    /// Volumes go from 0 to 100.
+    Music {
+        track: usize,
+        volume: usize,
+    },
+    MusicStop,
+    Sound {
+        name: usize,
+        /// Channel, then volume.
+        channel: Option<usize>,
+    },
+    SoundStop,
+    /// Voice of the next text.
+    Voice(usize),
+    Wallpaper(usize),
+}
+
+/// The part of an image that fills the screen.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum View {
+    Whole,
+    /// Four operands from here on: x, y, width, height.
+    Rect(usize),
+    /// A screen-sized part; the operand counts steps of 300 lines from the top.
+    Step(usize),
+    Top,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Character {
+    pub slot: Slot,
+    pub file: usize,
+    pub position: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Slot {
+    Operand(usize),
+    Fixed(i32),
+}
+
+/// Conversation tokens; every other byte from 0x20 on, tab and line feed are text.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum TokenKind {
+    /// No known meaning; the layout uses `a` and `b`.
+    Other(&'static str),
+    NewLine,
+    /// Waits for the reader; the page stays open.
+    Wait,
+    /// The page is over.
+    Page,
+    /// An expression: ticks to wait inside a page.
+    Pause,
+    Section,
+    /// An expression that decides whether the next option is offered; an empty one
+    /// offers it.
+    Condition,
+    /// A string.
+    Voice,
+    /// A subtype: 0 starts a choice with an id, 1 is an option, 2 one with a condition.
+    Choice,
+    /// Option number and text; the first one starts a choice.
+    Option,
+    /// A subtype: 4 ends the page.
+    Format,
+    /// A size; from here on the page has large letters. Only 3 is known.
+    Size,
+}
+
+/// Horizontal placement of character images; all stand on the lower edge.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Placement {
+    /// The image knows its place; the position moves it from `origin` in steps of
+    /// `scale` pixels.
+    Stored { origin: f32, scale: f32 },
+    /// The centre is at `first + step * position`.
+    Centre { first: f32, step: f32 },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Transition {
+    /// At once.
+    Cut,
+    Fade,
+    /// Vertical bars that turn around, to one side or the other.
+    Bars {
+        reverse: bool,
+    },
+}
+
+/// Named as in the references. How they look here is this crate's own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Effect {
+    StrongShake,
+    Shake,
+    LongShake,
+    Mist,
+    Rays,
+    WhiteEdges,
+    Petals,
+    Rain,
+    Snow,
+    Filter,
+    Blink,
+    Flash,
+    /// The variable holds the direction: 0 to the right, 1 to the left, 2 both.
+    PinkBars {
+        direction: i32,
+    },
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Archives {
+    pub scripts: &'static str,
+    pub backgrounds: &'static str,
+    pub characters: &'static str,
+    pub voices: &'static str,
+    pub sounds: &'static str,
+    pub music: &'static str,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Profile {
+    /// Also marks saves.
+    pub name: &'static str,
+    /// First scenario file. Together with the archives it identifies the game.
+    pub start: &'static str,
+    pub archives: Archives,
+    /// Searched in order.
+    pub instructions: &'static [&'static [Instruction]],
+    /// Instructions whose meaning is likely but not shown by any source. They count
+    /// as unknown and only run when the machine is lenient.
+    pub unconfirmed: &'static [&'static [u16]],
+    /// Lengths borrowed from another game; meanings are not taken over.
+    pub borrowed: &'static [&'static [Instruction]],
+    pub tokens: &'static [(u8, TokenKind)],
+    /// Colours of [`Op::Fill`].
+    pub colors: &'static [(i32, [u8; 3])],
+    /// Text box tint by [`Op::Perspective`]; the first one is the default.
+    pub tints: &'static [(i32, [u8; 3])],
+    pub transitions: &'static [(i32, Transition)],
+    /// 0 is always "none".
+    pub effects: &'static [(i32, Effect)],
+    /// Which effects [`Op::EffectStop`] ends; an empty list means all.
+    pub groups: &'static [(i32, &'static [i32])],
+    /// Music file names: this, then the track number with two digits.
+    pub track_prefix: Option<&'static str>,
+    /// Sounds on channel 0 whose name has this ending repeat.
+    pub loop_ending: Option<&'static str>,
+    /// Folder and extension of movies.
+    pub movies: Option<[&'static str; 2]>,
+    /// Variables that outlive a playthrough.
+    pub kept: &'static [i32],
+    pub placement: Placement,
+    /// Character names are tried without these endings when the image is missing.
+    pub endings: &'static [&'static str],
+}
+
+/// Finds a value by its number.
+pub fn find<T: Copy>(table: &[(i32, T)], number: i32) -> Option<T> {
+    table.iter().find(|row| row.0 == number).map(|row| row.1)
+}
+
+const COMMON: &[Instruction] = &[
+    (0x0000, "", Some(Op::Exit)),
+    (
+        0x0001,
+        "aae",
+        Some(Op::Thread {
+            group: 0,
+            slot: 1,
+            target: 2,
+        }),
+    ),
+    (0x0003, "", None),
+    (0x0004, "bad", Some(Op::Load { slot: 1, name: 2 })),
+    (0x0005, "a", Some(Op::Delay(0))),
+    (0x0006, ".", Some(Op::End)),
+    (0x0007, "e.", Some(Op::Jump(0))),
+    (0x0008, "ad.", Some(Op::JumpTable { index: 0, table: 1 })),
+    (
+        0x000a,
+        "bae",
+        Some(Op::JumpIf {
+            wanted: 0,
+            value: 1,
+            target: 2,
+        }),
+    ),
+    (0x000b, "e", Some(Op::Call(0))),
+    (0x000c, "aw", Some(Op::FarJump { slot: 0, target: 1 })),
+    (0x000d, "aw", Some(Op::FarCall { slot: 0, target: 1 })),
+    (0x000e, ".", Some(Op::Return)),
+    (
+        0x000f,
+        "wa",
+        Some(Op::Loop {
+            target: 0,
+            count: 1,
+        }),
+    ),
+    (
+        0x0010,
+        "bae",
+        Some(Op::FlagJump {
+            wanted: 0,
+            flag: 1,
+            target: 2,
+        }),
+    ),
+    (0x0011, "ba", Some(Op::FlagWait { value: 0, flag: 1 })),
+    (0x0012, "a", Some(Op::SetFlag(0))),
+    (0x0013, "a", Some(Op::ClearFlag(0))),
+    // e17p always jumps but doubts it; ever17-web goes past it and reaches all endings.
+    (
+        0x0015,
+        "baae",
+        Some(Op::KeyJump {
+            buttons: 1,
+            target: 3,
+        }),
+    ),
+    (
+        0x0019,
+        "aa",
+        Some(Op::Group {
+            group: 0,
+            action: 1,
+        }),
+    ),
+    (0xfe00, "a", Some(Op::Store(0))),
+    (0xff00, "w", Some(Op::Talk(0))),
+];
+
+const fn character(slot: Slot, file: usize, position: usize) -> Character {
+    Character {
+        slot,
+        file,
+        position,
+    }
+}
+
+const WHOLE: Op = Op::Image {
+    file: 0,
+    view: View::Whole,
+    transition: None,
+    keep: false,
+};
+
+const fn image(view: View, transition: usize, keep: bool) -> Op {
+    Op::Image {
+        file: 0,
+        view,
+        transition: Some(transition),
+        keep,
+    }
+}
+
+/// *Ever17* numbers its three character slots 1, 2 and 4.
+const LAST_SLOT: Slot = Slot::Fixed(4);
+
+const EVER17_INSTRUCTIONS: &[Instruction] = &[
+    (0x001a, "", Some(Op::Mark)),
+    (0x0021, "", None),
+    (0x0023, "", None),
+    (0x0024, "", None),
+    (0x0025, "b", None),
+    (0x0026, "a", Some(Op::Switch(0))),
+    (
+        0x0027,
+        "ae",
+        Some(Op::Case {
+            value: 0,
+            target: 1,
+        }),
+    ),
+    (0x0028, "", None),
+    (0x0100, "e", None),
+    (0x0101, "aa", None),
+    (0x0103, "aaaaaaaaaaaaaaaaaaaaw", None),
+    (0x0104, "a", None),
+    (0x0106, "aad", None),
+    (0x0107, "aa", None),
+    (0x0113, "88d", None),
+    (0x0114, "aa", None),
+    (0x0115, "aa", None),
+    (0x0116, "aa", None),
+    (0x0118, "", None),
+    (0x0119, "aa4", None),
+    (0x1000, "", None),
+    (0x1001, "s.", Some(Op::Script(0))),
+    (
+        0x1003,
+        "aa",
+        Some(Op::Music {
+            track: 0,
+            volume: 1,
+        }),
+    ),
+    (0x1004, "", Some(Op::MusicStop)),
+    (
+        0x1005,
+        "saa",
+        Some(Op::Sound {
+            name: 0,
+            channel: Some(1),
+        }),
+    ),
+    (0x1006, "", Some(Op::SoundStop)),
+    (0x1007, "", None),
+    (0x1008, "s2", Some(Op::Chapter(0))),
+    (0x100c, "faa", Some(image(View::Whole, 1, false))),
+    (
+        0x100d,
+        "aaa",
+        Some(Op::Fill {
+            color: 0,
+            transition: 1,
+        }),
+    ),
+    (0x100e, "a", None),
+    (
+        0x100f,
+        "afaa",
+        Some(Op::Characters {
+            list: &[character(Slot::Operand(0), 1, 2)],
+            transition: Some(3),
+        }),
+    ),
+    (
+        0x1010,
+        "aa",
+        Some(Op::RemoveCharacter {
+            slot: 0,
+            transition: Some(1),
+        }),
+    ),
+    (
+        0x1012,
+        "aaffaaa",
+        Some(Op::Characters {
+            list: &[
+                character(Slot::Operand(0), 2, 4),
+                character(Slot::Operand(1), 3, 5),
+            ],
+            transition: Some(6),
+        }),
+    ),
+    (
+        0x1013,
+        "aa",
+        Some(Op::RemoveCharacters {
+            slots: Some(0),
+            transition: Some(1),
+        }),
+    ),
+    (0x1014, "aaa", Some(Op::Order(0))),
+    (0x1015, "aa", None),
+    (
+        0x1016,
+        "fffaaaa",
+        Some(Op::Characters {
+            list: &[
+                character(Slot::Fixed(1), 0, 3),
+                character(Slot::Fixed(2), 1, 4),
+                character(LAST_SLOT, 2, 5),
+            ],
+            transition: Some(6),
+        }),
+    ),
+    (0x1018, "", Some(Op::HideBox)),
+    (0x1019, "", Some(Op::Mark)),
+    (
+        0x101a,
+        "aa",
+        Some(Op::ChoiceResult {
+            address: 0,
+            id: Some(1),
+        }),
+    ),
+    (0x101b, "a", None),
+    (0x101d, "f", Some(WHOLE)),
+    (0x101e, "a", Some(Op::Delay(0))),
+    (0x101f, "aa", Some(Op::Clock(0, 1))),
+    (0x1020, "a", Some(Op::Effect(0))),
+    (0x1021, "a", Some(Op::EffectStop(0))),
+    (0x1023, "a", None),
+    (0x1024, "a", Some(Op::Section(0))),
+    (0x1025, "a", None),
+    (0x1026, "a", None),
+    (0x1027, "faa", Some(image(View::Whole, 1, false))),
+    (0x1029, "", None),
+    (0x102a, "a", None),
+    (0x102b, "a", None),
+    (0x102c, "ba", None),
+    (0x102d, "a", None),
+    (0x102e, "aa", None),
+    (0x1037, "f", Some(Op::Wallpaper(0))),
+    (0x1038, "", None),
+    (0x1039, "s", Some(Op::Movie(0))),
+    (0x103a, "", None),
+    (0x103b, "a", None),
+    (0x103c, "", None),
+    (0x103f, "a", None),
+    (0x1040, "faaaaaa", Some(image(View::Rect(3), 1, true))),
+    (
+        0x1041,
+        "aaaaa",
+        Some(Op::Pan {
+            view: View::Rect(0),
+            ticks: 4,
+            scale: 1,
+        }),
+    ),
+    (0x1043, "a", None),
+    (0x1044, "2", None),
+    (0x1045, "aa", Some(Op::TransitionTime(0))),
+    (0x1046, "a", Some(Op::Perspective(0))),
+    (0x8005, "l", Some(Op::Delay(0))),
+    (0x8013, "w", Some(Op::ClearFlag(0))),
+    (0x8018, "bl", Some(Op::Own { index: 0, value: 1 })),
+];
+
+/// Meanings that only the descendant engine shows. Numbers and operands are the same
+/// there, but no source has seen these run in a KID game. Group 80 is group 00 with
+/// plain numbers in place of expressions; every length seen in it fits that.
+const DESCENT: &[u16] = &[
+    0x0000, 0x0001, 0x0004, 0x000c, 0x000d, 0x000f, 0x0010, 0x0011, 0x0012, 0x0013, 0x0019,
+];
+const EVER17_DESCENT: &[u16] = &[0x8005, 0x8013, 0x8018];
+const NEVER7_DESCENT: &[u16] = &[0x8001, 0x8011, 0x8012];
+
+pub static EVER17: Profile = Profile {
+    name: "Ever17",
+    start: "op00",
+    archives: Archives {
+        scripts: "script.dat",
+        backgrounds: "bg.dat",
+        characters: "chara.dat",
+        voices: "voice.dat",
+        sounds: "se.dat",
+        music: "bgm.dat",
+    },
+    instructions: &[COMMON, EVER17_INSTRUCTIONS],
+    unconfirmed: &[DESCENT, EVER17_DESCENT],
+    borrowed: &[],
+    tokens: &[
+        (0x00, TokenKind::Other("")),
+        (0x01, TokenKind::NewLine),
+        (0x02, TokenKind::Wait),
+        (0x03, TokenKind::Page),
+        (0x04, TokenKind::Pause),
+        (0x05, TokenKind::Other("a")),
+        (0x0a, TokenKind::Condition),
+        (0x0b, TokenKind::Choice),
+        (0x0c, TokenKind::Other("")),
+        (0x0d, TokenKind::Voice),
+        (0x0e, TokenKind::Section),
+        (0x10, TokenKind::Format),
+        (0x11, TokenKind::Size),
+        (0x14, TokenKind::Other("b")),
+    ],
+    // e17p marks 3 as unconfirmed.
+    colors: &[(0, [0; 3]), (1, [255; 3]), (3, [255, 0, 0])],
+    tints: &[(0, [32, 32, 32]), (1, [16, 64, 32]), (2, [16, 32, 80])],
+    transitions: &[
+        (0, Transition::Cut),
+        (3, Transition::Fade),
+        (6, Transition::Fade),
+    ],
+    // Numbers and names are from the game's own effect test, by the account of
+    // ever17-web. 48 and 49 draw on a map.
+    effects: &[
+        (4, Effect::StrongShake),
+        (5, Effect::Shake),
+        (12, Effect::LongShake),
+        (18, Effect::Petals),
+        (19, Effect::Mist),
+        (26, Effect::Rain),
+        (27, Effect::Rays),
+        (32, Effect::WhiteEdges),
+        (41, Effect::Snow),
+        (44, Effect::Filter),
+        (45, Effect::Blink),
+        (46, Effect::Flash),
+        (47, Effect::PinkBars { direction: 570 }),
+    ],
+    groups: &[
+        (0, &[]),
+        (6, &[19, 26]),
+        (7, &[27]),
+        (13, &[32, 44]),
+        (14, &[41]),
+    ],
+    track_prefix: Some("bgm"),
+    loop_ending: Some("L"),
+    movies: Some(["movie", "e17"]),
+    // Which endings were seen, and what that unlocks.
+    kept: &[1039, 1040, 1043, 1046, 1049, 1050, 1265],
+    placement: Placement::Stored {
+        origin: 320.0,
+        scale: 1.25,
+    },
+    endings: &[],
+};
+
+const NEVER7_INSTRUCTIONS: &[Instruction] = &[
+    (0x001a, "", None),
+    (0x0020, "", None),
+    (0x0021, "", None),
+    (0x0022, "a", None),
+    (0x0102, "aafad", None),
+    (0x0103, "aaaad", None),
+    (0x0113, "aafad", None),
+    (0x0117, "aa", None),
+    (0x1000, "", None),
+    (0x1001, "a", Some(Op::Effect(0))),
+    (0x1002, "a", None),
+    (
+        0x1003,
+        "a",
+        Some(Op::ChoiceResult {
+            address: 0,
+            id: None,
+        }),
+    ),
+    (0x1004, "s.", Some(Op::Script(0))),
+    (0x1005, "as", Some(Op::CallScript(1))),
+    (0x1006, "a", None),
+    (0x1007, "", None),
+    (
+        0x1008,
+        "sa",
+        Some(Op::Sound {
+            name: 0,
+            channel: None,
+        }),
+    ),
+    (0x1009, "", None),
+    (0x100a, "", None),
+    (0x100b, "s", Some(Op::Voice(0))),
+    (0x100c, "faaa", Some(image(View::Step(1), 2, false))),
+    (0x100d, "a", None),
+    // Three ticks per unit is a guess of the reference.
+    (
+        0x100e,
+        "aa",
+        Some(Op::Pan {
+            view: View::Step(0),
+            ticks: 1,
+            scale: 3,
+        }),
+    ),
+    (0x100f, "aaa", None),
+    (0x1010, "faa", Some(image(View::Top, 1, false))),
+    (
+        0x1011,
+        "afaa",
+        Some(Op::Characters {
+            list: &[character(Slot::Operand(0), 1, 2)],
+            transition: None,
+        }),
+    ),
+    (
+        0x1012,
+        "aa",
+        Some(Op::RemoveCharacter {
+            slot: 0,
+            transition: None,
+        }),
+    ),
+    (0x1014, "fafa", None),
+    (
+        0x1015,
+        "a",
+        Some(Op::RemoveCharacters {
+            slots: None,
+            transition: None,
+        }),
+    ),
+    (0x1016, "aa", None),
+    (0x1017, "", Some(Op::ClockVariables(252, 253))),
+    (0x101a, "a", None),
+    (0x101b, "f", None),
+    (0x101c, "", None),
+    (0x101e, "", None),
+    (0x1022, "s", Some(Op::Movie(0))),
+    (0x1023, "", None),
+    (0x1027, "a", None),
+    (0x1028, "", None),
+    (0x1029, "", None),
+    (0x102c, "a", None),
+    (0x102d, "", None),
+    (0x102e, "a", None),
+    (
+        0x8001,
+        "bbe",
+        Some(Op::Thread {
+            group: 0,
+            slot: 1,
+            target: 2,
+        }),
+    ),
+    (0x8011, "bw", Some(Op::FlagWait { value: 0, flag: 1 })),
+    (0x8012, "w", Some(Op::SetFlag(0))),
+];
+
+/// The reference reads groups 01, 10 and 80 of *Never7* with *Ever17*'s lengths where
+/// it has no own ones, but not group 00.
+pub static NEVER7: Profile = Profile {
+    name: "Never7",
+    start: "op",
+    archives: Archives {
+        scripts: "script.dat",
+        backgrounds: "bg.dat",
+        characters: "chara.dat",
+        voices: "wave.dat",
+        sounds: "se.dat",
+        music: "bgm.dat",
+    },
+    instructions: &[COMMON, NEVER7_INSTRUCTIONS],
+    unconfirmed: &[DESCENT, NEVER7_DESCENT],
+    borrowed: &[EVER17_INSTRUCTIONS.split_at(8).1],
+    tokens: &[
+        (0x00, TokenKind::Other("")),
+        (0x01, TokenKind::NewLine),
+        (0x02, TokenKind::Wait),
+        (0x03, TokenKind::Page),
+        (0x04, TokenKind::Pause),
+        (0x05, TokenKind::Other("aa")),
+        (0x0b, TokenKind::Option),
+        (0x0c, TokenKind::Other("")),
+    ],
+    colors: &[],
+    tints: &[(0, [32, 32, 32])],
+    transitions: &[
+        (0, Transition::Fade),
+        (4, Transition::Bars { reverse: false }),
+        (5, Transition::Bars { reverse: true }),
+    ],
+    effects: &[(28, Effect::Rays), (32, Effect::WhiteEdges)],
+    groups: &[],
+    track_prefix: None,
+    loop_ending: None,
+    movies: None,
+    kept: &[],
+    placement: Placement::Centre {
+        first: 600.0,
+        step: -200.0,
+    },
+    endings: &["NA", "D", "N"],
+};
+
+/// Every game that [`crate::resources::Game::open`] recognises.
+pub static PROFILES: &[&Profile] = &[&EVER17, &NEVER7];
+
+impl Profile {
+    /// The layout and meaning of an instruction.
+    pub fn instruction(&self, code: u16) -> Option<(&'static str, Option<Op>)> {
+        let search = |tables: &[&'static [Instruction]]| {
+            tables
+                .iter()
+                .copied()
+                .flatten()
+                .find(|row| row.0 == code)
+                .copied()
+        };
+        match search(self.instructions) {
+            Some((_, layout, op)) => Some((layout, op)),
+            None => search(self.borrowed).map(|(_, layout, _)| (layout, None)),
+        }
+    }
+
+    /// Whether the meaning of an instruction is likely but not shown.
+    pub fn is_unconfirmed(&self, code: u16) -> bool {
+        self.unconfirmed.iter().any(|list| list.contains(&code))
+    }
+
+    pub fn token(&self, code: u8) -> Option<TokenKind> {
+        self.tokens
+            .iter()
+            .find(|row| row.0 == code)
+            .map(|row| row.1)
+    }
+}

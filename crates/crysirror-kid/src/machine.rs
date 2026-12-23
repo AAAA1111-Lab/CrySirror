@@ -1,0 +1,1822 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Runs scenario bytecode of the PC releases and keeps the state of one playthrough.
+//!
+//! An instruction that has no layout, no known meaning or bad operands stops the
+//! machine with an error, and the position stays on it. [`Machine::lenient`] goes on
+//! where the length is known, runs unconfirmed meanings and counts both.
+//!
+//! Scripts can start further threads. One thread is in front: it alone has the text and
+//! what [`Machine::run`] returns. The others move on in [`Machine::tick`], and one that
+//! shows text or a movie comes to the front. How threads work follows the descendant
+//! engine; the front is this crate's own.
+
+use crate::{
+    bytes::{self, Cursor},
+    code::{self, Arg, Instruction, Token},
+    expr::{Expr, Memory, Space},
+    profile::{Op, Profile, Slot, Transition, View, find},
+    scr::Script,
+    text::{self, Encoding},
+};
+use anyhow::{Context, Result, bail, ensure};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
+
+pub const MEMORY: usize = 2048;
+/// Not known for this engine; its descendant has 6400 flags.
+const FLAGS: i32 = 8192;
+const THREAD: i32 = 256;
+const MAX_CALLS: usize = 64;
+const MAX_LOG: usize = 200;
+/// As in the descendant.
+const MAX_THREADS: usize = 100;
+/// Instructions that a thread behind the front may run in one tick.
+const TURN: usize = 10_000;
+/// Which script slot an address belongs to is kept above its offset.
+const SLOT_SHIFT: u32 = 24;
+const SAVE: &[u8; 8] = b"KIDSAVE\x05";
+const PROGRESS: &[u8; 8] = b"KIDPROG\x03";
+
+/// Where scenario files come from.
+pub trait Scripts {
+    /// Reads a scenario file by the name scripts use, without extension.
+    fn script(&self, name: &str) -> Result<Vec<u8>>;
+}
+
+/// Why the machine stopped.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Stop {
+    /// Text is shown up to here; continues when the reader goes on.
+    Text,
+    /// Text is shown up to here and goes on after this many ticks.
+    Pause(i32),
+    /// Continues after [`Machine::choose`].
+    Choice,
+    /// The picture changed and can be blended in, in this many ticks if the script
+    /// says so.
+    Scene {
+        transition: Transition,
+        ticks: Option<i32>,
+    },
+    /// The background view moves from here to the current one in this many ticks.
+    Pan {
+        from: Option<[i32; 4]>,
+        ticks: i32,
+    },
+    Delay(i32),
+    Movie(String),
+    End,
+    /// The instruction budget is used up; call again.
+    Budget,
+}
+
+/// Sound and unlock requests since the last [`Machine::take_events`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Event {
+    /// Volumes go from 0 to 100.
+    Music {
+        track: i32,
+        volume: i32,
+    },
+    MusicStop,
+    Sound {
+        name: String,
+        volume: i32,
+        looping: bool,
+    },
+    SoundStop,
+    Voice(String),
+    Wallpaper(String),
+    /// The number of an effect that starts.
+    Effect(i32),
+    /// Effects ended; [`Scene::effects`] has the rest.
+    EffectStop,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Background {
+    /// Colour number in the profile.
+    Fill(i32),
+    /// The view is `x, y, width, height` in image pixels; none is the whole image.
+    Image {
+        file: String,
+        view: Option<[i32; 4]>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Character {
+    pub file: String,
+    pub position: i32,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Page {
+    pub text: String,
+    /// Drawn in large letters.
+    pub large: bool,
+    pub voice: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Scene {
+    pub background: Background,
+    /// By slot.
+    pub characters: BTreeMap<i32, Character>,
+    /// Slots from front to back, if the script gave an order.
+    pub order: Vec<i32>,
+    pub page: Page,
+    pub box_hidden: bool,
+    pub clock: Option<[i32; 2]>,
+    /// Whose view the story takes, by the game's numbers.
+    pub perspective: i32,
+    /// Numbers of the effects that run until they are stopped.
+    pub effects: Vec<i32>,
+    /// Track and volume.
+    pub music: Option<(i32, i32)>,
+    /// The repeating sound and its volume.
+    pub ambience: Option<(String, i32)>,
+    /// Number of the story scene, as scripts count them.
+    pub section: i32,
+    pub chapter: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Choice {
+    pub id: Option<u16>,
+    /// Text, and whether it is offered. Hidden options keep their number.
+    pub options: Vec<(String, bool)>,
+    pub picked: Option<u32>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Position {
+    script: String,
+    block: u32,
+    pc: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Thread {
+    /// From 1 on.
+    id: i32,
+    group: i32,
+    /// The script slot it runs from.
+    slot: i32,
+    script: Arc<Script>,
+    at: Position,
+    calls: Vec<Position>,
+    vars: BTreeMap<i32, i32>,
+    /// The value that cases compare with.
+    register: i32,
+    /// Target of the running loop and how often it still jumps there.
+    turns: Option<(u16, i32)>,
+    /// Ticks before it goes on.
+    wait: i32,
+    halted: bool,
+    ended: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct State {
+    /// The running thread.
+    run: Thread,
+    others: Vec<Thread>,
+    /// Number of the thread in front.
+    front: i32,
+    last_thread: i32,
+    paused: BTreeSet<i32>,
+    /// Conversation number and position in it; only the front has one.
+    talk: Option<(u16, u32)>,
+    /// Scripts that others can jump to, by slot.
+    loaded: BTreeMap<i32, (String, Arc<Script>)>,
+    memory: Vec<i32>,
+    flags: BTreeSet<i32>,
+    random: u64,
+    choice: Option<Choice>,
+    /// Whether the next option is offered.
+    offered: bool,
+    /// The next text starts a new page.
+    page_done: bool,
+    /// Length of the page at the last two stops.
+    shown: [usize; 2],
+    /// Ticks of the next transition.
+    staged: Option<i32>,
+    /// *Never7* names the voice before the text.
+    next_voice: Option<String>,
+    scene: Scene,
+    /// What was read without a known value, when lenient.
+    guessed: Option<Vec<String>>,
+}
+
+/// Kept across playthroughs.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Progress {
+    /// Script, conversation and position of pages that were read.
+    pub read: BTreeSet<(String, u16, u32)>,
+    pub images: BTreeSet<String>,
+    /// The variables that [`Profile::kept`] names.
+    pub kept: BTreeMap<i32, i32>,
+}
+
+pub struct Machine {
+    pub profile: &'static Profile,
+    pub encoding: Encoding,
+    pub lenient: bool,
+    /// Whether the reader pressed something since the last run while no text waited. Which
+    /// button it was, and whether it is still held, is not told apart.
+    pub pressed: bool,
+    /// What a lenient run left out, and how often.
+    pub left_out: BTreeMap<String, u32>,
+    pub progress: Progress,
+    pub log: Vec<Page>,
+    state: State,
+    events: Vec<Event>,
+    /// What a thread that came to the front wants.
+    pending: Option<Stop>,
+}
+
+impl Thread {
+    fn load(&self, address: i32) -> Option<i32> {
+        match self.vars.get(&address) {
+            Some(value) => Some(*value),
+            // e17p: a movie runs, and movies block the machine here. ever17-web: the text
+            // was seen before, and scripts skip some of it. In the descendant it is the
+            // result of the last instruction that has one. 0 suits all.
+            None if address == 7 => Some(0),
+            // The descendant clears new threads.
+            None if self.id > 1 => Some(0),
+            None => None,
+        }
+    }
+
+    fn store(&mut self, address: i32, value: i32) -> Result<()> {
+        ensure!(
+            (0..THREAD).contains(&address),
+            "KID thread variable {address}"
+        );
+        self.vars.insert(address, value);
+        Ok(())
+    }
+}
+
+impl State {
+    /// Whether nothing waits for the reader.
+    fn reader_free(&self) -> bool {
+        self.talk.is_none() && self.choice.is_none()
+    }
+
+    fn ready(&self, thread: &Thread) -> bool {
+        !thread.halted && !thread.ended && !self.paused.contains(&thread.group)
+    }
+
+    fn other(&mut self, id: i32) -> Result<&mut Thread> {
+        if self.run.id == id {
+            return Ok(&mut self.run);
+        }
+        let mut others = self.others.iter_mut();
+        others
+            .find(|thread| thread.id == id && !thread.ended)
+            .with_context(|| format!("KID thread {id} does not run"))
+    }
+
+    /// The parsed script in a slot.
+    fn slot(&self, slot: i32) -> Result<&(String, Arc<Script>)> {
+        self.loaded
+            .get(&slot)
+            .with_context(|| format!("KID script slot {slot} is empty"))
+    }
+
+    fn guess(&mut self, value: Option<i32>, what: String) -> Result<i32> {
+        if let Some(value) = value {
+            return Ok(value);
+        }
+        let notes = self.guessed.as_mut();
+        notes
+            .with_context(|| format!("{what} is unknown"))?
+            .push(what);
+        Ok(0)
+    }
+}
+
+impl Memory for State {
+    fn load(&mut self, space: Space, address: i32) -> Result<i32> {
+        match space {
+            Space::Variable => {
+                let slot = usize::try_from(address)
+                    .ok()
+                    .and_then(|at| self.memory.get(at));
+                slot.copied()
+                    .with_context(|| format!("KID variable {address} is out of range"))
+            }
+            Space::Flag => Ok(i32::from(self.flags.contains(&address))),
+            Space::Thread => {
+                let value = self.run.load(address);
+                self.guess(value, format!("KID thread variable {address}"))
+            }
+            Space::Remote(thread) if thread < 0 => {
+                let value = self.other(thread.wrapping_neg())?.load(address);
+                self.guess(value, format!("KID thread variable {address}"))
+            }
+            Space::Remote(start) => self.number(start.wrapping_add(address.wrapping_mul(16))),
+        }
+    }
+
+    fn store(&mut self, space: Space, address: i32, value: i32) -> Result<()> {
+        match space {
+            Space::Variable => {
+                let slot = usize::try_from(address)
+                    .ok()
+                    .and_then(|at| self.memory.get_mut(at));
+                *slot.with_context(|| format!("KID variable {address} is out of range"))? = value;
+            }
+            Space::Flag => {
+                ensure!(
+                    (0..FLAGS).contains(&address),
+                    "KID flag {address} is out of range"
+                );
+                if value == 0 {
+                    self.flags.remove(&address);
+                } else {
+                    self.flags.insert(address);
+                }
+            }
+            Space::Thread => self.run.store(address, value)?,
+            Space::Remote(thread) => {
+                ensure!(thread < 0, "KID script data cannot be written");
+                self.other(thread.wrapping_neg())?.store(address, value)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn block(&mut self, slot: Option<i32>, index: i32) -> Result<i32> {
+        let index = usize::try_from(index)?;
+        let Some(slot) = slot else {
+            return Ok(i32::try_from(self.run.script.event_offset(index)?)?);
+        };
+        ensure!((0..127).contains(&slot), "KID script slot {slot}");
+        let offset = i32::try_from(self.slot(slot)?.1.event_offset(index)?)?;
+        ensure!(offset >> SLOT_SHIFT == 0, "KID script is too long");
+        Ok((slot + 1) << SLOT_SHIFT | offset)
+    }
+
+    fn number(&mut self, address: i32) -> Result<i32> {
+        match address >> SLOT_SHIFT {
+            0 => self.run.script.number(usize::try_from(address)?),
+            slot => {
+                let offset = address & ((1 << SLOT_SHIFT) - 1);
+                self.slot(slot - 1)?.1.number(usize::try_from(offset)?)
+            }
+        }
+    }
+
+    fn random(&mut self, limit: i32) -> Result<i32> {
+        ensure!(limit > 0, "KID random limit {limit}");
+        // xorshift64; the original generator is not known.
+        self.random ^= self.random << 13;
+        self.random ^= self.random >> 7;
+        self.random ^= self.random << 17;
+        Ok(((self.random >> 33) % limit as u64) as i32)
+    }
+}
+
+/// Operands of one instruction.
+struct Args<'a>(&'a [Arg]);
+
+impl Args<'_> {
+    fn number(&self, at: usize) -> Result<u16> {
+        match self.0.get(at) {
+            Some(Arg::Number(value) | Arg::Block(value) | Arg::Data(value)) => Ok(*value),
+            arg => bail!("KID operand {at} is {arg:?}, not a number"),
+        }
+    }
+
+    fn expr(&self, at: usize) -> Result<&Expr> {
+        match self.0.get(at) {
+            Some(Arg::Expr(expr)) => Ok(expr),
+            arg => bail!("KID operand {at} is {arg:?}, not an expression"),
+        }
+    }
+
+    /// An expression, or the plain number that group 80 has there.
+    fn value(&self, at: usize, state: &mut State) -> Result<i32> {
+        match self.0.get(at) {
+            Some(Arg::Number(value)) => Ok((*value).into()),
+            Some(Arg::Long(value)) => Ok(*value),
+            _ => self.expr(at)?.one(state),
+        }
+    }
+
+    fn name(&self, at: usize) -> Result<&str> {
+        match self.0.get(at) {
+            Some(Arg::Name(name)) => Ok(name),
+            arg => bail!("KID operand {at} is {arg:?}, not a name"),
+        }
+    }
+
+    fn file(&self, at: usize, script: &Script) -> Result<String> {
+        match self.0.get(at) {
+            Some(Arg::File(index, _)) => script.file((*index).into()),
+            arg => bail!("KID operand {at} is {arg:?}, not a file"),
+        }
+    }
+
+    fn view(&self, view: View, state: &mut State) -> Result<Option<[i32; 4]>> {
+        Ok(match view {
+            View::Whole => None,
+            View::Top => Some([0, 0, 800, 600]),
+            View::Step(at) => {
+                let top = self
+                    .value(at, state)?
+                    .checked_mul(300)
+                    .context("KID view position")?;
+                Some([0, top, 800, 600])
+            }
+            View::Rect(at) => {
+                let mut rect = [0; 4];
+                for (i, side) in rect.iter_mut().enumerate() {
+                    *side = self.value(at + i, state)?;
+                }
+                Some(rect)
+            }
+        })
+    }
+}
+
+impl Machine {
+    pub fn new(profile: &'static Profile, scripts: &dyn Scripts, seed: u64) -> Result<Self> {
+        Self::starting(profile, profile.start, scripts, seed)
+    }
+
+    /// Starts with another script. The games themselves begin with `startup`, which this
+    /// crate does not understand yet.
+    pub fn starting(
+        profile: &'static Profile,
+        start: &str,
+        scripts: &dyn Scripts,
+        seed: u64,
+    ) -> Result<Self> {
+        let scene = Scene {
+            background: Background::Fill(0),
+            characters: BTreeMap::new(),
+            order: Vec::new(),
+            page: Page::default(),
+            box_hidden: false,
+            clock: None,
+            perspective: 0,
+            effects: Vec::new(),
+            music: None,
+            ambience: None,
+            section: 0,
+            chapter: None,
+        };
+        let script = Arc::new(Script::parse(scripts.script(start)?).context("KID start script")?);
+        Ok(Self {
+            profile,
+            encoding: Encoding::default(),
+            lenient: false,
+            pressed: false,
+            left_out: BTreeMap::new(),
+            progress: Progress::default(),
+            log: Vec::new(),
+            state: State {
+                run: Thread {
+                    id: 1,
+                    group: 0,
+                    slot: 0,
+                    script: script.clone(),
+                    at: Position {
+                        script: start.into(),
+                        block: 0,
+                        pc: 0,
+                    },
+                    calls: Vec::new(),
+                    vars: BTreeMap::new(),
+                    register: 0,
+                    turns: None,
+                    wait: 0,
+                    halted: false,
+                    ended: false,
+                },
+                others: Vec::new(),
+                front: 1,
+                last_thread: 1,
+                paused: BTreeSet::new(),
+                talk: None,
+                loaded: BTreeMap::from([(0, (start.into(), script))]),
+                memory: vec![0; MEMORY],
+                flags: BTreeSet::new(),
+                random: seed | 1,
+                choice: None,
+                offered: true,
+                page_done: true,
+                shown: [0; 2],
+                staged: None,
+                next_voice: None,
+                scene,
+                guessed: None,
+            },
+            events: Vec::new(),
+            pending: None,
+        })
+    }
+
+    /// Takes over what outlives a playthrough.
+    pub fn set_progress(&mut self, progress: Progress) {
+        self.progress = progress;
+        self.recall();
+    }
+
+    fn recall(&mut self) {
+        for (address, value) in &self.progress.kept {
+            if let Some(cell) = self.state.memory.get_mut(*address as usize) {
+                *cell = *value;
+            }
+        }
+    }
+
+    /// Characters of the page that were there before the last stop.
+    pub fn shown_before(&self) -> usize {
+        self.state.shown[0]
+    }
+
+    pub fn scene(&self) -> &Scene {
+        &self.state.scene
+    }
+
+    /// The open choice.
+    pub fn choice(&self) -> Option<&Choice> {
+        self.state
+            .choice
+            .as_ref()
+            .filter(|choice| self.state.talk.is_none() && choice.picked.is_none())
+    }
+
+    pub fn memory(&self) -> &[i32] {
+        &self.state.memory
+    }
+
+    pub fn take_events(&mut self) -> Vec<Event> {
+        std::mem::take(&mut self.events)
+    }
+
+    /// For messages: script, block, position, and the conversation when inside one.
+    pub fn position(&self) -> String {
+        let at = &self.state.run.at;
+        match self.state.talk {
+            Some((talk, pc)) => format!("{} conversation {talk} at {pc:#x}", at.script),
+            None => format!("{} block {} at {:#x}", at.script, at.block, at.pc),
+        }
+    }
+
+    /// Whether the page the machine stopped at was already read before.
+    pub fn page_was_read(&self) -> bool {
+        self.page_key()
+            .is_some_and(|key| self.progress.read.contains(&key))
+    }
+
+    /// Marks the current page as read.
+    pub fn mark_read(&mut self) {
+        self.progress.read.extend(self.page_key());
+    }
+
+    fn page_key(&self) -> Option<(String, u16, u32)> {
+        self.state
+            .talk
+            .map(|(talk, pc)| (self.state.run.at.script.clone(), talk, pc))
+    }
+
+    /// Answers the open choice by the option's number, hidden ones counted.
+    pub fn choose(&mut self, option: usize) -> Result<()> {
+        ensure!(self.choice().is_some(), "no KID choice is open");
+        let choice = self
+            .state
+            .choice
+            .as_mut()
+            .context("no KID choice is open")?;
+        let (text, shown) = choice
+            .options
+            .get(option)
+            .context("KID option does not exist")?;
+        ensure!(*shown, "KID option {option} is hidden");
+        self.log.push(Page {
+            text: text.clone(),
+            ..Page::default()
+        });
+        choice.picked = Some(u32::try_from(option)?);
+        Ok(())
+    }
+
+    /// Runs the thread in front for up to `budget` instructions or tokens.
+    pub fn run(&mut self, scripts: &dyn Scripts, budget: usize) -> Result<Stop> {
+        self.state.run.wait = 0;
+        let stop = self.steps(scripts, budget);
+        self.pressed = false;
+        self.note_guesses();
+        if let Ok(Stop::Delay(ticks)) = &stop {
+            self.state.run.wait = *ticks;
+        }
+        stop
+    }
+
+    fn steps(&mut self, scripts: &dyn Scripts, budget: usize) -> Result<Stop> {
+        self.state.guessed = self.lenient.then(Vec::new);
+        for _ in 0..budget {
+            if let Some(stop) = self.pending.take() {
+                return Ok(stop);
+            }
+            if self.choice().is_some() {
+                return Ok(Stop::Choice);
+            }
+            if !self.state.ready(&self.state.run) && self.state.reader_free() {
+                match self.next_front() {
+                    None => return Ok(Stop::End),
+                    Some(0) => {}
+                    Some(ticks) => return Ok(Stop::Delay(ticks)),
+                }
+            }
+            if let Some(stop) = self.step(scripts)? {
+                return Ok(stop);
+            }
+        }
+        Ok(Stop::Budget)
+    }
+
+    fn step(&mut self, scripts: &dyn Scripts) -> Result<Option<Stop>> {
+        let stop = if self.state.talk.is_some() && self.state.run.id == self.state.front {
+            self.talk_step()
+        } else {
+            self.event_step(scripts)
+        };
+        // A failed step leaves the position where it was.
+        stop.with_context(|| format!("KID script {}", self.position()))
+    }
+
+    fn note_guesses(&mut self) {
+        for what in self.state.guessed.take().unwrap_or_default() {
+            *self.left_out.entry(what).or_default() += 1;
+        }
+    }
+
+    /// The thread in front is over: the next one that can run takes its place. Returns
+    /// how long that one still waits.
+    fn next_front(&mut self) -> Option<i32> {
+        let state = &mut self.state;
+        let ready = (0..state.others.len()).filter(|at| state.ready(&state.others[*at]));
+        let next = ready.min_by_key(|at| (state.others[*at].group, state.others[*at].id))?;
+        std::mem::swap(&mut state.run, &mut state.others[next]);
+        state.front = state.run.id;
+        state.others.retain(|thread| !thread.ended);
+        Some(std::mem::take(&mut state.run.wait))
+    }
+
+    /// Whether there are threads behind the front.
+    pub fn has_threads(&self) -> bool {
+        !self.state.others.is_empty()
+    }
+
+    /// Lets the threads behind the front run for one tick. Returns whether another
+    /// thread came to the front, which [`Machine::run`] then goes on with. Call it
+    /// while the front waits, but not during a movie.
+    pub fn tick(&mut self, scripts: &dyn Scripts) -> Result<bool> {
+        let front = self.state.front;
+        self.state.run.wait = self.state.run.wait.saturating_sub(1).max(0);
+        self.state.guessed = self.lenient.then(Vec::new);
+        let mut order: Vec<_> = self.state.others.iter().collect();
+        order.sort_by_key(|thread| (thread.group, thread.id));
+        let order: Vec<_> = order.iter().map(|thread| thread.id).collect();
+        let result = order.into_iter().try_for_each(|id| self.turn(id, scripts));
+        self.note_guesses();
+        self.state.others.retain(|thread| !thread.ended);
+        result.map(|()| self.state.front != front)
+    }
+
+    /// One thread behind the front runs until it waits.
+    fn turn(&mut self, id: i32, scripts: &dyn Scripts) -> Result<()> {
+        let state = &mut self.state;
+        let at = |state: &State, id| state.others.iter().position(|thread| thread.id == id);
+        let Some(place) = at(state, id).filter(|at| state.ready(&state.others[*at])) else {
+            return Ok(());
+        };
+        let thread = &mut state.others[place];
+        thread.wait = thread.wait.saturating_sub(1).max(0);
+        if thread.wait > 0 {
+            return Ok(());
+        }
+        std::mem::swap(&mut state.run, &mut state.others[place]);
+        let back = state.others[place].id;
+        let result = self.turn_steps(id, scripts);
+        let state = &mut self.state;
+        // Otherwise this one, or one that it started, is in front now.
+        if state.run.id == id && state.front != id {
+            let place = at(state, back).context("KID thread is lost")?;
+            std::mem::swap(&mut state.run, &mut state.others[place]);
+        }
+        result
+    }
+
+    fn turn_steps(&mut self, id: i32, scripts: &dyn Scripts) -> Result<()> {
+        for _ in 0..TURN {
+            let run = &self.state.run;
+            if run.id != id || run.ended || run.halted || run.id == self.state.front {
+                break;
+            }
+            match self.step(scripts)? {
+                Some(Stop::Delay(ticks)) => {
+                    self.state.run.wait = ticks.max(1);
+                    break;
+                }
+                stop @ Some(Stop::Movie(_)) => self.pending = stop,
+                // Pictures change at once; blending them would hold up the front.
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// The running thread needs the reader.
+    fn come_to_front(&mut self) -> Result<()> {
+        let state = &mut self.state;
+        ensure!(
+            state.run.id == state.front || state.reader_free(),
+            "two KID threads want to show text"
+        );
+        state.front = state.run.id;
+        Ok(())
+    }
+
+    fn start_thread(
+        &mut self,
+        group: i32,
+        slot: i32,
+        block: u32,
+        scripts: &dyn Scripts,
+    ) -> Result<()> {
+        let state = &mut self.state;
+        ensure!(state.others.len() + 1 < MAX_THREADS, "too many KID threads");
+        let (name, script) = state.slot(slot)?.clone();
+        script.event(block as usize)?;
+        let id = state
+            .last_thread
+            .checked_add(1)
+            .context("KID thread number")?;
+        state.last_thread = id;
+        // Both get the number of the other.
+        state.run.vars.insert(7, id);
+        state.others.push(Thread {
+            id,
+            group,
+            slot,
+            script,
+            at: Position {
+                script: name,
+                block,
+                pc: 0,
+            },
+            calls: Vec::new(),
+            vars: BTreeMap::from([(7, state.run.id)]),
+            register: 0,
+            turns: None,
+            wait: 0,
+            halted: false,
+            ended: false,
+        });
+        // It runs first, and then the one that started it.
+        self.turn(id, scripts)
+    }
+
+    /// A thread waits for a flag, or for good if there is nobody to change it.
+    fn wait_for_flag(&mut self, flag: i32, at: Position) -> Result<Option<Stop>> {
+        let state = &self.state;
+        if !state.others.iter().any(|thread| state.ready(thread)) {
+            self.unknown(format!("what changes flag {flag}"))?;
+            return Ok(None);
+        }
+        self.state.run.at = at;
+        Ok(Some(Stop::Delay(1)))
+    }
+
+    fn talk_step(&mut self) -> Result<Option<Stop>> {
+        let (talk, pc) = self.state.talk.context("no KID conversation")?;
+        let mut input = Cursor::new(self.state.run.script.talk(talk.into())?, pc as usize);
+        if input.is_empty() {
+            if let Some(choice) = &self.state.choice {
+                ensure!(
+                    choice.options.iter().any(|option| option.1),
+                    "KID choice has no visible option"
+                );
+            }
+            self.finish_page();
+            self.state.talk = None;
+            return Ok(None);
+        }
+        let token = code::token(self.profile, &mut input)?;
+        let next = u32::try_from(input.at)?;
+        let mut stop = None;
+        match token {
+            Token::Text(raw) => {
+                self.start_page();
+                if let Some(voice) = self.state.next_voice.take() {
+                    self.voice(voice);
+                }
+                self.state
+                    .scene
+                    .page
+                    .text
+                    .push_str(&text::decode(&raw, self.encoding));
+            }
+            Token::NewLine => {
+                if !self.state.page_done {
+                    self.state.scene.page.text.push('\n');
+                }
+            }
+            Token::Voice(name) => {
+                self.start_page();
+                self.voice(name);
+            }
+            Token::Wait => {
+                self.stop_page();
+                stop = Some(Stop::Text);
+            }
+            Token::Pause(ticks) => {
+                let ticks = ticks.one(&mut self.state)?;
+                self.stop_page();
+                stop = Some(Stop::Pause(ticks));
+            }
+            Token::Page | Token::Section => self.finish_page(),
+            Token::Large => {
+                self.start_page();
+                self.state.scene.page.large = true;
+            }
+            Token::Condition(expr) => {
+                self.state.offered = match expr.run(&mut self.state)?[..] {
+                    [] => true,
+                    [value] => value != 0,
+                    _ => bail!("KID option condition has several values"),
+                };
+            }
+            Token::Choice(id) => self.open_choice(Some(id))?,
+            Token::Option {
+                text,
+                shown_if,
+                number,
+            } => {
+                if self.state.choice.is_none() {
+                    ensure!(number.is_some(), "KID option without a choice");
+                    self.open_choice(None)?;
+                }
+                let shown = shown_if.map_or(Ok(1), |expr| expr.one(&mut self.state))? != 0
+                    && std::mem::replace(&mut self.state.offered, true);
+                let text = text::decode(&text, self.encoding);
+                let choice = self
+                    .state
+                    .choice
+                    .as_mut()
+                    .context("KID option without a choice")?;
+                ensure!(choice.picked.is_none(), "KID choice is already answered");
+                choice.options.push((text, shown));
+            }
+            Token::Other(..) => {}
+        }
+        self.state.talk = Some((talk, next));
+        Ok(stop)
+    }
+
+    fn open_choice(&mut self, id: Option<u16>) -> Result<()> {
+        ensure!(
+            self.state.choice.is_none(),
+            "KID choice inside another choice"
+        );
+        self.state.choice = Some(Choice {
+            id,
+            options: Vec::new(),
+            picked: None,
+        });
+        Ok(())
+    }
+
+    fn start_page(&mut self) {
+        let scene = &mut self.state.scene;
+        if std::mem::take(&mut self.state.page_done) {
+            scene.page = Page::default();
+            self.state.shown = [0; 2];
+        }
+        scene.box_hidden = false;
+    }
+
+    fn stop_page(&mut self) {
+        let state = &mut self.state;
+        let length = if state.page_done {
+            0
+        } else {
+            state.scene.page.text.chars().count()
+        };
+        state.shown = [state.shown[1].min(length), length];
+    }
+
+    fn finish_page(&mut self) {
+        if !std::mem::replace(&mut self.state.page_done, true) {
+            let page = &mut self.state.scene.page;
+            page.text.truncate(page.text.trim_end_matches('\n').len());
+            self.log.push(page.clone());
+            let extra = self.log.len().saturating_sub(MAX_LOG);
+            self.log.drain(..extra);
+        }
+    }
+
+    fn voice(&mut self, name: String) {
+        self.events.push(Event::Voice(name.clone()));
+        self.state.scene.page.voice = Some(name);
+    }
+
+    fn event_step(&mut self, scripts: &dyn Scripts) -> Result<Option<Stop>> {
+        let at = self.state.run.at.clone();
+        let mut input = Cursor::new(
+            self.state.run.script.event(at.block as usize)?,
+            at.pc as usize,
+        );
+        if input.is_empty() {
+            self.jump(at.block + 1)?;
+            return Ok(None);
+        }
+        let op = code::instruction(self.profile, &mut input)?;
+        self.state.run.at.pc = u32::try_from(input.at)?;
+        let number = op.code;
+        let id = self.state.run.id;
+        let result = self
+            .perform(op, &at, scripts)
+            .with_context(|| format!("instruction {number:04x}"));
+        if result.is_err() && self.state.run.id == id {
+            self.state.run.at = at;
+        }
+        result
+    }
+
+    fn jump(&mut self, block: u32) -> Result<()> {
+        self.state.run.script.event(block as usize)?;
+        (self.state.run.at.block, self.state.run.at.pc) = (block, 0);
+        Ok(())
+    }
+
+    /// Replaces the script in the slot of the running thread.
+    fn enter(&mut self, script: &str, block: u32, scripts: &dyn Scripts) -> Result<()> {
+        let (name, parsed) = read(script, scripts)?;
+        self.go(name.clone(), parsed.clone(), block)?;
+        let slot = self.state.run.slot;
+        self.state.loaded.insert(slot, (name, parsed));
+        Ok(())
+    }
+
+    fn go(&mut self, script: String, parsed: Arc<Script>, block: u32) -> Result<()> {
+        parsed.event(block as usize)?;
+        self.state.run.script = parsed;
+        self.state.run.at = Position {
+            script,
+            block,
+            pc: 0,
+        };
+        Ok(())
+    }
+
+    fn call(&mut self) -> Result<()> {
+        ensure!(
+            self.state.run.calls.len() < MAX_CALLS,
+            "KID calls are nested too deeply"
+        );
+        self.state.run.calls.push(self.state.run.at.clone());
+        Ok(())
+    }
+
+    /// Goes to another script and remembers this place.
+    fn call_script(&mut self, script: &str, block: u32, scripts: &dyn Scripts) -> Result<()> {
+        self.call()?;
+        self.enter(script, block, scripts).inspect_err(|_| {
+            self.state.run.calls.pop();
+        })
+    }
+
+    /// Goes to a block of the script in a slot.
+    fn far(&mut self, args: &Args, slot: usize, target: usize) -> Result<()> {
+        let slot = args.value(slot, &mut self.state)?;
+        let (name, script) = self.state.slot(slot)?.clone();
+        self.go(name, script, args.number(target)?.into())?;
+        self.state.run.slot = slot;
+        Ok(())
+    }
+
+    /// The stop after a change of the picture; operand `number` says how it is blended.
+    fn change(&mut self, args: &Args, number: Option<usize>) -> Result<Option<Stop>> {
+        let mut transition = Transition::Fade;
+        if let Some(at) = number {
+            let number = args.value(at, &mut self.state)?;
+            match find(self.profile.transitions, number) {
+                Some(known) => transition = known,
+                None => self.unknown(format!("look of transition {number}"))?,
+            }
+        }
+        // A cut leaves the time to the next transition.
+        let ticks = if transition == Transition::Cut {
+            None
+        } else {
+            self.state.staged.take()
+        };
+        Ok(Some(Stop::Scene { transition, ticks }))
+    }
+
+    /// Something whose meaning is unknown: an error, or a note when lenient.
+    fn unknown(&mut self, what: String) -> Result<()> {
+        ensure!(self.lenient, "{what} is unknown");
+        *self.left_out.entry(what).or_default() += 1;
+        Ok(())
+    }
+
+    fn store_choice(&mut self, address: i32, id: Option<i32>) -> Result<()> {
+        let choice = self
+            .state
+            .choice
+            .clone()
+            .context("no KID choice to store")?;
+        ensure!(
+            id.is_none_or(|id| choice.id.map(i32::from) == Some(id)),
+            "KID choice {:?} was asked for as {id:?}",
+            choice.id
+        );
+        let picked = choice.picked.context("KID choice is not answered")?;
+        self.state
+            .store(Space::Variable, address, i32::try_from(picked)?)?;
+        self.state.choice = None;
+        Ok(())
+    }
+
+    fn perform(
+        &mut self,
+        step: Instruction,
+        begin: &Position,
+        scripts: &dyn Scripts,
+    ) -> Result<Option<Stop>> {
+        let args = Args(&step.args);
+        let Some(op) = step.op else {
+            ensure!(!step.ends, "meaning is unknown, operands {:?}", step.args);
+            self.unknown(format!("meaning of instruction {:04x}", step.code))
+                .with_context(|| format!("operands {:?}", step.args))?;
+            return Ok(None);
+        };
+        if self.profile.is_unconfirmed(step.code) {
+            self.unknown(format!("meaning of instruction {:04x}", step.code))?;
+        }
+        let state = &mut self.state;
+        match op {
+            Op::Mark => {}
+            // Stays here; other threads may still run.
+            Op::End => {
+                state.run.at.pc -= 2;
+                state.run.halted = true;
+            }
+            Op::Exit => state.run.ended = true,
+            Op::Thread {
+                group,
+                slot,
+                target,
+            } => {
+                let (group, slot) = (args.value(group, state)?, args.value(slot, state)?);
+                let block = args.number(target)?.into();
+                self.start_thread(group, slot, block, scripts)?;
+            }
+            Op::Group { group, action } => {
+                let (group, action) = (args.value(group, state)?, args.value(action, state)?);
+                match action {
+                    0 => {
+                        let others = state.others.iter_mut().chain([&mut state.run]);
+                        others
+                            .filter(|thread| thread.group == group)
+                            .for_each(|thread| thread.ended = true);
+                        state.paused.remove(&group);
+                    }
+                    1 => {
+                        state.paused.insert(group);
+                    }
+                    2 => {
+                        state.paused.remove(&group);
+                    }
+                    // Hides or shows what the threads draw themselves, which is nothing
+                    // that this crate knows.
+                    3 | 4 => {}
+                    _ => self.unknown(format!("action {action} on a thread group"))?,
+                }
+            }
+            Op::Loop { target, count } => {
+                let block = args.number(target)?;
+                let left = match state.run.turns {
+                    Some((running, left)) if running == block => left,
+                    _ => args.value(count, state)?,
+                };
+                ensure!(left > 0, "KID loop of {left} turns");
+                state.run.turns = (left > 1).then_some((block, left - 1));
+                if left > 1 {
+                    self.jump(block.into())?;
+                }
+            }
+            Op::SetFlag(flag) => {
+                let flag = args.value(flag, state)?;
+                state.store(Space::Flag, flag, 1)?;
+            }
+            Op::ClearFlag(flag) => {
+                let flag = args.value(flag, state)?;
+                state.store(Space::Flag, flag, 0)?;
+            }
+            Op::FlagJump {
+                wanted,
+                flag,
+                target,
+            } => {
+                let flag = args.value(flag, state)?;
+                if (state.load(Space::Flag, flag)? != 0) == (args.number(wanted)? != 0) {
+                    self.jump(args.number(target)?.into())?;
+                }
+            }
+            Op::FlagWait { value, flag } => {
+                let flag = args.value(flag, state)?;
+                if (state.load(Space::Flag, flag)? != 0) == (args.number(value)? != 0) {
+                    return self.wait_for_flag(flag, begin.clone());
+                }
+            }
+            Op::KeyJump { buttons, target } => {
+                if args.value(buttons, state)? != 0 && self.pressed {
+                    self.jump(args.number(target)?.into())?;
+                }
+            }
+            Op::Own { index, value } => {
+                let (index, value) = (args.value(index, state)?, args.value(value, state)?);
+                state.store(Space::Thread, index, value)?;
+            }
+            Op::Jump(target) => self.jump(args.number(target)?.into())?,
+            Op::JumpTable { index, table } => {
+                let index =
+                    usize::try_from(args.value(index, state)?).context("KID jump table index")?;
+                let at = index.checked_mul(2).context("KID jump table index")?;
+                let target =
+                    bytes::u16(self.state.run.script.event(args.number(table)?.into())?, at)?;
+                self.jump(target.into())?;
+            }
+            Op::JumpIf {
+                wanted,
+                value,
+                target,
+            } => {
+                if (args.value(value, state)? != 0) == (args.number(wanted)? != 0) {
+                    self.jump(args.number(target)?.into())?;
+                }
+            }
+            Op::Call(target) => {
+                let target = args.number(target)?.into();
+                self.state.run.script.event(target)?;
+                self.call()?;
+                self.jump(u32::try_from(target)?)?;
+            }
+            Op::Return => {
+                let back = state
+                    .run
+                    .calls
+                    .last()
+                    .cloned()
+                    .context("KID return without a call")?;
+                if back.script != state.run.at.script {
+                    let loaded = state.loaded.iter().find(|entry| entry.1.0 == back.script);
+                    let loaded = loaded.map(|(slot, entry)| (*slot, entry.1.clone()));
+                    match loaded {
+                        Some((slot, script)) => {
+                            (state.run.slot, state.run.script) = (slot, script);
+                        }
+                        None => {
+                            // It was replaced in its slot.
+                            let entry = read(&back.script, scripts)?;
+                            state.run.script = entry.1.clone();
+                            state.loaded.insert(state.run.slot, entry);
+                        }
+                    }
+                }
+                state.run.calls.pop();
+                state.run.at = back;
+            }
+            Op::Load { slot, name } => {
+                let slot = args.value(slot, state)?;
+                let name = bytes::name(state.run.script.event(args.number(name)?.into())?)?;
+                state.loaded.insert(slot, read(&name, scripts)?);
+            }
+            Op::FarJump { slot, target } => {
+                self.far(&args, slot, target)?;
+            }
+            Op::FarCall { slot, target } => {
+                self.call()?;
+                self.far(&args, slot, target).inspect_err(|_| {
+                    self.state.run.calls.pop();
+                })?;
+            }
+            Op::Switch(value) => state.run.register = args.value(value, state)?,
+            Op::Case { value, target } => {
+                if args.value(value, state)? == state.run.register {
+                    self.jump(args.number(target)?.into())?;
+                }
+            }
+            Op::Store(expr) => {
+                args.expr(expr)?.run(state)?;
+                let kept = self.profile.kept.iter();
+                let kept = kept.map(|at| (*at, self.state.memory[*at as usize]));
+                self.progress
+                    .kept
+                    .extend(kept.filter(|(_, value)| *value != 0));
+            }
+            Op::Talk(talk) => {
+                let talk = args.number(talk)?;
+                state.run.script.talk(talk.into())?;
+                self.come_to_front()?;
+                self.state.talk = Some((talk, 0));
+                self.state.page_done = true;
+            }
+            Op::Script(name) => self.enter(args.name(name)?, 0, scripts)?,
+            Op::CallScript(name) => self.call_script(args.name(name)?, 0, scripts)?,
+            Op::ChoiceResult { address, id } => {
+                let address = args.value(address, state)?;
+                let id = id.map(|id| args.value(id, state)).transpose()?;
+                self.store_choice(address, id)?;
+            }
+            Op::Image {
+                file,
+                view,
+                transition,
+                keep,
+            } => {
+                let file = args.file(file, &state.run.script)?;
+                let view = args.view(view, state)?;
+                let stop = self.change(&args, transition)?;
+                self.progress.images.insert(file.to_ascii_lowercase());
+                if !keep {
+                    self.clear_characters();
+                }
+                self.state.scene.background = Background::Image { file, view };
+                return Ok(stop);
+            }
+            Op::Pan { view, ticks, scale } => {
+                let to = args.view(view, state)?;
+                let ticks = args.value(ticks, state)?.saturating_mul(scale);
+                let Background::Image { view, .. } = &mut state.scene.background else {
+                    return Ok(Some(Stop::Delay(ticks)));
+                };
+                return Ok(Some(Stop::Pan {
+                    from: std::mem::replace(view, to),
+                    ticks,
+                }));
+            }
+            Op::Fill { color, transition } => {
+                let color = args.value(color, state)?;
+                ensure!(
+                    find(self.profile.colors, color).is_some(),
+                    "KID fill colour {color} is unknown"
+                );
+                let stop = self.change(&args, Some(transition))?;
+                self.clear_characters();
+                self.state.scene.background = Background::Fill(color);
+                return Ok(stop);
+            }
+            Op::Characters { list, transition } => {
+                let mut new = Vec::new();
+                for character in list {
+                    let slot = match character.slot {
+                        Slot::Operand(at) => args.value(at, state)?,
+                        Slot::Fixed(slot) => slot,
+                    };
+                    let file = args.file(character.file, &state.run.script)?;
+                    let position = args.value(character.position, state)?;
+                    new.push((slot, Character { file, position }));
+                }
+                let stop = self.change(&args, transition)?;
+                self.state.scene.characters.extend(new);
+                return Ok(stop);
+            }
+            Op::RemoveCharacter { slot, transition } => {
+                let slot = args.value(slot, state)?;
+                let stop = self.change(&args, transition)?;
+                self.state.scene.characters.remove(&slot);
+                return Ok(stop);
+            }
+            Op::RemoveCharacters { slots, transition } => {
+                let slots = slots.map_or(Ok(-1), |at| args.value(at, state))?;
+                let stop = self.change(&args, transition)?;
+                self.state
+                    .scene
+                    .characters
+                    .retain(|slot, _| slot & slots == 0);
+                return Ok(stop);
+            }
+            Op::Order(first) => {
+                let mut order = Vec::new();
+                for at in first..first + 3 {
+                    let index = args.value(at, state)?;
+                    // 255 leaves a place empty.
+                    if (0..3).contains(&index) {
+                        order.push(1 << index);
+                    }
+                }
+                state.scene.order = order;
+            }
+            Op::TransitionTime(ticks) => state.staged = Some(args.value(ticks, state)?),
+            Op::HideBox => {
+                state.scene.box_hidden = true;
+                return Ok(Some(Stop::Scene {
+                    transition: Transition::Fade,
+                    ticks: None,
+                }));
+            }
+            Op::Effect(number) => {
+                let number = args.value(number, state)?;
+                let look = find(self.profile.effects, number);
+                if number == 0 {
+                    state.scene.effects.clear();
+                    self.events.push(Event::EffectStop);
+                    return Ok(None);
+                }
+                if look.is_none() {
+                    self.unknown(format!("look of effect {number}"))?;
+                }
+                let lasting = look.is_none_or(|look| look.length().is_none());
+                let running = &mut self.state.scene.effects;
+                if lasting && !running.contains(&number) {
+                    running.push(number);
+                }
+                self.events.push(Event::Effect(number));
+            }
+            Op::EffectStop(group) => {
+                let group = args.value(group, state)?;
+                let members = find(self.profile.groups, group);
+                if members.is_none() {
+                    self.unknown(format!("effect group {group}"))?;
+                }
+                let members = members.unwrap_or_default();
+                self.state
+                    .scene
+                    .effects
+                    .retain(|effect| !members.is_empty() && !members.contains(effect));
+                self.events.push(Event::EffectStop);
+            }
+            Op::Clock(hour, minute) => {
+                state.scene.clock = Some([args.value(hour, state)?, args.value(minute, state)?]);
+            }
+            Op::ClockVariables(hour, minute) => {
+                let mut load = |at| state.load(Space::Variable, at);
+                let clock = [load(hour)?, load(minute)?];
+                state.scene.clock = Some(clock);
+            }
+            Op::Perspective(at) => state.scene.perspective = args.value(at, state)?,
+            Op::Section(at) => state.scene.section = args.value(at, state)?,
+            Op::Chapter(name) => state.scene.chapter = Some(args.name(name)?.to_owned()),
+            Op::Delay(ticks) => return Ok(Some(Stop::Delay(args.value(ticks, state)?))),
+            Op::Movie(name) => {
+                let name = args.name(name)?.to_owned();
+                self.come_to_front()?;
+                return Ok(Some(Stop::Movie(name)));
+            }
+            Op::Music { track, volume } => {
+                let (track, volume) = (args.value(track, state)?, args.value(volume, state)?);
+                state.scene.music = Some((track, volume));
+                self.events.push(Event::Music { track, volume });
+            }
+            Op::MusicStop => {
+                state.scene.music = None;
+                self.events.push(Event::MusicStop);
+            }
+            Op::Sound { name, channel } => {
+                let name = args.name(name)?.to_owned();
+                let (channel, volume) = match channel {
+                    Some(at) => (args.value(at, state)?, args.value(at + 1, state)?),
+                    None => (1, 100),
+                };
+                let looping = channel == 0
+                    && self
+                        .profile
+                        .loop_ending
+                        .is_some_and(|end| name.ends_with(end));
+                if looping {
+                    state.scene.ambience = Some((name.clone(), volume));
+                }
+                self.events.push(Event::Sound {
+                    name,
+                    volume,
+                    looping,
+                });
+            }
+            Op::SoundStop => {
+                state.scene.ambience = None;
+                self.events.push(Event::SoundStop);
+            }
+            Op::Voice(name) => state.next_voice = Some(args.name(name)?.to_owned()),
+            Op::Wallpaper(file) => {
+                let file = args.file(file, &state.run.script)?;
+                self.events.push(Event::Wallpaper(file));
+            }
+        }
+        Ok(None)
+    }
+
+    fn clear_characters(&mut self) {
+        self.state.scene.characters.clear();
+        self.state.scene.order.clear();
+    }
+
+    /// Writes the playthrough. This is not the original save format, which is unknown.
+    pub fn save(&self) -> Vec<u8> {
+        let state = &self.state;
+        let mut out = Writer(SAVE.to_vec());
+        out.text(self.profile.name);
+        out.thread(&state.run);
+        out.number(state.others.len() as i32);
+        state.others.iter().for_each(|thread| out.thread(thread));
+        out.number(state.front);
+        out.number(state.last_thread);
+        out.number(state.paused.len() as i32);
+        state.paused.iter().for_each(|group| out.number(*group));
+        out.option(state.talk.as_ref(), |out, (talk, pc)| {
+            out.number(i32::from(*talk));
+            out.number(*pc as i32);
+        });
+        out.number(state.loaded.len() as i32);
+        for (slot, (name, _)) in &state.loaded {
+            out.number(*slot);
+            out.text(name);
+        }
+        state.memory.iter().for_each(|value| out.number(*value));
+        out.number(state.flags.len() as i32);
+        state.flags.iter().for_each(|flag| out.number(*flag));
+        out.0.extend(state.random.to_le_bytes());
+        out.option(state.choice.as_ref(), |out, choice| {
+            out.option(choice.id.as_ref(), |out, id| out.number(i32::from(*id)));
+            out.option(choice.picked.as_ref(), |out, picked| {
+                out.number(*picked as i32)
+            });
+            out.number(choice.options.len() as i32);
+            for (text, shown) in &choice.options {
+                out.text(text);
+                out.0.push(u8::from(*shown));
+            }
+        });
+        out.0.push(u8::from(state.offered));
+        out.0.push(u8::from(state.page_done));
+        out.option(state.staged.as_ref(), |out, ticks| out.number(*ticks));
+        out.option(state.next_voice.as_ref(), |out, name| out.text(name));
+        let scene = &state.scene;
+        match &scene.background {
+            Background::Fill(color) => {
+                out.0.push(0);
+                out.number(*color);
+            }
+            Background::Image { file, view } => {
+                out.0.push(1);
+                out.text(file);
+                out.option(view.as_ref(), |out, view| {
+                    view.iter().for_each(|v| out.number(*v))
+                });
+            }
+        }
+        out.number(scene.characters.len() as i32);
+        for (slot, character) in &scene.characters {
+            out.number(*slot);
+            out.text(&character.file);
+            out.number(character.position);
+        }
+        out.number(scene.order.len() as i32);
+        scene.order.iter().for_each(|slot| out.number(*slot));
+        out.text(&scene.page.text);
+        out.0.push(u8::from(scene.page.large));
+        out.option(scene.page.voice.as_ref(), |out, name| out.text(name));
+        out.0.push(u8::from(scene.box_hidden));
+        out.option(scene.clock.as_ref(), |out, clock| {
+            clock.iter().for_each(|v| out.number(*v))
+        });
+        out.number(scene.perspective);
+        out.number(scene.effects.len() as i32);
+        scene.effects.iter().for_each(|effect| out.number(*effect));
+        out.option(scene.music.as_ref(), |out, (track, volume)| {
+            out.number(*track);
+            out.number(*volume);
+        });
+        out.option(scene.ambience.as_ref(), |out, (name, volume)| {
+            out.text(name);
+            out.number(*volume);
+        });
+        out.number(scene.section);
+        out.option(scene.chapter.as_ref(), |out, name| out.text(name));
+        out.0
+    }
+
+    /// Replaces the playthrough; on an error nothing changes.
+    pub fn load(&mut self, data: &[u8], scripts: &dyn Scripts) -> Result<()> {
+        ensure!(
+            data.starts_with(SAVE),
+            "not a save of this KID engine version"
+        );
+        let mut input = Reader(Cursor::new(data, SAVE.len()));
+        ensure!(
+            input.text()? == self.profile.name,
+            "the save belongs to another KID game"
+        );
+        let threads = |input: &mut Reader| input.thread(scripts);
+        let run = threads(&mut input)?;
+        let others = input.list(MAX_THREADS, threads)?;
+        let front = input.number()?;
+        ensure!(front == run.id, "KID save has no thread in front");
+        let last_thread = input.number()?;
+        let paused = input.list(256, Reader::number)?;
+        let talk = input.option(|input| {
+            Ok((
+                u16::try_from(input.number()?)?,
+                u32::try_from(input.number()?)?,
+            ))
+        })?;
+        let loaded = input.list(256, |input| {
+            Ok((input.number()?, read(&input.text()?, scripts)?))
+        })?;
+        let memory = (0..MEMORY).map(|_| input.number()).collect::<Result<_>>()?;
+        let flags = input.list(FLAGS as usize, Reader::number)?;
+        ensure!(
+            flags.iter().all(|flag| (0..FLAGS).contains(flag)),
+            "KID save flag"
+        );
+        let random = u64::from_le_bytes(input.0.take(8)?.try_into()?);
+        ensure!(random != 0, "KID save has no random state");
+        let choice = input.option(|input| {
+            Ok(Choice {
+                id: input.option(|input| Ok(u16::try_from(input.number()?)?))?,
+                picked: input.option(|input| Ok(u32::try_from(input.number()?)?))?,
+                options: input.list(256, |input| Ok((input.text()?, input.flag()?)))?,
+            })
+        })?;
+        let (offered, page_done) = (input.flag()?, input.flag()?);
+        let staged = input.option(Reader::number)?;
+        let next_voice = input.option(Reader::text)?;
+        let background = if input.flag()? {
+            let file = input.text()?;
+            let view = |input: &mut Reader| {
+                Ok([
+                    input.number()?,
+                    input.number()?,
+                    input.number()?,
+                    input.number()?,
+                ])
+            };
+            Background::Image {
+                file,
+                view: input.option(view)?,
+            }
+        } else {
+            Background::Fill(input.number()?)
+        };
+        let characters = input.list(256, |input| {
+            let slot = input.number()?;
+            Ok((
+                slot,
+                Character {
+                    file: input.text()?,
+                    position: input.number()?,
+                },
+            ))
+        })?;
+        let order = input.list(3, Reader::number)?;
+        let page = Page {
+            text: input.text()?,
+            large: input.flag()?,
+            voice: input.option(Reader::text)?,
+        };
+        let scene = Scene {
+            background,
+            characters: characters.into_iter().collect(),
+            order,
+            page,
+            box_hidden: input.flag()?,
+            clock: input.option(|input| Ok([input.number()?, input.number()?]))?,
+            perspective: input.number()?,
+            effects: input.list(256, Reader::number)?,
+            music: input.option(|input| Ok((input.number()?, input.number()?)))?,
+            ambience: input.option(|input| Ok((input.text()?, input.number()?)))?,
+            section: input.number()?,
+            chapter: input.option(Reader::text)?,
+        };
+        ensure!(input.0.is_empty(), "KID save has extra data");
+        if let Some((talk, _)) = talk {
+            run.script.talk(talk.into())?;
+        }
+        let length = if page_done {
+            0
+        } else {
+            scene.page.text.chars().count()
+        };
+        self.state = State {
+            run,
+            others,
+            front,
+            last_thread,
+            paused: paused.into_iter().collect(),
+            talk,
+            loaded: loaded.into_iter().collect(),
+            memory,
+            flags: flags.into_iter().collect(),
+            random,
+            choice,
+            offered,
+            page_done,
+            shown: [length; 2],
+            staged,
+            next_voice,
+            scene,
+            guessed: None,
+        };
+        self.pending = None;
+        // Endings seen since then stay seen.
+        self.recall();
+        self.log.clear();
+        let scene = &self.state.scene;
+        self.events = vec![Event::EffectStop];
+        self.events
+            .extend(scene.effects.iter().map(|effect| Event::Effect(*effect)));
+        let music = scene.music;
+        let music = music.map(|(track, volume)| Event::Music { track, volume });
+        self.events.push(music.unwrap_or(Event::MusicStop));
+        if let Some((name, volume)) = scene.ambience.clone() {
+            self.events.push(Event::Sound {
+                name,
+                volume,
+                looping: true,
+            });
+        }
+        Ok(())
+    }
+}
+
+/// Reads a script by the name scripts use.
+fn read(name: &str, scripts: &dyn Scripts) -> Result<(String, Arc<Script>)> {
+    let name = name.to_ascii_lowercase();
+    let script = Script::parse(scripts.script(&name)?).with_context(|| name.clone())?;
+    Ok((name, Arc::new(script)))
+}
+
+impl Progress {
+    pub fn save(&self) -> Vec<u8> {
+        let mut out = Writer(PROGRESS.to_vec());
+        out.number(self.read.len() as i32);
+        for (script, talk, pc) in &self.read {
+            out.text(script);
+            out.number(i32::from(*talk));
+            out.number(*pc as i32);
+        }
+        out.number(self.images.len() as i32);
+        self.images.iter().for_each(|image| out.text(image));
+        out.number(self.kept.len() as i32);
+        for (address, value) in &self.kept {
+            out.number(*address);
+            out.number(*value);
+        }
+        out.0
+    }
+
+    pub fn load(data: &[u8]) -> Result<Self> {
+        ensure!(data.starts_with(PROGRESS), "not KID progress data");
+        let mut input = Reader(Cursor::new(data, PROGRESS.len()));
+        let read = input.list(1 << 20, |input| {
+            Ok((
+                input.text()?,
+                u16::try_from(input.number()?)?,
+                u32::try_from(input.number()?)?,
+            ))
+        })?;
+        let images = input.list(1 << 16, Reader::text)?;
+        let kept = input.list(MEMORY, |input| Ok((input.number()?, input.number()?)))?;
+        ensure!(
+            kept.iter().all(|(at, _)| (0..MEMORY as i32).contains(at)),
+            "KID progress variable"
+        );
+        ensure!(input.0.is_empty(), "KID progress has extra data");
+        Ok(Self {
+            read: read.into_iter().collect(),
+            images: images.into_iter().collect(),
+            kept: kept.into_iter().collect(),
+        })
+    }
+}
+
+struct Writer(Vec<u8>);
+
+impl Writer {
+    fn number(&mut self, value: i32) {
+        self.0.extend(value.to_le_bytes());
+    }
+
+    fn text(&mut self, text: &str) {
+        self.number(text.len() as i32);
+        self.0.extend(text.as_bytes());
+    }
+
+    fn option<T>(&mut self, value: Option<&T>, write: impl FnOnce(&mut Self, &T)) {
+        self.0.push(u8::from(value.is_some()));
+        if let Some(value) = value {
+            write(self, value);
+        }
+    }
+
+    fn thread(&mut self, thread: &Thread) {
+        self.number(thread.id);
+        self.number(thread.group);
+        self.number(thread.slot);
+        self.position(&thread.at);
+        self.number(thread.calls.len() as i32);
+        thread.calls.iter().for_each(|call| self.position(call));
+        self.number(thread.vars.len() as i32);
+        for (address, value) in &thread.vars {
+            self.number(*address);
+            self.number(*value);
+        }
+        self.number(thread.register);
+        self.option(thread.turns.as_ref(), |out, (block, left)| {
+            out.number(i32::from(*block));
+            out.number(*left);
+        });
+        self.number(thread.wait);
+        self.0
+            .extend([u8::from(thread.halted), u8::from(thread.ended)]);
+    }
+
+    fn position(&mut self, position: &Position) {
+        self.text(&position.script);
+        self.number(position.block as i32);
+        self.number(position.pc as i32);
+    }
+}
+
+struct Reader<'a>(Cursor<'a>);
+
+impl Reader<'_> {
+    fn number(&mut self) -> Result<i32> {
+        Ok(self.0.u32()? as i32)
+    }
+
+    fn flag(&mut self) -> Result<bool> {
+        match self.0.u8()? {
+            0 => Ok(false),
+            1 => Ok(true),
+            value => bail!("KID save flag is {value}"),
+        }
+    }
+
+    fn text(&mut self) -> Result<String> {
+        let length = usize::try_from(self.number()?)?;
+        Ok(String::from_utf8(self.0.take(length)?.to_vec())?)
+    }
+
+    fn option<T>(&mut self, read: impl FnOnce(&mut Self) -> Result<T>) -> Result<Option<T>> {
+        if self.flag()? {
+            read(self).map(Some)
+        } else {
+            Ok(None)
+        }
+    }
+
+    fn list<T>(&mut self, most: usize, read: impl Fn(&mut Self) -> Result<T>) -> Result<Vec<T>> {
+        let count = usize::try_from(self.number()?)?;
+        ensure!(count <= most, "KID save list of {count} entries");
+        (0..count).map(|_| read(self)).collect()
+    }
+
+    fn thread(&mut self, scripts: &dyn Scripts) -> Result<Thread> {
+        let (id, group, slot) = (self.number()?, self.number()?, self.number()?);
+        let at = self.position()?;
+        let script = read(&at.script, scripts)?.1;
+        script.event(at.block as usize)?;
+        Ok(Thread {
+            id,
+            group,
+            slot,
+            script,
+            at,
+            calls: self.list(MAX_CALLS, Reader::position)?,
+            vars: self
+                .list(THREAD as usize, |input| {
+                    Ok((input.number()?, input.number()?))
+                })?
+                .into_iter()
+                .collect(),
+            register: self.number()?,
+            turns: self.option(|input| Ok((u16::try_from(input.number()?)?, input.number()?)))?,
+            wait: self.number()?,
+            halted: self.flag()?,
+            ended: self.flag()?,
+        })
+    }
+
+    fn position(&mut self) -> Result<Position> {
+        Ok(Position {
+            script: self.text()?,
+            block: u32::try_from(self.number()?)?,
+            pc: u32::try_from(self.number()?)?,
+        })
+    }
+}

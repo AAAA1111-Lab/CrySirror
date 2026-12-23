@@ -43,6 +43,7 @@ mod srpgstudio;
 mod artemis;
 mod bishop;
 mod pasture;
+mod kid;
 mod livemaker;
 mod yuris;
 use anyhow::{bail, ensure, Context, Result};
@@ -310,6 +311,7 @@ fn detect_layout(dir: &SourcePath, explicit_exe: Option<&str>, _unity_executable
     if let Some(plan) = pasture::detect(dir, &names, &name)? { return Ok(plan); }
     if let Some(plan) = livemaker::detect(dir,&names,&name)? {return Ok(plan);}
     if let Some(plan) = yuris::detect(dir, &name)? { return Ok(plan); }
+    if let Some(plan) = kid::detect(dir, &names, &name)? { return Ok(plan); }
     if find(&names, "data.xp3").is_some() || find(&names, "arc").is_some() {
         let archives = krkr_probe::with_archive_directory(dir, &names)?;
         if krkr_probe::startup_archive(&archives).is_some() {

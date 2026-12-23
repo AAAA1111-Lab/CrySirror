@@ -50,6 +50,7 @@ pub fn adapter_registry() -> Result<AdapterRegistry> {
     crysirror_rscript::register(&mut registry)?;
     crysirror_n2system::register(&mut registry)?;
     crysirror_malie::register(&mut registry)?;
+    crysirror_kid::adapter::register(&mut registry)?;
     crysirror_system_nnn::installed::register(&mut registry)?;
     crysirror_system4::factory::register(&mut registry)?;
     crysirror_avg32::register(&mut registry)?;
@@ -128,6 +129,9 @@ pub fn load_project(path: &Path) -> Result<Project> {
     }
     for c in project.clients.iter().filter(|c| c.adapter == "avg32") {
         serde_json::from_value::<crysirror_avg32::Config>(c.config.clone())?.validate()?;
+    }
+    for c in project.clients.iter().filter(|c| c.adapter == crysirror_kid::adapter::ENGINE_ID) {
+        serde_json::from_value::<crysirror_kid::adapter::Config>(c.config.clone())?.validate()?;
     }
     for c in project.clients.iter().filter(|c| c.adapter == crysirror_aoi::ENGINE_ID) {
         serde_json::from_value::<crysirror_aoi::adapter::Config>(c.config.clone())?.validate()?;
