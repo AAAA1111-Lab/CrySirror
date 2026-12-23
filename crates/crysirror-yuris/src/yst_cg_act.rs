@@ -371,6 +371,9 @@ impl Runtime {
                             continue;
                         }
                         let current = tree.nodes.get(&job.path).is_some_and(|n| matches!(n.image, CgImage::Graph { id, .. } if id == job.id));
+                        if !current && std::env::var_os("CRYSIRROR_YURIS_TRACE_CG").is_some() {
+                            eprintln!("yuris cg stale job {} {} now {:?}", job.path, job.id, tree.nodes.get(&job.path).map(|n| &n.image));
+                        }
                         if current {
                             let host_id = tree.nodes[&job.path].host;
                             let published = host.publish_image_resource(self.id, host_id, image)?;

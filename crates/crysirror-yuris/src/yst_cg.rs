@@ -449,7 +449,12 @@ impl Runtime {
                 } else {
                     let file = image_path(&file)?;
                     match self.cg_asset(host, &file) {
-                        Ok((asset, size)) => CgImage::Asset { path: asset, size },
+                        Ok((asset, size)) => {
+                            if std::env::var_os("CRYSIRROR_YURIS_TRACE_CG").is_some() {
+                                eprintln!("yuris cg file {path} {file:?} -> {asset} {size:?}");
+                            }
+                            CgImage::Asset { path: asset, size }
+                        }
                         Err(_) if let Some(psb) = self.emote_asset(host, &file)? => {
                             let image = self.emote_begin(host, &path, &psb)?;
                             // The model is ready before the next statement.

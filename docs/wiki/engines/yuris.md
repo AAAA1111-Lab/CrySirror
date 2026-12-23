@@ -16,8 +16,7 @@ The original runtime is not embedded or called.
 
 Known gaps: 0.225 and releases between the witnessed ones have no real
 sample; YMV animations; PRODUCT comment/folder dialogs; blend modes 4 and
-6–18; 0.555 save tabs 05/13, the config SOUND tab and the in-game toolbar
-trigger; the 2003 opening MPEG does not present in headless runs.
+6–18; the 2003 opening MPEG does not present in headless runs.
 
 - [adapter setup and limitations](../../../crates/crysirror-yuris/README.md)
 - [native source contracts](../../native-api/yuris.md)

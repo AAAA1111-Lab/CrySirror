@@ -224,6 +224,11 @@ comes, not when the frame starts: ERIS `es.TX.101` (main task) pauses the
 scenario task with `TASK[E=0]` before the scenario resumes from
 RETURNCODE, and `es.TX.Final` resumes it in the same frame so that it
 empties the finished line before the main task reads `$_TEXT` again.
+A task runs until it waits. The per-call statement cap only returns
+control to the host: the rest of the frame's turns wait until that task
+reaches its wait, so lower-priority tasks never observe a half-finished
+turn (SPIN compacts its button table and refreshes each button layer's
+`LINT2` index in one SYSTEM turn of more than 50 000 statements).
 
 With manual output (`TEXT[OUTPUTMODE=0]`) RETURNCODE queues `E`, the line
 is finished, and the task's next wake empties `$_TEXT`/`$_TEXT_FLAG`.

@@ -887,6 +887,8 @@ pub(crate) struct Runtime {
     /// Task whose pixel query is pending (its LET is written on resume).
     coverage_task: Option<TaskId>,
     pointer_sampled: Option<u64>,
+    /// The fiber that just ran stopped at the statement cap, not at a wait.
+    cap_hit: bool,
     #[cfg(not(any(target_os = "vita", target_os = "horizon", target_arch = "wasm32")))]
     flash: Option<FlashMovie>,
     host_os: Option<String>,
@@ -1157,6 +1159,7 @@ impl Runtime {
             save_queue: Vec::new(),
             coverage_task: None,
             pointer_sampled: None,
+            cap_hit: false,
             #[cfg(not(any(target_os = "vita", target_os = "horizon", target_arch = "wasm32")))]
             flash: None,
             host_os: None,
@@ -3205,6 +3208,13 @@ impl Runtime {
                 (VmYield::WaitUntil(a), _) | (_, VmYield::WaitUntil(a)) => VmYield::WaitUntil(a),
                 _ => VmYield::WaitForInput,
             };
+            // A task runs until it waits; the statement cap only returns
+            // control to the host. Lower-priority tasks must not see the
+            // state of a task cut off mid-run (SPIN compacts its button
+            // table and refreshes the layer indices in one SYSTEM turn).
+            if std::mem::take(&mut self.cap_hit) && self.id_layers() {
+                break;
+            }
             if self.halt
                 || self.dialog.is_some()
                 || self.coverage.pending()
@@ -3395,6 +3405,7 @@ impl Runtime {
                 return Ok(VmYield::WaitUntil(at.div_ceil(1000)));
             }
         }
+        self.cap_hit = true;
         Ok(VmYield::BudgetExhausted)
     }
     /// A label operand: a literal name, or in compiled programs a string
