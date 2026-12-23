@@ -3146,6 +3146,7 @@ dependencies = [
  "crysirror-scene",
  "crysirror-tasks",
  "crysirror-text",
+ "crysirror-translation",
  "encoding_rs",
  "icu_normalizer",
  "log",
@@ -3842,6 +3843,7 @@ dependencies = [
  "crysirror-core",
  "crysirror-resource",
  "encoding_rs",
+ "serde",
  "serde_json",
  "sha2 0.10.9",
 ]

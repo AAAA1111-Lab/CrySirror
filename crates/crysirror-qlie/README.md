@@ -122,3 +122,33 @@ Format and syntax references:
 [QlieScript.cs](https://github.com/arcusmaximus/VNTranslationTools/blob/main/VNTextPatch.Shared/Scripts/QlieScript.cs),
 [qlie-unpack](https://github.com/rafi441/qlie-unpack),
 [QlieKit](https://github.com/Inori/FuckGalEngine/tree/master/QLIE).
+
+## Fan translations
+
+For patched games, place an optional UTF-8 file named
+`crysirror-qlie-translation.json` in the game asset root. Enable only the
+conventions used by that patch. Both switches default to false.
+
+```json
+{
+  "gbk_wrappers": true,
+  "relaxed_ruby": true
+}
+```
+
+- `gbk_wrappers` recognizes GBK names and tags between CP932 `【】` or `％％`
+  delimiters in mixed-encoding `.s` scripts. Ambiguous half-width kana alone
+  cannot establish mixed encoding. Unicode and text catalogs keep their
+  existing decoding rules.
+- `relaxed_ruby` skips incomplete `[rb]` tags and uses the first two operands
+  when a patch supplies extras. The default reader requires exactly two.
+
+The resource worker asks [crysirror-translation](../crysirror-translation/src/qlie.rs)
+to read the profile through the client's asset mount. The profile is limited
+to 4096 bytes. Invalid JSON, unknown options and storage errors other than
+a missing file stop preparation. Each client retains its own settings.
+The profile leaves the project format and native save layout unchanged.
+
+The decoding and ruby cases are adapted from AAAA1111-Lab's
+[delimiter handling](https://github.com/AAAA1111-Lab/CrySirror/commit/dccad5c608b78e88d778def00a33784d029c015f)
+and [ruby tags](https://github.com/AAAA1111-Lab/CrySirror/commit/3153da0670842d952e65886302016868b6b5ceda).

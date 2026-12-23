@@ -12,6 +12,9 @@
 
 Issue #24 integration checks cover QLIE scripts, local overrides, save callbacks, snapshots and output recovery with generated inputs.
 
+[Fan translation settings](../../../crates/crysirror-qlie/README.md#fan-translations)
+enable CP932-delimited GBK and relaxed ruby tags independently for a game.
+
 <!-- vndb:begin -->
 
 ## Unverified games (87)

@@ -215,6 +215,7 @@ pub struct QlieVm {
     config: Config,
     pool: TaskPool,
     boot: Option<Task<resources::Prepared>>,
+    translation: crysirror_translation::qlie::Patch,
     machine: Option<Machine>,
     text: BTreeMap<String, String>,
     objects: BTreeMap<String, Object>,
@@ -403,6 +404,7 @@ impl QlieVm {
             config,
             pool: TaskPool::new("qlie-resource", 4, 32)?,
             boot: None,
+            translation: Default::default(),
             machine: None,
             text: BTreeMap::new(),
             objects: BTreeMap::new(),
@@ -689,6 +691,7 @@ impl QlieVm {
                 return Ok(VmYield::WaitUntil(h.now_ms() + 1));
             };
             self.machine = Some(Machine::new(prepared.programs, &self.config.script)?);
+            self.translation = prepared.translation;
             self.text = prepared.text;
             self.pack_slots = prepared.pack_slots;
             self.boot = None;
