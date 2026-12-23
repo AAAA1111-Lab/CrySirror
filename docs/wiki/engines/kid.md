@@ -16,9 +16,10 @@ Chinese and English releases.
 | Ever17 (PC) | Unverified | Only constructed files were tested. |
 | Never7 (PC) | Unverified | Only constructed files were tested. Its music instruction is unknown. |
 
-Known gaps: no owned copy has been played, so pictures, timings and saves are unchecked
-against the originals; the title, save, settings and album screens use their own look
-because the original ones run `system.scr` and `startup.scr` with unknown instructions;
+Known gaps: pictures, timings and saves are unchecked against the original program;
+the title, save, settings and album screens, effects and transitions use their own look
+because the original ones run `system.scr` and `startup.scr`, whose groups `01` and `10`
+are not read yet; the map effects 48 and 49 stop the game;
 *Never7*'s music instruction is unknown; the PS2/PSP generation is read but not played.
 Some script instructions have no known meaning yet. The game stops there with the
 instruction's number; the adapter guide says how to go on past them.

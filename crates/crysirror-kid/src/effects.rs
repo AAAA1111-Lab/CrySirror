@@ -12,6 +12,9 @@ use std::f32::consts::{PI, TAU};
 const FULL: [f32; 4] = [0.0, 0.0, WIDTH, HEIGHT];
 const SHAKE_MS: u64 = 400;
 const FLASH_MS: u64 = 250;
+/// The eye opening or closing: Ever17's scripts wait 30 ticks after starting it, and
+/// only the group that ends everything stops it.
+const EYE_MS: u64 = 500;
 const TEXTURE: [u32; 2] = [200, 150];
 const BARS: usize = 16;
 
@@ -30,6 +33,7 @@ impl Effect {
         match self {
             Self::StrongShake | Self::Shake => Some(SHAKE_MS),
             Self::Flash => Some(FLASH_MS),
+            Self::PinkBars { .. } => Some(EYE_MS),
             _ => None,
         }
     }

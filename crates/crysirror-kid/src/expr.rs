@@ -6,12 +6,13 @@
 //! 4 is the sign. Anything else is an operator. Both are followed by a precedence
 //! byte; higher operators bind first. One item may store to a cell instead.
 //!
-//! Flags, thread variables, bitwise not (`0b`), numbers inside scripts (`2a` to `2c`), the
-//! variables of other threads (`2e`) and the result of a division by zero follow the
-//! public description of the MAGES. engine, which descends from this one and kept the
-//! operator codes; they are unconfirmed for KID. The reference confirms the other
-//! operators for *Ever17*. `2f` and `30` read the buttons there in a way nobody describes,
-//! and `31` and `32` do nothing.
+//! *Ever17*'s program confirms every operator (`0x4018a0` reads the items, `0x401d60`
+//! applies them): `28` variables, `29` flags, `2d` variables of the running thread,
+//! `2a(a, b)` the 32 bits at address `a + b`, `2e(a, b)` those at `a + 4 * b` (a thread
+//! handle and its variable, or a table and its index), `2b`/`2c` script blocks, `0b`
+//! bitwise not and `33` a random number. Division by zero gives `0x7fffffff`. `2f` is the
+//! buttons pressed in this tick, `30` the buttons held, `31` the pointer as
+//! `x + (y << 16)` and `32` zero. Every store also leaves its value in thread variable 7.
 
 use crate::bytes::Cursor;
 use anyhow::{Context, Result, bail, ensure};
@@ -108,6 +109,10 @@ pub trait Memory {
     fn number(&mut self, address: i32) -> Result<i32>;
     /// A number below `limit`.
     fn random(&mut self, limit: i32) -> Result<i32>;
+    /// Operators `2f` to `32`: buttons pressed, buttons held, the pointer, zero.
+    fn input(&mut self, op: u8) -> Result<i32>;
+    /// The value of the last store, which the original keeps in thread variable 7.
+    fn stored(&mut self, value: i32) -> Result<()>;
 }
 
 fn space(op: u8) -> Option<Space> {
@@ -137,7 +142,7 @@ fn operands(op: u8) -> (usize, usize) {
 }
 
 fn is_store(op: u8) -> bool {
-    matches!(op, 0x14..=0x1e | 0x20 | 0x21)
+    matches!(op, 0x14..=0x21)
 }
 
 fn constant(first: u8, input: &mut Cursor) -> Result<i32> {
@@ -285,11 +290,14 @@ impl Expr {
                     0x15..=0x1c => binary(store.op - 0x14, old, value)?,
                     0x1d => old | value,
                     0x1e => old ^ value,
+                    // `0x401d60` has no case for it and stores the old value.
+                    0x1f => old,
                     0x20 => old.wrapping_add(1),
                     0x21 => old.wrapping_sub(1),
                     op => bail!("KID store operator {op:#04x} is unknown"),
                 };
                 memory.store(space, address, new)?;
+                memory.stored(new)?;
                 Ok(Vec::new())
             }
         }
@@ -346,9 +354,12 @@ impl Node {
             (0x0b, [value]) => Ok(!value),
             (0x2b, [index]) => memory.block(None, *index),
             (0x2c, [slot, index]) => memory.block(Some(*slot), *index),
-            (0x2a, [thread, index]) if *thread < 0 => memory.load(Space::Remote(*thread), *index),
+            (0x2a, [thread, offset]) if *thread < 0 && offset % 4 == 0 => {
+                memory.load(Space::Remote(*thread), offset / 4)
+            }
             (0x2e, [remote, index]) => memory.load(Space::Remote(*remote), *index),
-            (0x2a, [table, index]) => memory.number(table.wrapping_add(index.wrapping_mul(4))),
+            (0x2a, [table, offset]) => memory.number(table.wrapping_add(*offset)),
+            (0x2f..=0x32, []) => memory.input(op),
             (_, [a, b]) => binary(op, *a, *b),
             (_, [address]) => {
                 let space =

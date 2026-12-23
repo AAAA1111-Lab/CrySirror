@@ -54,6 +54,12 @@ pub enum Op {
     Store(usize),
     /// Ends the thread.
     Exit,
+    /// Waits for the next tick.
+    Yield,
+    /// Whether a movie still plays, into thread variable 7: it has ended.
+    MovieDone,
+    /// Sets a fixed flag.
+    FlagOn(i32),
     /// Starts a thread in a block of the script in a slot.
     Thread {
         group: usize,
@@ -237,6 +243,14 @@ pub enum Transition {
     },
 }
 
+/// What stopping an effect group ends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stops {
+    All,
+    /// These effects; an empty list ends nothing.
+    Only(&'static [i32]),
+}
+
 /// Named as in the references. How they look here is this crate's own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Effect {
@@ -290,8 +304,8 @@ pub struct Profile {
     pub transitions: &'static [(i32, Transition)],
     /// 0 is always "none".
     pub effects: &'static [(i32, Effect)],
-    /// Which effects [`Op::EffectStop`] ends; an empty list means all.
-    pub groups: &'static [(i32, &'static [i32])],
+    /// Which effects [`Op::EffectStop`] ends.
+    pub groups: &'static [(i32, Stops)],
     /// Music file names: this, then the track number with two digits.
     pub track_prefix: Option<&'static str>,
     /// Sounds on channel 0 whose name has this ending repeat.
@@ -411,7 +425,8 @@ const LAST_SLOT: Slot = Slot::Fixed(4);
 const EVER17_INSTRUCTIONS: &[Instruction] = &[
     (0x001a, "", Some(Op::Mark)),
     (0x0021, "", None),
-    (0x0023, "", None),
+    // `0x428000`: gives up the rest of the tick.
+    (0x0023, "", Some(Op::Yield)),
     (0x0024, "", None),
     (0x0025, "b", None),
     (0x0026, "a", Some(Op::Switch(0))),
@@ -423,7 +438,8 @@ const EVER17_INSTRUCTIONS: &[Instruction] = &[
             target: 1,
         }),
     ),
-    (0x0028, "", None),
+    // `0x4280f0`: sets flag 37.
+    (0x0028, "", Some(Op::FlagOn(37))),
     (0x0100, "e", None),
     (0x0101, "aa", None),
     (0x0103, "aaaaaaaaaaaaaaaaaaaaw", None),
@@ -456,7 +472,9 @@ const EVER17_INSTRUCTIONS: &[Instruction] = &[
         }),
     ),
     (0x1006, "", Some(Op::SoundStop)),
-    (0x1007, "", None),
+    // `0x41da30`: waits until sound channel 0 ends; a confirm press or skipping stops
+    // it. The reader's own pace already covers it here.
+    (0x1007, "", Some(Op::Mark)),
     (0x1008, "s2", Some(Op::Chapter(0))),
     (0x100c, "faa", Some(image(View::Whole, 1, false))),
     (
@@ -504,7 +522,9 @@ const EVER17_INSTRUCTIONS: &[Instruction] = &[
         }),
     ),
     (0x1014, "aaa", Some(Op::Order(0))),
-    (0x1015, "aa", None),
+    // `0x41fcb0`: brightness of character slot 0 or 1 (and the slots in bits 2 and 3) in
+    // fifteenths; above 15 a mode. Characters keep their own look here.
+    (0x1015, "aa", Some(Op::Mark)),
     (
         0x1016,
         "fffaaaa",
@@ -540,16 +560,20 @@ const EVER17_INSTRUCTIONS: &[Instruction] = &[
     (0x1027, "faa", Some(image(View::Whole, 1, false))),
     (0x1029, "", None),
     (0x102a, "a", None),
-    (0x102b, "a", None),
+    // `0x4236e0`: the text box's picture (0 to 2) and fading (3, 4); own look here.
+    (0x102b, "a", Some(Op::Mark)),
     (0x102c, "ba", None),
     (0x102d, "a", None),
     (0x102e, "aa", None),
     (0x1037, "f", Some(Op::Wallpaper(0))),
     (0x1038, "", None),
     (0x1039, "s", Some(Op::Movie(0))),
-    (0x103a, "", None),
-    (0x103b, "a", None),
-    (0x103c, "", None),
+    // `0x424fa0` closes the movie and starts the music again, `0x425130` shows (1) or
+    // hides (0) its layer and `0x4251d0` leaves in thread variable 7 whether it still
+    // plays. The player plays a movie through at `1039`, so it has ended by then.
+    (0x103a, "", Some(Op::Mark)),
+    (0x103b, "a", Some(Op::Mark)),
+    (0x103c, "", Some(Op::MovieDone)),
     (0x103f, "a", None),
     (0x1040, "faaaaaa", Some(image(View::Rect(3), 1, true))),
     (
@@ -561,22 +585,24 @@ const EVER17_INSTRUCTIONS: &[Instruction] = &[
             scale: 1,
         }),
     ),
-    (0x1043, "a", None),
+    // `0x424c50`: music volume in hundredths of the setting; the player keeps its own.
+    (0x1043, "a", Some(Op::Mark)),
     (0x1044, "2", None),
     (0x1045, "aa", Some(Op::TransitionTime(0))),
     (0x1046, "a", Some(Op::Perspective(0))),
-    (0x8005, "l", Some(Op::Delay(0))),
+    // `0x427280` reads a word.
+    (0x8005, "w", Some(Op::Delay(0))),
     (0x8013, "w", Some(Op::ClearFlag(0))),
     (0x8018, "bl", Some(Op::Own { index: 0, value: 1 })),
 ];
 
-/// Meanings that only the descendant engine shows. Numbers and operands are the same
-/// there, but no source has seen these run in a KID game. Group 80 is group 00 with
-/// plain numbers in place of expressions; every length seen in it fits that.
+/// Meanings that the descendant engine shows, with the same numbers and operands.
+/// *Ever17*'s program confirms them (its handler tables are at `0x44dac4` for group 00
+/// and `0x44db8c` for group 80, which is group 00 with plain numbers in place of
+/// expressions); *Never7*'s program has not been read, so they stay unconfirmed there.
 const DESCENT: &[u16] = &[
     0x0000, 0x0001, 0x0004, 0x000c, 0x000d, 0x000f, 0x0010, 0x0011, 0x0012, 0x0013, 0x0019,
 ];
-const EVER17_DESCENT: &[u16] = &[0x8005, 0x8013, 0x8018];
 const NEVER7_DESCENT: &[u16] = &[0x8001, 0x8011, 0x8012];
 
 pub static EVER17: Profile = Profile {
@@ -591,7 +617,8 @@ pub static EVER17: Profile = Profile {
         music: "bgm.dat",
     },
     instructions: &[COMMON, EVER17_INSTRUCTIONS],
-    unconfirmed: &[DESCENT, EVER17_DESCENT],
+    // Ever17PC.exe's handler tables confirm these (group 00 `0x44dac4`, 80 `0x44db8c`).
+    unconfirmed: &[],
     borrowed: &[],
     tokens: &[
         (0x00, TokenKind::Other("")),
@@ -612,16 +639,26 @@ pub static EVER17: Profile = Profile {
     // e17p marks 3 as unconfirmed.
     colors: &[(0, [0; 3]), (1, [255; 3]), (3, [255, 0, 0])],
     tints: &[(0, [32, 32, 32]), (1, [16, 64, 32]), (2, [16, 32, 80])],
+    // Ever17PC.exe only stores the number (`0x456fc8`); system.scr draws it. 7 and 8 are
+    // rare (12 uses) and take this crate's fade like 3 and 6.
     transitions: &[
         (0, Transition::Cut),
         (3, Transition::Fade),
         (6, Transition::Fade),
+        (7, Transition::Fade),
+        (8, Transition::Fade),
     ],
     // Numbers and names are from the game's own effect test, by the account of
     // ever17-web. 48 and 49 draw on a map.
+    // Ever17PC.exe starts effects from the table at `0x44d378` and stops groups of them
+    // from `0x44d328`; numbers that share a start function share its look here.
     effects: &[
+        (0, Effect::StrongShake),
+        (1, Effect::StrongShake),
+        (2, Effect::Shake),
         (4, Effect::StrongShake),
         (5, Effect::Shake),
+        (8, Effect::LongShake),
         (12, Effect::LongShake),
         (18, Effect::Petals),
         (19, Effect::Mist),
@@ -634,12 +671,28 @@ pub static EVER17: Profile = Profile {
         (46, Effect::Flash),
         (47, Effect::PinkBars { direction: 570 }),
     ],
+    // Each group ends the effects whose program tasks (300 to 335) its stop function ends.
     groups: &[
-        (0, &[]),
-        (6, &[19, 26]),
-        (7, &[27]),
-        (13, &[32, 44]),
-        (14, &[41]),
+        (0, Stops::Only(&[19, 20, 22, 23])),
+        (1, Stops::Only(&[19, 20, 22, 23])),
+        (2, Stops::Only(&[19, 20, 22, 23])),
+        (3, Stops::Only(&[19, 20, 21, 22, 23, 24])),
+        (4, Stops::Only(&[21, 23, 24])),
+        (5, Stops::Only(&[])),
+        (6, Stops::Only(&[26])),
+        (7, Stops::Only(&[27, 28, 29, 30])),
+        (8, Stops::All),
+        (9, Stops::Only(&[31])),
+        (10, Stops::Only(&[])),
+        (
+            11,
+            Stops::Only(&[0, 1, 2, 3, 4, 5, 6, 8, 9, 10, 12, 13, 14]),
+        ),
+        (12, Stops::Only(&[15, 16, 17, 18])),
+        (13, Stops::Only(&[32, 45, 46])),
+        (14, Stops::Only(&[41])),
+        (15, Stops::Only(&[48, 49])),
+        (16, Stops::Only(&[44])),
     ],
     track_prefix: Some("bgm"),
     loop_ending: Some("L"),

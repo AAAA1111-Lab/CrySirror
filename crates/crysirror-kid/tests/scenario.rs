@@ -12,7 +12,7 @@ use crysirror_kid::{
     machine::{Background, Event, MEMORY, Machine, Progress, Scripts, Stop},
     player::{Asset, Draw, Input, Layer, Library, Player, Request, Screen, Store, wrap},
     profile::{
-        Archives, EVER17, Effect, NEVER7, Op, PROFILES, Placement, Profile, Slot, TokenKind,
+        Archives, EVER17, Effect, NEVER7, Op, PROFILES, Placement, Profile, Slot, Stops, TokenKind,
         Transition, View,
     },
     prt::Image,
@@ -109,6 +109,12 @@ impl Memory for Cells {
     fn random(&mut self, limit: i32) -> Result<i32> {
         Ok(limit - 1)
     }
+    fn input(&mut self, op: u8) -> Result<i32> {
+        Ok(i32::from(op) * 10)
+    }
+    fn stored(&mut self, _: i32) -> Result<()> {
+        Ok(())
+    }
 }
 
 #[test]
@@ -153,14 +159,19 @@ fn expressions_follow_precedence_and_store() {
         [i32::MAX],
         "division by zero"
     );
-    // Entry 3 of the table in block 2, and all bits turned.
-    let entry = [0x2a, 1, 0x2b, 2, 0x82, 0, 0x83, 0, 0];
+    // The number 12 bytes into block 2, and all bits turned.
+    let entry = [0x2a, 1, 0x2b, 2, 0x82, 0, 0x8c, 0, 0];
     assert_eq!(run(&entry).unwrap(), [213]);
     assert_eq!(run(&[0x0b, 1, 0x85, 0, 0]).unwrap(), [-6]);
     // The same entry in the script of slot 1, and number 5 of thread 1.
-    let far = [0x2a, 1, 0x2c, 2, 0x81, 0, 0x82, 0, 0x83, 0, 0];
+    let far = [0x2a, 1, 0x2c, 2, 0x81, 0, 0x82, 0, 0x8c, 0, 0];
     assert_eq!(run(&far).unwrap(), [1213]);
-    let unknown = [0x2f, 1, 0];
+    // Buttons pressed, buttons held, the pointer and zero come from the host.
+    assert_eq!(
+        run(&[0x2f, 1, 0x30, 1, 0x31, 1, 0x32, 1, 0]).unwrap(),
+        [470, 480, 490, 500]
+    );
+    let unknown = [0x34, 1, 0];
     assert!(run(&unknown).is_err(), "unknown operator");
     assert!(run(&[0x03, 1, 0x80, 0, 0]).is_err(), "missing operand");
     assert_eq!(cells.0, [1, 7, 2, 11]);
@@ -276,7 +287,7 @@ fn ever17() -> Files {
         &n(6),
         &[0x10, 0x39],
         b"OPMOV\0",
-        &[0x10, 0x07],
+        &[0x10, 0x29],
         &[0x00, 0x06],
     ]);
     files(&[
@@ -354,14 +365,14 @@ fn ever17_script_runs_to_the_end() {
     for _ in 0..2 {
         let error = format!("{:#}", machine.run(&files, 1000).unwrap_err());
         assert!(
-            error.contains("op01 block 0") && error.contains("1007"),
+            error.contains("op01 block 0") && error.contains("1029"),
             "{error}"
         );
     }
     machine.lenient = true;
     assert_eq!(next(&mut machine), Stop::End);
     assert_eq!(next(&mut machine), Stop::End);
-    assert_eq!(machine.left_out["meaning of instruction 1007"], 1);
+    assert_eq!(machine.left_out["meaning of instruction 1029"], 1);
 
     machine.load(&at_choice, &files).unwrap();
     machine.choose(0).unwrap();
@@ -744,7 +755,7 @@ fn profile_tables_are_consistent() {
                     | Op::Section(at)
                     | Op::TransitionTime(at),
                 ) => is(at, "a"),
-                Some(Op::Delay(at)) => is(at, "al"),
+                Some(Op::Delay(at)) => is(at, "aw"),
                 Some(Op::Fill { color, transition }) => (is(color, "a"), is(transition, "a")).0,
                 Some(Op::RemoveCharacter { slot, transition }) => {
                     is(slot, "a");
@@ -757,6 +768,9 @@ fn profile_tables_are_consistent() {
                 Some(
                     Op::End
                     | Op::Exit
+                    | Op::Yield
+                    | Op::MovieDone
+                    | Op::FlagOn(_)
                     | Op::Mark
                     | Op::Return
                     | Op::HideBox
@@ -774,9 +788,20 @@ fn profile_tables_are_consistent() {
                     .is_some_and(|row| row.1.is_some())
             );
         }
-        let known = |number: &i32| profile.effects.iter().any(|row| row.0 == *number);
-        let mut members = profile.groups.iter().flat_map(|group| group.1);
-        assert!(members.all(known), "{}", profile.name);
+        // Every effect with a look of its own is ended by some group.
+        let ended = |number: i32| {
+            profile.groups.iter().any(|group| match group.1 {
+                Stops::All => true,
+                Stops::Only(members) => members.contains(&number),
+            })
+        };
+        let lasting = profile
+            .effects
+            .iter()
+            .filter(|row| row.1.length().is_none());
+        for (number, _) in lasting.filter(|_| !profile.groups.is_empty()) {
+            assert!(ended(*number), "{} effect {number}", profile.name);
+        }
         assert!(
             profile
                 .kept
@@ -1142,9 +1167,10 @@ fn effect_groups_and_repeating_sounds() {
             Event::Sound { looping: true, .. }
         ]
     ));
-    let error = format!("{:#}", machine.run(&files, 100).unwrap_err());
-    assert!(error.contains("effect group 11"), "{error}");
-    assert!(machine.scene().effects.is_empty() && machine.scene().ambience.is_none());
+    // Group 0 ends other effects than snow, and group 11 only the shakes.
+    assert_eq!(machine.run(&files, 100).unwrap(), Stop::End);
+    assert_eq!(machine.scene().effects, [41]);
+    assert!(machine.scene().ambience.is_none());
 }
 
 #[test]
@@ -1174,7 +1200,7 @@ fn endings_are_remembered_for_the_next_playthrough() {
 }
 
 #[test]
-fn unconfirmed_jumps_between_scripts_need_a_lenient_machine() {
+fn jumps_between_scripts_follow_the_program() {
     let main = cat(&[
         &[0x00, 0x04, 0],
         &n(3),
@@ -1195,16 +1221,13 @@ fn unconfirmed_jumps_between_scripts_need_a_lenient_machine() {
         ("system", script(&other, &[], &[])),
     ]);
     let mut machine = Machine::new(&EVER17, &files, 1).unwrap();
-    let error = format!("{:#}", machine.run(&files, 100).unwrap_err());
-    assert!(error.contains("0004"), "{error}");
-    machine.lenient = true;
     assert_eq!(machine.run(&files, 100).unwrap(), Stop::Delay(1));
     let saved = machine.save();
     machine.load(&saved, &files).unwrap();
     assert!(machine.save() == saved);
     assert_eq!(machine.run(&files, 100).unwrap(), Stop::Delay(2));
     assert_eq!(machine.run(&files, 100).unwrap(), Stop::End);
-    assert_eq!(machine.left_out.len(), 3);
+    assert!(machine.left_out.is_empty());
 }
 
 #[test]
@@ -1331,7 +1354,7 @@ fn a_thread_with_text_comes_to_the_front() {
     ]);
     let idle = cat(&[
         &[0xfe, 0x28, 9, 0x88, 0, 0x20, 1, 0], // variable 8 ++
-        &[0x80, 0x05, 2, 0, 0, 0],
+        &[0x80, 0x05, 2, 0],
         &[0x00, 0x07, 1, 0],
     ]);
     let story = cat(&[
@@ -1360,10 +1383,10 @@ fn a_thread_with_text_comes_to_the_front() {
     ));
     assert!(!machine.has_threads());
 
-    // Without a lenient machine nothing of this runs.
+    // Ever17's program confirms every instruction here, so a strict machine runs it too.
     let mut machine = Machine::new(&EVER17, &files, 1).unwrap();
-    let error = format!("{:#}", machine.run(&files, 100).unwrap_err());
-    assert!(error.contains("8018"), "{error}");
+    assert_eq!(machine.run(&files, 100).unwrap(), Stop::Text);
+    assert!(machine.left_out.is_empty());
 }
 
 #[test]

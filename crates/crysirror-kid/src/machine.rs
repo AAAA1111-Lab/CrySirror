@@ -14,7 +14,7 @@ use crate::{
     bytes::{self, Cursor},
     code::{self, Arg, Instruction, Token},
     expr::{Expr, Memory, Space},
-    profile::{Op, Profile, Slot, Transition, View, find},
+    profile::{Op, Profile, Slot, Stops, Transition, View, find},
     scr::Script,
     text::{self, Encoding},
 };
@@ -209,6 +209,8 @@ struct State {
     scene: Scene,
     /// What was read without a known value, when lenient.
     guessed: Option<Vec<String>>,
+    /// Copy of [`Machine::pressed`] for the input operators.
+    pressed: bool,
 }
 
 /// Kept across playthroughs.
@@ -240,16 +242,9 @@ pub struct Machine {
 
 impl Thread {
     fn load(&self, address: i32) -> Option<i32> {
-        match self.vars.get(&address) {
-            Some(value) => Some(*value),
-            // e17p: a movie runs, and movies block the machine here. ever17-web: the text
-            // was seen before, and scripts skip some of it. In the descendant it is the
-            // result of the last instruction that has one. 0 suits all.
-            None if address == 7 => Some(0),
-            // The descendant clears new threads.
-            None if self.id > 1 => Some(0),
-            None => None,
-        }
+        // `0x4294d0` clears every new thread, the first one too. Variable 7 holds the
+        // value of the last store and what some instructions return.
+        Some(self.vars.get(&address).copied().unwrap_or(0))
     }
 
     fn store(&mut self, address: i32, value: i32) -> Result<()> {
@@ -320,7 +315,7 @@ impl Memory for State {
                 let value = self.other(thread.wrapping_neg())?.load(address);
                 self.guess(value, format!("KID thread variable {address}"))
             }
-            Space::Remote(start) => self.number(start.wrapping_add(address.wrapping_mul(16))),
+            Space::Remote(start) => self.number(start.wrapping_add(address.wrapping_mul(4))),
         }
     }
 
@@ -374,12 +369,30 @@ impl Memory for State {
     }
 
     fn random(&mut self, limit: i32) -> Result<i32> {
-        ensure!(limit > 0, "KID random limit {limit}");
-        // xorshift64; the original generator is not known.
+        // `0x402420` gives 0 below 2. Its numbers come from a shuffled table whose seed is
+        // not followed here; xorshift64 stands in.
+        if limit <= 1 {
+            return Ok(0);
+        }
         self.random ^= self.random << 13;
         self.random ^= self.random >> 7;
         self.random ^= self.random << 17;
         Ok(((self.random >> 33) % limit as u64) as i32)
+    }
+
+    fn input(&mut self, op: u8) -> Result<i32> {
+        Ok(match op {
+            // Bits 4 and 8 are the confirm buttons (Enter, left button, Z) of the
+            // tables at `0x453c40`; the player reports only that something was pressed.
+            0x2f | 0x30 if self.pressed => 0x110,
+            // `0x40e970` parks the pointer at 2000, 2000 while it is not reported.
+            0x31 => 2000 | 2000 << 16,
+            _ => 0,
+        })
+    }
+
+    fn stored(&mut self, value: i32) -> Result<()> {
+        self.run.store(7, value)
     }
 }
 
@@ -474,6 +487,13 @@ impl Machine {
             chapter: None,
         };
         let script = Arc::new(Script::parse(scripts.script(start)?).context("KID start script")?);
+        // The original keeps `system.scr` in slot 1 from the start and after every
+        // restart (Ever17 `0x40dd70`, `0x40e8f0`); stories far-call its routines. A game
+        // without it leaves the slot empty, and a jump there fails with the slot's number.
+        let mut loaded = BTreeMap::from([(0, (start.into(), script.clone()))]);
+        if let Ok(system) = read("system", scripts) {
+            loaded.insert(1, system);
+        }
         Ok(Self {
             profile,
             encoding: Encoding::default(),
@@ -506,7 +526,7 @@ impl Machine {
                 last_thread: 1,
                 paused: BTreeSet::new(),
                 talk: None,
-                loaded: BTreeMap::from([(0, (start.into(), script))]),
+                loaded,
                 memory: vec![0; MEMORY],
                 flags: BTreeSet::new(),
                 random: seed | 1,
@@ -518,6 +538,7 @@ impl Machine {
                 next_voice: None,
                 scene,
                 guessed: None,
+                pressed: false,
             },
             events: Vec::new(),
             pending: None,
@@ -613,8 +634,10 @@ impl Machine {
     /// Runs the thread in front for up to `budget` instructions or tokens.
     pub fn run(&mut self, scripts: &dyn Scripts, budget: usize) -> Result<Stop> {
         self.state.run.wait = 0;
+        self.state.pressed = self.pressed;
         let stop = self.steps(scripts, budget);
         self.pressed = false;
+        self.state.pressed = false;
         self.note_guesses();
         if let Ok(Stop::Delay(ticks)) = &stop {
             self.state.run.wait = *ticks;
@@ -1076,6 +1099,9 @@ impl Machine {
                 state.run.halted = true;
             }
             Op::Exit => state.run.ended = true,
+            Op::Yield => return Ok(Some(Stop::Delay(1))),
+            Op::MovieDone => state.run.store(7, 0)?,
+            Op::FlagOn(flag) => state.store(Space::Flag, flag, 1)?,
             Op::Thread {
                 group,
                 slot,
@@ -1101,9 +1127,9 @@ impl Machine {
                     2 => {
                         state.paused.remove(&group);
                     }
-                    // Hides or shows what the threads draw themselves, which is nothing
-                    // that this crate knows.
-                    3 | 4 => {}
+                    // `0x4296d0` clears or sets the group bits 0x20000000 (3, 4) and
+                    // 0x4000000 (6, 5); what reads them is not followed yet.
+                    3..=6 => {}
                     _ => self.unknown(format!("action {action} on a thread group"))?,
                 }
             }
@@ -1333,7 +1359,7 @@ impl Machine {
             Op::Effect(number) => {
                 let number = args.value(number, state)?;
                 let look = find(self.profile.effects, number);
-                if number == 0 {
+                if number == 0 && look.is_none() {
                     state.scene.effects.clear();
                     self.events.push(Event::EffectStop);
                     return Ok(None);
@@ -1354,11 +1380,11 @@ impl Machine {
                 if members.is_none() {
                     self.unknown(format!("effect group {group}"))?;
                 }
-                let members = members.unwrap_or_default();
-                self.state
-                    .scene
-                    .effects
-                    .retain(|effect| !members.is_empty() && !members.contains(effect));
+                let running = &mut self.state.scene.effects;
+                match members.unwrap_or(Stops::All) {
+                    Stops::All => running.clear(),
+                    Stops::Only(members) => running.retain(|effect| !members.contains(effect)),
+                }
                 self.events.push(Event::EffectStop);
             }
             Op::Clock(hour, minute) => {
@@ -1630,6 +1656,7 @@ impl Machine {
             next_voice,
             scene,
             guessed: None,
+            pressed: false,
         };
         self.pending = None;
         // Endings seen since then stay seen.

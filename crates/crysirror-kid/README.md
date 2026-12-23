@@ -50,18 +50,18 @@ Framework snapshots are not implemented and are refused, as in other `adopt` ada
 | Feature | State | What is missing, and what it needs |
 |---|---|---|
 | Archives, images, sound (`LNK`, `CPS`/`PRT`, `WAF`) | done | a check on an owned game |
-| Scenario files, conversations, expressions | done | operators `2f` to `32`, of which `startup.scr` uses `2f`: no source knows their value |
+| Scenario files, conversations, expressions | done | operators `2f` to `32` (buttons pressed, buttons held, pointer, zero) see only the confirm buttons |
 | Instruction lengths | done for all scripts but two, by e17p's account | `system.scr` and `startup.scr`: these two files |
-| Instruction meanings | partial: 43 of 96 for *Ever17*, 24 of 68 for *Never7*; 14 more in each are likely | no public source has the rest (39 and 30); the report below shows how scripts use them |
+| Instruction meanings | partial: 66 of 96 for *Ever17*, 24 of 68 for *Never7* | for *Ever17*: groups `01` and `10` and four of `00` (restart, timer, backing up groups), read from the handlers of its program; *Never7*: no source |
 | Branches, calls, choices, switches | done | |
-| Loops, setting and testing flags (`00-0f` to `00-13`, `80-11` to `80-13`) | likely; only runs when lenient | the report |
-| Jumps between loaded scripts (`00-04`, `00-0c`, `00-0d`) | likely; only runs when lenient | the report |
-| Several script threads at once (`00-00`, `00-01`, `00-19`, `80-01`, `80-18`) | likely; only runs when lenient | the report |
+| Loops, setting and testing flags (`00-0f` to `00-13`, `80-11` to `80-13`) | done for *Ever17* | *Never7*: only runs when lenient |
+| Jumps between loaded scripts (`00-04`, `00-0c`, `00-0d`) | done for *Ever17* | *Never7*: only runs when lenient |
+| Several script threads at once (`00-00`, `00-01`, `00-19`, `80-01`, `80-18`) | done for *Ever17*, one thread in front | the original runs every thread each tick; *Never7*: only runs when lenient |
 | Text, large text, voices, pauses, backlog, automatic mode, skipping read text | done | |
 | Japanese, English and Chinese text | done | |
 | Backgrounds, characters and their order, pans, cuts and cross-fades | done | lengths of fades that a script does not time: a recording of the game |
 | Turning bars of *Never7* | done, own look | original look: a recording |
-| Effects: shakes, rays, mist, petals, rain, snow, filters, blinking, flash, bars | done, own look, several at once | original look: a recording; the map effects 48 and 49 are left out |
+| Effects: shakes, rays, mist, petals, rain, snow, filters, blinking, flash, eye | done, own look, several at once; which group ends which effect is *Ever17*'s | original look: `system.scr` draws effects and transitions from flags 300 to 335; the map effects 48 and 49 are left out |
 | Music, sound effects, repeating sounds, voices | done for *Ever17* | music of *Never7*: no source knows its instruction |
 | Movies | done through the shared media path | a check on an owned game |
 | What outlives a playthrough (seen endings of *Ever17*) | done | |
@@ -84,25 +84,18 @@ first story script and its own title.
 
 ## Unconfirmed
 
+Group `00`, its immediate forms in group `80`, the expression operators, effect groups
+and the meanings marked with an address in `profile.rs` are read from *Ever17*'s program.
+The rest:
+
 - this crate's own reading: `10-13` clears the slots whose numbers add up to its first
   operand, while both sources clear all slots
-- by one source only: the order in `10-14`, effect group 0 stopping everything,
-  characters staying in front of a `10-40` image, `10-06` stopping sounds, fill colour 3
-  being red, `10 04` ending a page and `11 03` making its letters large
-- pauses and page ends of *Never7*, which follow *Ever17*
-- the unit of the wait `00-05`: sixtieths of a second here, tenths in ever17-web, which
-  cuts them at two seconds
+- by one source only: the order in `10-14`, characters staying in front of a `10-40`
+  image, `10-06` stopping sounds, fill colour 3 being red, `10 04` ending a page and
+  `11 03` making its letters large
+- pauses and page ends of *Never7*, which follow *Ever17*, and all of its group `00`
+- the length of a tick, which the wait `00-05` counts: a sixtieth of a second here
 - whether pans also move the characters: not here and not in e17p, but in ever17-web
-- thread variable 7, which is always 0 here: e17p takes it for a running movie,
-  ever17-web for text that was seen before
-- flags, thread variables, division by zero and the operators `0b`, `2a` to `2c` and
-  `2e`, which follow the descendant engine
-- `00-15` jumping only when a button is pressed: number and operands are the descendant's
-  jump on a key. e17p always jumps but doubts it, and ever17-web, which goes past it,
-  reports reaching all endings. Which button is asked for is ignored here
-- the 14 likely instructions. They have the numbers and operands of the descendant's, and
-  for `00-19` ever17-web saw values that fit its actions, but no source has seen what they
-  do in a KID game. Group `80` as group `00` with plain numbers is read from the lengths
 - what this crate adds to threads: only one is in front and has the text, a picture that
   another one changes is not blended, and hiding a group does nothing
 
@@ -124,6 +117,12 @@ is not plain Shift-JIS.
 ## Sources
 
 Facts only; no code was copied from any of them.
+
+- `Ever17PC.exe` of the download release of *Ever17* (the game program sits inside its
+  launcher), read without running it: the dispatcher at `0x426de0`, its handler tables
+  at `0x44dac4`, `0x44db8c`, `0x44c620`, `0x44c6e8`, `0x44ccb0` and `0x44cdd8`, the
+  expression reader at `0x4018a0` and the effect tables at `0x44d378` and `0x44d328`.
+  Addresses in the code refer to it.
 
 - [e17p](https://github.com/uyjulian/e17p) by Sebastian Hagen and Svein Ove Aas (a
   mirror kept by uyjulian), commit f6b24f46009464b6d918ecb44f47aa4ade76947b,
