@@ -4626,6 +4626,31 @@ mod required_engine_save_test {
 }
 
 #[cfg(test)]
+fn reference_siglus(path: &Path, state: &Path) -> Runtime {
+    Runtime::with_registry(
+        Project::load(path).unwrap(),
+        path,
+        state,
+        AdapterRegistry::with_reference_siglus(),
+    ).unwrap()
+}
+
+#[cfg(test)]
+fn start_reference_siglus(rt: &mut Runtime) -> Result<()> {
+    // These fixtures reach a wait or EOF. Resolve asynchronous resources
+    // without advancing the native clock before checking either state.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        rt.tick(0, InputFrame::default())?;
+        if rt.sessions.iter().all(|s| s.yielded != VmYield::BudgetExhausted) {
+            return Ok(());
+        }
+        assert!(std::time::Instant::now() < deadline, "Siglus fixture startup stalled");
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
+#[cfg(test)]
 mod siglus_native_tests {
     use super::*;
     #[test]
@@ -4640,9 +4665,9 @@ mod siglus_native_tests {
         let data = serde_json::json!({"schema":2,"name":"native-siglus-fixture","content_revision":"1","canvas":[320,180],"assets":"assets","clients":[{"name":"siglus","adapter":"siglus","game":"fixture","config":{"scene":"scene.scn","format":"scn","string_codec":"plain"}}]});
         let path = tmp.path().join("project.json");
         std::fs::write(&path, serde_json::to_vec(&data).unwrap()).unwrap();
-        let mut rt = Runtime::with_registry(Project::load(&path).unwrap(), &path, &tmp.path().join("state"), AdapterRegistry::with_reference_siglus()).unwrap();
+        let mut rt = reference_siglus(&path, &tmp.path().join("state"));
         assert!(rt.registry.names().contains(&"siglus"));
-        rt.tick(0, InputFrame::default()).unwrap();
+        start_reference_siglus(&mut rt).unwrap();
         let info = rt.inspect();
         assert_eq!(
             info["sessions"][0]["native"]["int_stack"],
@@ -4683,14 +4708,14 @@ mod provider_tests {
         let data = serde_json::json!({"schema":2,"name":"provider-siglus","content_revision":"1","canvas":[320,180],"assets":"assets","clients":[{"name":"siglus","adapter":"siglus","game":"fixture","config":{"scene":"pack/scene.scn","format":"scn","string_codec":"plain"}}]});
         let path = tmp.path().join("project.json");
         std::fs::write(&path, serde_json::to_vec(&data).unwrap()).unwrap();
-        let mut rt = Runtime::load(&path, &tmp.path().join("state")).unwrap();
+        let mut rt = reference_siglus(&path, &tmp.path().join("state"));
         let id = rt.client_id("siglus").unwrap();
         let mut m = crysirror_core::vfs::MemoryProvider::new();
         m.insert("scene.scn", crysirror_siglus_vm::fixture::demo_scene())
             .unwrap();
         rt.mount_provider(id, "pack", Arc::new(m)).unwrap();
         assert!(!tmp.path().join("assets/pack").exists());
-        rt.tick(0, InputFrame::default()).unwrap();
+        start_reference_siglus(&mut rt).unwrap();
         assert_eq!(
             rt.inspect()["sessions"][0]["native"]["int_stack"],
             serde_json::json!([42])
@@ -4714,13 +4739,13 @@ mod siglus_pack_tests {
         let p = serde_json::json!({"schema":2,"name":"siglus-native","content_revision":"1","canvas":[320,180],"assets":"assets","clients":[{"name":"siglus","adapter":"siglus","game":"native","config":{"scene":"scene.bin","format":format,"string_codec":"plain"}}]});
         let path = t.path().join("project.json");
         std::fs::write(&path, serde_json::to_vec(&p).unwrap()).unwrap();
-        let rt = Runtime::load(&path, &t.path().join("state")).unwrap();
+        let rt = reference_siglus(&path, &t.path().join("state"));
         (t, rt)
     }
     #[test]
     fn native_pck_loads_original_scene_metadata_and_g00_through_scoped_host() {
         let (_t, mut r) = runtime(fixture::pack_scene(&fixture::image_scene()), "pck");
-        r.tick(0, InputFrame::default()).unwrap();
+        start_reference_siglus(&mut r).unwrap();
         let frame = r.host.engine.frame([320, 180]).unwrap();
         assert_eq!(frame.len(), 1);
         if let crysirror_scene::layer::Paint::Image { asset, .. } = &frame[0].paint {
@@ -4739,14 +4764,13 @@ mod siglus_pack_tests {
     #[test]
     fn fresh_native_restore_rebuilds_images_without_advancing_pc_or_wait() {
         let (tmp, mut r) = runtime(fixture::pack_scene(&fixture::image_scene()), "pck");
-        r.tick(0, InputFrame::default()).unwrap();
+        start_reference_siglus(&mut r).unwrap();
         let expected = r.inspect()["sessions"][0]["native"].clone();
         let save = r.snapshot().unwrap();
-        let mut fresh = Runtime::load(
+        let mut fresh = reference_siglus(
             &tmp.path().join("project.json"),
             &tmp.path().join("fresh-state"),
-        )
-        .unwrap();
+        );
         fresh.restore(&save).unwrap();
         assert_eq!(fresh.inspect()["sessions"][0]["native"], expected);
         let frame = fresh.host.engine.frame(fresh.project.canvas).unwrap();
@@ -4779,7 +4803,7 @@ mod siglus_pack_tests {
         b.labels.push(b.code.len() as i32);
         b.code.push(cd::EOF);
         let (_t, mut r) = runtime(b.finish(), "scn");
-        r.tick(0, InputFrame::default()).unwrap();
+        start_reference_siglus(&mut r).unwrap();
         assert!(r.all_halted());
         let d = r.inspect();
         assert_eq!(
@@ -4796,13 +4820,13 @@ mod siglus_pack_tests {
         let mut b = fixture::SceneBuilder::default();
         b.code.push(0xfe);
         let (_t, mut r) = runtime(b.finish(), "scn");
-        assert!(r.tick(0, InputFrame::default()).is_err());
+        assert!(start_reference_siglus(&mut r).is_err());
         assert!(r.host.engine.frame([320, 180]).unwrap().is_empty());
     }
     #[test]
     fn bad_native_header_rejected_without_panic() {
         let (_t, mut r) = runtime(vec![0; 4], "pck");
-        assert!(r.tick(0, InputFrame::default()).is_err());
+        assert!(start_reference_siglus(&mut r).is_err());
     }
     #[test]
     fn independent_siglus_clients_share_layers_without_aliasing_ids() {
@@ -4813,8 +4837,8 @@ mod siglus_pack_tests {
         p.clients.push(c);
         let path = t.path().join("project.json");
         std::fs::write(&path, serde_json::to_vec(&p).unwrap()).unwrap();
-        r = Runtime::load(&path, &t.path().join("state2")).unwrap();
-        r.tick(0, InputFrame::default()).unwrap();
+        r = reference_siglus(&path, &t.path().join("state2"));
+        start_reference_siglus(&mut r).unwrap();
         let f = r.host.engine.frame([320, 180]).unwrap();
         assert_eq!(f.len(), 2);
         assert_eq!(f[0].id, f[1].id);
