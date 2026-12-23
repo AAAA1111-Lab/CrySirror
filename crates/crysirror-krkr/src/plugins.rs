@@ -116,8 +116,12 @@ const FACADES: &[Facade] = &[
     facade!("wvdecoder.dll", "WaveSoundData.F32/S16 sample buffers through the shared audio resource and source-sample services", |rt, _| { crate::wv_decoder::install(rt); Ok(()) }),
     facade!("packinone.dll", "bundled layer/system/storage members, fstat directory queries and the SliceLayer class", |rt, _| {
         crate::storage_plugins::install_fstat(rt);
+        crate::system_ex::install_plugin(rt);
         crate::system_ex::install_slice_layer(rt)
     }),
+    facade!("binarystream.dll", "BinaryStream over the storage service: whole-file atomic commits, shared zlib/Adler-32/MD5", |rt, _| { crate::binary_stream::install(rt); Ok(()) }),
+    facade!("memfile.dll", "mem://./ client-owned in-memory storage tree through portable storage media", |rt, _| crate::memfile_plugin::install(rt)),
+    facade!("systemex.dll", "System environment/URL/registry/known-folder members over per-client overlays and the save capability root", |rt, _| { crate::system_ex::install_plugin(rt); Ok(()) }),
     facade!("psd.dll", "PSD class and psd:// layer media over the shared crysirror_image::psd decoder", |rt, _| crate::psd_plugin::install(rt)),
     facade!("httprequest.dll", "HttpRequest over the engine's owner-authorized HTTP service", |rt, _| { crate::http_plugin::install(rt); Ok(()) }),
     facade!("kaichotrans.dll", "shared GPU subtree byte-domain blur and grayscale/blur/negative rule dim transitions"),

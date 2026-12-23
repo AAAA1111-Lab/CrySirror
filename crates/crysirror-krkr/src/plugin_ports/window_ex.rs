@@ -1865,8 +1865,8 @@ fn host_metric_value(
         .ok()
 }
 
-fn system_read_env_value(
-    _runtime: &mut Runtime<KrkrHost>,
+pub(crate) fn system_read_env_value(
+    runtime: &mut Runtime<KrkrHost>,
     _this_obj: Option<ObjectHandle>,
     args: Vec<Variant>,
 ) -> Result<Variant> {
@@ -1881,14 +1881,14 @@ fn system_read_env_value(
     if name.is_empty() {
         return Err(TjsError::invalid_param());
     }
-    Ok(match std::env::var_os(name) {
-        Some(value) => Variant::String(value.to_string_lossy().into_owned()),
+    Ok(match crate::system_ex::env_value(runtime.host(), name) {
+        Some(value) => Variant::String(value),
         None => Variant::Void,
     })
 }
 
-fn system_expand_env_string(
-    _runtime: &mut Runtime<KrkrHost>,
+pub(crate) fn system_expand_env_string(
+    runtime: &mut Runtime<KrkrHost>,
     _this_obj: Option<ObjectHandle>,
     args: Vec<Variant>,
 ) -> Result<Variant> {
@@ -1902,10 +1902,16 @@ fn system_expand_env_string(
         Variant::String(value) => value.clone(),
         value => value.to_tjs_string().unwrap_or_default(),
     };
-    Ok(Variant::String(expand_environment_variables(&text)))
+    let host = runtime.host();
+    Ok(Variant::String(expand_environment_variables(&text, |name| {
+        crate::system_ex::env_value(host, name)
+    })))
 }
 
-fn expand_environment_variables(text: &str) -> String {
+pub(crate) fn expand_environment_variables(
+    text: &str,
+    lookup: impl Fn(&str) -> Option<String>,
+) -> String {
     let mut result = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(start) = rest.find('%') {
@@ -1915,10 +1921,10 @@ fn expand_environment_variables(text: &str) -> String {
             // A variable name: `%name%`.
             Some(end) if end > 0 => {
                 let name = &after[..end];
-                match std::env::var(name) {
-                    Ok(value) => result.push_str(&value),
+                match lookup(name) {
+                    Some(value) => result.push_str(&value),
                     // An undefined name keeps its `%…%` spelling.
-                    Err(_) => result.push_str(&rest[start..start + end + 2]),
+                    None => result.push_str(&rest[start..start + end + 2]),
                 }
                 rest = &after[end + 1..];
             }
@@ -2007,7 +2013,7 @@ fn system_clear_graphic_cache(
     Ok(Variant::Void)
 }
 
-fn system_get_about_string(
+pub(crate) fn system_get_about_string(
     runtime: &mut Runtime<KrkrHost>,
     _this_obj: Option<ObjectHandle>,
     _args: Vec<Variant>,

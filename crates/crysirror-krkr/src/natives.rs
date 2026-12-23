@@ -531,11 +531,12 @@ fn install_system(rt: &mut Rt) {
                 rt.host_mut().log.push(format!("System.shellExecute({target:?}) declined by the player"));
                 Ok(Variant::Integer(0))
             }),
-            // The host has no Windows registry: every key is absent, and the
-            // native result for an absent key is void.
-            ("readRegValue", |_, _, a| {
-                string(&a, 0, "System.readRegValue")?;
-                Ok(Variant::Void)
+            // The host has no Windows registry: only this client's
+            // systemEx writeRegValue overlay exists, and the native result
+            // for an absent key is void.
+            ("readRegValue", |rt, _, a| {
+                let path = string(&a, 0, "System.readRegValue")?;
+                Ok(crate::system_ex::read_reg_value(rt, &path))
             }),
         ],
     );
@@ -757,6 +758,8 @@ fn install_storages(rt: &mut Rt) {
                 crate::wrapper_plugins::sync_proxy(rt)?;
                 let found = if crate::varfile_plugin::is_uri(&name) {
                     crate::varfile_plugin::exists(rt,&name)?
+                } else if crate::memfile_plugin::is_uri(&name) {
+                    crate::memfile_plugin::exists(rt, &name)?
                 } else if crate::psbfile_plugin::is_uri(&name) {
                     crate::psbfile_plugin::exists(rt, &name)?
                 } else {
@@ -774,12 +777,18 @@ fn install_storages(rt: &mut Rt) {
                 if crate::varfile_plugin::is_uri(&name) {
                     return Ok(Variant::String(if crate::varfile_plugin::exists(rt,&name)? {name} else {String::new()}));
                 }
+                if crate::memfile_plugin::is_uri(&name) {
+                    return Ok(Variant::String(if crate::memfile_plugin::exists(rt, &name)? { name } else { String::new() }));
+                }
                 Ok(Variant::String(rt.host().storage()?.placed_path(&name).unwrap_or_default()))
             }),
             ("getFullPath", |rt, _, a| {
                 let name = string(&a, 0, "Storages.getFullPath")?;
                 if crate::varfile_plugin::is_uri(&name) {
                     crate::varfile_plugin::validate_uri(&name)?;
+                    return Ok(Variant::String(name));
+                }
+                if crate::memfile_plugin::is_uri(&name) {
                     return Ok(Variant::String(name));
                 }
                 let full = rt
@@ -2940,7 +2949,7 @@ fn layer_load_images(rt: &mut Rt, t: Option<ObjectHandle>, a: Vec<Variant>) -> R
     rt.host_mut().before_image_work()?;
     let h = this_of(rt, t, "Layer.loadImages")?;
     let name = string(&a, 0, "Layer.loadImages")?;
-    if crate::varfile_plugin::is_uri(&name) {
+    if crate::varfile_plugin::is_uri(&name) || crate::memfile_plugin::is_uri(&name) {
         if int(&a,1,0x1fffffff)?!=0x1fffffff { return Err(unsupported("Layer.loadImages colour key","colour-keyed image decoding")); }
         return crate::varfile_plugin::load_image(rt,h,&name);
     }

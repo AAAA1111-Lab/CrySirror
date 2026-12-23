@@ -2750,6 +2750,7 @@ dependencies = [
 name = "crysirror-krkr"
 version = "0.2.0"
 dependencies = [
+ "adler2",
  "anyhow",
  "base64 0.22.1",
  "crc32fast",
@@ -2768,6 +2769,7 @@ dependencies = [
  "crysirror-tjs2",
  "crysirror-video",
  "encoding_rs",
+ "flate2",
  "image 0.24.9",
  "lz4_flex",
  "serde",

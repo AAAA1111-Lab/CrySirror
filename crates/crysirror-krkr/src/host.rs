@@ -202,6 +202,9 @@ pub struct KrkrHost {
     pub(crate) wave_data: crate::wv_decoder::State,
     pub(crate) multitrack: crate::multitrack::Registry,
     pub(crate) http: crate::http_plugin::Http,
+    pub(crate) system_ex: crate::system_ex::State,
+    pub(crate) binary_stream: crate::binary_stream::State,
+    pub(crate) memfile: crate::memfile_plugin::State,
     pub videos: crate::video::Videos,
     pub alpha_movies: crate::alpha_movie::AlphaMovies,
     pub layer_movies: crate::layer_movie::LayerMovies,
@@ -361,6 +364,9 @@ impl KrkrHost {
             wave_data: Default::default(),
             multitrack: Default::default(),
             http: Default::default(),
+            system_ex: Default::default(),
+            binary_stream: Default::default(),
+            memfile: Default::default(),
             videos: Default::default(),
             alpha_movies: Default::default(),
             layer_movies: Default::default(),
@@ -1145,6 +1151,7 @@ impl TjsHost for KrkrHost {
         self.csv.gc_roots(out);
         out.extend(self.piled_copy_completion.into_iter().flatten());
         self.line_parser.gc_roots(out);
+        self.binary_stream.gc_roots(out);
         self.text_render.gc_roots(out);
         self.psbfile.gc_roots(out);
         self.draws.gc_roots(out);
@@ -1163,6 +1170,7 @@ impl TjsHost for KrkrHost {
         self.psd.invalidate(handle.0, self.storage.as_ref());
         self.csv.invalidate(handle.0);
         self.line_parser.invalidate(handle.0);
+        self.binary_stream.invalidate(handle.0);
         self.text_render.invalidate(handle.0);
     }
 

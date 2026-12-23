@@ -1,0 +1,183 @@
+// Copyright (c) 2026 CrySirror contributors.
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. A copy is available at https://mozilla.org/MPL/2.0/.
+//! wamsoft plugin facades driven from TJS through the real adapter.
+use crysirror_core::service::InputFrame;
+use crysirror_runtime::{AdapterRegistry, Runtime};
+use serde_json::json;
+
+fn fixture(source: &str) -> (tempfile::TempDir, Runtime) {
+    fixture_with(source, &[])
+}
+
+fn fixture_with(source: &str, files: &[(&str, &[u8])]) -> (tempfile::TempDir, Runtime) {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::create_dir(d.path().join("assets")).unwrap();
+    for (name, bytes) in files {
+        std::fs::write(d.path().join("assets").join(name), bytes).unwrap();
+    }
+    std::fs::write(d.path().join("assets/startup.tjs"), source).unwrap();
+    let path = d.path().join("project.json");
+    let p = serde_json::from_value(json!({"schema":2,"name":"wamsoft plugins","content_revision":"1","canvas":[32,32],"assets":"assets","clients":[{"name":"native","adapter":"krkr","game":"synthetic-plugins","config":{"canvas":[32,32]}}]})).unwrap();
+    std::fs::write(&path, serde_json::to_vec(&p).unwrap()).unwrap();
+    let mut registry = AdapterRegistry::default();
+    crysirror_krkr::register(&mut registry).unwrap();
+    let r = Runtime::with_registry(p, &path, &d.path().join("state"), registry).unwrap();
+    (d, r)
+}
+
+fn finish(r: &mut Runtime, marker: &str) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        r.tick(1, InputFrame::default()).unwrap();
+        let tail = r.inspect()["sessions"][0]["native"]["log_tail"].to_string();
+        if tail.contains(marker) {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "{}", r.inspect());
+        std::thread::yield_now();
+    }
+}
+
+#[test]
+fn system_ex_environment_url_registry_and_folders() {
+    let (_dir, mut runtime) = fixture(
+        r#"
+        function check(ok, what) { if(!ok) throw new Exception(what); }
+        Plugins.link("systemEx.dll");
+        check(Plugins.getStatus("systemex.dll").kind == "engine_facade", "status");
+        check(System.writeEnvValue("CRYSIRROR_SYSTEMEX_PROBE", "one") == "", "old env value");
+        check(System.readEnvValue("crysirror_systemex_probe") == "one", "env overlay");
+        check(System.writeEnvValue("CRYSIRROR_SYSTEMEX_PROBE", "two") == "one", "previous value");
+        check(System.expandEnvString("a%CRYSIRROR_SYSTEMEX_PROBE%b%NO_SUCH_VAR_X%") == "atwob%NO_SUCH_VAR_X%", "expand");
+        check(System.urlencode("a b~日") == "a%20b~%E6%97%A5", "urlencode utf8");
+        check(System.urlencode("日", false) == "%93%FA", "urlencode cp932");
+        check(System.urldecode("a%20b%E6%97%A5") == "a b日", "urldecode utf8");
+        check(System.urldecode("%93%FA", false) == "日", "urldecode cp932");
+        var bad = false; try { System.urldecode("%2"); } catch(e) { bad = true; }
+        check(bad, "short escape");
+        check(System.readRegValue("HKEY_CURRENT_USER\\Software\\Probe\\Name") === void, "absent key");
+        System.writeRegValue("HKEY_CURRENT_USER\\Software\\Probe\\Name", "value");
+        System.writeRegValue("HKEY_CURRENT_USER\\Software\\Probe\\Count", 0x100000002);
+        check(System.readRegValue("hkey_current_user\\software\\probe\\name") == "value", "reg string");
+        check(System.readRegValue("HKEY_CURRENT_USER\\Software\\Probe\\Count") == 2, "reg dword");
+        check(System.readRegValue("HKEY_LOCAL_MACHINE\\Software\\Probe\\Name") === void, "other hive");
+        check(System.getKnownFolderPath("SavedGames") == "file://./savedata/savedgames", "saved games");
+        check(System.getKnownFolderPath("Windows") == "", "outside save root");
+        check(System.getKnownFolderPath("NoSuchFolder") === void, "unknown name");
+        check(System.getKnownFolderPath(<% fd d3 9a d0 23 8f 46 af ad b4 6c 85 48 03 69 c7 %>) == "file://./savedata/personal", "guid");
+        check(System.getOSVersion() === void, "os version");
+        check(System.addDllDirectory("x") == 0 && System.llsUserDirs == 0x400, "dll dirs");
+        Debug.message("systemex-complete");
+    "#,
+    );
+    finish(&mut runtime, "systemex-complete");
+}
+
+#[test]
+fn binary_stream_round_trips_integers_strings_and_zlib() {
+    let text: Vec<u8> = (0..1000).map(|i| b'a' + (i % 26) as u8).collect();
+    let (_dir, mut runtime) = fixture_with(
+        r#"
+        function check(ok, what) { if(!ok) throw new Exception(what); }
+        Plugins.link("binaryStream.dll");
+        var w = new BinaryStream("savedata/bin.dat", BinaryStream.bsWrite);
+        check(w.mode == BinaryStream.bsWrite && w.storage == "savedata/bin.dat", "open state");
+        check(w.writeI8(0x1ff) == 1, "i8");
+        check(w.writeI16BE(0x1234) == 2, "i16be");
+        check(w.writeI32LE(-2) == 4, "i32le");
+        check(w.writeI64BE(-3) == 8, "i64be");
+        check(w.write("A") == 4, "string with NUL");
+        check(w.write(<% 01 02 03 %>) == 3, "octet");
+        check(w.tell() == 22, "tell");
+        w.close();
+        check(w.mode == -1, "closed");
+        var r = new BinaryStream("savedata/bin.dat");
+        check(r.readI8() == 0xff, "read i8");
+        check(r.readI16BE() == 0x1234, "read i16be");
+        check(r.readI32LE() == 0xfffffffe, "unsigned i32");
+        check(r.readI64BE() == -3, "signed i64");
+        check(r.readI32LE() == 0x41, "utf16 + nul");
+        var tail = r.read(10);
+        check(tail.length == 3 && tail[2] == 3, "short read");
+        check(r.read(1) === void && r.readI8() === void, "eof");
+        check(r.seek(-2, BinaryStream.bsSeekEnd) == 20, "seek end");
+        check(r.readI32BE() == 0x02030000, "zero-filled BE short int");
+        r.close();
+
+        var a = new BinaryStream("savedata/bin.dat", BinaryStream.bsAppend);
+        a.writeI8(9); a.close();
+        var u = new BinaryStream("savedata/bin.dat", BinaryStream.bsUpdate);
+        u.writeI8(7); u.close();
+        r.open("savedata/bin.dat", BinaryStream.bsRead);
+        check(r.readI8() == 7, "update overwrote");
+        r.seek(0, BinaryStream.bsSeekEnd);
+        check(r.tell() == 23, "append extended");
+        r.close();
+
+        var z = new BinaryStream("savedata/z.dat", BinaryStream.bsWrite);
+        var calls = 0;
+        z.setProgressCallback(function(s, n) { calls++; return false; });
+        var elm = %[md5:true];
+        var n = z.compress("data.txt", elm);
+        check(n > 0 && elm.read == 1000 && calls == 1, "compress");
+        check(elm.hash == 0x9a1bab78, "adler32 of the source");
+        z.close();
+        var d = new BinaryStream("savedata/plain.dat", BinaryStream.bsWrite);
+        var e2 = %[];
+        check(d.decompress("savedata/z.dat", e2) == 1000, "decompress size");
+        check(e2.hash == elm.hash, "hash of inflated data");
+        d.close();
+        var bad = false; try { new BinaryStream("missing.bin"); } catch(e) { bad = true; }
+        check(bad, "missing storage");
+        bad = false; try { d.setFilter("filter.dll"); } catch(e) { bad = true; }
+        check(bad, "filter DLL");
+        Debug.message("binarystream-complete");
+    "#,
+        &[("data.txt", &text)],
+    );
+    finish(&mut runtime, "binarystream-complete");
+}
+
+#[test]
+fn memfile_media_backs_storage_readers_writers_and_queries() {
+    let (_dir, mut runtime) = fixture(
+        r#"
+        function check(ok, what) { if(!ok) throw new Exception(what); }
+        var bad = false; try { Storages.isExistentStorage("mem://./x"); } catch(e) { bad = true; }
+        check(bad, "unlinked media");
+        Plugins.link("memfile.dll");
+        Plugins.link("binaryStream.dll");
+        Plugins.link("fstat.dll");
+        check(!Storages.isExistentStorage("mem://./dir/a.bin"), "absent");
+        var w = new BinaryStream("mem://./dir/a.bin", BinaryStream.bsWrite);
+        w.writeI32LE(0x04030201); w.close();
+        check(Storages.isExistentStorage("mem://./dir/a.bin"), "written");
+        check(Storages.isExistMemoryFile("dir/a.bin") && Storages.isExistMemoryDirectory("dir"), "query");
+        var info = Storages.getMemoryFileInfo("dir/a.bin");
+        check(info.name == "a.bin" && info.size == 4 && info.isDirectory == 0, "info");
+        var data = Storages.getMemoryFileData("dir/a.bin");
+        check(data.length == 4 && data[3] == 4, "data");
+        ["line"].save("mem://./dir/t.txt");
+        var lines = [].load("mem://./dir/t.txt");
+        check(lines[0] == "line", "text round trip");
+        var list = Storages.dirlist("mem://./dir/");
+        check(list.count == 2, "listing");
+        var entries = Storages.getMemoryDirectory("");
+        check(entries === void, "root is not addressable");
+        entries = Storages.getMemoryDirectory("dir");
+        check(entries.count == 2 && entries[0].name == "a.bin", "directory");
+        check(!Storages.deleteMemoryFile("dir/a.bin"), "nested delete is a native no-op");
+        check(!Storages.deleteMemoryDirectory("dir"), "non-empty");
+        var r = new BinaryStream("mem://./top.bin", BinaryStream.bsWrite); r.close();
+        check(Storages.getMemoryFileData("top.bin") === void, "empty data");
+        check(Storages.deleteMemoryFile("top.bin") && !Storages.isExistMemoryFile("top.bin"), "delete");
+        bad = false; try { new BinaryStream("mem://./missing/x.bin"); } catch(e) { bad = true; }
+        check(bad && Storages.isExistMemoryDirectory("missing"), "failed open created its parent");
+        bad = false; try { Storages.isExistentStorage("mem://other/x"); } catch(e) { bad = true; }
+        check(bad, "domain");
+        Debug.message("memfile-complete");
+    "#,
+    );
+    finish(&mut runtime, "memfile-complete");
+}

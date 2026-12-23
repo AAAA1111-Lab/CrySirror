@@ -28,6 +28,8 @@ lz4_flex = { version = "=0.11.6", default-features = false, features = ["safe-en
 encoding_rs = "0.8"
 base64 = "0.22"
 crc32fast = "1.5"
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+adler2 = "2"
 web-time = "1"
 
 [dev-dependencies]

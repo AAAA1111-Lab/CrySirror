@@ -91,6 +91,8 @@ pub fn install_fstat(rt: &mut Rt) {
         }
         let entries = if crate::varfile_plugin::is_uri(&name) {
             crate::varfile_plugin::list(rt, &name)?
+        } else if crate::memfile_plugin::is_uri(&name) {
+            crate::memfile_plugin::list(rt, &name)?
         } else {
             rt.host()
                 .storage()?
