@@ -58,6 +58,11 @@ pub struct Frame {
     /// Cross-thread calls restore the invoking thread's selected object.
     pub return_scope: Option<String>,
 }
+struct IncludePath {
+    frames: Vec<(String, usize)>,
+    crosses_once: bool,
+}
+
 pub struct Machine {
     pub programs: BTreeMap<String, Arc<Program>>,
     pub frame: Frame,
@@ -824,47 +829,22 @@ impl Machine {
         let label = if label.is_empty() { "@@top" } else { label };
         let key = label.to_ascii_lowercase();
         let mut seen = BTreeSet::new();
-        let mut once_target = None;
-        // `@@@file` and `@@@!file` are textual inclusions: a label declared
-        // inside an included module is a position in the including reader.
-        // Entering a fallthrough module resumes the includer at that include
-        // site when the module ends, without executing preceding module text.
-        // Library routines that terminate with `\ret`/`\jmp`/`\go`/`\stop`
-        // stay flat on the call stack instead of adding inline return frames.
-        let chain = if self
-            .programs
-            .get(&path)
-            .context("QLIE jump module absent")?
-            .labels
-            .contains_key(&key)
-        {
-            None
-        } else if let Some(chain) = self.inline_label_chain(&path, label, 0)? {
-            Some(chain)
-        } else {
-            let mut once_seen = BTreeSet::new();
-            match self.once_label_chain(&path, label, &mut once_seen, 0)? {
-                Some(chain)
-                    if chain.last().is_some_and(|(module, pc)| {
-                        self.programs
-                            .get(module)
-                            .is_some_and(|program| reaches_module_eof(program, *pc))
-                    }) =>
-                {
-                    Some(chain)
-                }
-                Some(chain) => {
-                    once_target = chain.into_iter().last();
-                    None
-                }
-                None => None,
-            }
-        };
         let p = self.programs.get(&path).context("QLIE jump module absent")?;
-        let mut found = if let Some(chain) = &chain {
-            Some(chain[0].clone())
-        } else if let Some(target) = once_target {
-            Some(target)
+        // Ordinary and once-only sites share one source order. Prefer a local
+        // label, then traverse both types of edges in a single bounded walk.
+        let mut chain = Vec::new();
+        let mut found = if let Some(pc) = p.labels.get(&key) {
+            Some((path.clone(), *pc))
+        } else if let Some(target) = self.include_path(&path, &key, &mut BTreeSet::new(), 0)? {
+            let (module, pc) = target.frames.last().context("QLIE empty include path")?;
+            // A library routine explicitly returning to its caller needs no
+            // synthetic return frames. An EOF must resume at the include site.
+            if target.crosses_once && !reaches_module_eof(&self.programs[module], *pc) {
+                Some((module.clone(), *pc))
+            } else {
+                chain = target.frames;
+                chain.first().cloned()
+            }
         } else if let Some(target) = self.find_label(&path, label, &mut seen)? {
             Some(target)
         } else if p.inline_includes
@@ -975,105 +955,58 @@ impl Machine {
             self.frame.loops.clear();
             self.frame.cases.clear();
         }
-        for (path, pc) in chain.into_iter().flatten().skip(1) {
+        for (path, pc) in chain.into_iter().skip(1) {
             self.push_inline(path, pc)?;
         }
         Ok(())
     }
-    /// Inline `@@@` modules leading from `path` to the module declaring
-    /// `label`: each element is (reader, pc after its include, or the label pc
-    /// for the final module).
-    fn inline_label_chain(
+    /// Parent PCs point just after each include. The last PC is the label.
+    fn include_path(
         &self,
         path: &str,
-        label: &str,
-        depth: usize,
-    ) -> Result<Option<Vec<(String, usize)>>> {
-        ensure!(depth < 32, "QLIE inline include depth limit");
-        let key = label.to_ascii_lowercase();
-        let p = self.programs.get(path).context("QLIE included module absent")?;
-        for (index, ins) in p.code.iter().enumerate() {
-            if ins.op != "include" {
-                continue;
-            }
-            let Some(file) = ins.args.first() else { continue };
-            let Ok(module) = self.resolve_file_from(path, file) else { continue };
-            let Some(m) = self.programs.get(&module) else { continue };
-            if let Some(pc) = m.labels.get(&key) {
-                return Ok(Some(vec![(path.into(), index + 1), (module, *pc)]));
-            }
-            if let Some(mut rest) = self.inline_label_chain(&module, label, depth + 1)? {
-                rest.insert(0, (path.into(), index + 1));
-                return Ok(Some(rest));
-            }
-        }
-        Ok(None)
-    }
-    /// Textual `@@@` / `@@@!` include chain leading from `path` to a module
-    /// declaring `label`, ordered by include site in the source file.
-    fn once_label_chain(
-        &self,
-        path: &str,
-        label: &str,
+        key: &str,
         seen: &mut BTreeSet<String>,
         depth: usize,
-    ) -> Result<Option<Vec<(String, usize)>>> {
+    ) -> Result<Option<IncludePath>> {
         if !seen.insert(path.into()) {
             return Ok(None);
         }
         ensure!(seen.len() <= 1024, "QLIE include graph limit");
         ensure!(depth < 32, "QLIE inline include depth limit");
-        let key = label.to_ascii_lowercase();
-        let p = self
-            .programs
-            .get(path)
-            .context("QLIE included module absent")?;
-        if !p.inline_includes {
-            for (resume_pc, file) in &p.once_include_sites {
-                let Ok(module) = self.resolve_file_from(path, file) else {
-                    continue;
-                };
-                let Some(m) = self.programs.get(&module) else {
-                    continue;
-                };
-                if let Some(pc) = m.labels.get(&key) {
-                    return Ok(Some(vec![(path.into(), *resume_pc), (module, *pc)]));
-                }
-                if let Some(mut rest) = self.once_label_chain(&module, label, seen, depth + 1)? {
-                    rest.insert(0, (path.into(), *resume_pc));
-                    return Ok(Some(rest));
-                }
+        let p = self.programs.get(path).context("QLIE included module absent")?;
+        // At equal resume PCs a normal include precedes any following
+        // once-only directives, which emit no instruction of their own.
+        let mut once = p.once_include_sites.iter().peekable();
+        let instructions = if p.inline_includes { &p.code[..] } else { &[] };
+        let mut normal = instructions.iter().enumerate().filter_map(|(i, ins)| {
+            if ins.op != "include" {
+                return None;
             }
-            return Ok(None);
-        }
-        let mut sites: Vec<(usize, bool, &str)> = p
-            .code
-            .iter()
-            .enumerate()
-            .filter_map(|(index, ins)| {
-                (ins.op == "include")
-                    .then(|| ins.args.first().map(|file| (index + 1, false, file.as_str())))
-                    .flatten()
-            })
-            .chain(
-                p.once_include_sites
-                    .iter()
-                    .map(|(pc, file)| (*pc, true, file.as_str())),
-            )
-            .collect();
-        sites.sort_by_key(|(resume_pc, is_once, _)| (*resume_pc, *is_once));
-        for (resume_pc, _, file) in sites {
-            let Ok(module) = self.resolve_file_from(path, file) else {
-                continue;
+            Some((i + 1, ins.args.first()?))
+        }).peekable();
+        while once.peek().is_some() || normal.peek().is_some() {
+            let is_once = match (once.peek(), normal.peek()) {
+                (Some((a, _)), Some((b, _))) => a < b,
+                (Some(_), None) => true,
+                _ => false,
             };
-            let Some(m) = self.programs.get(&module) else {
-                continue;
+            let (resume_pc, file) = if is_once {
+                let (pc, file) = once.next().unwrap();
+                (*pc, file)
+            } else {
+                normal.next().unwrap()
             };
-            if let Some(pc) = m.labels.get(&key) {
-                return Ok(Some(vec![(path.into(), resume_pc), (module, *pc)]));
+            let Ok(module) = self.resolve_file_from(path, file) else { continue };
+            let Some(m) = self.programs.get(&module) else { continue };
+            if let Some(pc) = m.labels.get(key) {
+                return Ok(Some(IncludePath {
+                    frames: vec![(path.into(), resume_pc), (module, *pc)],
+                    crosses_once: is_once,
+                }));
             }
-            if let Some(mut rest) = self.once_label_chain(&module, label, seen, depth + 1)? {
-                rest.insert(0, (path.into(), resume_pc));
+            if let Some(mut rest) = self.include_path(&module, key, seen, depth + 1)? {
+                rest.frames.insert(0, (path.into(), resume_pc));
+                rest.crosses_once |= is_once;
                 return Ok(Some(rest));
             }
         }
@@ -2508,6 +2441,27 @@ mod init_cell_tests {
             }
         }
         panic!("step limit {limit} exceeded");
+    }
+
+    #[test]
+    fn first_source_site_wins_across_both_include_kinds() {
+        let mut m = machine_with_modules(&[
+            ("root.s", "@@Top\n"),
+            ("scene.s", "@@@!first.s\n@@@second.s\n"),
+            ("first.s", "@@Top\n\\cal,x=1\n"),
+            ("second.s", "@@Top\n\\cal,x=2\n"),
+        ], "root.s");
+        m.jump("@@Top", Some("scene.s"), None, false).unwrap();
+        assert_eq!(m.frame.path, "first.s");
+
+        let mut other = machine_with_modules(&[
+            ("root.s", "@@Top\n"),
+            ("scene.s", "@@@second.s\n@@@!first.s\n"),
+            ("first.s", "@@Top\n"),
+            ("second.s", "@@Top\n"),
+        ], "root.s");
+        other.jump("@@Top", Some("scene.s"), None, false).unwrap();
+        assert_eq!(other.frame.path, "second.s");
     }
 
     #[test]

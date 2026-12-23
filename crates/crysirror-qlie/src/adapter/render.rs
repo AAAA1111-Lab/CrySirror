@@ -1485,7 +1485,10 @@ impl Traversal<'_> {
                         pivot[axis] *= 2.;
                         scale[axis] *= 0.5;
                     }
-                    scale[axis] = scale[axis].clamp(-1_000_000., 1_000_000.);
+                    ensure!(
+                        scale[axis].abs() <= 1_000_000.,
+                        "QLIE solid fill exceeds scene bounds at pivot {pivot:?}"
+                    );
                 }
             }
             if nested.is_some() {

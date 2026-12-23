@@ -34,11 +34,13 @@ pub fn decode_text(bytes: &[u8]) -> Result<String> {
     decode_with_patch(bytes, Default::default())
 }
 
+pub(crate) const TEXT_LIMIT: usize = 16 * 1024 * 1024;
+
 pub(crate) fn decode_with_patch(
     bytes: &[u8],
     patch: crysirror_translation::qlie::Patch,
 ) -> Result<String> {
-    ensure!(bytes.len() <= 16 * 1024 * 1024, "QLIE text size limit");
+    ensure!(bytes.len() <= TEXT_LIMIT, "QLIE text size limit");
     if let Some(mut rest) = bytes.strip_prefix(&[0xfe, 0xff]) {
         if rest.len() % 2 == 1 && rest.last() == Some(&0) {
             rest = &rest[..rest.len() - 1];

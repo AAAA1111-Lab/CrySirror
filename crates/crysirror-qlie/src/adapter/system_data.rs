@@ -186,6 +186,7 @@ fn read_shipped_config(
     storage: Arc<dyn ClientStorage>,
     cancel: &crysirror_tasks::Cancellation,
 ) -> Result<Option<Vec<u8>>> {
+    const TEXT_LIMIT: u64 = crate::program::TEXT_LIMIT as u64;
     const CANDIDATES: &[&str] = &[
         "GameData/System/config.txt",
         "GameData/System/Config.txt",
@@ -199,8 +200,8 @@ fn read_shipped_config(
         let path = VfsPath::new(Mount::Asset, rel)?;
         match storage.open_asset(&path) {
             Ok(reader) => {
-                if reader.len()? <= LIMIT {
-                    return Ok(Some(crysirror_resource::read_all(reader.as_ref(), LIMIT)?));
+                if reader.len()? <= TEXT_LIMIT {
+                    return Ok(Some(crysirror_resource::read_all(reader.as_ref(), TEXT_LIMIT)?));
                 }
             }
             Err(Error::NotFound) => continue,
@@ -237,8 +238,8 @@ fn read_shipped_config(
         cancel.check()?;
         let path = VfsPath::new(Mount::Asset, &rel)?;
         match storage.open_asset(&path) {
-            Ok(reader) if reader.len()? <= LIMIT => {
-                return Ok(Some(crysirror_resource::read_all(reader.as_ref(), LIMIT)?));
+            Ok(reader) if reader.len()? <= TEXT_LIMIT => {
+                return Ok(Some(crysirror_resource::read_all(reader.as_ref(), TEXT_LIMIT)?));
             }
             Ok(_) | Err(Error::NotFound) => {}
             Err(e) => return Err(e.into()),
@@ -246,6 +247,18 @@ fn read_shipped_config(
     }
     Ok(None)
 }
+fn shipped_text(bytes: Option<&[u8]>, has_user_config: bool) -> Result<Option<String>> {
+    let Some(bytes) = bytes else { return Ok(None) };
+    match crate::program::decode_text(bytes) {
+        Ok(text) => Ok(Some(text)),
+        Err(error) if has_user_config => {
+            log::warn!("QLIE ignoring invalid shipped config, keeping user settings: {error:#}");
+            Ok(None)
+        }
+        Err(error) => Err(error.context("QLIE shipped config encoding")),
+    }
+}
+
 fn parse_config_kv(text: &str) -> BTreeMap<String, String> {
     text.lines()
         .filter_map(|line| line.split_once('='))
@@ -282,8 +295,8 @@ fn merge_shipped_into_unseeded_config(user_text: &str, shipped_text: &str) -> St
             // Backfill unseeded Font[0] defaults from the shipped config.
             if matches!(
                 lower.as_str(),
-                "font[0].style" | "font[0].stylecolor" | "font[0].aa" | "font[0].il"
-            ) {
+                "font[0].style" | "font[0].stylecolor" | "font[0].aa"
+            ) || (lower == "font[0].il" && crate::expression::parse_integer(value.trim()) == Some(0)) {
                 continue;
             }
             user_values.insert(lower, (key.trim().to_owned(), value.trim().to_owned()));
@@ -346,12 +359,15 @@ impl QlieVm {
                 self.system_data.shipped_config_bytes = bytes;
             }
         }
-        if self.system_data.config_boot.is_some() || self.system_data.shipped_config_boot.is_some() { return Ok(false); }
+        if self.system_data.config_boot.is_some() || self.system_data.shipped_config_boot.is_some() {
+            return Ok(false);
+        }
         let Some(bytes) = self.system_data.boot.as_mut().unwrap().try_take()? else {
             return Ok(false);
         };
         let user_config = if let Some(bytes) = self.system_data.user_config_bytes.take() {
             // TStrings.SaveToFile writes UTF-16LE with a byte-order mark.
+            ensure!(bytes.len() % 2 == 0, "QLIE truncated user config");
             let units = bytes
                 .strip_prefix(&[0xff, 0xfe])
                 .context("QLIE user config encoding")?
@@ -362,11 +378,10 @@ impl QlieVm {
         } else {
             None
         };
-        let shipped_config = if let Some(bytes) = self.system_data.shipped_config_bytes.take() {
-            Some(crate::program::decode_text(&bytes).context("QLIE shipped config encoding")?)
-        } else {
-            None
-        };
+        let shipped_config = shipped_text(
+            self.system_data.shipped_config_bytes.take().as_deref(),
+            user_config.is_some(),
+        )?;
         match (user_config, shipped_config) {
             (Some((user_text, user_hash)), Some(shipped_text)) => {
                 if is_unseeded_font0_stub(&user_text, &shipped_text) {
@@ -703,6 +718,23 @@ mod tests {
             ]),
         });
         assert_eq!(read_shipped_config(mixed, &cancel).unwrap().as_deref(), Some(body.as_slice()));
+    }
+
+    #[test]
+    fn malformed_shipped_config_cannot_block_an_existing_profile() {
+        let invalid = [0xff, 0xfe, 0x41];
+        assert!(shipped_text(Some(&invalid), true).unwrap().is_none());
+        assert!(shipped_text(Some(&invalid), false).is_err());
+    }
+
+    #[test]
+    fn backfill_preserves_custom_font_il() {
+        let user = "Font[0].AA=1\r\nFont[0].Style=0\r\nFont[0].StyleColor=0\r\nFont[0].IL=42\r\n";
+        let shipped = "Font[0].Name=Sans\r\nFont[0].IL=75\r\n";
+        let result = if is_unseeded_font0_stub(user, shipped) {
+            merge_shipped_into_unseeded_config(user, shipped)
+        } else { user.to_owned() };
+        assert_eq!(parse_config_kv(&result)["font[0].il"], "42");
     }
 
     #[test]

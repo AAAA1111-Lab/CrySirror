@@ -6385,8 +6385,6 @@ mod optional_argument_tests {
             parameters: Vec::new(),
             executable: None,
             loose_overrides: Vec::new(),
-            unlock_gallery_logs: false,
-            overlay_pc_system_data: false,
         };
         let mut vm = QlieVm::new(ClientId(1), config).unwrap();
         let mut host = Host;
@@ -6436,6 +6434,13 @@ mod optional_argument_tests {
             strings::batch_replace(&table, "$k $K $x $X".into()).unwrap(),
             "pre_$K_post $K val val"
         );
+    }
+
+    #[test]
+    fn table_brep_enforces_budget_even_without_a_match() {
+        let mut table = Object { kind: "table".into(), ..Default::default() };
+        strings::install_text(&mut table, "x=y").unwrap();
+        assert!(strings::batch_replace(&table, "a".repeat(1024 * 1024 + 1)).is_err());
     }
 
     #[test]
@@ -6496,8 +6501,6 @@ mod optional_argument_tests {
             parameters: Vec::new(),
             executable: None,
             loose_overrides: Vec::new(),
-            unlock_gallery_logs: false,
-            overlay_pc_system_data: false,
         };
         let mut vm = QlieVm::new(ClientId(1), config).unwrap();
         vm.objects.insert(

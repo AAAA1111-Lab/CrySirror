@@ -146,6 +146,7 @@ pub(super) fn sort_lines(object: &mut Object) {
 /// the value contains the key, otherwise `[rfReplaceAll, rfIgnoreCase]`).
 pub(super) fn batch_replace(object: &Object, initial: String) -> Result<String> {
     const BUDGET: usize = 1024 * 1024;
+    ensure!(initial.len() <= BUDGET, "QLIE table replacement input");
     let mut text = initial;
     for line in object.lines.iter().rev() {
         if let Some((key, value)) = line.split_once('=') {
