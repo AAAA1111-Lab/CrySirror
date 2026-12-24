@@ -162,3 +162,60 @@ fn krdstheora_publishes_the_ogg_picture_through_video_overlay() {
         std::thread::yield_now();
     }
 }
+
+#[test]
+fn overlay_accepts_a_recorded_dib_and_rejects_an_unknown_avi_codec_before_play() {
+    use crysirror_core::{service::HostServices, state::ClientId};
+    use crysirror_video::avi_writer::DibAviWriter;
+
+    let d = tempfile::tempdir().unwrap();
+    let assets = d.path().join("assets");
+    std::fs::create_dir(&assets).unwrap();
+    let mut recorder = DibAviWriter::new(8, 4, 15, None).unwrap();
+    recorder.push(0, [10, 30, 200, 255].repeat(32)).unwrap();
+    let mut bytes = recorder.finish();
+    std::fs::write(assets.join("recording.avi"), &bytes).unwrap();
+    let offset = bytes.windows(4).position(|v| v == b"strf").unwrap() + 8 + 16;
+    bytes[offset..offset + 4].copy_from_slice(b"XXXX");
+    std::fs::write(assets.join("unknown.avi"), &bytes).unwrap();
+    std::fs::write(
+        assets.join("startup.tjs"),
+        r#"
+        var w = new Window(), v = new VideoOverlay(w);
+        v.open("unknown.avi");
+        var rejected = false;
+        try { v.prepare(); } catch(e) { rejected = true; }
+        if (!rejected) throw "unexpected AVI codec";
+        v.close();
+        v.open("recording.avi");
+        v.prepare();
+        v.loop = true;
+        v.play();
+    "#,
+    )
+    .unwrap();
+    let project=serde_json::from_value(json!({
+        "schema":2,"name":"avi","content_revision":"1","assets":"assets","canvas":[32,32],
+        "clients":[{"name":"native","game":"synthetic-video","adapter":"krkr","config":{"canvas":[32,32]}}]
+    })).unwrap();
+    let mut registry = AdapterRegistry::default();
+    crysirror_krkr::register(&mut registry).unwrap();
+    let mut rt =
+        Runtime::with_asset_root(project, &assets, &d.path().join("state"), registry).unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        rt.tick(1, InputFrame::default()).unwrap();
+        if let Ok(info) = rt.host.media_info(ClientId(1), 512)
+            && info.published_frames > 0
+        {
+            assert_eq!(info.size, Some([8, 4]));
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{}",
+            rt.inspect()["sessions"][0]["native"]["log_tail"]
+        );
+        std::thread::yield_now();
+    }
+}

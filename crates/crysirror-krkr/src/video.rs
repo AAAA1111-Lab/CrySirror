@@ -2,7 +2,7 @@
 // This Source Code Form is subject to the terms of the Mozilla Public
 // License, v. 2.0. A copy is available at https://mozilla.org/MPL/2.0/.
 //! `VideoOverlay` over the shared engine media service (`MediaRequest`, the
-//! runtime's MPEG/ASF/OMV decoders). The facade keeps only native status and
+//! runtime's MPEG/ASF/AVI/OMV decoders). The facade keeps only native status and
 //! event naming:
 //!
 //! - `open` resolves the storage; `prepare` checks the container is one the
@@ -212,7 +212,14 @@ fn prepare(rt: &mut Rt, t: Option<ObjectHandle>, _: Vec<Variant>) -> Result<Vari
         .map_err(|e| TjsError::runtime(format!("{asset}: {e}")))?;
     const ASF: [u8; 4] = [0x30, 0x26, 0xb2, 0x75];
     let mpeg = head.starts_with(&[0, 0, 1, 0xba]) || head.starts_with(&[0, 0, 1, 0xb3]);
-    if !(head.starts_with(&ASF) || mpeg || head.starts_with(b"OggS")) {
+    if crysirror_video::avi::is_avi(&head) {
+        // Use the same track parser as the playback worker. A RIFF signature
+        // alone says nothing about whether its video codec is available.
+        let reader = rt.host().storage()?.movie_reader(&asset)
+            .map_err(|e| TjsError::runtime(format!("{asset}: {e}")))?;
+        crysirror_runtime::media::probe::probe_reader(ClientId(rt.host().client), reader)
+            .map_err(|e| TjsError::runtime(format!("VideoOverlay.prepare {asset}: {e}")))?;
+    } else if !(head.starts_with(&ASF) || mpeg || head.starts_with(b"OggS")) {
         return Err(unsupported(
             "VideoOverlay.prepare",
             "a shared decoder for this video container",

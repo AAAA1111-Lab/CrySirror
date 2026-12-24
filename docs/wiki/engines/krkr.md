@@ -21,7 +21,9 @@ multi-image draws, `Image.RotateFlip`, metafile recording, `saveImage` and `getC
 layerExVector letter spacing and text wrapping.
 
 The [plug-in contract](../../KIRIKIRI.md#plug-in-compatibility) lists the
-supported members. Remaining limitations include compressed AVI and WMV3,
+supported members. AVI playback uses the [shared video reader](../../../crates/crysirror-video/README.md#riffavi).
+DivX/Xvid and compressed AVI audio are unavailable. Recording still
+lacks compressed AVI and WMV3 encoding. Other limitations include
 sample-by-sample DSP parameter ramps, non-flat PSD adjustment stacks,
 PackinOne temporary files, live script object proxies, additional OLE classes,
 Steam and DMM online services, native window hooks, arbitrary dialog templates,

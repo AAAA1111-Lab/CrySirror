@@ -953,6 +953,11 @@ impl Storage {
         }
         bytes
     }
+    /// The movie is already resolved in the same asset namespace used by Media.
+    pub(crate) fn movie_reader(&self, path: &str) -> Result<Arc<dyn crysirror_core::service::AssetReader>> {
+        let path = VfsPath::new(Mount::Asset, path).map_err(err)?;
+        self.files.open_asset(&path).map_err(err)
+    }
     /// The first `len` bytes of an asset, streamed (container probing
     /// without reading a whole movie).
     pub fn read_prefix(&self, path: &str, len: usize) -> Result<Vec<u8>> {
