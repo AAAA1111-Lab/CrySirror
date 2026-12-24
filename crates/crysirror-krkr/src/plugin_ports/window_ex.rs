@@ -938,6 +938,9 @@ pub(crate) fn dispatch_message(
     wparam: i64,
     lparam: i64,
 ) -> anyhow::Result<bool> {
+    if !rt.object_valid(window) {
+        return Ok(false);
+    }
     let Some(h) = state_value(rt, Some(window), "messageHooks").object_handle() else {
         return Ok(false);
     };
@@ -953,11 +956,11 @@ pub(crate) fn dispatch_message(
     let args = [message, wparam, lparam, 0].map(|n| Variant::Integer(n as i32 as i64));
     let old = rt.host().can_suspend;
     rt.host_mut().can_suspend = false;
-    let answer = rt.call_object_method(window, CALLBACK, args.to_vec());
+    let answer = rt.call_object_method_during_suspend(window, CALLBACK, args.to_vec());
     rt.host_mut().can_suspend = old;
     answer
         .and_then(|v| v.to_integer())
-        .map(|n| n != 0)
+        .map(|n| n != 0 || !rt.object_valid(window))
         .map_err(|e| anyhow::anyhow!("{CALLBACK}: {e}"))
 }
 
