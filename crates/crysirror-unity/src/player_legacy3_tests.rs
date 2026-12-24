@@ -157,6 +157,66 @@ fn original_early5_boots_main_data_with_wide_pointers() -> Result<()> {
 }
 
 #[test]
+#[ignore = "set UNITY_32_33_BOOT to a 3.2.0f4 or 3.3.0f4 Win32 fixture"]
+fn original_32_or_33_language_redirect_requires_matched_player() -> Result<()> {
+    use crysirror_dotnet::clr::Runtime;
+    let dir = PathBuf::from(env::var("UNITY_32_33_BOOT")?).join("Fixture_Data/Managed");
+    let mut vm = Runtime::with_game_config(Default::default());
+    let load = |vm: &mut Runtime, name: &str| -> Result<usize> {
+        Ok(vm.load_assembly(&fs::read(dir.join(format!("{name}.dll")))?)?)
+    };
+    let core = load(&mut vm, "mscorlib")?;
+    vm.select_core_library_types(core, &[])?;
+    let system = load(&mut vm, "System")?;
+    vm.select_managed_framework_assembly(system)?;
+    let mut refs = Vec::new();
+    for name in ["Boo.Lang", "UnityScript.Lang"] {
+        let requester = load(&mut vm, name)?;
+        for r in &vm.assembly(requester)?.references {
+            let identity = r.identity()?;
+            if identity.version == [2, 0, 5, 0] {
+                assert!(vm.resolve_assembly_reference(requester, r.token).is_err());
+                refs.push((requester, r.token, identity));
+            }
+        }
+    }
+    assert_eq!(refs.len(), 3);
+    load(&mut vm, "UnityEngine")?;
+    for (requester, token, requested) in refs {
+        assert!(vm.resolve_assembly_identity(&requested).is_err());
+        let binding = vm.resolve_assembly_reference(requester, token)?;
+        assert_eq!(binding.requested(), &requested);
+        assert_eq!(binding.effective().name, requested.name);
+        assert_eq!(binding.effective().version, [2, 0, 0, 0]);
+        if requested.name == "system" {
+            assert_eq!(binding.assembly_id(), Some(system));
+        } else {
+            assert!(binding.is_intrinsic());
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "set UNITY_32_33_BOOT to a 3.2.0f4 or 3.3.0f4 Win32 fixture"]
+fn original_32_or_33_boots_authored_player() -> Result<()> {
+    let root = PathBuf::from(env::var_os("UNITY_32_33_BOOT").context("UNITY_32_33_BOOT")?);
+    let storage = Fixture::storage(&root);
+    let engine = storage.open_asset(&VfsPath::new(Mount::Asset, "Fixture_Data/Managed/UnityEngine.dll")?)?;
+    let main = storage.open_asset(&VfsPath::new(Mount::Asset, "Fixture_Data/mainData")?)?;
+    let version = SerializedFile::open(main.clone())?.unity_version;
+    assert!(matches!(version.as_str(), UNITY_32 | UNITY_33));
+    assert_eq!(probe_historical_standalone(engine.clone(), main.clone())?, Some([320, 240]));
+    assert_eq!(probe_unity3_win32(engine, main)?, Some([320, 240]));
+    let config = Config {
+        data_dir: "Fixture_Data".into(),
+        canvas: None,
+        backend: Backend::Mono,
+    };
+    verify_authored_scene_boot(root, config, Some(&version))
+}
+
+#[test]
 #[ignore = "build an original Unity 3.4.2f3 Win64 format-8 or format-9 fixture and set UNITY_34_BOOT"]
 fn original_34_boots_authored_player() -> Result<()> {
     let root = PathBuf::from(env::var_os("UNITY_34_BOOT").context("UNITY_34_BOOT")?);
@@ -880,8 +940,8 @@ fn original_compact3_mesh_public_cube() -> Result<()> {
 fn original_compact3_scene_emits_stock_cube_geometry() -> Result<()> {
     let (root, config) = fixture()?;
     let authored = Fixture::storage(&root);
-    let live = Live::start(prepare(config, authored, Cancellation::default())?, 0)?;
-    let session = live.session.as_ref().context("native session")?;
+    let mut live = Live::start(prepare(config, authored, Cancellation::default())?, 0)?;
+    let session = live.session.as_mut().context("native session")?;
     let mut vm = live.domain.lock()?;
     let e = &session.engine;
     let frame = render::frame(e, &mut vm)?;
@@ -916,6 +976,9 @@ fn original_compact3_scene_emits_stock_cube_geometry() -> Result<()> {
         "{}: scene MeshRenderer references real original Cube / Default-Diffuse / Diffuse",
         e.unity_version
     );
+    if matches!(e.unity_version.as_str(), UNITY_32 | UNITY_33) {
+        assert_stock_cube_upload(session, &mut vm)?;
+    }
     Ok(())
 }
 

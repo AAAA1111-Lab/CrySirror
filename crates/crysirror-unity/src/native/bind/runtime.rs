@@ -22,6 +22,7 @@ pub(crate) struct InputState {
     pub pressed: [bool; 3],
     pub released: [bool; 3],
     pub keys: std::collections::HashSet<i32>,
+    held_before_reset: Option<std::collections::HashSet<i32>>,
     pub keys_down: std::collections::HashSet<i32>,
     pub keys_up: std::collections::HashSet<i32>,
     pub text: String,
@@ -53,6 +54,9 @@ impl InputState {
 
     /// A synthesized button transition, visible to this frame's queries.
     pub(crate) fn inject_button(&mut self, button: usize, down: bool) {
+        if self.held_before_reset.is_some() {
+            return;
+        }
         let code = 323 + button as i32;
         if down && !self.buttons[button] {
             self.buttons[button] = true;
@@ -719,6 +723,12 @@ fn input(vm: &mut Runtime, e: &Shared) {
             }))
         });
     }
+    if let Some(target) = input_frame::direct_mouse_position(vm, &e.unity_version) {
+        on(vm, e, I, &[&target], 0, true, |e, vm, _| {
+            let m = e.input()?.mouse;
+            e.layouts.new_vec3(vm, m.extend(0.)).map(Some)
+        });
+    }
     on(vm, e, I, &["get_mousePosition_Injected", "INTERNAL_get_mousePosition"], 1, true, |e, vm, a| {
         let m = e.input()?.mouse;
         e.layouts.put_vec3(vm, &a[0], Vec3::new(m.x, m.y, 0.0))?;
@@ -754,7 +764,10 @@ fn input(vm: &mut Runtime, e: &Shared) {
     on(vm, e, I, &["get_mousePresent"], 0, true, |_, _, _| Ok(boolean(true)));
     on(vm, e, I, &["get_touchSupported", "get_touchPressureSupported", "get_multiTouchEnabled", "get_simulateMouseWithTouches", "get_imeIsSelected"], 0, true, |_, _, _| Ok(boolean(false)));
     on(vm, e, I, &["set_multiTouchEnabled", "set_simulateMouseWithTouches"], 1, true, |_, _, _| Ok(None));
-    on(vm, e, I, &["ResetInputAxes"], 0, true, |_, _, _| Ok(None));
+    on(vm, e, I, &["ResetInputAxes"], 0, true, |e, _, _| {
+        e.input()?.reset_axes();
+        Ok(None)
+    });
     on(vm, e, I, &["GetJoystickNames"], 0, true, |e, vm, _| {
         let names = e.input()?.tracking.names();
         Ok(Some(crate::player_bindings::string_array(vm, names.into_iter())?))
@@ -806,6 +819,16 @@ fn math(vm: &mut Runtime, e: &Shared) {
             let t = if clamp { t.clamp(0.0, 1.0) } else { t };
             let r = if slerp { p.slerp(q, t) } else { p.lerp(if p.dot(q) < 0.0 { -q } else { q }, t).normalize() };
             Ok(r.to_array())
+        });
+    }
+    // The original AxisAngle takes the axis first and the angle in radians.
+    // The later AngleAxis takes degrees first. Keep their ABIs distinct.
+    if e.unity_version.starts_with("1.") || e.unity_version.starts_with("2.") {
+        legacy_math::direct_result(vm, e, QN, "AxisAngle", &[VEC3, F32], |e, vm, a| {
+            let axis = e.layouts.vec3(vm, &a[0])?.normalize_or_zero();
+            let angle = f32_arg(&a[1])?;
+            let q = if axis == Vec3::ZERO { Quat::IDENTITY } else { Quat::from_axis_angle(axis, angle) };
+            Ok(q.to_array())
         });
     }
     value_result(vm, e, QN, &["AngleAxis_Injected", "INTERNAL_CALL_AngleAxis"], &[F32, VEC3], |e, vm, a| {

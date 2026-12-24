@@ -137,10 +137,21 @@ fn parameter_object(e: &Engine, vm: &mut Runtime, s: &State, event: &Event) -> R
         event.object,
     )
 }
-fn event_object(e: &Engine, vm: &mut Runtime, s: &State, event: &Event) -> R<Value> {
+fn event_object(e: &Engine, vm: &mut Runtime, s: &State, event: &Event) -> R<(Value, Option<isize>)> {
     let ty = e.managed_type(vm, "UnityEngine.AnimationEvent")?;
     let o = vm.new_object(&ty)?;
     let _root = vm.root(o)?;
+    if native_event::active(e) {
+        let object = parameter_object(e, vm, s, event)?;
+        let object = e.world()?.try_id(&object).unwrap_or(0);
+        let this = Value::Object(o);
+        let id = native_event::lend(vm, &this, native_event::Data {
+            time: event.time, function: event.function.clone(), string: event.string.clone(),
+            float: event.float, int: event.int, object, options: event.options,
+            state: Some(s.wrapper.clone()),
+        })?;
+        return Ok((this, Some(id)));
+    }
     let name = Value::Object(vm.string(&event.function)?);
     let data = Value::Object(vm.string(&event.string)?);
     let object = parameter_object(e, vm, s, event)?;
@@ -157,7 +168,7 @@ fn event_object(e: &Engine, vm: &mut Runtime, s: &State, event: &Event) -> R<Val
     ] {
         vm.set_field(o, key, v)?;
     }
-    Ok(Value::Object(o))
+    Ok((Value::Object(o), None))
 }
 pub(super) fn send(e: &Engine, vm: &mut Runtime, go: i32, s: &State, event: &Event) -> R<()> {
     if event.function.is_empty() {
@@ -193,6 +204,7 @@ pub(super) fn send(e: &Engine, vm: &mut Runtime, go: i32, s: &State, event: &Eve
                 let mut h = MethodHandle::new(ty.assembly, m.token);
                 h.type_args = (ty.generic_args.clone()).into();
                 let sig = m.signature.params.first().cloned();
+                let mut lent = None;
                 let mut args = vec![Value::Object(owner.object())];
                 if let Some(p) = sig {
                     args.push(match p {
@@ -203,7 +215,9 @@ pub(super) fn send(e: &Engine, vm: &mut Runtime, go: i32, s: &State, event: &Eve
                             let target =
                                 vm.resolve_type(ty.assembly, token, &ty.generic_args, &[])?;
                             if vm.type_name(&target)? == "UnityEngine.AnimationEvent" {
-                                event_object(e, vm, s, event)?
+                                let (object, native) = event_object(e, vm, s, event)?;
+                                lent = native;
+                                object
                             } else if e.derives(vm, &target, "UnityEngine.Object")? {
                                 parameter_object(e, vm, s, event)?
                             } else {
@@ -213,7 +227,11 @@ pub(super) fn send(e: &Engine, vm: &mut Runtime, go: i32, s: &State, event: &Eve
                         _ => return Err(host("unsupported AnimationEvent argument type")),
                     });
                 }
-                vm.invoke(h, &args)?;
+                let result = vm.invoke(h, &args);
+                if let Some(id) = lent {
+                    native_event::release(id)?;
+                }
+                result?;
                 delivered = true;
                 break;
             }

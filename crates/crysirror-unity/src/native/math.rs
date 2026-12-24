@@ -207,6 +207,9 @@ impl Layouts {
     pub fn new_color(&self, vm: &mut Runtime, c: [f32; 4]) -> R<Value> {
         self.make(vm, "UnityEngine.Color", &c)
     }
+    pub fn new_mat4(&self, vm: &mut Runtime, m: Mat4) -> R<Value> {
+        self.make(vm, "UnityEngine.Matrix4x4", &m.to_cols_array())
+    }
     pub fn new_rect(&self, vm: &mut Runtime, r: [f32; 4]) -> R<Value> {
         self.make(vm, "UnityEngine.Rect", &r)
     }

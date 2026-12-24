@@ -512,18 +512,31 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         });
     }
     let mut plans = Vec::new();
+    let early = e.unity_version.starts_with("1.");
+    let generated = super::generated_wrappers::applies(&e.unity_version);
     for &ty in CLASSES {
         let Ok(handle) = e.managed_type(vm, ty) else { continue };
         let Ok(asm) = vm.assembly(handle.assembly) else { continue };
         let Ok(def) = asm.type_def(handle.token) else { continue };
         for &t in &def.methods {
             let Ok(m) = asm.method(t) else { continue };
-            if m.body.is_some() || m.flags & 0x0400 != 0 {
-                continue;
-            }
             let is_static = !m.signature.has_this;
             let arity = m.signature.params.len();
-            if vm.has_named_binding(ty, &m.name, arity, is_static) {
+            if early {
+                // The accessor is managed; `on` binds the call behind it.
+                let Some(target) = super::early_wrappers::callee(asm, m) else { continue };
+                if vm.has_named_binding(ty, &target.name, target.signature.params.len(), true) {
+                    continue;
+                }
+            } else if generated && m.body.is_some() {
+                let Some(target) = super::generated_wrappers::injected(asm, &def.methods, m) else { continue };
+                if vm.has_any_binding(ty, &target.name, target.signature.params.len(), true)
+                    || vm.has_named_binding(ty, &m.name, arity, is_static)
+                    || super::generated_wrappers::is_planned(e, ty, &m.name, arity, is_static)
+                {
+                    continue;
+                }
+            } else if m.body.is_some() || m.flags & 0x0400 != 0 || vm.has_named_binding(ty, &m.name, arity, is_static) {
                 continue;
             }
             let bare = m.name.strip_prefix("INTERNAL_").unwrap_or(&m.name);
@@ -579,7 +592,9 @@ pub(super) fn physics_vec3(e: &Engine, vm: &mut Runtime, name: &str, default: gl
 
 pub(super) fn physics_flag(e: &Engine, vm: &mut Runtime, name:&str, default:bool) -> R<bool> {
     let (fields, _, _) = fields_of(e, vm, "UnityEngine.Physics", None)?;
-    Ok(fields.bool(name).unwrap_or(default))
+    // The setting was called raycastsHitTriggers before 5.2.
+    let old = if name == "m_QueriesHitTriggers" { fields.bool("m_RaycastsHitTriggers") } else { None };
+    Ok(fields.bool(name).or(old).unwrap_or(default))
 }
 
 #[test]

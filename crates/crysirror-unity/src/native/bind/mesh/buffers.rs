@@ -210,6 +210,14 @@ fn stride(layout: &[Attr], stream: i32) -> R<usize> {
     layout.iter().filter(|a| a.stream == stream).map(|a| Ok(format_size(a.format)? * a.dim as usize)).sum()
 }
 
+fn stream_size(attrs: &[Attr], stream: i32) -> R<i32> {
+    let mut size = 0;
+    for a in attrs.iter().filter(|a| a.stream == stream) {
+        size += format_size(a.format)? as i32 * a.dim;
+    }
+    Ok(size)
+}
+
 pub(super) fn explicit_layout(e: &Engine, id: i32) -> R<Option<Vec<Attr>>> {
     Ok(e.gfx()?.mesh_buffers.get(&id).filter(|b| !b.layout.is_empty()).map(|b| b.layout.clone()))
 }
@@ -734,7 +742,7 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
     on(vm, e, M, &["GetNativeVertexBufferPtr"], 1, false, |_, _, _| Ok(Some(Value::NativeInt(0))));
 
     // ---- Layout ----
-    on(vm, e, M, &["SetVertexBufferParams"], 2, false, |e, vm, a| {
+    on(vm, e, M, &["SetVertexBufferParams", "SetVertexBufferParamsFromArray"], 2, false, |e, vm, a| {
         let id = me(e, a)?;
         let count = a[1].as_i32()?.max(0) as usize;
         let items = if a[2].is_null() { Vec::new() } else { vm.array_values(&a[2])? };
@@ -793,6 +801,29 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
         let id = me(e, a)?;
         let want = a[1].as_i32()?;
         Ok(Some(Value::I32(layout(e, id)?.iter().find(|x| x.attr == want).map_or(0, |x| x.dim))))
+    });
+    on(vm, e, M, &["GetVertexAttributeStream"], 1, false, |e, _, a| {
+        let id = me(e, a)?;
+        let want = a[1].as_i32()?;
+        Ok(Some(Value::I32(layout(e, id)?.iter().find(|x| x.attr == want).map_or(-1, |x| x.stream))))
+    });
+    // Attributes of one stream are packed in declaration order.
+    on(vm, e, M, &["GetVertexAttributeOffset"], 1, false, |e, _, a| {
+        let id = me(e, a)?;
+        let want = a[1].as_i32()?;
+        let all = layout(e, id)?;
+        let Some(at) = all.iter().position(|x| x.attr == want) else { return Ok(Some(Value::I32(-1))) };
+        let offset = stream_size(&all[..at], all[at].stream)?;
+        Ok(Some(Value::I32(offset)))
+    });
+    on(vm, e, M, &["GetVertexBufferStride"], 1, false, |e, _, a| {
+        let id = me(e, a)?;
+        Ok(Some(Value::I32(stream_size(&layout(e, id)?, a[1].as_i32()?)?)))
+    });
+    on(vm, e, M, &["GetTotalIndexCount"], 0, false, |e, _, a| {
+        let id = me(e, a)?;
+        let count: usize = mesh(e, id)?.submeshes.iter().map(|s| s.indices.len()).sum();
+        Ok(Some(Value::I32(i32::try_from(count).map_err(|_| host("mesh index count"))?)))
     });
     on(vm, e, M, &["GetVertexAttributeFormat"], 1, false, |e, _, a| {
         let id = me(e, a)?;
@@ -858,7 +889,8 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
     }
 
     // ---- NativeArray uploads ----
-    on(vm, e, M, &["SetNativeArrayForChannelImpl"], 7, false, |e, vm, a| {
+    for arity in [7, 8] {
+    on(vm, e, M, &["SetNativeArrayForChannelImpl"], arity, false, |e, vm, a| {
         let id = me(e, a)?;
         let (attr, format, dim) = (a[1].as_i32()?, a[2].as_i32()?, a[3].as_i32()?);
         let elem = format_size(format)? as i32 * dim;
@@ -875,6 +907,7 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
         result?;
         Ok(None)
     });
+    }
     on(vm, e, M, &["SetIndicesNativeArrayImpl"], 8, false, |e, vm, a| {
         let id = me(e, a)?;
         let (submesh, topology, u16_format) = (a[1].as_i32()?, a[2].as_i32()?, a[3].as_i32()? == 0);

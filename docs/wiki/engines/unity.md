@@ -36,6 +36,15 @@ The installed Mono cross-version audit
 also records the exact 2017.4 Emotion Creators and 2019.4 Koikatsu Sunshine
 manifests and the behavior checked for new bindings.
 
+## Known gaps
+
+- Unity 1.x and 2.x managed calls are bound, but `crysirror play` does not start those players.
+- No original Unity 1.0 assembly has been examined.
+- Unity 2.0–2.5 ship an `mscorlib` with a public key and no PublicKey flag; the CLR loader refuses it.
+- Scriptable Render Pipeline draws are bound for 2017.4, 2018.2 and 2019.4.9 only. URP and HDRP games on later releases have no renderer path.
+- UI Toolkit, VFX Graph, `ArticulationBody` and AndroidJNI calls of Unity 2020 and later are mostly unbound. An unbound call raises an error that names it.
+- Texture mipmap limit groups are ignored with a warning.
+
 <!-- vndb:begin -->
 
 ## Unverified games (3,107)

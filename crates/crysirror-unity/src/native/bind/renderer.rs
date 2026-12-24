@@ -437,7 +437,29 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         props::update_fields(e, id, |f| props::set_field(f, "m_LightmapTilingOffset", managed::Value::Floats(v.to_array().to_vec())))?;
         Ok(None)
     });
-    on(vm, e, RE, &["SetStaticBatchInfo"], 2, false, |_, _, _| Ok(None));
+    on(vm, e, RE, &["SetStaticBatchInfo"], 2, false, |e, _, a| {
+        let id = e.world()?.id(&a[0])?;
+        let mut info = managed::Fields::default();
+        props::set_field(&mut info, "firstSubMesh", managed::Value::Int(a[1].as_i32()?.into()));
+        props::set_field(&mut info, "subMeshCount", managed::Value::Int(a[2].as_i32()?.into()));
+        props::update_fields(e, id, |f| props::set_field(f, "m_StaticBatchInfo", managed::Value::Struct(info)))?;
+        Ok(None)
+    });
+    // Through 5.4: the combined submesh drawn for one material index.
+    on(vm, e, RE, &["SetSubsetIndex"], 2, false, |e, _, a| {
+        let id = e.world()?.id(&a[0])?;
+        let (index, subset) = (a[1].as_i32()?.max(0) as usize, a[2].as_i32()?);
+        props::update_fields(e, id, |f| {
+            let mut all = f.array("m_SubsetIndices").map(<[_]>::to_vec).unwrap_or_default();
+            // Materials not yet assigned keep their own submesh.
+            while all.len() <= index {
+                all.push(managed::Value::Int(all.len() as i64));
+            }
+            all[index] = managed::Value::Int(subset.into());
+            props::set_field(f, "m_SubsetIndices", managed::Value::Array(all));
+        })?;
+        Ok(None)
+    });
     super::misc_core::bind_sorting(vm, e, RE);
     props::table(vm,e,RE,&[("reflectionProbeUsage","m_ReflectionProbeUsage",props::P::Int(1))]);
     on(vm, e, RE, &["GetClosestReflectionProbesInternal"], 1, false, |e, vm, a| {

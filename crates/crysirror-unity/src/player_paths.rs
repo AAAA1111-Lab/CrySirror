@@ -374,6 +374,8 @@ pub fn install(vm: &mut Runtime, data_dir: &str, storage: Arc<dyn ClientStorage>
     }
     for (getter, path) in [
         ("get_dataPath", format!("{GAME}/{data_dir}")),
+        // The 1.x relay target of the same property.
+        ("Internal_Get_Custom_PropDataPath", format!("{GAME}/{data_dir}")),
         (
             "get_streamingAssetsPath",
             format!("{GAME}/{data_dir}/StreamingAssets"),

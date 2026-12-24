@@ -304,6 +304,31 @@ fn components_in_parents(
     Ok(found)
 }
 
+/// Loaded objects of a type, in creation order; scene objects count when
+/// active, or always with `inactive`.
+fn find_objects(e: &Engine, vm: &mut Runtime, ty: &TypeHandle, inactive: bool) -> R<Vec<i32>> {
+            let candidates: Vec<(i32, TypeHandle)> = {
+        let w = e.world()?;
+        w.order.iter().filter_map(|&i| w.objects.get(&i).map(|o| (i, o.ty.clone()))).collect()
+    };
+    let mut found = Vec::new();
+    for (i, t) in candidates {
+        if !vm.type_assignable(&t, ty)? {
+            continue;
+        }
+        let w = e.world()?;
+        let keep = match &w.obj(i)?.kind {
+            Kind::Asset(_) => true,
+            Kind::Script(s) if s.go.is_none() => true,
+            _ => w.owner(i).is_ok_and(|g| w.go(g).is_ok_and(|g| g.scene != loader::ASSET_SCENE) && (inactive || w.active_in_hierarchy(g))),
+        };
+        if keep {
+            found.push(i);
+        }
+    }
+    Ok(found)
+}
+
 fn component_array(e: &Engine, vm: &mut Runtime, ids: &[i32], element: TypeHandle) -> R<Value> {
     let w = e.world()?;
     let values: Vec<Value> = ids.iter().filter_map(|&i| w.wrapper(i).ok()).collect();
@@ -652,26 +677,29 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared, binding_spans: Option<&super
     // `FindSceneObjectsOfType` is the obsolete name of the same query.
     on(vm, e, O, &["FindObjectsOfType", "FindSceneObjectsOfType"], 1, true, |e, vm, a| {
         let ty = type_arg(vm, &a[0])?;
-        let candidates: Vec<(i32, TypeHandle)> = {
-            let w = e.world()?;
-            w.order.iter().filter_map(|&i| w.objects.get(&i).map(|o| (i, o.ty.clone()))).collect()
-        };
-        let mut found = Vec::new();
-        for (i, t) in candidates {
-            if !vm.type_assignable(&t, &ty)? {
-                continue;
-            }
-            let w = e.world()?;
-            let keep = match &w.obj(i)?.kind {
-                Kind::Asset(_) => true,
-                Kind::Script(s) if s.go.is_none() => true,
-                _ => w.owner(i).is_ok_and(|g| w.go(g).is_ok_and(|g| g.scene != loader::ASSET_SCENE) && w.active_in_hierarchy(g)),
-            };
-            if keep {
-                found.push(i);
-            }
+        let found = find_objects(e, vm, &ty, false)?;
+        component_array(e, vm, &found, ty).map(Some)
+    });
+    on(vm, e, O, &["FindObjectsOfType"], 2, true, |e, vm, a| {
+        let ty = type_arg(vm, &a[0])?;
+        let found = find_objects(e, vm, &ty, bool_arg(&a[1])?)?;
+        component_array(e, vm, &found, ty).map(Some)
+    });
+    // FindObjectsInactive: Exclude 0, Include 1. FindObjectsSortMode: None 0,
+    // InstanceID 1.
+    on(vm, e, O, &["FindObjectsByType"], 3, true, |e, vm, a| {
+        let ty = type_arg(vm, &a[0])?;
+        let mut found = find_objects(e, vm, &ty, a[1].as_i32()? != 0)?;
+        if a[2].as_i32()? != 0 {
+            found.sort_unstable();
         }
         component_array(e, vm, &found, ty).map(Some)
+    });
+    on(vm, e, "UnityEngine.GameObject", &["GetComponentInParent"], 2, false, |e, vm, a| {
+        let ty = type_arg(vm, &a[1])?;
+        let go = id(e, &a[0])?;
+        let found = components_in_parents(e, vm, go, &ty, bool_arg(&a[2])?)?;
+        Ok(Some(e.world()?.wrapper_opt(found.first().copied())))
     });
     modern_clone::install(vm, e);
     on(vm, e, O, &["Internal_CloneSingle"], 1, true, |e, vm, a| clone_object(e, vm, &a[0], None).map(Some));
@@ -1159,7 +1187,7 @@ fn generic_components(vm: &mut Runtime, e: &Shared) {
         // supplied field as Get (RVA 0x935b50); only the missing-result
         // diagnostic flag differs. The managed out ref must become null.
         let names: &[&str] = if owner == "UnityEngine.GameObject"
-            && e.unity_version == "2019.4.9f1"
+            && super::generated_wrappers::release(&e.unity_version) >= 2019
         {
             &["GetComponentFastPath", "TryGetComponentFastPath"]
         } else {

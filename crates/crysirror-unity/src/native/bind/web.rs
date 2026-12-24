@@ -3,6 +3,7 @@
 //! are admitted and polled by the owning client at the host frame boundary.
 mod bindings;
 mod handlers;
+mod legacy_www;
 use super::{on, scenes::Operation};
 use crate::native::{Engine, R, Shared, host, math::boolean, text};
 use crysirror_core::{
@@ -121,6 +122,8 @@ struct Request {
     downloaded: u64,
     phase: Phase,
     operation: Option<isize>,
+    /// WWW.threadPriority; ThreadPriority.Normal is 2.
+    priority: i32,
 }
 enum Phase {
     Configuring,
@@ -153,6 +156,7 @@ impl Default for Request {
             downloaded: 0,
             phase: Phase::Configuring,
             operation: None,
+            priority: 2,
         }
     }
 }
@@ -466,4 +470,5 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     handlers::install(vm, e);
     handlers::install_kinds(vm, e);
     handlers::install_request_settings(vm, e);
+    legacy_www::install(vm, e);
 }

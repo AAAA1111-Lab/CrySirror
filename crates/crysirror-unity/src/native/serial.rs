@@ -327,6 +327,15 @@ fn convert_inner(
     match name.as_str() {
         // GUIStyle's native fields become its style bags; the font and the
         // state backgrounds are object references resolved here.
+        "UnityEngine.GUIStyle" if super::bind::imgui::legacy::has_field(vm, ty.assembly, ty.token, "m_Normal") => {
+            // 2.x and 3.x serialize the managed fields and copy them over.
+            let managed::Value::Struct(s) = v else { return Ok(None) };
+            let obj = construct(engine, vm, ty)?;
+            restore(engine, vm, obj, ty, s, cx, depth)?;
+            let apply = vm.find_method(ty.assembly, &name, "Apply", 0)?;
+            vm.invoke(apply, &[Value::Object(obj)])?;
+            return Ok(Some(Value::Object(obj)));
+        }
         "UnityEngine.GUIStyle" => {
             let obj = construct(engine, vm, ty)?;
             if let managed::Value::Struct(s) = v {
@@ -338,7 +347,8 @@ fn convert_inner(
             }
             return Ok(Some(Value::Object(obj)));
         }
-        "UnityEngine.AnimationCurve" | "UnityEngine.Gradient" | "UnityEngine.RectOffset" => {
+        "UnityEngine.AnimationCurve" | "UnityEngine.Gradient" | "UnityEngine.RectOffset"
+            if name != "UnityEngine.RectOffset" || !super::bind::imgui::legacy::has_field(vm, ty.assembly, ty.token, "m_Left") => {
             let obj = construct(engine, vm, ty)?;
             if let managed::Value::Struct(s) = v {
                 super::bind::values::restore_native(engine, vm, &name, obj, s)?;

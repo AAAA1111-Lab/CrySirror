@@ -93,14 +93,11 @@ struct Domain {
 }
 
 pub(super) fn install(vm: &mut Runtime, version: &str) {
-    let mask = if version.starts_with("2017.4.") {
-        1
-    } else if version.starts_with("2018.2.") {
-        2
-    } else if version.starts_with("2019.4.") {
-        4
-    } else {
-        return;
+    let mask = match super::generated_wrappers::release(version) {
+        5 | 2017 => 1,
+        2018 => 2,
+        2019 => 4,
+        _ => return,
     };
     let domain = Arc::new(Mutex::new(Domain::default()));
     for &(bits, kind, name, arity, static_call) in abi::CALLS {

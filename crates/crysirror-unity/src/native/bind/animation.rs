@@ -14,6 +14,7 @@ mod evaluation_mono;
 pub(super) use info::install_modern_queries;
 mod layers;
 mod legacy;
+mod native_event;
 mod overrides;
 mod parameters;
 mod pose;
@@ -481,6 +482,7 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     avatar::install(vm, e);
     human_pose::install(vm, e);
     clips::install(vm, e);
+    native_event::install(vm, e);
     constraints::install(vm, e);
     human_trait::install(vm, e);
     legacy::install(vm, e);

@@ -199,6 +199,14 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
     }
 }
 
+pub(super) fn state_ptr(e: &Engine, style: isize, index: i32) -> R<isize> {
+    Child::State.get(e, style, index)
+}
+
+pub(super) fn offset_ptr(e: &Engine, style: isize, index: i32) -> R<isize> {
+    Child::Offset.get(e, style, index)
+}
+
 /// Serialized GUIStyleState fields, in GetStyleStatePtr index order, and the
 /// RectOffsets in GetRectOffsetPtr order (both verified in the managed
 /// getters of the 2017.4, 2018.2 and 2019.4 IMGUI modules).

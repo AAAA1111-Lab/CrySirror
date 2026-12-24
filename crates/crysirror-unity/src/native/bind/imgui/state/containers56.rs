@@ -62,8 +62,23 @@ impl Containers {
         self.sequence = self.sequence.max(id);
     }
 
+    /// Restart an owner's id scan without making it active.
+    pub(in crate::native::bind::imgui) fn rewind(&mut self, id: i32) {
+        self.owners.entry(id).or_default().cursor = 0;
+    }
+
+    /// Allocate from a named owner, as the 2.5-3.5 id lists do.
+    pub(in crate::native::bind::imgui) fn allocate_for(&mut self, id: i32, hint: i32) -> R<i32> {
+        self.owners.entry(id).or_default();
+        self.allocate_from(Some(id), hint)
+    }
+
     pub(super) fn allocate(&mut self, hint: i32) -> R<i32> {
-        let owner = self.owner.and_then(|id| self.owners.get_mut(&id));
+        self.allocate_from(self.owner, hint)
+    }
+
+    fn allocate_from(&mut self, owner: Option<i32>, hint: i32) -> R<i32> {
+        let owner = owner.and_then(|id| self.owners.get_mut(&id));
         if let Some(owner) = owner {
             if let Some(rel) = owner.controls[owner.cursor..]
                 .iter()

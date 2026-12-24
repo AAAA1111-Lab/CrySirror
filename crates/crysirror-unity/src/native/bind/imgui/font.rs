@@ -40,8 +40,12 @@ fn metrics(e: &Engine, vm: &mut Runtime, style: isize) -> R<(Value, i32, u8)> {
     Ok((font, size, flags))
 }
 
-fn content_text(vm: &mut Runtime, content: &Value) -> R<Vec<u16>> {
+/// The text of a GUIContent, or the plain string 2.x and 3.x pass instead.
+pub(super) fn content_text(vm: &mut Runtime, content: &Value) -> R<Vec<u16>> {
     let Value::Object(o) = content else { return Ok(Vec::new()) };
+    if let Ok(units) = vm.string_value(content) {
+        return Ok(units);
+    }
     let t = vm.get_field(*o, "m_Text")?;
     Ok(if t.is_null() { Vec::new() } else { vm.string_value(&t)? })
 }

@@ -46,19 +46,35 @@ fn screen_height(e: &Engine) -> f32 {
 
 // ---- passes ----
 
-fn passes(e: &Engine, vm: &mut Runtime) -> R<[MethodHandle; 3]> {
+/// The pass bracket: the 4.x+ static calls, or the 2.x/3.x ones which take
+/// the managed event and id list.
+enum Bracket {
+    Current([MethodHandle; 3]),
+    Legacy(super::legacy::Passes),
+}
+
+fn passes(e: &Engine, vm: &mut Runtime) -> R<Bracket> {
     if let Some(m) = e.bags()?.passes.clone() {
-        return Ok(m);
+        return Ok(Bracket::Current(m));
+    }
+    if (2..=3).contains(&crate::native::bind::generated_wrappers::release(&e.unity_version))
+        && let Some(p) = super::legacy::Passes::find(e, vm)?
+    {
+        return Ok(Bracket::Legacy(p));
     }
     let u = e.managed_type(vm, "UnityEngine.GUIUtility")?;
     let ev = e.managed_type(vm, "UnityEngine.Event")?;
     let m = [
         vm.find_method(u.assembly, "UnityEngine.GUIUtility", "BeginGUI", 3)?,
         vm.find_method(u.assembly, "UnityEngine.GUIUtility", "EndGUI", 1)?,
-        vm.find_method(ev.assembly, "UnityEngine.Event", "Internal_MakeMasterEventCurrent", 1)?,
+        // The display index operand came with multi-display events.
+        match vm.find_method(ev.assembly, "UnityEngine.Event", "Internal_MakeMasterEventCurrent", 1) {
+            Ok(m) => m,
+            Err(_) => vm.find_method(ev.assembly, "UnityEngine.Event", "Internal_MakeMasterEventCurrent", 0)?,
+        },
     ];
     e.bags()?.passes = Some(m.clone());
-    Ok(m)
+    Ok(Bracket::Current(m))
 }
 
 /// Run the frame's OnGUI passes; the Repaint output replaces the presented list.
@@ -75,8 +91,11 @@ pub(crate) fn on_gui(e: &Engine, vm: &mut Runtime) -> R<()> {
         return Ok(());
     }
     let methods = passes(e, vm)?;
-    let master = methods[2].clone();
-    crate::native::lifecycle::guarded(e, vm, "Event.Internal_MakeMasterEventCurrent", |vm| vm.invoke(master, &[Value::I32(0)]))?;
+    if let Bracket::Current(methods) = &methods {
+        let master = methods[2].clone();
+        let args = master_arguments(vm, &master)?;
+        crate::native::lifecycle::guarded(e, vm, "Event.Internal_MakeMasterEventCurrent", |vm| vm.invoke(master, args))?;
+    }
     let h = screen_height(e);
     let input = e.input()?.clone();
     let mouse = Vec2::new(input.mouse.x, h - input.mouse.y);
@@ -110,9 +129,14 @@ pub(crate) fn on_gui(e: &Engine, vm: &mut Runtime) -> R<()> {
     Ok(())
 }
 
-type Runner<'a> = &'a mut dyn FnMut(&Engine, &mut Runtime, i32) -> R<()>;
+fn master_arguments(vm: &Runtime, master: &MethodHandle) -> R<&'static [Value]> {
+    let arity = vm.assembly(master.assembly)?.method(master.token)?.signature.params.len();
+    Ok(&[Value::I32(0)][..arity])
+}
 
-fn pass(e: &Engine, vm: &mut Runtime, scripts: &[i32], m: &[MethodHandle; 3], d: event::Delivery, mouse: Vec2, run: Runner) -> R<()> {
+type Runner<'a> = &'a mut dyn FnMut(&Engine, &mut Runtime, i32) -> R<bool>;
+
+fn pass(e: &Engine, vm: &mut Runtime, scripts: &[i32], m: &Bracket, d: event::Delivery, mouse: Vec2, run: Runner) -> R<()> {
     let repaint = d.raw_type == REPAINT;
     let mut order: Vec<(i32, i32)> = {
         let g = gui(e)?;
@@ -132,18 +156,43 @@ fn pass(e: &Engine, vm: &mut Runtime, scripts: &[i32], m: &[MethodHandle; 3], d:
         }
     }
     let result = (|| -> R<()> {
+        // Input reaches the 2.x/3.x windows before any script.
+        if let Bracket::Legacy(p) = m
+            && !repaint
+        {
+            super::legacy::Passes::prime(e, vm, d, mouse)?;
+            reset_draw_state(e, 0)?;
+            let eaten = p.begin_windows(e, vm)?;
+            if eaten && d.raw_type != LAYOUT {
+                return Ok(());
+            }
+        }
         for (depth, id) in order {
             if id != 0 && !crate::native::lifecycle::receives(e, id)? {
                 continue;
             }
+            reset_draw_state(e, depth)?;
+            let m = match m {
+                Bracket::Current(m) => m,
+                Bracket::Legacy(p) => {
+                    super::legacy::Passes::prime(e, vm, d, mouse)?;
+                    crate::native::lifecycle::guarded(e, vm, "GUIUtility.BeginGUI", |vm| p.begin(e, vm, id).map(|()| None))?;
+                    if run(e, vm, id)? {
+                        p.unwind(vm)?;
+                    } else {
+                        crate::native::lifecycle::guarded(e, vm, "GUIUtility.EndGUI", |vm| p.end(e, vm, id, true, false).map(|()| None))?;
+                    }
+                    let mut g = gui(e)?;
+                    let depth = g.depth;
+                    g.depths.insert(id, depth);
+                    drop(g);
+                    if !repaint && d.raw_type != LAYOUT && super::legacy::Passes::event_type(e, vm)? == USED {
+                        return Ok(());
+                    }
+                    continue;
+                }
+            };
             event::prime(e, d, mouse)?;
-            {
-                let mut g = gui(e)?;
-                g.depth = depth;
-                g.matrix = Mat4::IDENTITY;
-                g.clips.clear();
-                g.gui_material = false;
-            }
             let (begin, end) = (m[0].clone(), m[1].clone());
             crate::native::lifecycle::guarded(e, vm, "GUIUtility.BeginGUI", |vm| vm.invoke(begin, &[Value::I32(0), Value::I32(id), Value::I32(1)]))?;
             run(e, vm, id)?;
@@ -157,6 +206,11 @@ fn pass(e: &Engine, vm: &mut Runtime, scripts: &[i32], m: &[MethodHandle; 3], d:
                 break;
             }
         }
+        if let Bracket::Legacy(p) = m {
+            super::legacy::Passes::prime(e, vm, d, mouse)?;
+            reset_draw_state(e, 0)?;
+            p.end_windows(e, vm)?;
+        }
         Ok(())
     })();
     let mut g = gui(e)?;
@@ -168,19 +222,30 @@ fn pass(e: &Engine, vm: &mut Runtime, scripts: &[i32], m: &[MethodHandle; 3], d:
     result
 }
 
-fn run_script(e: &Engine, vm: &mut Runtime, id: i32) -> R<()> {
+fn reset_draw_state(e: &Engine, depth: i32) -> R<()> {
+    let mut g = gui(e)?;
+    g.depth = depth;
+    g.matrix = Mat4::IDENTITY;
+    g.clips.clear();
+    g.scissor = None;
+    g.gui_material = false;
+    Ok(())
+}
+
+/// Run a script's OnGUI; true when `ExitGUIException` ended it.
+fn run_script(e: &Engine, vm: &mut Runtime, id: i32) -> R<bool> {
     let (wrapper, ty) = {
         let w = e.world()?;
-        let Ok(o) = w.obj(id) else { return Ok(()) };
+        let Ok(o) = w.obj(id) else { return Ok(false) };
         (o.wrapper.object(), o.ty.clone())
     };
-    let Some(method) = e.message(vm, &ty, "OnGUI")? else { return Ok(()) };
+    let Some(method) = e.message(vm, &ty, "OnGUI")? else { return Ok(false) };
     match vm.invoke(method, &[Value::Object(wrapper)]) {
-        Ok(_) => Ok(()),
-        Err(Error::Managed { type_name, .. }) if type_name == "UnityEngine.ExitGUIException" => Ok(()),
+        Ok(_) => Ok(false),
+        Err(Error::Managed { type_name, .. }) if type_name == "UnityEngine.ExitGUIException" => Ok(true),
         Err(err @ Error::Managed { .. }) => {
             crate::native::lifecycle::guarded_with(e, vm, |vm| format!("{}.OnGUI", vm.type_name(&ty).unwrap_or_default()), |_| Err(err))?;
-            Ok(())
+            Ok(false)
         }
         Err(err) => Err(err),
     }
@@ -197,7 +262,7 @@ fn to_screen(g: &Gui, h: f32, p: Vec2) -> Vec2 {
 
 /// The innermost GUIClip rect in bottom-left screen pixels.
 fn clip_rect(g: &Gui, h: f32) -> Option<Clip> {
-    let c = g.clips.last()?;
+    let c = g.scissor.as_ref().or(g.clips.last())?;
     let a = g.matrix.transform_point3(Vec3::new(c[0], c[1], 0.0));
     let b = g.matrix.transform_point3(Vec3::new(c[0] + c[2], c[1] + c[3], 0.0));
     Some([a.x.min(b.x), h - a.y.max(b.y), a.x.max(b.x), h - a.y.min(b.y)])
@@ -299,6 +364,16 @@ fn color_value(e: &Engine, vm: &mut Runtime, v: &Value) -> R<Vec4> {
 fn draw_texture(e: &Engine, vm: &mut Runtime, args: &Value) -> R<()> {
     let args = crate::native::math::deref(vm, args)?;
     let field = |vm: &Runtime, n: &str| get_field(vm, &args, n);
+    let border = ["leftBorder", "rightBorder", "topBorder", "bottomBorder"].map(|n| field(vm, n).ok().and_then(|v| v.as_i32().ok()).unwrap_or(0));
+    let (screen, source, color) = (field(vm, "screenRect")?, field(vm, "sourceRect")?, field(vm, "color")?);
+    let texture = field(vm, "texture")?;
+    let material = field(vm, "mat").unwrap_or(Value::Null);
+    draw_texture_parts(e, vm, [&screen, &source], border, Some(&color), &texture, &material)
+}
+
+/// The operands of `Graphics.DrawTexture`; no colour is the neutral grey
+/// its shorter C# overloads pass.
+fn draw_texture_parts(e: &Engine, vm: &mut Runtime, rects: [&Value; 2], border: [i32; 4], color: Option<&Value>, texture: &Value, material: &Value) -> R<()> {
     let gui_material = std::mem::take(&mut gui(e)?.gui_material);
     let (in_gui, repaint) = {
         let g = gui(e)?;
@@ -310,12 +385,13 @@ fn draw_texture(e: &Engine, vm: &mut Runtime, args: &Value) -> R<()> {
         }
         return Ok(());
     }
-    let screen = { let v = field(vm, "screenRect")?; e.layouts.rect(vm, &v)? };
-    let source = { let v = field(vm, "sourceRect")?; e.layouts.rect(vm, &v)? };
-    let border = ["leftBorder", "rightBorder", "topBorder", "bottomBorder"].map(|n| field(vm, n).ok().and_then(|v| v.as_i32().ok()).unwrap_or(0));
-    let mut color = { let v = field(vm, "color")?; color_value(e, vm, &v)? };
-    let texture = e.world()?.try_id(&field(vm, "texture")?);
-    let material = field(vm, "mat").unwrap_or(Value::Null);
+    let screen = e.layouts.rect(vm, rects[0])?;
+    let source = e.layouts.rect(vm, rects[1])?;
+    let mut color = match color {
+        Some(v) => color_value(e, vm, v)?,
+        None => Vec4::splat(0.5),
+    };
+    let texture = e.world()?.try_id(texture);
     if material.is_null() && !gui_material {
         color = (color * 2.0).min(Vec4::ONE);
     }
@@ -487,15 +563,28 @@ pub(super) fn draw_style(e: &Engine, vm: &mut Runtime, style: isize, content: &V
     draw_style_selection(e, vm, style, content, s, None)
 }
 
-struct Selection {
-    active: usize,
-    anchor: usize,
-    cursor_color: [f32;4],
-    highlight: [f32;4],
-    composition: bool,
+pub(super) struct Selection {
+    pub active: usize,
+    pub anchor: usize,
+    pub cursor_color: [f32;4],
+    pub highlight: [f32;4],
+    pub composition: bool,
 }
 
 fn draw_style_selection(e: &Engine, vm: &mut Runtime, style: isize, content: &Value,
+    s: StyleDraw, selection: Option<Selection>) -> R<()> {
+    let image = match content {
+        Value::Object(o) => {
+            let image = vm.get_field(*o, "m_Image")?;
+            e.world()?.try_id(&image)
+        }
+        _ => None,
+    };
+    draw_parts(e, vm, style, content, image, s, selection)
+}
+
+/// `content` is a GUIContent, or the bare text with its image beside it.
+pub(super) fn draw_parts(e: &Engine, vm: &mut Runtime, style: isize, content: &Value, image: Option<i32>,
     s: StyleDraw, selection: Option<Selection>) -> R<()> {
     let (in_gui, repaint, gui_color, background_color, content_color, enabled) = {
         let g = gui(e)?;
@@ -529,7 +618,7 @@ fn draw_style_selection(e: &Engine, vm: &mut Runtime, style: isize, content: &Va
         let polys = nine_slice(&g, h, r, [0.0, 0.0, 1.0, 1.0], border, size, color);
         record(&mut g, h, Some(tex), polys);
     }
-    if content.is_null() {
+    if content.is_null() && image.is_none() {
         return Ok(());
     }
     if let Some(sel) = selection.filter(|_| s.focus) {
@@ -538,13 +627,7 @@ fn draw_style_selection(e: &Engine, vm: &mut Runtime, style: isize, content: &Va
         }
         super::font::draw_cursor(e, vm, style, s.rect, content, sel.active, sel.cursor_color)?;
     }
-    let obj = content.as_object()?;
-    let label = match vm.get_field(obj, "m_Text")? {
-        Value::Null => String::new(),
-        t => crate::native::text(vm, &t)?,
-    };
-    let image = vm.get_field(obj, "m_Image")?;
-    let image = e.world()?.try_id(&image);
+    let label = String::from_utf16_lossy(&super::font::content_text(vm, content)?);
     let p = offset(e, style, 2)?;
     let shift = property(e, style, "contentOffset")?;
     let shift = if shift.is_null() { Vec2::ZERO } else { e.layouts.vec2(vm, &shift)? };
@@ -691,10 +774,22 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
         install_painter_2019(vm, e);
     }
     painter::install(vm,e);
-    on(vm, e, "UnityEngine.Graphics", &["Internal_DrawTexture"], 1, true, |e, vm, a| {
+    on(vm, e, "UnityEngine.Graphics", if super::super::generated_wrappers::release(&e.unity_version) <= 5 { &["DrawTexture", "Internal_DrawTexture"] } else { &["Internal_DrawTexture"] }, 1, true, |e, vm, a| {
         draw_texture(e, vm, &a[0])?;
         Ok(None)
     });
+    // 2.0 has no colour operand; 2.1-2.6 pass every operand by value.
+    for arity in [8usize, 9] {
+        if crate::native::bind::native_entry(vm, crate::native::bind::engine_module(vm), "UnityEngine.Graphics", "DrawTexture", arity).is_none() {
+            continue;
+        }
+        on(vm, e, "UnityEngine.Graphics", &["DrawTexture"], arity, true, move |e, vm, a| {
+            let border = [a[3].as_i32()?, a[4].as_i32()?, a[5].as_i32()?, a[6].as_i32()?];
+            let color = (arity == 9).then(|| &a[7]);
+            draw_texture_parts(e, vm, [&a[0], &a[2]], border, color, &a[1], &a[arity - 1])?;
+            Ok(None)
+        });
+    }
     on(vm, e, "UnityEngine.GUIUtility", &["Internal_GetDefaultSkin"], 1, true, |e, vm, _| default_skin(e, vm).map(Some));
 
     const GS: &str = "UnityEngine.GUIStyle";
@@ -866,8 +961,11 @@ pub(crate) mod test_hooks {
     /// Layout and a Repaint pass.
     pub(crate) fn layout_and_repaint(e: &Engine, vm: &mut Runtime, f: &mut dyn FnMut(&Engine, &mut Runtime) -> R<()>) -> R<()> {
         let m = passes(e, vm)?;
-        vm.invoke(m[2].clone(), &[Value::I32(0)])?;
-        let mut run = |e: &Engine, vm: &mut Runtime, _: i32| f(e, vm);
+        if let Bracket::Current(m) = &m {
+            let args = master_arguments(vm, &m[2])?;
+            vm.invoke(m[2].clone(), args)?;
+        }
+        let mut run = |e: &Engine, vm: &mut Runtime, _: i32| f(e, vm).map(|()| false);
         for ty in [LAYOUT, REPAINT] {
             pass(e, vm, &[0], &m, event::Delivery { raw_type: ty, ..Default::default() }, Vec2::ZERO, &mut run)?;
         }

@@ -257,6 +257,33 @@ fn uivertex(e: &Engine, vm: &mut Runtime, v: &Value) -> R<Vec<(String, Value)>> 
     Ok(out)
 }
 
+/// Screen point over a rectangle shrunk by `pad` (left, bottom, right, top).
+pub(super) fn contains(e: &Engine, vm: &mut Runtime, rect: &Value, point: &Value, cam: &Value, pad: [f32; 4]) -> R<bool> {
+    let p = e.layouts.vec2(vm, point)?;
+    let tr = e.world()?.id(rect)?;
+    let (m, r) = {
+        let w = e.world()?;
+        (w.world_matrix(tr)?, w.rect(tr))
+    };
+    let local = if let Some(c) = e.world()?.try_id(cam) {
+        let v = super::camera::view(e, c)?;
+        // Intersect the screen ray with the rect's plane.
+        let near = v.screen_to_world(Vec3::new(p.x, p.y, 0.0));
+        let far = v.screen_to_world(Vec3::new(p.x, p.y, 1.0));
+        let inv = m.inverse();
+        let (a, b) = (inv.transform_point3(near), inv.transform_point3(far));
+        let d = b - a;
+        if d.z.abs() < 1e-9 {
+            return Ok(false);
+        }
+        let t = -a.z / d.z;
+        a + d * t
+    } else {
+        m.inverse().transform_point3(Vec3::new(p.x, p.y, 0.0))
+    };
+    Ok(local.x >= r[0] + pad[0] && local.y >= r[1] + pad[1] && local.x <= r[0] + r[2] - pad[2] && local.y <= r[1] + r[3] - pad[3])
+}
+
 pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     const CV: &str = "UnityEngine.Canvas";
     canvas_sort_native::install(vm, e);
@@ -557,33 +584,8 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     canvas_group_native::install(vm, e);
 
     const RU: &str = "UnityEngine.RectTransformUtility";
-    let contains = |e: &Engine, vm: &mut Runtime, rect: &Value, point: &Value, cam: &Value| -> R<bool> {
-        let p = e.layouts.vec2(vm, point)?;
-        let tr = e.world()?.id(rect)?;
-        let (m, r) = {
-            let w = e.world()?;
-            (w.world_matrix(tr)?, w.rect(tr))
-        };
-        let local = if let Some(c) = e.world()?.try_id(cam) {
-            let v = super::camera::view(e, c)?;
-            // Intersect the screen ray with the rect's plane.
-            let near = v.screen_to_world(Vec3::new(p.x, p.y, 0.0));
-            let far = v.screen_to_world(Vec3::new(p.x, p.y, 1.0));
-            let inv = m.inverse();
-            let (a, b) = (inv.transform_point3(near), inv.transform_point3(far));
-            let d = b - a;
-            if d.z.abs() < 1e-9 {
-                return Ok(false);
-            }
-            let t = -a.z / d.z;
-            a + d * t
-        } else {
-            m.inverse().transform_point3(Vec3::new(p.x, p.y, 0.0))
-        };
-        Ok(local.x >= r[0] && local.y >= r[1] && local.x <= r[0] + r[2] && local.y <= r[1] + r[3])
-    };
-    on(vm, e, RU, &["INTERNAL_CALL_RectangleContainsScreenPoint"], 3, true, move |e, vm, a| Ok(boolean(contains(e, vm, &a[0], &a[1], &a[2])?)));
-    on(vm, e, RU, &["PointInRectangle_Injected"], 3, true, move |e, vm, a| Ok(boolean(contains(e, vm, &a[1], &a[0], &a[2])?)));
+    on(vm, e, RU, &["INTERNAL_CALL_RectangleContainsScreenPoint"], 3, true, move |e, vm, a| Ok(boolean(contains(e, vm, &a[0], &a[1], &a[2], [0.0; 4])?)));
+    on(vm, e, RU, &["PointInRectangle_Injected"], 3, true, move |e, vm, a| Ok(boolean(contains(e, vm, &a[1], &a[0], &a[2], [0.0; 4])?)));
     let adjust_point = |e: &Engine, vm: &mut Runtime, p: &Value, out: &Value| -> R<Option<Value>> {
         let v = e.layouts.vec2(vm, p)?;
         e.layouts.put_vec2(vm, out, v)?;

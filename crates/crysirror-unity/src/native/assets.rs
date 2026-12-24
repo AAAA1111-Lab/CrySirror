@@ -475,7 +475,11 @@ impl Files {
         let source = &self.files[src.file];
         let file = &source.file;
         let release = self.historical_main_data.as_deref();
-        let format8 = file.format == 8 && release.is_some_and(legacy3::exact_release);
+        let format8 = file.format == 8 && release.is_some_and(|v| {
+            legacy3::exact_release(v)
+                || (matches!(v, legacy3::UNITY_32 | legacy3::UNITY_33)
+                    && source.bundle.is_none() && source.is_original_builtin_mesh(v))
+        });
         let layout = if self.original_stock_mesh5(src) {
             Some(HistoricalMeshLayout::Unity5)
         } else if self.original_stock_mesh35(src) {
@@ -603,7 +607,11 @@ impl Files {
                     && !f.file.big_endian
                     && f.file.unity_version == "3.5.3f3"
                     && info.class_id == crate::class_id::MONO_SCRIPT)
-                || (info.class_id == crate::class_id::MESH && f.is_original_builtin_mesh(release)))
+                || (f.is_original_builtin_mesh(release)
+                    && (info.class_id == crate::class_id::MESH
+                        || (matches!(release, legacy3::UNITY_32 | legacy3::UNITY_33)
+                            && f.bundle.is_none()
+                            && matches!(info.class_id, crate::class_id::MATERIAL | 48)))))
         {
             anyhow::ensure!(info.size <= 65 << 20, "Unity mainData object exceeds byte budget");
             return legacy3::decode_main_data_layout(info.class_id, &f.file.bytes(&info)?, release)

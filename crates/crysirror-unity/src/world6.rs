@@ -52,6 +52,19 @@ pub struct UnityMaterial {
     pub render_queue: i32,
 }
 
+/// The combined-mesh submeshes of a statically batched renderer. Releases
+/// through 5.4 list one submesh per material, numbered consecutively.
+fn static_batch(f: &crate::managed::Fields) -> (usize, usize) {
+    if let Some(s) = f.fields("m_StaticBatchInfo") {
+        return (s.int("firstSubMesh").unwrap_or(0) as usize, s.int("subMeshCount").unwrap_or(0) as usize);
+    }
+    let subsets = f.array("m_SubsetIndices").unwrap_or(&[]);
+    match subsets.first() {
+        Some(Value::Int(first)) => (*first as usize, subsets.len()),
+        _ => (0, 0),
+    }
+}
+
 fn xy(v: Option<&Value>, default: [f32; 2]) -> [f32; 2] {
     match v {
         Some(Value::Struct(s)) => [s.float("x").map_or(default[0], |x| x as f32), s.float("y").map_or(default[1], |y| y as f32)],
@@ -806,7 +819,7 @@ fn assemble(scene: &Scene6, file: &str, roots: &[usize], assets: &mut dyn SceneA
                     ids.push(material(assets, &mut chunk, &mut report, nf, *p, &sides, binding)?);
                 }
             }
-            let (first, count) = r.fields.fields("m_StaticBatchInfo").map(|s| (s.int("firstSubMesh").unwrap_or(0) as usize, s.int("subMeshCount").unwrap_or(0) as usize)).unwrap_or((0, 0));
+            let (first, count) = static_batch(&r.fields);
             let (holder, range) = if count > 0 {
                 // Static batch: world-space vertices of the combined mesh,
                 // drawn under an identity root.

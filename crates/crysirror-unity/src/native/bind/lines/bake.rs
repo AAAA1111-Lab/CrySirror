@@ -16,6 +16,17 @@ pub(super) fn width_multiplier(f: &Fields) -> f32 {
         .unwrap_or(1.) as f32
 }
 
+pub(super) fn width_line(start: f32, end: f32) -> values::Curve {
+    let slope = end - start;
+    let key = |time, value| values::Key { time, value, in_tangent: slope, out_tangent: slope, mode: 0, in_weight: 0., out_weight: 0. };
+    values::Curve { keys: vec![key(0., start), key(1., end)], ..Default::default() }
+}
+
+pub(super) fn color_line(start: &[f32], end: &[f32]) -> GradientData {
+    let rgb = |c: &[f32]| [c[0], c[1], c[2]];
+    GradientData { colors: vec![(rgb(start), 0.), (rgb(end), 1.)], alphas: vec![(start[3], 0.), (end[3], 1.)], mode: 0 }
+}
+
 struct Ribbon {
     width: f32,
     curve: values::Curve,
@@ -40,10 +51,19 @@ impl Ribbon {
         let curve = parameters
             .and_then(|p| p.fields("widthCurve"))
             .map(values::curve_from_fields)
+            .or_else(|| {
+                // Through 5.4 a line had two widths, not a curve.
+                let width = |name| props::num(parameters.and_then(|p| p.get(name))).map(|w| w as f32);
+                Some(width_line(width("startWidth")?, width("endWidth")?))
+            })
             .unwrap_or_default();
         let color = parameters
             .and_then(|p| p.fields("colorGradient"))
             .map(values::gradient_from_fields)
+            .or_else(|| {
+                let color = |name| parameters.and_then(|p| props::floats(p.get(name), 4)).filter(|c| c.len() == 4);
+                Some(color_line(&color("m_StartColor")?, &color("m_EndColor")?))
+            })
             .unwrap_or_default();
         Self {
             width: width_multiplier(f),

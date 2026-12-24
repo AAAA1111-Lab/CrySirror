@@ -1,6 +1,24 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::*;
 
+/// Unity 5.2 appended QueryTriggerInteraction to every query; earlier calls
+/// always follow the project setting, which is its zero value.
+fn on(
+    vm: &mut Runtime,
+    e: &Shared,
+    owner: &str,
+    names: &[&str],
+    arity: usize,
+    is_static: bool,
+    f: impl Fn(&Engine, &mut Runtime, &[Value]) -> R<Option<Value>> + Send + Sync + Clone + 'static,
+) {
+    if names.iter().all(|n| n.starts_with("INTERNAL_CALL_")) {
+        super::super::on_defaulted(vm, e, owner, names, arity, is_static, &[0], f);
+    } else {
+        super::super::on(vm, e, owner, names, arity, is_static, f);
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Output {
     Test,

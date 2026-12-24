@@ -476,6 +476,29 @@ pub(crate) fn render_mode(f: &Fields, mean_energy: f32) -> (crysirror_vfx::Facin
     (facing, columns, rows, frames, fps)
 }
 
+/// Add one particle: `values` are position, velocity and colour,
+/// `scalars` size, energy, rotation and angular velocity.
+fn emit_one(e: &Engine, vm: &mut Runtime, id: i32, values: [&Value; 3], scalars: [f32; 4]) -> R<()> {
+    step(e, vm, id, None)?;
+    let c = e.layouts.read(vm, "UnityEngine.Color", values[2])?;
+    let [size, energy, rotation, angular_velocity] = scalars;
+    let p = Particle {
+        position: e.layouts.vec3(vm, values[0])?,
+        velocity: e.layouts.vec3(vm, values[1])?,
+        size,
+        rotation,
+        angular_velocity,
+        energy,
+        start_energy: energy,
+        color: [c[0], c[1], c[2], c[3]],
+    };
+    with_emitter(e, id, |em| {
+        em.particles.push(p);
+        em.revision += 1;
+    })?;
+    Ok(())
+}
+
 pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     props::table(vm, e, PE, &[
         ("emit", "m_Emit", P::Bool(true)),
@@ -544,26 +567,18 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     });
     on(vm, e, PE, &["Emit3"], 1, false, |e, vm, a| {
         let id = e.world()?.id(&a[0])?;
-        step(e, vm, id, None)?;
         let args = crate::native::math::deref(vm, &a[1])?;
         let get = |vm: &Runtime, n: &str| super::super::extras::get_field(vm, &args, n);
+        let scalars = [f32_arg(&get(vm, "size")?)?, f32_arg(&get(vm, "energy")?)?, f32_arg(&get(vm, "rotation")?)?, f32_arg(&get(vm, "angularVelocity")?)?];
         let (pos, vel, col) = (get(vm, "pos")?, get(vm, "velocity")?, get(vm, "color")?);
-        let c = e.layouts.read(vm, "UnityEngine.Color", &col)?;
-        let energy = f32_arg(&get(vm, "energy")?)?;
-        let p = Particle {
-            position: e.layouts.vec3(vm, &pos)?,
-            velocity: e.layouts.vec3(vm, &vel)?,
-            size: f32_arg(&get(vm, "size")?)?,
-            rotation: f32_arg(&get(vm, "rotation")?)?,
-            angular_velocity: f32_arg(&get(vm, "angularVelocity")?)?,
-            energy,
-            start_energy: energy,
-            color: [c[0], c[1], c[2], c[3]],
-        };
-        with_emitter(e, id, |em| {
-            em.particles.push(p);
-            em.revision += 1;
-        })?;
+        emit_one(e, vm, id, [&pos, &vel, &col], scalars)?;
+        Ok(None)
+    });
+    // Through 2.6 particles have no rotation and the operands are passed
+    // by value: position, velocity, size, energy, colour.
+    on(vm, e, PE, &["Emit3"], 5, false, |e, vm, a| {
+        let id = e.world()?.id(&a[0])?;
+        emit_one(e, vm, id, [&a[1], &a[2], &a[5]], [f32_arg(&a[3])?, f32_arg(&a[4])?, 0.0, 0.0])?;
         Ok(None)
     });
     on(vm, e, PE, &["Simulate"], 1, false, |e, vm, a| {

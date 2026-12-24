@@ -69,6 +69,15 @@ host. Both SceneUtility queries use the ordered paths in BuildSettings.
 Managed execution uses the game CLR profile with explicit Unity bindings.
 For Unity 2017.4 through 2019.4, see the Mono player validation for installed-game runs, original managed API checks and remaining coverage.
 
+A handler is written once for an operation and registered through
+`native/bind/mod.rs`, which finds the declaration this framework really has:
+the verified 1.x relay (`early_wrappers.rs`), the by-reference or returning
+form of 2.x–2022 (`native_forms.rs`), or the generated managed wrapper of
+2023.1 and later (`generated_wrappers.rs`). Calls that were renamed or took
+other operands are arranged in `historical_calls/`, `historical_names.rs` and
+`modern_calls.rs`. A callee that cannot be identified stays unbound, and an
+unbound call fails with its name.
+
 ### Mono player native subsystems
 
 These Unity 2017.4–2019.4 internal-call families are adopt-mode

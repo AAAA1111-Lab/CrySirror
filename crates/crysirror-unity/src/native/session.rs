@@ -168,6 +168,7 @@ impl Managers {
             fonts: Default::default(),
             player_loop: Default::default(),
             auto: Default::default(),
+            wrappers: Default::default(),
             command_buffers: Default::default(),
             animators: Default::default(),
             nav_settings: Mutex::new(nav_settings),
@@ -649,7 +650,8 @@ fn icall_report(vm: &Runtime, engine: &Engine, missing: Option<&std::path::Path>
                     continue;
                 }
                 let arity = method.signature.params.len();
-                let found = vm.has_any_binding(&owner, &method.name, arity, !method.signature.has_this);
+                let found = vm.has_any_binding(&owner, &method.name, arity, !method.signature.has_this)
+                    || bind::generated_wrappers::covered(vm, asm, &ty.methods, &owner, method);
                 let unavailable = bind::player_stubs::known_native_unavailable(
                     engine, &asm.module_name, asm.module_version_id, token,
                 );

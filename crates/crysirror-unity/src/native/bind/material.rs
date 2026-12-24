@@ -113,7 +113,7 @@ pub(crate) fn material(e: &Engine, vm: &mut Runtime, id: i32) -> R<std::sync::Ar
 }
 
 /// Default values and property existence come from the assigned shader.
-fn declared_property(e: &Engine, material: &MaterialData, name: &str) -> R<Option<(i64, [f32; 4])>> {
+pub(super) fn declared_property(e: &Engine, material: &MaterialData, name: &str) -> R<Option<(i64, [f32; 4])>> {
     let Some(shader) = material.shader else { return Ok(None) };
     let info = introspection::info(e, shader)?;
     Ok(info.properties.iter().find(|p| p.name == name).map(|p| (p.ty, p.default)))
@@ -1023,6 +1023,16 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         pages::attach(&engine,vm,id,&a[6])?;
             Ok(None)
         });
+    // Through 4.1: no native texture, and before 3.5 no linear flag.
+    for arity in [5, 6] {
+        on(vm, e, T2, &["Internal_Create"], arity, true, |e, vm, a| {
+            let (w, h) = (a[1].as_i32()?, a[2].as_i32()?);
+            let id = create_texture(e, vm, &a[0], w, h, a[3].as_i32()?)?;
+            set_transfer(e, id, !a.get(5).map(bool_arg).transpose()?.unwrap_or(false))?;
+            mips::set_count(e, id, w, h, -1, bool_arg(&a[4])?)?;
+            Ok(None)
+        });
+    }
     // 2018+: Internal_CreateImpl(mono, w, h, mipCount, format, flags, nativeTex).
     on(vm, e, T2, &["Internal_CreateImpl"], 7, true, |e, vm, a| {
         let id = create_texture(e, vm, &a[0], a[1].as_i32()?, a[2].as_i32()?, super::graphics_format::texture_id(a[4].as_i32()?)?)?;

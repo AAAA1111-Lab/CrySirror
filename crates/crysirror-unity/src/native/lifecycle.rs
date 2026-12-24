@@ -498,7 +498,8 @@ fn wait_for(engine: &Engine, vm: &mut Runtime, owner: i32, v: Option<Value>) -> 
     if !ty.is_builtin() && engine.derives(vm, &ty, "UnityEngine.CustomYieldInstruction")? {
         return Ok(Wait::Custom(vm.root(o)?));
     }
-    if !ty.is_builtin() && engine.derives(vm, &ty, "UnityEngine.AsyncOperation")? {
+    // WWW became a CustomYieldInstruction in 5.3; it was awaited before that.
+    if !ty.is_builtin() && (engine.derives(vm, &ty, "UnityEngine.AsyncOperation")? || engine.derives(vm, &ty, "UnityEngine.WWW")?) {
         return Ok(Wait::Custom(vm.root(o)?));
     }
     if !ty.is_builtin() && find_method(vm, &ty, &["MoveNext"])?.is_some() {

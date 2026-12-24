@@ -14,6 +14,8 @@ use glam::Vec3;
 use std::collections::HashMap;
 use std::sync::Mutex;
 
+mod legacy;
+
 const T: &str = "UnityEngine.Terrain";
 const TD: &str = "UnityEngine.TerrainData";
 const CLASS_TERRAIN: i32 = 218;
@@ -306,6 +308,7 @@ fn copy_active(e: &Engine, id: i32, (rx, ry, rw, rh): (i32, i32, i32, i32), (dx,
 
 pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     install_rest(vm, e);
+    legacy::install(vm, e);
     fn me(e: &Engine, a: &[Value]) -> R<i32> { e.world()?.id(&a[0]) }
     // ---- Terrain ----
     on(vm, e, T, &["get_activeTerrains"], 0, true, |e, vm, _| {
@@ -611,7 +614,12 @@ fn store_trees(e: &Engine, vm: &mut Runtime, id: i32, values: Vec<Value>) -> R<(
 }
 
 fn tree_field(vm: &Runtime, v: &Value, name: &str) -> R<Value> {
-    super::extras::get_field(vm, v, name)
+    // Fields through 5.x are private: `m_Position`, `m_Index`.
+    super::extras::get_field(vm, v, name).or_else(|error| match name {
+        "position" => super::extras::get_field(vm, v, "m_Position"),
+        "prototypeIndex" => super::extras::get_field(vm, v, "m_Index"),
+        _ => Err(error),
+    })
 }
 
 /// Remove trees within `radius` (normalized) of `position` (normalized xz)

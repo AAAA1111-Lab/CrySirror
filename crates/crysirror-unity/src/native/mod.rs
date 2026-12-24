@@ -121,6 +121,7 @@ pub(crate) struct Engine {
     pub fonts: Mutex<bind::text::Fonts>,
     pub player_loop: Mutex<bind::playerloop::Loop>,
     pub auto: Mutex<bind::auto::Statics>,
+    pub wrappers: Mutex<bind::generated_wrappers::Plans>,
     pub command_buffers: Mutex<bind::commandbuffer::Buffers>,
     pub animators: Mutex<bind::animation::Animators>,
     pub particles: Mutex<bind::particles::Particles>,
@@ -192,6 +193,10 @@ impl Engine {
         let Some(ty) = crate::player_resources::managed_type(vm, name, None)
             .ok()
             .or_else(|| vm.assemblies().find_map(|(id, _)| vm.find_type(id, name).ok()))
+            .or_else(|| {
+                let old = bind::native_forms::historical_type(name)?;
+                crate::player_resources::managed_type(vm, &old, None).ok()
+            })
         else {
             return Ok(None);
         };

@@ -9,7 +9,7 @@ pub(super) mod vertex_lights_56;
 mod copy;
 pub(crate) mod offscreen;
 pub(super) use offscreen::render_meshes_to_target;
-use super::on;
+use super::{on, on_defaulted};
 use crate::native::{
     Engine, R, Shared,
     gfx::Pixels,
@@ -257,9 +257,22 @@ fn render_buffer_target(vm: &mut Runtime, v: &Value) -> R<Option<i32>> {
 
 fn queue(e: &Engine, vm: &mut Runtime, mesh: &Value, submesh: i32, matrix: Mat4, material: &Value, layer: i32, camera: &Value) -> R<()> {
     let Some(mesh) = id_of(e, mesh)? else { return Ok(()) };
-    let call = DrawCall { mesh, submesh, matrix, material: id_of(e, material)?, layer, camera: id_of(e, camera)? };
     let _ = vm;
-    e.gfx()?.draw_queue.push(call);
+    let (material, camera) = (id_of(e, material)?, id_of(e, camera)?);
+    // An index of -1 is the whole mesh.
+    let submeshes = if submesh < 0 { 0..super::mesh::mesh(e, mesh)?.submeshes.len().max(1) as i32 } else { submesh..submesh + 1 };
+    let queued = &mut e.gfx()?.draw_queue;
+    queued.extend(submeshes.map(|submesh| DrawCall { mesh, submesh, matrix, material, layer, camera }));
+    Ok(())
+}
+
+/// Draw with the material whose pass was last set.
+fn queue_now(e: &Engine, mesh: &Value, submesh: i32, matrix: Mat4) -> R<()> {
+    let Some(mesh) = id_of(e, mesh)? else { return Ok(()) };
+    let submeshes = if submesh < 0 { 0..super::mesh::mesh(e, mesh)?.submeshes.len().max(1) as i32 } else { submesh..submesh + 1 };
+    let mut g = e.gfx()?;
+    let material = g.gl.pass_material;
+    g.draw_queue.extend(submeshes.map(|submesh| DrawCall { mesh, submesh, matrix, material, layer: 0, camera: None }));
     Ok(())
 }
 
@@ -281,6 +294,95 @@ fn gpu_projection_tracks_reversed_z_and_target_y() {
     assert!((a.project_point3(n).z - 1.).abs() < 1e-5);
     assert!(b.project_point3(Vec3::NEG_Z * 100.).z.abs() < 1e-5);
     assert_eq!(a.project_point3(n).y, -b.project_point3(n).y);
+}
+
+fn historical_draws(vm: &mut Runtime, e: &Shared) {
+    use super::extras::get_field;
+    const G: &str = "UnityEngine.Graphics";
+    let pose = |e: &Engine, vm: &mut Runtime, p: &Value, q: &Value| -> R<Mat4> {
+        Ok(Mat4::from_rotation_translation(e.layouts.quat(vm, q)?, e.layouts.vec3(vm, p)?))
+    };
+    if super::generated_wrappers::release(&e.unity_version) > 5 {
+        return;
+    }
+    for (name, matrix) in [("Internal_DrawMeshTR", false), ("Internal_DrawMeshMatrix", true)] {
+        for arity in [3, 5] {
+            on(vm, e, G, &[name], arity, true, move |e, vm, a| {
+                let args = crate::native::math::deref(vm, &a[0])?;
+                let transform = if matrix {
+                    let m = get_field(vm, &args, "matrix")?;
+                    e.layouts.mat4(vm, &m)?
+                } else {
+                    let (p, q) = (get_field(vm, &args, "position")?, get_field(vm, &args, "rotation")?);
+                    pose(e, vm, &p, &q)?
+                };
+                let (mesh, material, camera) = if arity == 5 {
+                    (a[3].clone(), a[2].clone(), a[4].clone())
+                } else {
+                    (get_field(vm, &args, "mesh")?, get_field(vm, &args, "material")?, get_field(vm, &args, "camera")?)
+                };
+                let submesh = get_field(vm, &args, "submeshIndex")?.as_i32()?;
+                let layer = get_field(vm, &args, "layer")?.as_i32()?;
+                queue(e, vm, &mesh, submesh, transform, &material, layer, &camera)?;
+                Ok(None)
+            });
+        }
+    }
+    // 2.1–2.6 pass every operand by value.
+    on(vm, e, G, &["Internal_DrawMeshTR"], 10, true, move |e, vm, a| {
+        let m = pose(e, vm, &a[1], &a[2])?;
+        queue(e, vm, &a[0], a[6].as_i32()?, m, &a[3], a[4].as_i32()?, &a[5])?;
+        Ok(None)
+    });
+    on(vm, e, G, &["Internal_DrawMeshMatrix"], 9, true, |e, vm, a| {
+        let m = e.layouts.mat4(vm, &a[1])?;
+        queue(e, vm, &a[0], a[5].as_i32()?, m, &a[2], a[3].as_i32()?, &a[4])?;
+        Ok(None)
+    });
+    // 2.0 names the same calls by overload, with the material index last;
+    // 1.x draws every submesh with the current pass or a given material.
+    on(vm, e, G, &["Internal_DrawMesh1"], 4, true, move |e, vm, a| {
+        let m = pose(e, vm, &a[1], &a[2])?;
+        queue_now(e, &a[0], a[3].as_i32()?, m)?;
+        Ok(None)
+    });
+    on(vm, e, G, &["Internal_DrawMesh2"], 3, true, |e, vm, a| {
+        let m = e.layouts.mat4(vm, &a[1])?;
+        queue_now(e, &a[0], a[2].as_i32()?, m)?;
+        Ok(None)
+    });
+    on(vm, e, G, &["Internal_DrawMesh2Custom"], 3, true, move |e, vm, a| {
+        let m = pose(e, vm, &a[1], &a[2])?;
+        queue_now(e, &a[0], -1, m)?;
+        Ok(None)
+    });
+    on(vm, e, G, &["Internal_DrawMeshCustom"], 4, true, move |e, vm, a| {
+        let m = pose(e, vm, &a[2], &a[3])?;
+        queue(e, vm, &a[0], -1, m, &a[1], 0, &Value::Null)?;
+        Ok(None)
+    });
+    // Whole-target selection by texture, then by render buffer.
+    for arity in [1, 3] {
+        on(vm, e, G, &["Internal_SetRT"], arity, true, |e, _, a| {
+            super::rendertexture::bind_target(e, id_of(e, &a[0])?)?;
+            Ok(None)
+        });
+    }
+    for (name, arity) in [("Internal_SetRTBuffer", 2), ("Internal_SetRTSimple", 4), ("Internal_SetRTFullSetup", 8)] {
+        on(vm, e, G, &[name], arity, true, |e, vm, a| {
+            let target = render_buffer_target(vm, &a[0])?;
+            super::rendertexture::bind_target(e, target)?;
+            Ok(None)
+        });
+    }
+    for (name, arity) in [("Internal_SetRTBuffers", 2), ("Internal_SetMRTSimple", 4), ("Internal_SetMRTFullSetup", 8)] {
+        on(vm, e, G, &[name], arity, true, |e, vm, a| {
+            let first = vm.array_values(&a[0])?.first().cloned();
+            let target = first.map(|b| render_buffer_target(vm, &b)).transpose()?.flatten();
+            super::rendertexture::bind_target(e, target)?;
+            Ok(None)
+        });
+    }
 }
 
 pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
@@ -383,7 +485,7 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         });
     }
     on(vm, e, G, &["Internal_SetRandomWriteTargetRT"], 2, true, |_, _, _| Ok(None));
-    on(vm, e, G, &["Internal_SetRandomWriteTargetBuffer"], 3, true, |_, _, _| Ok(None));
+    on_defaulted(vm, e, G, &["Internal_SetRandomWriteTargetBuffer"], 3, true, &[0], |_, _, _| Ok(None));
     on(vm, e, G, &["ClearRandomWriteTargets"], 0, true, |_, _, _| Ok(None));
     on(vm, e, G, &["Internal_GetMaxDrawMeshInstanceCount"], 0, true, |_, _, _| Ok(Some(Value::I32(1023))));
     on(vm, e, G, &["GetActiveColorGamut", "get_activeColorGamut"], 0, true, |_, _, _| Ok(Some(Value::I32(0))));
@@ -394,17 +496,24 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         queue(e, vm, &a[0], a[1].as_i32()?, m, &a[3], a[4].as_i32()?, &a[5])?;
         Ok(None)
     });
-    on(vm, e, G, &["Internal_DrawMeshNow1_Injected", "INTERNAL_CALL_Internal_DrawMeshNow1"], 4, true, |e, vm, a| {
-        let p = e.layouts.vec3(vm, &a[2])?;
-        let q = e.layouts.quat(vm, &a[3])?;
-        queue(e, vm, &a[0], a[1].as_i32()?, Mat4::from_rotation_translation(q, p), &Value::Null, 0, &Value::Null)?;
+    // 5.6 moved the subset index in front of the transform.
+    let subset_last = super::generated_wrappers::release(&e.unity_version) <= 5 && !e.unity_version.starts_with("5.6.");
+    on(vm, e, G, &["Internal_DrawMeshNow1_Injected", "INTERNAL_CALL_Internal_DrawMeshNow1"], 4, true, move |e, vm, a| {
+        let [subset, position, rotation] = if subset_last { [3, 1, 2] } else { [1, 2, 3] };
+        let p = e.layouts.vec3(vm, &a[position])?;
+        let q = e.layouts.quat(vm, &a[rotation])?;
+        queue_now(e, &a[0], a[subset].as_i32()?, Mat4::from_rotation_translation(q, p))?;
         Ok(None)
     });
-    on(vm, e, G, &["Internal_DrawMeshNow2_Injected", "INTERNAL_CALL_Internal_DrawMeshNow2"], 3, true, |e, vm, a| {
-        let m = e.layouts.mat4(vm, &a[2])?;
-        queue(e, vm, &a[0], a[1].as_i32()?, m, &Value::Null, 0, &Value::Null)?;
+    on(vm, e, G, &["Internal_DrawMeshNow2_Injected", "INTERNAL_CALL_Internal_DrawMeshNow2"], 3, true, move |e, vm, a| {
+        let [subset, matrix] = if subset_last { [2, 1] } else { [1, 2] };
+        let m = e.layouts.mat4(vm, &a[matrix])?;
+        queue_now(e, &a[0], a[subset].as_i32()?, m)?;
         Ok(None)
     });
+    // Through 5.5 the mesh index followed the pose, and queued draws passed
+    // an argument struct, whose object members moved out of it in 4.1.
+    historical_draws(vm, e);
     for arity in [10usize, 12] {
         on(vm, e, G, &["Internal_DrawMeshInstanced"], arity, true, |e, vm, a| {
             let count = a[4].as_i32()?.max(0) as usize;

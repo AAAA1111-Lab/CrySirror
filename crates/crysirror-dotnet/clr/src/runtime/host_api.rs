@@ -117,6 +117,14 @@ impl Runtime {
             || self.bindings.keys().any(|k| k.type_name == type_name && k.name == name && k.parameter_types.len() == arity && k.is_static == is_static)
     }
 
+    /// The callback behind a name/arity binding, to serve another
+    /// declaration of the same operation.
+    pub fn named_callback(&self, type_name: &str, name: &str, arity: usize, is_static: bool) -> Option<HostCallback> {
+        self.named_bindings
+            .get(&NamedKey { type_name: type_name.into(), name: name.into(), arity, is_static })
+            .cloned()
+    }
+
     pub(crate) fn host_binding(&self, key: &MethodKey) -> Option<HostCallback> {
         if let Some(callback) = self.bindings.get(key) {
             return Some(callback.clone());

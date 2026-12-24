@@ -230,7 +230,7 @@ fn pixel_array(e: &Engine, vm: &mut Runtime, value: &Value, packed: bool) -> R<V
     Ok(out)
 }
 pub(super) fn install(vm: &mut Runtime, e: &Shared) {
-    if e.unity_version.starts_with("2017.") {
+    if super::super::generated_wrappers::release(&e.unity_version) <= 2017 {
         on(vm, e, OWNER, &["Internal_Create"], 6, true, |e, vm, a| {
             create(
                 e,

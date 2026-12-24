@@ -24,6 +24,7 @@ mod static_batch;
 pub(crate) use buffers::Buffers;
 mod skin_channels;
 mod legacy3;
+mod public_api;
 pub(super) mod modern_skin_list;
 use super::on;
 use crate::native::{
@@ -360,6 +361,68 @@ pub(super) fn install_tracked_uploads(vm: &mut Runtime, e: &Shared) {
     modern_vertex_upload::install_tracked(vm, e);
 }
 
+/// `CombineMeshes(CombineInstance[], mergeSubMeshes, useMatrices)`.
+fn combine(e: &Engine, vm: &mut Runtime, a: &[Value]) -> R<Option<Value>> {
+    let id = e.world()?.id(&a[0])?;
+    let merge = bool_arg(&a[2])?;
+    let use_matrices = bool_arg(&a[3])?;
+    let items = if a[1].is_null() { Vec::new() } else { vm.array_values(&a[1])? };
+    let mut out = MeshData::default();
+    let mut merged = SubMesh { topology: 0, indices: Vec::new(), base_vertex: 0 };
+    for item in items {
+        // Through 4.0 the struct holds the Mesh itself.
+        let source = match super::physics::member(vm, &item, "m_MeshInstanceID") {
+            Ok(id) => id.as_i32()?,
+            Err(_) => {
+                let held = super::physics::member(vm, &item, "m_Mesh")?;
+                e.world()?.try_id(&held).unwrap_or(0)
+            }
+        };
+        let sub = super::physics::member(vm, &item, "m_SubMeshIndex")?.as_i32()?.max(0) as usize;
+        let matrix = if use_matrices { e.layouts.mat4(vm, &super::physics::member(vm, &item, "m_Transform")?)? } else { glam::Mat4::IDENTITY };
+        if source == 0 {
+            continue;
+        }
+        let src = mesh(e, source)?;
+        let Some(s) = src.submeshes.get(sub) else { continue };
+        let base = out.positions.len() as u32;
+        let normal = glam::Mat3::from_mat4(matrix).inverse().transpose();
+        let used: Vec<u32> = s.indices.iter().map(|&i| i + s.base_vertex).collect();
+        let n = src.positions.len();
+        out.positions.extend(src.positions.iter().map(|&p| matrix.transform_point3(p)));
+        // A channel is kept only when every combined mesh has it.
+        let fill = |dst: &mut Vec<Vec4>, srcv: &[Vec4], first: bool| if srcv.len() == n && (first || !dst.is_empty()) { dst.extend_from_slice(srcv) } else { dst.clear() };
+        let first = base == 0;
+        if src.normals.len() == n && (first || !out.normals.is_empty()) {
+            out.normals.extend(src.normals.iter().map(|&v| (normal * v).normalize_or_zero()));
+        } else {
+            out.normals.clear();
+        }
+        if src.tangents.len() == n && (first || !out.tangents.is_empty()) {
+            out.tangents.extend(src.tangents.iter().map(|t| (glam::Mat3::from_mat4(matrix) * t.truncate()).normalize_or_zero().extend(t.w)));
+        } else {
+            out.tangents.clear();
+        }
+        if src.colors.len() == n && (first || !out.colors.is_empty()) { out.colors.extend_from_slice(&src.colors) } else { out.colors.clear() }
+        for k in 0..8 {
+            fill(&mut out.uv[k], &src.uv[k], first);
+        }
+        let indices: Vec<u32> = used.iter().map(|&i| i + base).collect();
+        if merge {
+            merged.topology = s.topology;
+            merged.indices.extend(indices);
+        } else {
+            out.submeshes.push(SubMesh { topology: s.topology, indices, base_vertex: 0 });
+        }
+    }
+    if merge {
+        out.submeshes.push(merged);
+    }
+    out.recalculate_bounds();
+    e.gfx()?.store_mesh(id, out);
+    Ok(None)
+}
+
 pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     legacy3::install(vm, e);
     static_batch::install(vm,e);
@@ -421,13 +484,14 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         }
         Ok(None)
     });
-    for arity in [5, 7] {
+    // The eighth operand of 2020 is MeshUpdateFlags, hints which skip work.
+    for arity in [5, 7, 8] {
         on(vm, e, M, &["SetArrayForChannelImpl"], arity, false, move |e, vm, a| {
             let id = e.world()?.id(&a[0])?;
             let ch = a[1].as_i32()?;
             let size = a[5].as_i32()?.max(0) as usize;
-            let start = if arity == 7 { a[6].as_i32()?.max(0) as usize } else { 0 };
-            let count = if arity == 7 { a[7].as_i32()?.max(0) as usize } else { size };
+            let start = if arity >= 7 { a[6].as_i32()?.max(0) as usize } else { 0 };
+            let count = if arity >= 7 { a[7].as_i32()?.max(0) as usize } else { size };
             set_channel(e, vm, id, ch, &a[4], count, start)?;
             Ok(None)
         });
@@ -464,59 +528,7 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         e.warn(format!("Not allowed to access vertex attribute {} of mesh '{name}' (the mesh is not readable)", a[1].as_i32()?));
         Ok(None)
     });
-    on(vm, e, M, &["CombineMeshesImpl"], 4, false, |e, vm, a| {
-        let id = e.world()?.id(&a[0])?;
-        let merge = bool_arg(&a[2])?;
-        let use_matrices = bool_arg(&a[3])?;
-        let items = if a[1].is_null() { Vec::new() } else { vm.array_values(&a[1])? };
-        let mut out = MeshData::default();
-        let mut merged = SubMesh { topology: 0, indices: Vec::new(), base_vertex: 0 };
-        for item in items {
-            let source = super::physics::member(vm, &item, "m_MeshInstanceID")?.as_i32()?;
-            let sub = super::physics::member(vm, &item, "m_SubMeshIndex")?.as_i32()?.max(0) as usize;
-            let matrix = if use_matrices { e.layouts.mat4(vm, &super::physics::member(vm, &item, "m_Transform")?)? } else { glam::Mat4::IDENTITY };
-            if source == 0 {
-                continue;
-            }
-            let src = mesh(e, source)?;
-            let Some(s) = src.submeshes.get(sub) else { continue };
-            let base = out.positions.len() as u32;
-            let normal = glam::Mat3::from_mat4(matrix).inverse().transpose();
-            let used: Vec<u32> = s.indices.iter().map(|&i| i + s.base_vertex).collect();
-            let n = src.positions.len();
-            out.positions.extend(src.positions.iter().map(|&p| matrix.transform_point3(p)));
-            // A channel is kept only when every combined mesh has it.
-            let fill = |dst: &mut Vec<Vec4>, srcv: &[Vec4], first: bool| if srcv.len() == n && (first || !dst.is_empty()) { dst.extend_from_slice(srcv) } else { dst.clear() };
-            let first = base == 0;
-            if src.normals.len() == n && (first || !out.normals.is_empty()) {
-                out.normals.extend(src.normals.iter().map(|&v| (normal * v).normalize_or_zero()));
-            } else {
-                out.normals.clear();
-            }
-            if src.tangents.len() == n && (first || !out.tangents.is_empty()) {
-                out.tangents.extend(src.tangents.iter().map(|t| (glam::Mat3::from_mat4(matrix) * t.truncate()).normalize_or_zero().extend(t.w)));
-            } else {
-                out.tangents.clear();
-            }
-            if src.colors.len() == n && (first || !out.colors.is_empty()) { out.colors.extend_from_slice(&src.colors) } else { out.colors.clear() }
-            for k in 0..8 {
-                fill(&mut out.uv[k], &src.uv[k], first);
-            }
-            let indices: Vec<u32> = used.iter().map(|&i| i + base).collect();
-            if merge {
-                merged.topology = s.topology;
-                merged.indices.extend(indices);
-            } else {
-                out.submeshes.push(SubMesh { topology: s.topology, indices, base_vertex: 0 });
-            }
-        }
-        if merge {
-            out.submeshes.push(merged);
-        }
-        out.recalculate_bounds();
-        e.gfx()?.store_mesh(id, out);
-        Ok(None)
-    });
+    on(vm, e, M, &["CombineMeshesImpl"], 4, false, combine);
     on(vm, e, M, &["GetAllocArrayFromChannelImpl"], 3, false, |e, vm, a| {
         let id = e.world()?.id(&a[0])?;
         let (ch, format, dim) = (a[1].as_i32()?, a[2].as_i32()?, a[3].as_i32()?.max(1) as usize);
@@ -709,4 +721,5 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     });
     let _: Option<TypeHandle> = None;
     buffers::install(vm, e);
+    public_api::install(vm, e);
 }

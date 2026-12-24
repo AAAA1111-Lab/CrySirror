@@ -266,6 +266,28 @@ pub(super) fn generate_mips(e: &Engine, id: i32) -> R<()> {
     Ok(())
 }
 
+fn temporary(e: &Engine, vm: &mut Runtime, values: Vec<(&'static str, i64)>) -> R<Option<Value>> {
+    let reusable = e.gfx()?.temporary_textures.iter().filter_map(|(&id,t)| {
+        (t.descriptor == values && t.released.is_some()).then_some(id)
+    }).min();
+    if let Some(id) = reusable {
+        apply(e, id, &values)?;
+        ensure_pixels(e, id)?;
+        if let Some(t) = e.gfx()?.temporary_textures.get_mut(&id) {
+            t.released = None;
+        }
+        return Ok(Some(e.world()?.wrapper(id)?));
+    }
+    let ty = e.managed_type(vm, RT)?;
+    let obj = vm.new_object(&ty)?;
+    let id = register(e, vm, &Value::Object(obj))?;
+    apply(e, id, &values)?;
+    ensure_pixels(e, id)?;
+    e.gfx()?.temporary_textures.insert(id, Temporary { descriptor: values, released: None });
+    e.world()?.obj_mut(id)?.name = "TempBuffer".into();
+    Ok(Some(Value::Object(obj)))
+}
+
 pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     on(vm, e, RT, &["Internal_Create", "Internal_CreateRenderTexture"], 1, true, |e, vm, a| {
         register(e, vm, &a[0])?;
@@ -363,27 +385,31 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     for (names, arity) in [(&["GetTemporary_Internal_Injected"][..], 1usize), (&["INTERNAL_CALL_GetTemporary_Internal"], 1)] {
         on(vm, e, RT, names, arity, true, |e, vm, a| {
             let values = read_descriptor(e, vm, &a[0])?;
-            let reusable = e.gfx()?.temporary_textures.iter().filter_map(|(&id,t)| {
-                (t.descriptor == values && t.released.is_some()).then_some(id)
-            }).min();
-            if let Some(id) = reusable {
-                apply(e, id, &values)?;
-                ensure_pixels(e, id)?;
-                if let Some(t) = e.gfx()?.temporary_textures.get_mut(&id) {
-                    t.released = None;
-                }
-                return Ok(Some(e.world()?.wrapper(id)?));
-            }
-            let ty = e.managed_type(vm, RT)?;
-            let obj = vm.new_object(&ty)?;
-            let id = register(e, vm, &Value::Object(obj))?;
-            apply(e, id, &values)?;
-            ensure_pixels(e, id)?;
-            e.gfx()?.temporary_textures.insert(id, Temporary { descriptor: values, released: None });
-            e.world()?.obj_mut(id)?.name = "TempBuffer".into();
-            Ok(Some(Value::Object(obj)))
+            temporary(e, vm, values)
         });
     }
+    // Before the descriptor (5.6 and earlier): width, height, depth, then
+    // format, read/write mode, sample count and memoryless mode as added.
+    for arity in 3..=7 {
+        on(vm, e, RT, &["GetTemporary"], arity, true, |e, vm, a| {
+            let mut n = [0, 0, 0, 7, 0, 1, 0];
+            for (slot, v) in n.iter_mut().zip(a) {
+                *slot = v.as_i32()?;
+            }
+            let [width, height, depth, format, read_write, samples, memoryless] = n.map(i64::from);
+            let srgb = if read_write == 1 { 0 } else { SRGB };
+            temporary(e, vm, vec![
+                ("m_Width", width), ("m_Height", height), ("m_Depth", depth), ("m_Format", format),
+                ("m_AntiAliasing", samples.max(1)), ("m_VolumeDepth", 1), ("m_Dimension", 2),
+                ("m_MemorylessMode", memoryless), ("m_Flags", AUTO | srgb),
+            ])
+        });
+    }
+    // Texel-to-pixel offsets exist only on Direct3D 9; this device has none.
+    on(vm, e, RT, &["Internal_GetTexelOffset"], 2, true, |e, vm, a| {
+        e.layouts.put_vec2(vm, &a[1], glam::Vec2::ZERO)?;
+        Ok(None)
+    });
     on(vm, e, RT, &["ReleaseTemporary"], 1, true, |e, vm, a| {
         let Some(id) = e.world()?.try_id(&a[0]) else { return Ok(None) };
         let frame = e.clock()?.frame;

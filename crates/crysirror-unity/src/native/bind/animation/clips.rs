@@ -156,6 +156,19 @@ fn event_object(e: &crate::native::Engine, vm: &mut Runtime, file: Option<usize>
 fn event_fields(e: &crate::native::Engine, vm: &mut Runtime, v: &Value) -> R<Field> {
     let o = v.as_object()?;
     let mut f = Fields::default();
+    if super::native_event::active(e) {
+        let d = super::native_event::read(vm, v)?;
+        let object = if d.object == 0 { crate::PPtr::default() } else { crate::PPtr { file_id: props::INSTANCE_FILE, path_id: i64::from(d.object) } };
+        for (name, value) in [
+            ("time", Field::Float(d.time.into())), ("functionName", Field::String(d.function)),
+            ("data", Field::String(d.string)), ("floatParameter", Field::Float(d.float.into())),
+            ("intParameter", Field::Int(d.int.into())), ("messageOptions", Field::Int(d.options.into())),
+            ("objectReferenceParameter", Field::PPtr(object)),
+        ] {
+            props::set_field(&mut f, name, value);
+        }
+        return Ok(Field::Struct(f));
+    }
     for (managed_name, serialized) in EVENT_FIELDS {
         let value = vm.get_field(o, managed_name).unwrap_or(Value::Null);
         let field = match serialized {

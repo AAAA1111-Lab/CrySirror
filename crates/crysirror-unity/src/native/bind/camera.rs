@@ -19,6 +19,7 @@ pub(crate) mod sorting_2017;
 pub(super) mod culling_2017;
 mod legacy3_coordinates;
 mod legacy_pick_55;
+pub(super) use legacy_pick_55::pick as legacy_pick;
 pub(crate) const CLASS_CAMERA: i32 = 20;
 const C: &str = "UnityEngine.Camera";
 

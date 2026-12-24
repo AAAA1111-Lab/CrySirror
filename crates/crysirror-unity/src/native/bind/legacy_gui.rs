@@ -36,10 +36,11 @@ fn border(e: &Engine, id: i32) -> R<[i32; 4]> {
 }
 
 pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
-    let old = e.unity_version.starts_with("2017.");
-    if !old && !e.unity_version.starts_with("2018.") {
+    let release = super::generated_wrappers::release(&e.unity_version);
+    if !(1..=2018).contains(&release) {
         return;
     }
+    let old = release <= 2017;
     props::table(
         vm,
         e,
@@ -173,6 +174,15 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
             ))
         },
     );
+    if release == 1 {
+        // 1.2 has no camera operand: the whole screen is the viewport.
+        on(vm, e, ELEMENT, &["HitTest"], 1, false, |e, vm, a| {
+            let id = e.world()?.id(&a[0])?;
+            let p = point(e, vm, &a[1], true)?;
+            let vp = viewport(e, vm, &Value::Null, true)?;
+            Ok(boolean(contains(vp, p) && contains(geometry(e, vm, id, vp)?.rect, p)))
+        });
+    }
     on(
         vm,
         e,

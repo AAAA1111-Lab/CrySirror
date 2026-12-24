@@ -20,6 +20,9 @@ pub(crate) struct Gui {
     pub keyboard: i32,
     pub(super) containers56: containers56::Containers,
     pub clips: Vec<[f32; 4]>,
+    /// Visible area when it differs from the clip offset (2.x and 3.x).
+    pub(super) scissor: Option<[f32; 4]>,
+    pub(super) legacy: super::legacy::State,
     pub copy_buffer: String,
     pub frame: i32,
     /// `GUI.matrix` (GUIClip user matrix).
@@ -50,6 +53,8 @@ impl Default for Gui {
             keyboard: 0,
             containers56: Default::default(),
             clips: Vec::new(),
+            scissor: None,
+            legacy: Default::default(),
             copy_buffer: String::new(),
             frame: 0,
             matrix: glam::Mat4::IDENTITY,
