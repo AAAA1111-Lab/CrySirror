@@ -704,6 +704,7 @@ impl KrkrVm {
             }
             self.flush(h)?;
             if self.modal_boundary()? {return Ok(false);}
+            if !crate::progress::poll(self.rt.as_mut().unwrap(), h, self.client)? { return Ok(false); }
             {
                 let rt=self.rt.as_mut().unwrap();
                 if let Some(tick)=rt.host().clock_yield_tick {

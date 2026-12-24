@@ -1116,3 +1116,23 @@ fn live_wave_filter_replacement_preserves_the_playing_voice() {
         timer.interval=10;timer.enabled=true;
     "#.to_vec())],json!({}),"live-parameters");
 }
+
+#[test]
+fn progress_window_runs_across_owner_steps_and_releases_its_widgets(){
+    run(&[("startup.tjs",br#"
+        Plugins.link("windowExProgress.dll");
+        var w=new Window();
+        w.startProgress(%[progressBarStyle:Window.PBS_VERTICAL,progressBarHeight:42,cancelButtonEnable:false]);
+        var duplicate=false;
+        try{w.startProgress(%[]);}catch(e){duplicate=true;}
+        if(!duplicate||w.doProgress(25)||w.doProgress(100))throw "progress";
+        w.endProgress();
+        var stale=false;
+        try{w.doProgress(42);}catch(e){stale=true;}
+        if(!stale)throw "stale";
+        w.startProgress(%[cancelButtonWidth:56,cancelButtonTop:38]);
+        w.doProgress(50);
+        w.endProgress();
+        Debug.message("progress-ok");
+    "#.to_vec())],json!({}),"progress-ok");
+}

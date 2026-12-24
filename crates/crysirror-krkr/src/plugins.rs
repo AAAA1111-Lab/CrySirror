@@ -103,6 +103,7 @@ const FACADES: &[Facade] = &[
     facade!("addfont.dll", "System.addFont asynchronous shared client font registration, portable outline measurement and rendering", |rt, _| { crate::natives::install_add_font(rt); Ok(()) }),
     facade!("messenger.dll", "Managed Window user messages and copy-data events", |rt, _| crate::messenger::install(rt)),
     facade!("msgreceiver.dll", "Managed Window copy-data registration", |rt, _| {crate::messenger::install_receiver(rt); Ok(())}),
+    facade!("windowexprogress.dll", "Window progress and cancellation through host widgets", |rt, _| crate::progress::install(rt)),
     facade!("windowex.dll", "windowEx virtual-window profile", |rt, _| { crate::plugin_ports::window_ex::install(rt); Ok(()) }),
     facade!("win32dialog.dll", "WIN32Dialog template/state profile", |rt, _| { crate::plugin_ports::win32_dialog::install(rt); Ok(()) }),
     // Transition providers: no TJS members; beginTransition validates

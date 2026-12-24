@@ -101,6 +101,7 @@ mod get_sample;
 mod http_plugin;
 mod httpserv;
 mod messenger;
+mod progress;
 mod wrapper_plugins;
 
 mod storage_plugins;
