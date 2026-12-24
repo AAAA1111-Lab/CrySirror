@@ -444,9 +444,9 @@ impl Runtime {
             }
             // Debug-output line (release builds show nothing).
             2 => {}
-            // Current-directory changes and IME focus messages have no
-            // effect inside the capability sandbox.
-            32 | 33 | 20005 | 20006 => {}
+            // Current-directory changes have no effect inside the
+            // capability sandbox; focus messages need the edit control.
+            32 | 33 => {}
             // ShowWindow(SW_HIDE / SW_SHOW) of the main window.
             100 | 110 => {
                 let ui = serde_json::json!({"ui":[{"op":"set_window_minimized","minimized":com == 100}]});
@@ -513,9 +513,62 @@ impl Runtime {
                 };
                 self.begin_desktop(host, request, Some(out), super::misc::DesktopResult::Folder)?;
             }
-            // Implemented by the release program but not here yet: the
-            // "deleted" message boxes, 38 and 10102–10105.
-            10 | 30 | 31 | 38 | 10102..=10105 => bail!("unsupported PRODUCT COM={com}"),
+            // Retired helpers: the release program only shows a system-
+            // modal message box (`MessageBoxA(0, "COM:n Deleted.", NULL,
+            // MB_SYSTEMMODAL)`, default caption) and leaves LET untouched.
+            10 | 30 | 31 => {
+                anyhow::ensure!(self.dialog.is_none(), "YU-RIS dialog already open");
+                let dialog = super::Dialog { from_task: self.current_id.clone(), destination: None, yes_no: false, labels: Vec::new(), input: None };
+                dialog.open(host, self.id, "Error", &format!("COM:{com} Deleted."), &self.text.font, 1)?;
+                self.dialog = Some(dialog);
+            }
+            // `IsUserAnAdmin` (1 on Windows 9x). Programs inside the
+            // capability sandbox never hold administrator rights.
+            38 => let_number(self, 0)?,
+            // `0x45c33c`: a single-line EDIT child (14 px default font,
+            // `EM_LIMITTEXT` 256) at PINT, PINT2 sized PINT3 × PINT4 with
+            // the text PSTR; a new one replaces the previous handle.
+            10102 => {
+                let rect = [num(self, "PINT")?, num(self, "PINT2")?, num(self, "PINT3")?.max(1), num(self, "PINT4")?.max(1)];
+                let ui = serde_json::json!({"ui":[{"op":"put","widget":{"id":EDIT_FIELD,"kind":"text_field","rect":rect,
+                    "text":text(self, "PSTR")?,"max_length":EDIT_LIMIT,"font":self.text.font,"text_size":14}}]});
+                host.submit_engine(self.id, 1, &serde_json::to_vec(&ui)?)?;
+                self.product_flags.edit = true;
+            }
+            // WM_CLOSE of the edit control.
+            10103 => {
+                if std::mem::take(&mut self.product_flags.edit) {
+                    host.submit_engine(self.id, 1, &serde_json::to_vec(&serde_json::json!({"ui":[{"op":"remove","id":EDIT_FIELD}]}))?)?;
+                }
+            }
+            // SetWindowText(PSTR) / GetWindowText (260 bytes) into LET.
+            10104 => {
+                if self.product_flags.edit {
+                    let ui = serde_json::json!({"ui":[{"op":"set_text","id":EDIT_FIELD,"text":text(self, "PSTR")?}]});
+                    host.submit_engine(self.id, 1, &serde_json::to_vec(&ui)?)?;
+                }
+            }
+            10105 => {
+                let mut value = String::new();
+                if self.product_flags.edit {
+                    let field: serde_json::Value = serde_json::from_slice(&host.query_engine(self.id, crysirror_core::service::EngineQuery::UiWidget(EDIT_FIELD))?)?;
+                    for ch in field["text"].as_str().unwrap_or("").chars() {
+                        if syn::cp932(&format!("{value}{ch}")).len() > 260 {
+                            break;
+                        }
+                        value.push(ch);
+                    }
+                }
+                if let Some(out) = a.get("LET") {
+                    self.store_string(out, value, false, false)?;
+                }
+            }
+            // WM_SETFOCUS / WM_KILLFOCUS sent to the edit control.
+            20005 | 20006 if self.product_flags.edit => {
+                let op = if com == 20005 { "focus" } else { "blur" };
+                host.submit_engine(self.id, 1, &serde_json::to_vec(&serde_json::json!({"ui":[{"op":op,"id":EDIT_FIELD}]}))?)?;
+            }
+            20005 | 20006 => {}
             // The release dispatcher ignores other numbers (SPIN-2 calls
             // COM=3): LET is left untouched.
             _ => {}
@@ -626,7 +679,12 @@ pub(super) struct ProductFlags {
     pub pause_inactive: bool,
     /// Text entered in the last `COM=10201` comment box (`COM=10205`).
     pub comment: String,
+    /// The `COM=10102` edit control exists.
+    pub edit: bool,
 }
+/// Widget id of the `COM=10102` edit control and its character limit.
+const EDIT_FIELD: u32 = 0x5953_4500;
+const EDIT_LIMIT: u32 = 256;
 /// Dialog target that stores the entered text as the product comment.
 pub(super) const COMMENT_TARGET: &str = "\0PRODUCT-COMMENT";
 
