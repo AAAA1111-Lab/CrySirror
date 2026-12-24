@@ -617,6 +617,7 @@ impl KagHost for Bridge<'_> {
         }
         Ok(())
     }
+    fn reload_caller_on_return(&self) -> bool { true }
     fn load_scenario(&mut self, s: &str) -> crysirror_kag::Result<String> {
         self.rt.read_storage_text(s, "").map_err(|e| self.wrap(e))
     }

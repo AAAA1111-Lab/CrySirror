@@ -14,6 +14,7 @@ pub(super) struct ExtState {
     pub enable_np: bool,
     pub while_stack: Vec<WhileFrame>,
     pub local_depth: usize,
+    pub attribute_aliases: BTreeMap<String,String>,
     pub parameter_macros: BTreeMap<String, Vec<Attribute>>,
 }
 impl Default for ExtState {
@@ -25,6 +26,7 @@ impl Default for ExtState {
             enable_np: false,
             while_stack: Vec::new(),
             local_depth: 1,
+            attribute_aliases: BTreeMap::new(),
             parameter_macros: BTreeMap::new(),
         }
     }
@@ -116,6 +118,26 @@ impl KagParser {
     pub fn local_variables_depth(&self) -> usize {
         self.ext.as_ref().map_or(1, |s| s.local_depth)
     }
+    pub fn attribute_aliases(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.ext.iter().flat_map(|e| e.attribute_aliases.iter().map(|(k,v)| (k.as_str(), v.as_str())))
+    }
+    pub fn set_attribute_aliases(&mut self, values: Vec<(String, String)>) -> Result<()> {
+        if !self.exb || values.len() > 4096 {
+            return Err(KagError::host("KAGParserExb attribute alias limit or dialect"));
+        }
+        self.ext.as_mut().unwrap().attribute_aliases = values.into_iter().collect();
+        Ok(())
+    }
+
+    pub fn return_error_storage(&self) -> &str { &self.return_error_storage }
+    pub fn set_return_error_storage(&mut self, storage: String) -> Result<()> {
+        if self.exb || !self.is_ext_kag() {
+            return Err(KagError::host("ExtKAGParser dialect required"));
+        }
+        self.return_error_storage = storage;
+        Ok(())
+    }
+
     pub fn parameter_macros(&self) -> impl Iterator<Item = (&str, &[Attribute])> {
         self.ext.iter().flat_map(|s| {
             s.parameter_macros
@@ -258,6 +280,16 @@ impl KagParser {
             return Ok(());
         };
         let mut attrs: Vec<Attribute> = Vec::new();
+        if self.exb {
+            // Biscrat Exb 1.02 EntryParam resolves names before parameter
+            // macros, including inside the ordered pairs of another macro.
+            let mut remaining = 16384;
+            for a in &tag.attributes {
+                exb_entry(ext, a, &mut attrs, &mut remaining, 0)?;
+            }
+            tag.attributes = attrs;
+            return Ok(());
+        }
         for a in std::mem::take(&mut tag.attributes) {
             // A bare flag is parsed by the base grammar as the literal true.
             // ExtKAGParser expands only arguments without '='. The scanner sets
@@ -514,14 +546,54 @@ impl KagParser {
                 }
                 Ok(true)
             }
-            "amacro" | "eraseamacro" if self.exb => {
-                // Exb 1.02 expands attribute names recursively; not implemented yet.
-                Err(self.parse_error(tag.span, "KAGParserExb attribute-name macros are unsupported"))
+            "amacro" if self.exb => {
+                let name = self.required_attr_string(tag, "name", host)?;
+                let target = self.required_attr_string(tag, "target", host)?;
+                let aliases = &mut self.ext.as_mut().unwrap().attribute_aliases;
+                if aliases.len() >= 4096 && !aliases.contains_key(&name) {
+                    return Err(KagError::host("KAGParserExb attribute alias limit"));
+                }
+                aliases.insert(name, target);
+                Ok(true)
+            }
+            "eraseamacro" if self.exb => {
+                let name = self.required_attr_string(tag, "name", host)?;
+                if self.ext.as_mut().unwrap().attribute_aliases.remove(&name).is_none() {
+                    return Err(self.parse_error(tag.span, format!("unknown attribute macro {name:?}")));
+                }
+                Ok(true)
             }
             _ => Ok(false),
         }
     }
 }
+fn exb_entry(ext: &ExtState, a: &Attribute, out: &mut Vec<Attribute>, remaining: &mut usize, depth: usize) -> Result<()> {
+    let Attribute::Named { name, value } = a else {
+        *remaining = remaining.checked_sub(1).ok_or_else(|| KagError::host("Exb parameter expansion limit"))?;
+        out.push(Attribute::Spread);
+        return Ok(());
+    };
+    let mut name = name.strip_prefix('\0').unwrap_or(name);
+    let mut depth = depth;
+    loop {
+        if depth >= 64 || *remaining == 0 {
+            return Err(KagError::host("recursive or oversized Exb parameter expansion"));
+        }
+        depth += 1;
+        *remaining -= 1;
+        let Some(next) = ext.attribute_aliases.get(name) else { break; };
+        name = next;
+    }
+    if let Some(entries) = ext.parameter_macros.get(name) {
+        for item in entries {
+            exb_entry(ext, item, out, remaining, depth)?;
+        }
+    } else {
+        replace_attr(out, Attribute::named(name, value.clone()));
+    }
+    Ok(())
+}
+
 fn replace_attr(attrs: &mut Vec<Attribute>, value: Attribute) {
     if let Some(name) = value.name() {
         if let Some(existing) = attrs.iter_mut().find(|a| a.name() == Some(name)) {
@@ -590,6 +662,7 @@ impl SnapshotReader<'_> {
             enable_np: false,
             local_depth: self.usize()?,
             while_stack: self.while_frames()?,
+            attribute_aliases: BTreeMap::new(),
             parameter_macros: BTreeMap::new(),
         };
         if ext.local_depth == 0 || ext.local_depth > MAX_LOCAL_DEPTH {

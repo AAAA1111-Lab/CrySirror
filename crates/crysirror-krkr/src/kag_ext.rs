@@ -125,6 +125,8 @@ pub(super) fn assign_values(
         .cloned()
         .ok_or_else(|| error("ExtKAGParser argument base missing"))?;
     let macros = rt.object_members(member(rt, source, "__kag_pmacros")?);
+    let aliases = copy_dict(rt, member(rt, source, "__kag_aliases")?);
+    rt.set_object_member(destination, "__kag_aliases", Variant::Object(aliases));
     let destination_locals = member(rt, destination, "__kag_locals")?;
     rt.array_clear(destination_locals);
     for value in locals {
@@ -151,7 +153,7 @@ pub(super) fn initialize(rt: &mut Rt, h: ObjectHandle) {
     let base = rt.alloc_dictionary_object();
     let array = rt.alloc_array_object(vec![Variant::Object(base)]);
     rt.set_object_member(h, "__kag_locals", Variant::Object(array));
-    for key in ["__kag_params", "__kag_pmacros"] {
+    for key in ["__kag_params", "__kag_pmacros", "__kag_aliases"] {
         let object = rt.alloc_dictionary_object();
         rt.set_object_member(h, key, Variant::Object(object));
     }
@@ -253,6 +255,12 @@ pub(super) fn read(rt: &Rt, h: ObjectHandle, parser: &mut KagParser) -> Result<(
     if !parser.is_ext_kag() {
         return Ok(());
     }
+    if parser.is_exb() {
+        let aliases = member(rt, h, "__kag_aliases")?;
+        parser.set_attribute_aliases(rt.object_members(aliases).into_iter().filter_map(|(name,v)| {
+            if let Variant::String(target) = v { Some((name, target)) } else { None }
+        }).collect()).map_err(error)?;
+    }
     parser.set_macro_params(attrs(rt, member(rt, h, "__kag_params")?)?);
     let macros = member(rt, h, "__kag_pmacros")?;
     let mut entries = Vec::new();
@@ -323,6 +331,20 @@ pub(super) fn publish(rt: &mut Rt, h: ObjectHandle, parser: &KagParser) -> Resul
     }
     rt.set_object_member(h, "__kag_params", current);
     rt.set_object_member(h, "__kag_arg_depth", Variant::Integer(depth as i64));
+    if parser.is_exb() {
+        let aliases = member(rt, h, "__kag_aliases")?;
+        let values: std::collections::BTreeMap<_,_> = parser.attribute_aliases().collect();
+        for (name, v) in rt.object_members(aliases) {
+            if matches!(v, Variant::String(_)) && !values.contains_key(name.as_str()) {
+                rt.delete_object_member(aliases, &name);
+            }
+        }
+        for (key,target) in values {
+            if !matches!(rt.object_member(aliases, key), Variant::String(s) if s == target) {
+                rt.set_object_member(aliases, key, Variant::String(target.to_owned()));
+            }
+        }
+    }
     let macros = member(rt, h, "__kag_pmacros")?;
     for (n, _) in rt.object_members(macros) {
         if !parser.parameter_macros().any(|(name, _)| name == n) {
@@ -419,12 +441,14 @@ pub(super) fn install(rt: &mut Rt) {
         "localVariablesDepth",
         "whileStackDepth",
         "ifLevel",
+        "attribNameMacros",
         "pmacros",
         "paramMacros",
         "enableNP",
         "fuzzyReturn",
         "returnErrorStorage",
     ] {
+        if name == "attribNameMacros" && !rt.host().kag_exb { continue; }
         rt.register_object_native_property(
             c,
             name,
@@ -450,10 +474,11 @@ pub(super) fn install(rt: &mut Rt) {
                         error("ExtKAGParser previous local variable stack underflow")
                     })?),
                     "localVariables" => Variant::Object(member(rt, h, "__kag_locals")?),
+                    "attribNameMacros" if p.is_exb() => Variant::Object(member(rt, h, "__kag_aliases")?),
                     "pmacros" | "paramMacros" => Variant::Object(member(rt, h, "__kag_pmacros")?),
                     "enableNP" => Variant::Integer(p.enable_np() as i64),
                     "fuzzyReturn" => Variant::Integer(p.fuzzy_return() as i64),
-                    "returnErrorStorage" => Variant::String(String::new()),
+                    "returnErrorStorage" => Variant::String(p.return_error_storage().to_owned()),
                     _ => return Err(error("unknown ExtKAGParser property")),
                 })
             },
@@ -478,14 +503,11 @@ pub(super) fn install(rt: &mut Rt) {
                 })
                 .map(|_| ()),
                 "returnErrorStorage" => {
-                    if v.to_tjs_string()?.is_empty() {
-                        Ok(())
-                    } else {
-                        Err(unsupported(
-                            "ExtKAGParser.returnErrorStorage",
-                            "alternate return failure storage",
-                        ))
-                    }
+                    let storage = v.to_tjs_string()?;
+                    operate(rt, t, |p, _| {
+                        p.set_return_error_storage(storage)?;
+                        Ok(Variant::Void)
+                    }).map(drop)
                 }
                 _ => Err(error(format!("ExtKAGParser {name} is read-only"))),
             },
@@ -502,7 +524,7 @@ pub(super) fn capture(rt: &mut Rt, owner: ObjectHandle, p: &KagParser) -> Result
     let d = copy_struct(rt, member(rt, owner, "__kag_pmacros")?)?;
     rt.set_object_member(h, "paramMacros", Variant::Object(d));
     if p.is_exb() {
-        let aliases = rt.alloc_dictionary_object();
+        let aliases = copy_dict(rt, member(rt, owner, "__kag_aliases")?);
         rt.set_object_member(h, "AttribNameMacros", Variant::Object(aliases));
         super::extended_save::augment(rt, h, owner, p)?;
         return Ok(value);
@@ -526,10 +548,14 @@ pub(super) fn restore_values(
     numeric: bool,
 ) -> Result<()> {
     if parser.is_exb() {
-        let aliases = rt.object_member(data, "AttribNameMacros");
-        if aliases.object_handle().is_some_and(|object| !rt.object_members(object).is_empty()) {
-            return Err(unsupported("KAGParserExb.restore", "attribute-name macros"));
-        }
+        // Exb Store capitalizes this key, while Restore also occurs with a lower-case a.
+        let aliases = rt.object_member(data, "AttribNameMacros").object_handle()
+            .or_else(|| rt.object_member(data, "attribNameMacros").object_handle());
+        let values = aliases.map(|a| rt.object_members(a)).unwrap_or_default();
+        if values.len() > 4096 { return Err(error("Exb saved alias limit")); }
+        let dest = member(rt, owner, "__kag_aliases")?;
+        for (key, _) in rt.object_members(dest) { rt.delete_object_member(dest, &key); }
+        for (key, value) in values { rt.set_object_member(dest, key, value); }
         return restore_parameter_macros(rt, owner, data, parser);
     }
     parser.enable_ext_kag();

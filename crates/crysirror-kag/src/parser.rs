@@ -90,6 +90,10 @@ pub trait KagHost {
         })
     }
 
+    /// File-backed ExtKAGParser hosts may replace a scenario during a call.
+    /// In-memory hosts keep their explicitly installed scenario text.
+    fn reload_caller_on_return(&self) -> bool { false }
+
     fn on_scenario_load(&mut self, _event: ScenarioLoadEvent<'_>) -> Result<Option<String>> {
         Ok(None)
     }
@@ -316,7 +320,10 @@ impl ParserSnapshot {
         let mut writer = SnapshotWriter::new();
         writer.bytes(Self::PERSISTENT_MAGIC);
         let np = self.ext.as_ref().is_some_and(|e| e.enable_np);
-        writer.u32(if np {
+        let aliases = self.ext.as_ref().is_some_and(|e| !e.attribute_aliases.is_empty());
+        writer.u32(if aliases {
+            4
+        } else if np {
             3
         } else if self.ext.is_some() {
             2
@@ -334,10 +341,20 @@ impl ParserSnapshot {
         writer.bool(self.interrupted);
         if let Some(ext) = &self.ext {
             writer.ext_state(ext, &self.call_stack);
+            if aliases {
+                writer.bool(np);
+                writer.usize(ext.attribute_aliases.len());
+                for (key, target) in &ext.attribute_aliases {
+                    writer.string(key);
+                    writer.string(target);
+                }
+            }
         }
         format!(
             "{}{}",
-            if np {
+            if aliases {
+                "kag-snapshot-v4:"
+            } else if np {
                 "kag-snapshot-v3:"
             } else if self.ext.is_some() {
                 "kag-snapshot-v2:"
@@ -353,6 +370,7 @@ impl ParserSnapshot {
             .strip_prefix(Self::PERSISTENT_PREFIX)
             .or_else(|| value.strip_prefix("kag-snapshot-v2:"))
             .or_else(|| value.strip_prefix("kag-snapshot-v3:"))
+            .or_else(|| value.strip_prefix("kag-snapshot-v4:"))
             .ok_or_else(|| KagError::host("invalid KAGParser snapshot encoding"))?;
         let bytes = hex_decode(encoded)?;
         let mut reader = SnapshotReader::new(&bytes);
@@ -360,7 +378,7 @@ impl ParserSnapshot {
             return Err(KagError::host("invalid KAGParser snapshot header"));
         }
         let version = reader.u32()?;
-        if version != Self::PERSISTENT_VERSION && version != 2 && version != 3 {
+        if version != Self::PERSISTENT_VERSION && !(2..=4).contains(&version) {
             return Err(KagError::host(format!(
                 "unsupported KAGParser snapshot version {version}"
             )));
@@ -382,6 +400,14 @@ impl ParserSnapshot {
         if version >= 2 {
             let mut ext = reader.ext_state(&mut snapshot.call_stack)?;
             ext.enable_np = version == 3;
+            if version == 4 {
+                ext.enable_np = reader.bool()?;
+                let count = reader.usize()?;
+                if count > 4096 { return Err(KagError::host("Exb saved attribute alias limit")); }
+                for _ in 0..count {
+                    ext.attribute_aliases.insert(reader.string()?, reader.string()?);
+                }
+            }
             snapshot.ext = Some(ext);
         }
         reader.finish()?;
@@ -885,6 +911,7 @@ pub struct KagParser {
     interrupted: bool,
     ext: Option<ExtState>,
     fuzzy_return: bool,
+    return_error_storage: String,
     exb: bool,
 }
 
@@ -915,6 +942,7 @@ impl KagParser {
             interrupted: false,
             ext: None,
             fuzzy_return: false,
+            return_error_storage: String::new(),
             exb: false,
         }
     }
@@ -989,6 +1017,7 @@ impl KagParser {
         self.interrupted = source.interrupted;
         self.ext = source.ext.clone();
         self.fuzzy_return = source.fuzzy_return;
+        self.return_error_storage.clone_from(&source.return_error_storage);
         if let (Some((multi_line, numeric_arguments, special, interrupted)), Some(ext)) =
             (owner_options, self.ext.as_mut())
         {
@@ -2171,6 +2200,15 @@ impl KagParser {
                 .as_deref()
                 .is_some_and(|value| !value.trim().is_empty());
 
+        if !explicit_target && self.is_ext_kag() && !self.exb && host.reload_caller_on_return() {
+            if !self.refresh_native_caller(host)? {
+                // The error scenario runs with the call still on the stack.
+                // An explicit return from it can choose a replacement target.
+                let storage = self.return_error_storage.clone();
+                self.load_scenario_from_host(&storage, host)?;
+                return Ok(());
+            }
+        }
         let frame = self.call_stack.pop().ok_or(KagError::ReturnStackEmpty)?;
         if let Some(ext) = &mut self.ext {
             ext.local_depth = frame.resume.local_depth;

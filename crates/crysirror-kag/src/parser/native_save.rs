@@ -341,6 +341,54 @@ impl KagParser {
         host.sync_parser_state(self)?;
         host.on_scenario_loaded(ScenarioLoadEvent { storage: &name })
     }
+    // ExtKAGParser 0.1.4.3 PopCallStack/CanReturn. Keep the old scenario
+    // available until the saved physical line and UTF-16 column resolve.
+    pub(super) fn refresh_native_caller<H: KagHost>(&mut self, host: &mut H) -> Result<bool> {
+        let frame = self.call_stack.last().ok_or(KagError::ReturnStackEmpty)?;
+        let storage = frame.storage.clone();
+        if self.current_storage.as_deref() == Some(storage.as_str()) {
+            return Ok(true);
+        }
+        let source = match host.on_scenario_load(ScenarioLoadEvent { storage: &storage })? {
+            Some(source) => source,
+            None => host.load_scenario(&storage)?,
+        };
+        let current = self.scenarios.get(&storage).ok_or_else(|| KagError::ScenarioNotLoaded {
+            storage: storage.clone(),
+        })?;
+        let replacement = Scenario::new(storage.clone(), source)?;
+        if current.source != replacement.source {
+            // Recursive calls can share a storage. Relocate all affected
+            // cursors before committing the new source to the scenario cache.
+            let mut staged = self.clone();
+            Arc::make_mut(&mut staged.scenarios).insert(storage.clone(), replacement);
+            for (index, caller) in self.call_stack.iter().enumerate() {
+                if caller.storage != storage { continue; }
+                let saved = self.native_position(&storage, caller.offset, caller.current_label.as_deref(),
+                    &caller.resume.macro_stack, &caller.resume.condition_stack)?;
+                let offset = match staged.import_native_position(&saved) {
+                    Ok((offset, _)) => offset,
+                    Err(KagError::ReturnLostSync { .. }) if !self.return_error_storage.is_empty() => return Ok(false),
+                    Err(e) => return Err(e),
+                };
+                let entry = &mut staged.call_stack[index];
+                entry.offset = offset;
+                entry.line_text = staged.scenarios[&storage].line_text_at(offset).to_owned();
+            }
+            self.scenarios = staged.scenarios;
+            self.call_stack = staged.call_stack;
+        }
+        self.current_storage = Some(storage.clone());
+        self.cursor = Cursor::default();
+        self.current_label = None;
+        self.condition_stack.clear();
+        self.macro_stack.clear();
+        self.macro_params.clear();
+        host.sync_parser_state(self)?;
+        host.on_scenario_loaded(ScenarioLoadEvent { storage: &storage })?;
+        Ok(true)
+    }
+
     fn import_native_position(
         &self,
         value: &NativePosition,
@@ -368,8 +416,6 @@ impl KagParser {
             // CanReturn in ExtKAGParser 0.1.4.3 tries the ten following
             // lines before the ten preceding lines. Resolve the same target
             // during preflight, before replacing the live parser state.
-            // A scenario replaced after the call was pushed is not relocated, and
-            // the returnErrorStorage path is not implemented yet.
             if self.fuzzy_return() {
                 (1..=10)
                     .filter_map(|delta| line.checked_add(delta))

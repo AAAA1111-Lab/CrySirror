@@ -90,6 +90,61 @@ fn layer_modulate_keeps_pixels_outside_the_drawing_clip() {
 }
 
 #[test]
+fn exb_aliases_are_recursive_editable_and_independent_of_saved_copies() {
+    let (_dir, mut rt) = fixture(r#"
+        Plugins.link("KAGParserExb.dll");
+        var p = new KAGParser();
+        p.ignoreCR = true;
+        p.attribNameMacros.tint = "shade";
+        p.loadScenario("aliases.ks");
+        var row = p.getNextTag();
+        if (row.color != "blue" || row.tint !== void) throw "alias chain";
+        var save = p.store();
+        p.attribNameMacros.shade = "other";
+        if (save.AttribNameMacros.shade != "color") throw "shared save";
+        var q = new KAGParser();
+        q.ignoreCR = true;
+        q.restore(save);
+        if (q.attribNameMacros.tint != "shade") throw "restore alias";
+        row = p.getNextTag();
+        if (row.tint != "green") throw "erase alias";
+        p.attribNameMacros.a = "b";
+        p.attribNameMacros.b = "a";
+        var caught = false;
+        try { p.getNextTag(); } catch (e) { caught = true; }
+        if (!caught) throw "cyclic aliases";
+        Debug.message("exb aliases ok");
+    "#, &[("aliases.ks", "*start\n@amacro name=shade target=color\n@item tint=blue\n@eraseamacro name=tint\n@item tint=green\n@item a=1\n")]);
+    wait_for_startup_log(&mut rt, InputFrame::default(), "exb aliases ok");
+}
+
+#[test]
+fn ext_return_reloads_changed_caller_or_runs_owner_fallback() {
+    let (_dir, mut rt) = fixture(r#"
+        Plugins.link("ExtKAGParser.dll");
+        var p = new KAGParser(), changed = false;
+        p.ignoreCR = true;
+        p.onScenarioLoad = function(n) {
+            if(n=="main.ks")return changed ? "*start\n; added\n[call storage=sub.ks][done]" : "*start\n[call storage=sub.ks][done]";
+        };
+        p.returnErrorStorage = "fallback.ks";
+        p.loadScenario("main.ks");
+        if (p.getNextTag().tagname != "sub") throw "missing call";
+        changed = true;
+        p.fuzzyReturn = true;
+        if (p.getNextTag().tagname != "done") throw "lost relocated return";
+        changed = false;
+        p.loadScenario("main.ks");
+        if (p.getNextTag().tagname != "sub") throw "missing second call";
+        p.fuzzyReturn = false;
+        changed = true;
+        if (p.getNextTag().tagname != "lost" || p.callStackDepth != 1) throw "fallback";
+        Debug.message("ext return ok");
+    "#, &[("sub.ks", "[sub][return]"), ("fallback.ks", "[lost]")]);
+    wait_for_startup_log(&mut rt, InputFrame::default(), "ext return ok");
+}
+
+#[test]
 fn exb_multiline_and_native_parameter_macro_save_round_trip() {
     let (_dir, mut rt) = fixture(r#"
         Plugins.link("KAGParserExb.dll");
