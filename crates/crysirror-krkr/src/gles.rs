@@ -206,7 +206,23 @@ fn capture(rt: &mut Rt, t: Option<H>, a: Vec<V>) -> Result<V> {
             let mut draws = batch.draws;
             for (i, mesh, clip) in batch.meshes {
                 let img = match mesh {
-                    Captured::Puppet(mesh) => mesh.render([w, h], &|| cancel.check())?,
+                    Captured::Puppet(mesh) => {
+                        draws.insert(
+                            i,
+                            Command::Backdrop(Box::new(move |size, target, check| {
+                                let img = mesh.render_over(size, target, check)?;
+                                Ok(Draw {
+                                    size,
+                                    source: img.rgba.into(),
+                                    matrix: [1., 0., 0., 1., 0., 0.],
+                                    opacity: 255,
+                                    blend: Blend::Alpha,
+                                    clip,
+                                })
+                            })),
+                        );
+                        continue;
+                    }
                     Captured::Scene(scene, materials) => {
                         scene.render_with_materials([w, h], &materials, &|| cancel.check())?
                     }

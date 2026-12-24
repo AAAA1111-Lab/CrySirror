@@ -10,7 +10,30 @@ use crysirror_puppet_live2d::{
     user_model::UserModel,
 };
 
+// MyCubismModel::LoadUserData reserves the exact value "mosaic" on
+// ArtMesh entries. Other tags are authored metadata, not geometry.
+fn mosaic_targets(bytes: &[u8]) -> anyhow::Result<std::collections::BTreeSet<String>> {
+    ensure!(bytes.len() <= 8 << 20, "Live2D user data limit");
+    let doc: serde_json::Value =
+        serde_json::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes))?;
+    let entries = doc["UserData"]
+        .as_array()
+        .context("missing Live2D UserData")?;
+    ensure!(entries.len() <= 65536, "Live2D user data entry limit");
+    let mut ids = std::collections::BTreeSet::new();
+    for entry in entries {
+        if entry["Target"] == "ArtMesh" && entry["Value"] == "mosaic" {
+            let id = entry["Id"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .context("missing Live2D mosaic mesh id")?;
+            ids.insert(id.to_owned());
+        }
+    }
+    Ok(ids)
+}
 struct Data {
+    mosaic_ids: Arc<std::collections::BTreeSet<String>>,
     source: (Arc<dyn ClientStorage>, String),
     settings: Vec<u8>,
     deps: BTreeMap<String, Vec<u8>>,
@@ -36,6 +59,7 @@ fn motion_basename(path: &str) -> &str {
 pub(super) struct Player {
     data: Arc<Data>,
     user: UserModel,
+    mosaic_cell: [f32; 2],
     matrix: [f32; 6],
     scale: f32,
     voice: f64,
@@ -64,6 +88,7 @@ impl Player {
             multiply: Default::default(),
             data,
             user,
+            mosaic_cell: [16.; 2],
             matrix: [1., 0., 0., 1., 0., 0.],
             scale: 1.,
             voice: 0.,
@@ -111,9 +136,17 @@ impl Player {
                 groups.push(g.to_string());
             }
         }
+        let mosaic_ids = match root["FileReferences"]["UserData"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+        {
+            Some(file) => mosaic_targets(&files.read(file)?)?,
+            None => Default::default(),
+        };
         let expressions = user.expressions.keys().cloned().collect();
         Ok(Self::new(
             Arc::new(Data {
+                mosaic_ids: Arc::new(mosaic_ids),
                 source,
                 settings,
                 deps,
@@ -489,6 +522,7 @@ fn duplicate(rt: &mut Rt, h: H, source: H, return_clone: bool) -> Result<V> {
         .get(&source.0)
         .ok_or_else(|| err("Live2D source missing"))?;
     let data = p.data.clone();
+    let mosaic_cell = p.mosaic_cell;
     let tracks = p.tracks.clone();
     let expression_names = p.expression_names.clone();
     let expressions = p.user.expressions.clone();
@@ -527,6 +561,7 @@ fn duplicate(rt: &mut Rt, h: H, source: H, return_clone: bool) -> Result<V> {
         p.user.model.core.part_opacities = parts;
         p.user.model.save_parameters();
         p.user.model.update();
+        p.mosaic_cell = mosaic_cell;
         p.tracks = tracks;
         p.names = names;
         p.types = types;
@@ -600,7 +635,14 @@ fn call(rt: &mut Rt, h: H, a: &[V], name: &str) -> Result<V> {
                 .get(&h.0)
                 .ok_or_else(|| err("no Live2D model"))?;
             let (frame, textures) = (p.draw(size).map_err(err)?, p.data.textures.clone());
-            return publish(rt, frame, textures);
+            let mut mesh = MeshSnapshot::new(frame, textures).map_err(err)?;
+            if !p.data.mosaic_ids.is_empty() {
+                mesh = mesh
+                    .with_mosaic(p.data.mosaic_ids.clone(), p.mosaic_cell)
+                    .map_err(err)?;
+            }
+            crate::gles::mesh(rt, mesh)?;
+            return Ok(V::Void);
         }
         _ => (),
     }
@@ -613,6 +655,15 @@ fn call(rt: &mut Rt, h: H, a: &[V], name: &str) -> Result<V> {
     };
     let idx = |i| -> Result<usize> { usize::try_from(arg(a, i)?.to_integer()?).map_err(err) };
     Ok(match name {
+        "isMosaicModel" => V::Integer(i64::from(!p.data.mosaic_ids.is_empty())),
+        "setMosaicParam" => {
+            let cell = [num(a, 0)? as f32, num(a, 1)? as f32];
+            if cell.iter().any(|v| *v < 1.) {
+                return Err(err("mosaic size must be at least one pixel"));
+            }
+            p.mosaic_cell = cell;
+            V::Void
+        }
         "setScale" => {
             p.scale = num(a, 0)? as f32;
             V::Void
@@ -847,6 +898,7 @@ pub(crate) fn install(rt: &mut Rt) {
                     "addLipSyncId",
                     "addEyeBlinkId",
                     "isPlaying",
+                    "isMosaicModel",
                     "getPartCount",
                     "getPartInfo",
                     "getPartValue",
@@ -860,6 +912,7 @@ pub(crate) fn install(rt: &mut Rt) {
                         "render",
                         "loadModel",
                         "setScale",
+                        "setMosaicParam",
                         "getScale",
                         "setMatrix",
                         "setVoiceValue",
@@ -902,4 +955,11 @@ fn model_sidecars_are_relative_and_confined_to_the_package() {
     ] {
         assert!(sidecar_path(name, "motion3").is_err());
     }
+}
+
+#[test]
+fn only_mosaic_art_meshes_are_captured() {
+    let ids=mosaic_targets(br#"{"UserData":[{"Target":"ArtMesh","Id":"A","Value":"mosaic"},{"Target":"Part","Id":"B","Value":"mosaic"},{"Target":"ArtMesh","Id":"C","Value":"Mosaic"}]}"#).unwrap();
+    assert_eq!(ids.into_iter().collect::<Vec<_>>(), ["A"]);
+    assert!(mosaic_targets(br#"{"UserData":[{"Target":"ArtMesh","Value":"mosaic"}]}"#).is_err());
 }

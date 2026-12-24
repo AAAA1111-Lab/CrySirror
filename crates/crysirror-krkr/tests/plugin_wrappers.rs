@@ -1455,7 +1455,7 @@ fn visual_plugin_properties_and_livliv_clone_state() {
             Plugins.link("krkrlivliv.dll");
             var w=new Window(), gl=new GLESAdaptor(w);
             var ld=new Live2DDevice(gl), live=new Live2DPlayer(ld);
-            if(live.isPlaying() || live.getParameterCount()!=0) throw "empty Live2D model";
+            if(live.isMosaicModel() || live.isPlaying() || live.getParameterCount()!=0) throw "empty Live2D model";
             var ed=new EffekseerDevice(gl), effect=new EffekseerPlayer(ed);
             effect.setCoord(5,7);
             effect.setRotate(1,2,3);

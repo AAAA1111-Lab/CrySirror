@@ -53,6 +53,9 @@ pub enum Tint {
 
 pub enum Command {
     Draw(Draw),
+    /// Resolve an immutable mesh against the current group's premultiplied
+    /// target at this point in the command stream.
+    Backdrop(Box<dyn Fn([u32; 2], &[u8], &dyn Fn() -> Result<()>) -> Result<Draw> + Send + Sync>),
     Stencil(Option<(Mask, u8)>),
     Begin,
     Composite {
@@ -140,6 +143,10 @@ pub fn render_commands(
         let composite;
         let draw = match command {
             Command::Draw(d) => d,
+            Command::Backdrop(resolve) => {
+                composite = resolve(size, &out, check)?;
+                &composite
+            }
             Command::Stencil(mask) => {
                 if let Some((m, _)) = mask {
                     m.validate()?;

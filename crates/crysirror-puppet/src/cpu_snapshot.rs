@@ -7,6 +7,7 @@ use anyhow::{Result, ensure};
 use crysirror_image::{ImageSurface, rgba_len};
 use std::sync::Arc;
 mod quad;
+mod mosaic;
 
 #[derive(Clone)]
 pub struct SnapshotTexture {
@@ -29,6 +30,7 @@ impl SnapshotTexture {
 pub struct MeshSnapshot {
     frame: Arc<PuppetFrame>,
     textures: Arc<[SnapshotTexture]>,
+    mosaic: Option<mosaic::Mosaic>,
     cached: Option<([u32; 2], Arc<ImageSurface>)>,
 }
 impl MeshSnapshot {
@@ -63,8 +65,22 @@ impl MeshSnapshot {
         Ok(Self {
             frame: Arc::new(frame),
             textures: textures.into(),
+            mosaic: None,
             cached: None,
         })
+    }
+    /// Sample the preceding stored-colour framebuffer for tagged geometry.
+    pub fn with_mosaic(mut self, ids: Arc<std::collections::BTreeSet<String>>, cell:[f32;2]) -> Result<Self> {
+        ensure!(self.frame.stored_rgb && cell.iter().all(|v|v.is_finite() && *v>=1. && *v<=1e8), "invalid stored-colour mosaic");
+        self.mosaic=Some(mosaic::Mosaic{ids,cell});
+        self.cached=None;
+        Ok(self)
+    }
+    /// The background contains premultiplied RGBA8 in draw order. Only
+    /// destination-sampling meshes consume it. The returned image excludes it.
+    pub fn render_over(&self,size:[u32;2], background:&[u8], check:&dyn Fn()->Result<()>) -> Result<ImageSurface> {
+        ensure!(background.len()==rgba_len(size[0],size[1])?, "snapshot background size");
+        self.render_target(size,check,true,Some(background))
     }
     /// Blocking offline convenience. Live hosts should execute `render` on a
     /// bounded worker and publish that product at their dependency boundary.
@@ -89,6 +105,9 @@ impl MeshSnapshot {
         check: &dyn Fn() -> Result<()>,
         rectangles: bool,
     ) -> Result<ImageSurface> {
+        self.render_target(size, check, rectangles, None)
+    }
+    fn render_target(&self, size:[u32;2], check:&dyn Fn()->Result<()>, rectangles:bool, background:Option<&[u8]>) -> Result<ImageSurface> {
         let bytes = rgba_len(size[0], size[1])?;
         ensure!(
             bytes <= 48 * 1024 * 1024,
@@ -106,7 +125,8 @@ impl MeshSnapshot {
             let mut textures=self.textures.to_vec();
             for (i,layer) in std::mem::take(&mut flat.layers).into_iter().enumerate(){
                 check()?;
-                let child=Self::new(layer,self.textures.to_vec())?;
+                let mut child=Self::new(layer,self.textures.to_vec())?;
+                child.mosaic=self.mosaic.clone();
                 let image=child.render_inner(size,check,rectangles)?;
                 textures.push(SnapshotTexture{size,rgba:image.rgba.into()});
                 flat.textures.push(format!("offscreen-{i}"));
@@ -118,7 +138,9 @@ impl MeshSnapshot {
                     }
                 }
             }
-            return Self::new(flat,textures)?.render_inner(size,check,rectangles);
+            let mut snapshot=Self::new(flat,textures)?;
+            snapshot.mosaic=self.mosaic.clone();
+            return snapshot.render_target(size,check,rectangles,background);
         }
         let mut target = vec![[0f32; 4]; bytes / 4];
         let transfer = crysirror_image::color::srgb8_transfer();
@@ -153,6 +175,10 @@ impl MeshSnapshot {
                 Some((m, part.invert_mask))
             };
             let texture = &self.textures[part.texture as usize];
+            let mosaic = if let Some(m)=self.mosaic.as_ref().filter(|m|m.ids.contains(&part.id)) {
+                let Some(region)=crate::BackdropRegion::clipped(&part.positions,scale,[0.;2],size,1,false) else {continue};
+                Some(mosaic::Grid::capture(&target,background,size,region,m.cell,&mut work,check)?)
+            } else {None};
             let grid = match part.blend.pixel_cell(size[0]) {
                 Some(1) => continue,
                 Some(cell) => {
@@ -164,7 +190,7 @@ impl MeshSnapshot {
                 }
                 None => None,
             };
-            if rectangles && part.alpha_transfer.is_none() && grid.is_none() && mask.is_none()
+            if rectangles && mosaic.is_none() && part.alpha_transfer.is_none() && grid.is_none() && mask.is_none()
                 && quad::render(
                     part,
                     texture,
@@ -255,6 +281,14 @@ impl MeshSnapshot {
                             continue;
                         }
                         let w = e.map(|e| e / area);
+                        if let Some(grid)=&mosaic {
+                            let index=(y*size[0]+x) as usize;
+                            let coverage=mask.as_ref().map_or(1.,|(m,invert)|if *invert {1.-m[index]} else {m[index]});
+                            let opacity:f32=(0..3).map(|i|part.colors[ids[i]][3]*w[i]).sum();
+                            let [r,g,b]=grid.get(x,y).map(|c|c*opacity*coverage);
+                            blend(&mut target[index],[r,g,b,coverage],PartBlend::Normal,true);
+                            continue;
+                        }
                         let uv = std::array::from_fn(|k| {
                             (0..3).map(|i| part.uvs[ids[i]][k] * w[i]).sum()
                         });
@@ -599,6 +633,26 @@ mod tests {
             }],
         )
         .unwrap()
+    }
+    #[test]
+    fn mosaic_reads_previous_draws_with_rectangular_cells_and_inverted_masks() {
+        let mut mask=quad([1.;4]);
+        mask.visible=false;
+        for p in &mut mask.positions { p[0]*=0.5; }
+        let mut effect=quad([0.,0.,0.,1.]);
+        effect.masks=vec![0];
+        effect.invert_mask=true;
+        let mut source=snapshot(vec![mask,effect]);
+        Arc::make_mut(&mut source.frame).stored_rgb=true;
+        let source=source.with_mosaic(Arc::new(["quad".to_owned()].into()),[2.,1.]).unwrap();
+        let backdrop:Vec<u8>=(0..16u8).flat_map(|i|[i*10,0,0,255]).collect();
+        let output=source.render_over([4,4],&backdrop,&||Ok(())).unwrap();
+        for (y,row) in output.rgba.chunks_exact(16).enumerate() {
+            assert_eq!(&row[..8],&[0;8]);
+            let red=40*y as u8+25;
+            assert_eq!(&row[8..],&[red,0,0,255,red,0,0,255]);
+        }
+        assert!(source.render_over([4,4],&[],&||Ok(())).is_err());
     }
     #[test]
     fn screen_colours_follow_the_multiply_on_the_triangle_path() {
