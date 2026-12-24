@@ -119,13 +119,18 @@ pub enum VectorBrush {
     /// vertex has a surround colour (the last is repeated). `t` is 0 on the
     /// boundary and 1 at the centre. `blend` (position, factor) pairs remap `t`
     /// before mixing surround→centre colours; `preset` stops replace both
-    /// colours. `focus` shrinks the solid-centre region (0 = a single point).
+    /// colours. `focus` scales the solid-centre region (0 = a single point).
     PathGradient {
         points: Vec<[f32; 2]>,
         center: [f32; 2],
         center_color: [u8; 4],
         surround: Vec<[u8; 4]>,
         focus: f32,
+        /// Vertical scale of the inner boundary, defaulting to the horizontal one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        focus_y: Option<f32>,
+        #[serde(default)]
+        gamma: bool,
         #[serde(default)]
         blend: Vec<[f32; 2]>,
         #[serde(default)]
@@ -200,6 +205,12 @@ pub struct VectorStroke {
     /// Draw closed figures entirely inside their fill (GDI+ inset pens).
     #[serde(default)]
     pub inset: bool,
+    /// Place the full width outside a closed figure.
+    #[serde(default)]
+    pub outset: bool,
+    /// Normalized start/end pairs across the pen, from outside to inside.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub compound: Vec<f32>,
     /// Device-pixel minimum: thinner strokes are drawn one pixel wide.
     #[serde(default)]
     pub min_device_width: f32,
@@ -423,6 +434,7 @@ fn validate_nodes_into(
                     center,
                     surround,
                     focus,
+                    focus_y,
                     blend,
                     preset,
                     transform,
@@ -433,7 +445,7 @@ fn validate_nodes_into(
                         || !finite(center)
                         || surround.is_empty()
                         || surround.len() > points.len()
-                        || !opacity(*focus)
+                        || !opacity(*focus) || focus_y.is_some_and(|y| !opacity(y))
                         || blend.len() > 256
                         || blend.iter().any(|b| !opacity(b[0]) || !opacity(b[1]))
                         || blend.windows(2).any(|v| v[0][0] > v[1][0])
@@ -537,6 +549,12 @@ fn validate_nodes_into(
                                 || !(0.0..=1024.0).contains(&s.width)
                                 || !s.miter_limit.is_finite()
                                 || !(1.0..=1024.0).contains(&s.miter_limit)
+                                || (s.inset && s.outset)
+                                || s.compound.len() > 64
+                                || s.compound.len() % 2 != 0
+                                || s.compound.iter().any(|x| !opacity(*x))
+                                || s.compound.windows(2).any(|v| v[0] > v[1])
+                                || s.compound.chunks_exact(2).any(|v| v[0] == v[1])
                                 || s.dash.len() > 64
                                 || s.dash.len() % 2 != 0
                                 || s.dash.iter().any(|d| !d.is_finite() || *d <= 0.0 || *d > 1_000_000.0)

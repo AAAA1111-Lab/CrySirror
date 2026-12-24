@@ -270,16 +270,56 @@ pub(crate) fn coverage(
         return Ok(Some(mask));
     }
     let Some(s) = stroke else { return Ok(None) };
-    if s.inset && all_closed(&path) {
-        let doubled = VectorStroke {
-            width: s.width * 2.0,
-            inset: false,
-            ..s.clone()
-        };
-        for outline in stroke_outlines(&path, &doubled, t)? {
-            mask.fill_path(&outline, FillRule::Winding, anti_alias, t);
+    let closed = all_closed(&path);
+    if !s.compound.is_empty() || (closed && (s.inset || s.outset)) {
+        let bands = if s.compound.is_empty() { &[0., 1.][..] } else { &s.compound[..] };
+        let origin = if !closed { 0.5 } else if s.inset { 0. } else if s.outset { 1. } else { 0.5 };
+        let symmetric = origin == 0.5 && bands.iter().zip(bands.iter().rev())
+            .all(|(a, b)| (a + b - 1.).abs() < 1e-6);
+        anyhow::ensure!(closed || symmetric, "asymmetric compound pen on open path");
+        // Subtract nested stroked outlines, then select the side of the path.
+        // Symmetric bands only need a single pass, including across open caps.
+        let mut side = Mask::new(size[0], size[1]).context("pen side mask")?;
+        if !symmetric {
+            side.fill_path(&path, FillRule::Winding, anti_alias, t);
         }
-        mask.intersect_path(&path, FillRule::Winding, anti_alias, t);
+        let mut ring = Mask::new(size[0], size[1]).context("pen band mask")?;
+        let mut edge = Mask::new(size[0], size[1]).context("pen edge mask")?;
+        let mut outline = s.clone();
+        outline.inset = false;
+        outline.outset = false;
+        outline.compound.clear();
+        let width = if s.width > 0. { s.width } else {
+            1. / tiny_skia::PathStroker::compute_resolution_scale(&t)
+        };
+        let mut raster = |radius: f32, output: &mut Mask| -> Result<()> {
+            output.clear();
+            if radius > 0. {
+                outline.width = 2. * radius * width;
+                for p in stroke_outlines(&path, &outline, t)? {
+                    output.fill_path(&p, FillRule::Winding, anti_alias, t);
+                }
+            }
+            Ok(())
+        };
+        for pair in bands.chunks_exact(2) {
+            for inside in [true, false] {
+                if symmetric && !inside { continue; }
+                let (near, far) = if inside {
+                    ((pair[0] - origin).max(0.), pair[1] - origin)
+                } else {
+                    ((origin - pair[1]).max(0.), origin - pair[0])
+                };
+                if far <= near { continue; }
+                raster(far, &mut ring)?;
+                raster(near, &mut edge)?;
+                for (i, dst) in mask.data_mut().iter_mut().enumerate() {
+                    let value = ring.data()[i].saturating_sub(edge.data()[i]);
+                    let factor = if symmetric { 255 } else if inside { side.data()[i] } else { 255 - side.data()[i] };
+                    *dst = dst.saturating_add(((u16::from(value) * u16::from(factor) + 127) / 255) as u8);
+                }
+            }
+        }
     } else {
         for outline in stroke_outlines(&path, s, t)? {
             mask.fill_path(&outline, FillRule::Winding, anti_alias, t);
@@ -298,6 +338,12 @@ pub fn painted_bounds(
     let t = ts(m);
     let paths = match stroke {
         None => vec![path],
+        Some(s) if s.inset && all_closed(&path) => vec![path],
+        Some(s) if s.outset && all_closed(&path) => {
+            let mut outer = s.clone();
+            outer.width *= 2.;
+            stroke_outlines(&path, &outer, t)?
+        }
         Some(s) => stroke_outlines(&path, s, t)?,
     };
     let mut out: Option<[f32; 4]> = None;
@@ -409,13 +455,45 @@ fn stops_at(stops: &[VectorGradientStop], t: f32) -> [f32; 4] {
     }
     color_f(stops[stops.len() - 1].color)
 }
+// Find the radius of the focus polygon along the ray from the centre to
+// the sampled outer edge. Anisotropic scaling can change which edge is hit.
+fn focus_radius(points: &[[f32; 2]], center: [f32; 2], scale: [f32; 2], ray: [f32; 2]) -> f32 {
+    if scale[0] == scale[1] {
+        return scale[0];
+    }
+    let local = |p: [f32; 2]| [(p[0] - center[0]) * scale[0], (p[1] - center[1]) * scale[1]];
+    let cross = |a: [f32; 2], b: [f32; 2]| a[0] * b[1] - a[1] * b[0];
+    let mut a = local(*points.last().unwrap());
+    let mut radius = 0_f32;
+    for &p in points {
+        let b = local(p);
+        let edge = [b[0] - a[0], b[1] - a[1]];
+        let det = cross(ray, edge);
+        if det.abs() > 1e-8 {
+            let t = cross(a, ray) / det;
+            if (-1e-5..=1.00001).contains(&t) {
+                radius = radius.max(cross(a, edge) / det);
+            }
+        } else if cross(a, ray).abs() < 1e-8 {
+            // A zero scale collapses the polygon onto one axis.
+            let axis = usize::from(ray[1].abs() > ray[0].abs());
+            if ray[axis] != 0. {
+                radius = radius.max(a[axis] / ray[axis]);
+            }
+        }
+        a = b;
+    }
+    radius.min(1.)
+}
+
 /// Evaluate a path-gradient brush at a brush-space point. None is outside.
 pub(crate) fn path_gradient_at(
     points: &[[f32; 2]],
     center: [f32; 2],
     center_color: [u8; 4],
     surround: &[[u8; 4]],
-    focus: f32,
+    focus: [f32; 2],
+    gamma: bool,
     blend: &[[f32; 2]],
     preset: &[VectorGradientStop],
     p: [f32; 2],
@@ -443,12 +521,23 @@ pub(crate) fn path_gradient_at(
         let edge_k = if s > 0. { v / s } else { 0. };
         let ca = color_f(surround[i.min(surround.len() - 1)]);
         let cb = color_f(surround[((i + 1) % n).min(surround.len() - 1)]);
-        let mut t = 1.0 - s;
-        if focus > 0. {
-            t = if focus >= 1. { 1. } else { (t / (1. - focus)).min(1.) };
-        }
+        let inner = if s > 0. {
+            focus_radius(points, center, focus, [px / s, py / s])
+        } else {
+            0.
+        };
+        let t = if s <= inner { 1. } else { ((1. - s) / (1. - inner)).max(0.) };
         return Some(if preset.is_empty() {
-            mix(mix(ca, cb, edge_k), color_f(center_color), curve(blend, t))
+            let convert = |mut c: [f32; 4], power: f32| {
+                if gamma {
+                    for v in &mut c[..3] {
+                        *v = (*v / 255.).powf(power) * 255.;
+                    }
+                }
+                c
+            };
+            let edge = mix(convert(ca, 2.2), convert(cb, 2.2), edge_k);
+            convert(mix(edge, convert(color_f(center_color), 2.2), curve(blend, t)), 1. / 2.2)
         } else {
             stops_at(preset, t)
         });
@@ -472,7 +561,8 @@ fn path_gradient_pixmap(
     center: [f32; 2],
     center_color: [u8; 4],
     surround: &[[u8; 4]],
-    focus: f32,
+    focus: [f32; 2],
+    gamma: bool,
     blend: &[[f32; 2]],
     preset: &[VectorGradientStop],
     wrap: VectorWrap,
@@ -520,6 +610,7 @@ fn path_gradient_pixmap(
                 center_color,
                 surround,
                 focus,
+                gamma,
                 blend,
                 preset,
                 q,
@@ -595,6 +686,8 @@ pub(crate) fn paint_masked(
             center_color,
             surround,
             focus,
+            focus_y,
+            gamma,
             blend,
             preset,
             wrap,
@@ -610,7 +703,8 @@ pub(crate) fn paint_masked(
                 *center,
                 *center_color,
                 surround,
-                *focus,
+                [*focus, focus_y.unwrap_or(*focus)],
+                *gamma,
                 blend,
                 preset,
                 *wrap,

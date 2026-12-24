@@ -22,7 +22,7 @@ use std::collections::BTreeMap;
 struct GpPen {
     color: [u8; 4],
     width: f32,
-    inset: bool,
+    alignment: u8,
 }
 #[derive(Default)]
 pub(crate) struct Objects {
@@ -61,7 +61,9 @@ fn stroke(p: GpPen) -> VectorStroke {
         dash_offset: 0.,
         start_cap: None,
         end_cap: None,
-        inset: p.inset,
+        inset: p.alignment == 1,
+        outset: p.alignment == 2,
+        compound: vec![],
         min_device_width: 0.,
     }
 }
@@ -175,18 +177,17 @@ pub(crate) fn install(rt: &mut Rt) {
         let h = super::fresh(rt, t);
         let width = if a.len() > 1 { super::finite(a[1].to_real()?)?.abs() } else { 1. };
         let pen = match a.first() {
-            None => Some(GpPen { color: [0; 4], width: 1., inset: false }),
-            Some(v) if object_arg(v).is_some() => brush_of(rt, v).map(|color| GpPen { color, width, inset: false }),
-            Some(v) => Some(GpPen { color: super::color(v.to_integer()?), width, inset: false }),
+            None => Some(GpPen { color: [0; 4], width: 1., alignment: 0 }),
+            Some(v) if object_arg(v).is_some() => brush_of(rt, v).map(|color| GpPen { color, width, alignment: 0 }),
+            Some(v) => Some(GpPen { color: super::color(v.to_integer()?), width, alignment: 0 }),
         };
         rt.host_mut().draws.gp.pens.insert(h.0, pen);
         rt.add_object_class_info(h, "Pen");
         methods(rt, h, &[
             ("setAlignment", |rt, t, a| pen_edit(rt, t, &a, "Pen.setAlignment", |p, v, _| {
-                p.inset = match v.to_integer()? {
-                    0 => false,
-                    1 => true,
-                    _ => return Err(crate::natives::unsupported("PenAlignment beyond Center/Inset", "outset/left/right pen alignment")),
+                p.alignment = match v.to_integer()? {
+                    n @ 0..=2 => n as u8,
+                    _ => return Err(crate::natives::unsupported("directed pen alignment", "left/right of path")),
                 };
                 Ok(())
             })),

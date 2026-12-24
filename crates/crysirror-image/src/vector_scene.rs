@@ -429,7 +429,7 @@ mod gdi_tests {
             dash_offset: 0.,
             start_cap: None,
             end_cap: None,
-            inset: false,
+            inset: false, outset: false, compound: vec![],
             min_device_width: 0.,
         }
     }
@@ -461,6 +461,31 @@ mod gdi_tests {
         assert_eq!(b.map(|v| v.round()), [5., 9., 30., 2.]);
     }
     #[test]
+    fn compound_pen_leaves_a_gap_and_outset_preserves_the_interior() {
+        let base = ImageSurface::filled(40, 20, [0; 4]).unwrap();
+        let mut stroke = pen(8.);
+        stroke.compound = vec![0., 0.25, 0.75, 1.];
+        let line = g::gdi_lines(&[[5., 10.], [35., 10.]]);
+        let out = draw_onto(&base, &[path(line, None, Some(stroke))], &BTreeMap::new(), &|| Ok(())).unwrap();
+        assert_eq!([6, 9, 12, 14].map(|y| at(&out, 12, y)[3]), [255, 0, 255, 0]);
+        let mut stroke = pen(4.);
+        stroke.outset = true;
+        let rect = g::gdi_rectangle([10., 5., 20., 10.]);
+        let out = draw_onto(&base, &[path(rect, None, Some(stroke))], &BTreeMap::new(), &|| Ok(())).unwrap();
+        assert_eq!([5, 6, 9, 10].map(|x| at(&out, x, 10)[3]), [0, 255, 255, 0]);
+    }
+
+    #[test]
+    fn gradient_focus_scales_each_axis_before_interpolating() {
+        let points = [[-4., -4.], [4., -4.], [4., 4.], [-4., 4.]];
+        let sample = |p, gamma| paint::path_gradient_at(&points, [0.; 2], [255; 4],
+            &[[0; 4]], [0.75, 0.], gamma, &[], &[], p).unwrap();
+        assert_eq!(sample([2., 0.], false), [255.; 4]);
+        assert_eq!(sample([0., 2.], false), [127.5; 4]);
+        let linear = sample([0., 2.], true);
+        assert!(linear[0] > 180. && linear[3] == 127.5);
+    }
+    #[test]
     fn hatch_texture_and_path_gradient_brushes() {
         let base = ImageSurface::filled(16, 16, [0; 4]).unwrap();
         let hatch = VectorBrush::Hatch { style: VectorHatch::Horizontal, fore: [0, 0, 255, 255], back: [0, 255, 0, 255] };
@@ -478,6 +503,8 @@ mod gdi_tests {
             center_color: [255, 255, 255, 255],
             surround: vec![[0, 0, 0, 255]],
             focus: 0.,
+            focus_y: None,
+            gamma: false,
             blend: vec![],
             preset: vec![],
             wrap: VectorWrap::Clamp,

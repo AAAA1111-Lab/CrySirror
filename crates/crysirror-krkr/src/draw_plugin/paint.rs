@@ -172,14 +172,11 @@ pub(crate) fn brush(rt: &mut Rt, v: &Variant) -> Result<Fill> {
             }
             let wrap_mode = wrap(int(rt, h, "wrapMode", 0)?)?;
             let c = common(rt, h)?;
-            if c.gamma {
-                return Err(unsupported("PathGradientBrush gamma correction", "gamma-space path gradients"));
-            }
             let n = pts.len() as f32;
             let mut center = [pts.iter().map(|p| p[0]).sum::<f32>() / n, pts.iter().map(|p| p[1]).sum::<f32>() / n];
             let mut center_color = [0, 0, 0, 255];
             let mut surround = vec![[255; 4]];
-            let mut focus = 0.;
+            let mut focus = [0.; 2];
             if let Some(v) = has(rt, h, "centerColor") {
                 center_color = super::color(v.to_integer()?);
             }
@@ -193,10 +190,7 @@ pub(crate) fn brush(rt: &mut Rt, v: &Variant) -> Result<Fill> {
                 } else {
                     (finite(rt.object_member(h, "xScale").to_real()?)?, finite(rt.object_member(h, "yScale").to_real()?)?)
                 };
-                if fx != fy {
-                    return Err(unsupported("unequal PathGradientBrush focus scales", "anisotropic gradient focus"));
-                }
-                focus = fx.clamp(0., 1.);
+                focus = [fx.clamp(0., 1.), fy.clamp(0., 1.)];
             }
             if let Some(v) = has(rt, h, "surroundColors") {
                 let colors = list(rt, &v).iter().map(|c| c.to_integer().map(super::color)).collect::<Result<Vec<_>>>()?;
@@ -205,8 +199,8 @@ pub(crate) fn brush(rt: &mut Rt, v: &Variant) -> Result<Fill> {
                     surround = colors;
                 }
             }
-            let preset = c.preset.map(|(colors, positions)| vector::preset_stops(&colors, &positions, false)).unwrap_or_default();
-            plain(VectorBrush::PathGradient { points: pts, center, center_color, surround, focus, blend: c.blend, preset, wrap: wrap_mode, transform: IDENTITY })
+            let preset = c.preset.map(|(colors, positions)| vector::preset_stops(&colors, &positions, c.gamma)).unwrap_or_default();
+            plain(VectorBrush::PathGradient { points: pts, center, center_color, surround, focus: focus[0], focus_y: Some(focus[1]), gamma: c.gamma, blend: c.blend, preset, wrap: wrap_mode, transform: IDENTITY })
         }
         4 => {
             let c1 = super::color(int(rt, h, "color1", 0)?);
@@ -283,7 +277,7 @@ pub(crate) fn pen(rt: &mut Rt, color_or_brush: &Variant, option: &Variant) -> Re
         dash_offset: 0.,
         start_cap: None,
         end_cap: None,
-        inset: false,
+        inset: false, outset: false, compound: vec![],
         min_device_width: 0.,
     };
     let Some(h) = object_arg(option) else {
@@ -293,14 +287,23 @@ pub(crate) fn pen(rt: &mut Rt, color_or_brush: &Variant, option: &Variant) -> Re
     let width = has(rt, h, "width").map_or(Ok(1.), |v| finite(v.to_real()?))?.abs();
     stroke.width = width;
     if let Some(v) = has(rt, h, "alignment") {
-        stroke.inset = match v.to_integer()? {
-            0 => false,
-            1 => true,
-            _ => return Err(unsupported("PenAlignment beyond Center/Inset", "outset/left/right pen alignment")),
-        };
+        match v.to_integer()? {
+            0 => {}
+            1 => stroke.inset = true,
+            2 => stroke.outset = true,
+            _ => return Err(unsupported("directed pen alignment", "left/right of path")),
+        }
     }
-    if has(rt, h, "compoundArray").is_some() {
-        return Err(unsupported("Pen compoundArray", "compound (multi-band) strokes"));
+    if let Some(v) = has(rt, h, "compoundArray") {
+        let bands = reals(rt, &v)?;
+        if !(2..=64).contains(&bands.len()) || bands.len() % 2 != 0
+            || bands.iter().any(|x| !(0.0..=1.0).contains(x))
+            || bands.windows(2).any(|w| w[0] > w[1])
+            || bands.chunks_exact(2).any(|w| w[0] == w[1])
+        {
+            return Err(err("invalid Pen compoundArray"));
+        }
+        stroke.compound = bands;
     }
     if let Some(v) = has(rt, h, "dashCap") {
         stroke.cap = match v.to_integer()? {

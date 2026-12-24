@@ -568,7 +568,7 @@ fn weight_stroke(fill: &paint::Fill, width: f32) -> crysirror_core::vector_scene
     VectorStroke {
         brush: fill.brush.clone(), width, cap: VectorLineCap::Round, join: VectorLineJoin::Round,
         miter_limit: 1., dash: vec![], dash_offset: 0., start_cap: None, end_cap: None,
-        inset: false, min_device_width: 0.,
+        inset: false, outset: false, compound: vec![], min_device_width: 0.,
     }
 }
 /// StringFormat::GenericDefault measurement: the layout box adds 1/6 em on

@@ -13,8 +13,8 @@
 Known gaps: lossy WebP output; SWF playback on hosts without the Flash feature; scroll and zoom-fade subtree
 transitions on the Vita and Switch shader packages; `motionplayer.dll` `PlayFlagJoin`,
 the `outline` edge,
-`initPhysics` rules, `serialize`/`unserialize` and per-layer action tags; layerExDraw compound and
-outset pens, anisotropic path-gradient focus, multi-image draws, metafile recording and
+`initPhysics` rules, `serialize`/`unserialize` and per-layer action tags; layerExDraw asymmetric compound pens on open paths,
+multi-image draws, metafile recording and
 encoder options beyond JPEG quality. Decorative hatch tiles, synthetic font
 styles and line breaks can differ from the native rasterizer.
 
