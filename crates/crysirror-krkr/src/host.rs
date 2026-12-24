@@ -209,6 +209,7 @@ pub struct KrkrHost {
     pub(crate) flash: crate::flash_player::State,
     pub(crate) ole_streams: std::collections::BTreeMap<usize, crate::ole::Stream>,
     pub(crate) progress: crate::progress::State,
+    pub(crate) resource_files: BTreeMap<usize, crate::resource_rw::File>,
     pub(crate) messenger: crate::messenger::State,
     pub(crate) httpserv: crate::httpserv::State,
     pub(crate) http: crate::http_plugin::Http,
@@ -389,6 +390,7 @@ impl KrkrHost {
             flash: Default::default(),
             ole_streams: Default::default(),
             progress: Default::default(),
+            resource_files: Default::default(),
             messenger: Default::default(),
             httpserv: Default::default(),
             http: Default::default(),
@@ -1203,6 +1205,7 @@ impl TjsHost for KrkrHost {
 
     fn object_collected(&mut self, handle: ObjectHandle) {
         if let Some(widget)=self.pads.remove(handle){self.ui_op(json!({"op":"remove","id":widget}));}
+        self.resource_files.remove(&handle.0);
         self.layer_instances.remove(&handle.0);
         // Registries that do not root their instances (see gc_roots).
         if self.layers.contains_key(&handle.0) {
