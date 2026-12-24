@@ -982,7 +982,7 @@ handler addresses below are the original program's VAs, not adapter code.
 | `0x1B`/`0x1C` | 12 | step the script variable ±1 into `temp[d]` (Game policy) | 0x44A513 (`add [cell], ecx` at 0x44A559) |
 | `0x1D` | 6+4·v2+v1 | display message; waits for input | 0x44A825 → command 3, 0x40F428 |
 | `0x1E`–`0x32` | 1 + staged `0x12` arg run | compact commands: recorded no-op (Game policy) except the declared `0x1E`/`0x27`/`0x35` mapping | 0x44A873…0x44A9ED → commands 4–24 (0x40E561…0x40F16E) |
-| `0x33` | 13 | stage one select option | 0x44A680 (not a host command) |
+| `0x33` | 13 | stage one select option; argument 1 selects the form: 0 and up jump to the label in the second operand, -1 takes the value from argument 2, anything else keeps the operand (`snskdl.exe` 0x44A74B..0x44A769, resolved at 0x44B380) | 0x44A680 (not a host command) |
 | `0x34` | 5 | surface the menu and wait; the pick writes the alias variable | 0x44A9FF → command 25, 0x40F21F |
 | `0x35` | 1 | timed wait, or wait for effects | 0x44AA1B → command 26, 0x40F2CA |
 | `0x36` | 5 | **replay host command**: records the operand and the resolved label, advances 5 (Game policy) | 0x44AA2D → command 27, 0x40F354; operand ≥ 0 is a label id resolved by 0x403EC0 and passed to `(scene+0x558)`'s `vtable+0x10` (0x40F36C), operand < 0 calls the scene's `vtable+0x34` (0x40F35E) |

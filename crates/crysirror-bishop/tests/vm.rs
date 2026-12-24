@@ -7465,6 +7465,84 @@ fn bishop_game_execution_select_menu_branches() {
     assert_eq!(machine.script_variable(2), Some(ScriptValue::Integer(20)));
 }
 
+/// The other two `0x33` forms: argument 1 = -1 takes the value from argument 2,
+/// and 0 or more makes the second operand a label the pick jumps to without
+/// writing a variable.
+#[test]
+fn bishop_select_option_modes_follow_the_engine() {
+    let mut code = marker(0);
+    code.extend(mov18(4, 1, 0, u32::MAX));
+    code.extend(mov18(4, 2, 0, 7));
+    code.extend(select_option(0, 1, 0));
+    code.extend(mov18(4, 1, 0, 0));
+    code.extend(select_option(1, 1, 1));
+    code.extend(select_end());
+    let after = code.len();
+    code.extend(mov18(3, 2, 0, 10));
+    code.push(0x00);
+    let target = code.len();
+    code.extend(marker(1));
+    code.extend(mov18(3, 2, 0, 20));
+    let mut pack = build_program_with_messages(
+        b"3.3",
+        &code,
+        &[("boot", 0), ("target", target as u32)],
+        &[],
+        &["#day", "#time", "#result", "#select_value", "#select_type"],
+        &[],
+        &["value", "jump"],
+    );
+    pack[0x28..0x2C].copy_from_slice(&1u32.to_le_bytes());
+    pack[0xA8..0xAA].copy_from_slice(&1000u16.to_le_bytes());
+    pack[0xAA..0xAC].copy_from_slice(&0x0103u16.to_le_bytes());
+    pack[0xAC..0xB0].copy_from_slice(&4u32.to_le_bytes());
+
+    let menu = || {
+        let (mut machine, mut host) = machine_with_pack(BOOT, pack.clone());
+        machine
+            .step(&mut host, InputFrame::default(), 100_000)
+            .expect("the boot script runs");
+        machine
+            .begin_game_execution()
+            .expect("the Game-scene execution policy starts after boot");
+        machine
+            .step(&mut host, InputFrame::default(), 1_000)
+            .expect("the menu waits");
+        assert!(machine.choice_wait());
+        (machine, host)
+    };
+    let press = |machine: &mut Machine, host: &mut FixtureHost, buttons_pressed, budget| {
+        machine
+            .step(
+                host,
+                InputFrame {
+                    buttons_pressed,
+                    ..Default::default()
+                },
+                budget,
+            )
+            .expect("the input is taken")
+    };
+
+    let (mut machine, mut host) = menu();
+    assert_eq!(machine.choices()[0].value, 7, "argument 2, not the operand");
+    assert_eq!(machine.choices()[1].jump, Some(target as u32));
+    press(&mut machine, &mut host, buttons::ENTER, 1);
+    assert_eq!(machine.script_variable(4), Some(ScriptValue::Integer(7)));
+    assert_eq!(machine.pc(), after + 18, "the script goes on after the menu");
+
+    let (mut machine, mut host) = menu();
+    press(&mut machine, &mut host, buttons::DOWN, 1_000);
+    press(&mut machine, &mut host, buttons::ENTER, 1_000);
+    assert_eq!(machine.current_label(), Some(1), "the pick jumped to its label");
+    assert_eq!(machine.script_variable(2), Some(ScriptValue::Integer(20)));
+    assert_eq!(
+        machine.script_variable(4),
+        Some(ScriptValue::Integer(0)),
+        "a jump writes no selection"
+    );
+}
+
 /// FNV-1a over the line's UTF-8 bytes: retail dialogue stays out of the
 /// repository while the pin keeps the exact content.
 fn line_digest(text: &str) -> u64 {

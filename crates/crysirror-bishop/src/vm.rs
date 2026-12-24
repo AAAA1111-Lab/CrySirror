@@ -823,8 +823,12 @@ const SCRIPT_SELECT_END: u8 = 0x34;
 /// table maps it to the script variable the post-select comparison reads
 /// (`#select_type`, slot 4 in the sample).
 pub const SELECTION_RESULT_ID: u32 = 1000;
-/// The unmeasured `arg1` of the select record: every sample site stages `-2`.
-const SELECT_OPTION_MODE_MESSAGE: i32 = -2;
+/// The `0x33` mode whose value is argument 2 instead of the second operand.
+///
+/// Argument 1 selects the form (`snskdl.exe` 0x44A74B..0x44A769): 0 and up make
+/// the second operand a label the pick jumps to, -1 takes the value from
+/// argument 2, and every other value (the sample stages -2) keeps the operand.
+const SELECT_OPTION_MODE_STAGED: i32 = -1;
 /// Safety valve on the return stack, not a claim about the engine: a script
 /// that recurses this deep is treated as a defect instead of exhausting memory.
 const RETURN_STACK_LIMIT: usize = 65_536;
@@ -869,6 +873,8 @@ pub struct ChoiceOption {
     pub value: u32,
     pub message: u32,
     pub text: String,
+    /// The code offset a pick goes to, for an option that names a label.
+    pub jump: Option<u32>,
 }
 
 impl ChoiceOption {
@@ -3663,10 +3669,10 @@ impl Machine {
     /// Handler 0x44A680 reads the current `arg1`/`arg2` beside the three
     /// `u32` operands (+1 slot, +5 value, +9 message) into a 24-byte record
     /// and queues it on the script object (`this+0x194`). Every sample site
-    /// stages `arg1 = -2` and `arg2 = <value>` (86/86, both values 1/2), and
-    /// the third operand is a message-pool index: the 86 values pair up into
-    /// the game's choice captions. The machine records the option and refuses
-    /// a site whose staged operands differ from that measured shape.
+    /// stages `arg1 = -2` and `arg2 = <value>` (86/86, both values 1/2);
+    /// [`SELECT_OPTION_MODE_STAGED`] has the other two forms. The third operand
+    /// is a message-pool index: the 86 values pair up into the game's choice
+    /// captions.
     fn exec_select_option(
         &mut self,
         program: &BsxProgram,
@@ -3688,26 +3694,34 @@ impl Machine {
                 argument_text(program, arg1)
             );
         };
-        ensure!(
-            mode == SELECT_OPTION_MODE_MESSAGE,
-            "Bishop BSXScript pc 0x{at:x}: 0x33 argument 1 is {mode}, not the measured option mode {SELECT_OPTION_MODE_MESSAGE}"
-        );
-        let ScriptValue::Integer(staged) = arg2 else {
-            bail!(
-                "Bishop BSXScript pc 0x{at:x}: 0x33 argument 2 is {}, not the integer value every sample site stages",
-                argument_text(program, arg2)
-            );
+        let (value, jump) = match mode {
+            0.. => {
+                let label = program.label(value).with_context(|| {
+                    format!(
+                        "Bishop BSXScript pc 0x{at:x}: 0x33 option target label {value} is outside the {}-label table",
+                        program.labels().len()
+                    )
+                })?;
+                (value, Some(label.code_offset))
+            }
+            SELECT_OPTION_MODE_STAGED => {
+                let ScriptValue::Integer(staged) = arg2 else {
+                    bail!(
+                        "Bishop BSXScript pc 0x{at:x}: 0x33 argument 2 is {}, not the integer value mode -1 takes from it",
+                        argument_text(program, arg2)
+                    );
+                };
+                (staged as u32, None)
+            }
+            _ => (value, None),
         };
-        ensure!(
-            staged as u32 == value,
-            "Bishop BSXScript pc 0x{at:x}: 0x33 staged value {staged} differs from the instruction's value operand {value}; all 86 sample sites stage the operand verbatim"
-        );
         let text = program.message(message)?;
         self.choices.push(ChoiceOption {
             slot,
             value,
             message,
             text: text.clone(),
+            jump,
         });
         self.note_once(
             instruction,
@@ -3748,7 +3762,8 @@ impl Machine {
             "Bishop BSXScript pc 0x{at:x}: 0x34 closes a menu with no registered 0x33 options; every sample site registers two, and the empty-menu handler path has no site"
         );
         ensure!(
-            program.alias(SELECTION_RESULT_ID).is_some(),
+            self.choices.iter().all(|choice| choice.jump.is_some())
+                || program.alias(SELECTION_RESULT_ID).is_some(),
             "Bishop BSXScript pc 0x{at:x}: the container has no alias for API variable id {SELECTION_RESULT_ID}, so the selection write-back has no destination; the engine resolves it through the header alias table (0x44b2f0)"
         );
         self.submit_choice_menu(host)?;
@@ -3785,8 +3800,16 @@ impl Machine {
         }
         let pick = self.choices[self.choice_focus].clone();
         let index = self.choice_focus;
-        self.write_selection(pick.value)?;
-        self.write_selection_cells(&pick, index)?;
+        // A label option jumps and writes nothing; the others write the value
+        // (`snskdl.exe` 0x44B479..0x44B4B0 and 0x44B4CC).
+        if let Some(target) = pick.jump {
+            self.pc = target as usize;
+            self.execution_notes
+                .push(format!("select: pick {index} jumps to pc 0x{target:x}"));
+        } else {
+            self.write_selection(pick.value)?;
+            self.write_selection_cells(&pick, index)?;
+        }
         host.submit(self.client, &[Command::RemoveVisual { id: SELECT_VISUAL_ID }])?;
         self.choices.clear();
         self.choice_focus = 0;
