@@ -7,6 +7,10 @@ rust-version.workspace = true
 
 [dependencies]
 png = "0.18"
+fax = "=0.2.7"
+gif = "0.13.3"
+jpeg-encoder = "=0.6.1"
+tiff = "0.9.1"
 half = "=2.7.1"
 anyhow.workspace = true
 serde.workspace = true

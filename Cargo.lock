@@ -2713,9 +2713,12 @@ dependencies = [
  "crysirror-core",
  "crysirror-resource",
  "encoding_rs",
+ "fax",
  "flate2",
+ "gif 0.13.3",
  "half",
  "image 0.24.9",
+ "jpeg-encoder",
  "miniz_oxide 0.7.4",
  "png 0.18.1",
  "roxmltree",
@@ -2723,6 +2726,7 @@ dependencies = [
  "serde",
  "serde_json",
  "texture2ddecoder",
+ "tiff 0.9.1",
  "tiny-skia 0.12.0",
 ]
 
@@ -6616,6 +6620,12 @@ name = "jpeg-decoder"
 version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "00810f1d8b74be64b13dbf3db89ac67740615d6c891f0e7b6179326533011a07"
+
+[[package]]
+name = "jpeg-encoder"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b454d911ac55068f53495488d8ccd0646eaa540c033a28ee15b07838afafb01f"
 
 [[package]]
 name = "js-sys"

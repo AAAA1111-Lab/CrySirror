@@ -10,6 +10,7 @@
 // A composed Canvas has no direct CPU image: use the shared capture dependency
 // for hit coverage, saves and pair effects, then retain its completed generation.
 // Never acknowledge an undecoded image as an opaque hit or a successful read.
+mod encoder;
 use crate::natives::*;
 use crysirror_core::{
     image_processing::{ImageInput, ImageProcessState},
@@ -245,7 +246,7 @@ pub(crate) struct LayerImageSave{
     job:Option<crysirror_core::image_processing::ImageJob>,
 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-enum SaveFormat{Bmp(crysirror_image::bmp_encode::BmpDepth),Png,Jpeg(u8),Gif,Tiff,WebP}
+enum SaveFormat{Bmp(crysirror_image::bmp_encode::BmpDepth),Png,Jpeg(u8),Gif,Tiff,WebP,Draw(crysirror_image::raster_save::Format,crysirror_image::raster_save::Transform)}
 enum LayerImageDestination { File(String), Bookmark, ColorRegions(u32) }
 
 /// krkr2 dec49af9 layerExDraw/LayerExDraw.cpp. Both operations consume the
@@ -263,21 +264,7 @@ pub(crate) fn draw_capture(rt:&mut Rt,t:Option<ObjectHandle>,args:Vec<Variant>,o
             return Err(TjsError::runtime("invalid image destination"))
         }
         let mime=args.get(1).filter(|v|!matches!(v,Variant::Void)).map(Variant::to_tjs_string).transpose()?.unwrap_or_else(||"image/bmp".into());
-        let mut quality=75;
-        if let Some(options)=args.get(2).and_then(Variant::object_handle){
-            for (key,value) in rt.object_members(options){
-                if key=="quality" {quality=value.to_integer()?.clamp(0,100) as u8;}
-                else{return Err(unsupported(op,&format!("encoder parameter {key}")))}
-            }
-        }
-        let fmt=match mime.to_ascii_lowercase().as_str(){
-            "image/jpeg"=>SaveFormat::Jpeg(quality),
-            "image/png"=>SaveFormat::Png,
-            "image/bmp"=>SaveFormat::Bmp(crysirror_image::bmp_encode::BmpDepth::Bgra32),
-            "image/gif"=>SaveFormat::Gif,
-            "image/tiff"=>SaveFormat::Tiff,
-            _=>return Err(TjsError::runtime(format!("unknown format {mime}")))
-        };
+        let fmt=encoder::options(rt,&mime,args.get(2).and_then(Variant::object_handle))?;
         (LayerImageDestination::File(name),Some(fmt),Variant::Integer(1))
     };
     seal_bitmap_batch(rt)?;
@@ -414,6 +401,7 @@ fn poll_save(rt:&mut Rt,host:&mut dyn HostServices,client:ClientId)->anyhow::Res
             }
             let bytes=match save.format.ok_or_else(||anyhow::anyhow!("missing layer encoder"))?{
                 SaveFormat::Bmp(depth)=>crysirror_image::bmp_encode::encode_bmp(width,height,&image.rgba(),depth)?,
+                SaveFormat::Draw(format,transform)=>crysirror_image::raster_save::encode(crysirror_image::ImageSurface{width,height,rgba:image.rgba().to_vec()},format,transform)?,
                 SaveFormat::WebP=>crysirror_image::encode_webp_lossless(&crysirror_image::ImageSurface{width,height,rgba:image.rgba().to_vec()})?,
                 SaveFormat::Gif=>crysirror_image::encode_gif(&crysirror_image::ImageSurface{width,height,rgba:image.rgba().to_vec()})?,
                 SaveFormat::Tiff=>crysirror_image::encode_tiff(&crysirror_image::ImageSurface{width,height,rgba:image.rgba().to_vec()})?,

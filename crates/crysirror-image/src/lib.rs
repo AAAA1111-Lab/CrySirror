@@ -535,6 +535,7 @@ pub mod progress_curve;
 pub mod masked_pair;
 
 pub mod bmp_encode;
+pub mod raster_save;
 pub mod wcg_encode;
 pub mod cel_convert;
 pub mod paged;
