@@ -19,7 +19,11 @@ enum Captured {
         crysirror_scene::primitive_scene::Scene,
         Vec<crysirror_scene::primitive_scene::Material>,
     ),
+    /// Draws in place with the target group's stencil plane; gets the clip rectangle.
+    Paint(Box<Painter>),
 }
+pub(crate) type Painter =
+    dyn Fn(texture_batch::Paint, Option<[i32; 4]>) -> anyhow::Result<()> + Send + Sync;
 struct Capture {
     owner: H,
     target: H,
@@ -222,6 +226,10 @@ fn capture(rt: &mut Rt, t: Option<H>, a: Vec<V>) -> Result<V> {
                         );
                         continue;
                     }
+                    Captured::Paint(f) => {
+                        draws.insert(i, Command::Paint(Box::new(move |p| f(p, clip))));
+                        continue;
+                    }
                     Captured::Scene(scene, materials) => {
                         scene.render_with_materials([w, h], &materials, &|| cancel.check())?
                     }
@@ -399,6 +407,10 @@ pub(crate) fn mesh(
     snapshot: crysirror_puppet::cpu_snapshot::MeshSnapshot,
 ) -> Result<()> {
     enqueue(rt, Captured::Puppet(snapshot))
+}
+/// A 2D mesh batch (`TVPGpuDrawMesh2D`) drawn at this point of the capture.
+pub(crate) fn paint(rt: &mut Rt, f: Box<Painter>) -> Result<()> {
+    enqueue(rt, Captured::Paint(f))
 }
 pub(crate) fn scene(
     rt: &mut Rt,

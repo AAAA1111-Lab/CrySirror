@@ -32,7 +32,7 @@ pub(crate) struct State {
     #[cfg(not(target_arch = "wasm32"))]
     clips: BTreeMap<usize, clip::Open>,
     efk: efk::Effects,
-    livliv: BTreeMap<usize, crysirror_puppet::livliv::Player>,
+    livliv: BTreeMap<usize, livliv::LivLiv>,
     live: BTreeMap<usize, live::Player>,
 }
 impl State {
@@ -192,6 +192,32 @@ impl Files {
             data = f.read_path(&f.path.clone())?;
         }
         Ok((f, data))
+    }
+    /// A package whose root is the folder of its shallowest `name` entry
+    /// (a ZIP), or the folder of `name` itself.
+    fn open_root(
+        source: (Arc<dyn ClientStorage>, String),
+        name: &str,
+        cancel: crysirror_tasks::Cancellation,
+    ) -> anyhow::Result<(Self, Vec<u8>)> {
+        let (storage, path) = source;
+        let mut f = Self { storage, path, zip: None, budget: 768 << 20, cancel };
+        let data = f.read_path(&f.path.clone())?;
+        if !crysirror_resource::zip::is_zip(&data) {
+            return Ok((f, data));
+        }
+        let z = crysirror_resource::zip::Archive::parse(&data)?;
+        let root = z
+            .entries()
+            .iter()
+            .filter(|e| e.name.rsplit('/').next() == Some(name))
+            .min_by_key(|e| e.name.len())
+            .map(|e| e.name.clone())
+            .with_context(|| format!("it has no {name}"))?;
+        f.path = root;
+        f.zip = Some(data);
+        let json = f.read_path(&f.path.clone())?;
+        Ok((f, json))
     }
     fn read_path(&mut self, path: &str) -> anyhow::Result<Vec<u8>> {
         self.cancel.check()?;

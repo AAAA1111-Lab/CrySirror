@@ -20,13 +20,10 @@ pub mod model;
 pub mod motion;
 mod motion_tables;
 pub mod params;
-mod player;
 pub mod puppet;
 
 
 pub use character::Character;
-// The reduced-pose player the krkr plug-in still drives.
-pub use player::{ACTIONS, Model, Player};
 pub use model::{Keyforms, ModelDef};
 
 use std::sync::Arc;

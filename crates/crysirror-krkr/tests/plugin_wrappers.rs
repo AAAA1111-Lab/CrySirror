@@ -1505,16 +1505,20 @@ fn threepp_capture_keeps_the_nearer_textured_box_when_a_farther_box_is_drawn_las
 fn visual_plugin_properties_and_livliv_clone_state() {
     let png = crysirror_image::encode_png_pixels(1, 1, &[230, 20, 60, 255]).unwrap();
     let model = br#"{
-        "format":"livliv-model","version":1,"name":"red",
-        "canvas":[8,8],"anchors":{"head":{"cx":4,"cy":4}},
+        "format":"livliv-model","version":4,"name":"red","canvas":[256,256],
+        "anchors":{"head":{"cx":128,"cy":80,"rx":40,"ry":48},"face":[88,40,168,130],
+            "neck_y":130,"top_y":20,"bottom_y":250,"hair_root_y":40},
         "expressions":[{"id":"happy","label":{"en":"Happy"}}],
-        "layers":[{"id":"face","name":"face","role":"expr","expression":"happy",
-            "texture":"images/red.png","x":0,"y":0,"w":8,"h":8}]
+        "layers":[
+            {"id":"body","name":"body","group":"body","texture":"textures/red.png","x":64,"y":120,"w":128,"h":130},
+            {"id":"face","name":"face","group":"head","texture":"textures/red.png","x":88,"y":40,"w":80,"h":90},
+            {"id":"smile","name":"smile","group":"head","role":"expr","expression":"happy",
+                "texture":"textures/red.png","x":120,"y":100,"w":16,"h":8}]
     }"#;
     run(
         &[
             ("avatar/model.json", model.to_vec()),
-            ("avatar/images/red.png", png),
+            ("avatar/textures/red.png", png),
             (
                 "startup.tjs",
                 br#"
@@ -1522,7 +1526,7 @@ fn visual_plugin_properties_and_livliv_clone_state() {
             Plugins.link("krkrlive2d.dll");
             Plugins.link("krkreffekseer.dll");
             Plugins.link("krkrlivliv.dll");
-            var w=new Window(), gl=new GLESAdaptor(w);
+            var w=new Window(), root=new Layer(w,null), dest=new Layer(w,root), gl=new GLESAdaptor(w);
             var ld=new Live2DDevice(gl), live=new Live2DPlayer(ld);
             if(live.isMosaicModel() || live.isPlaying() || live.getParameterCount()!=0) throw "empty Live2D model";
             var ed=new EffekseerDevice(gl), effect=new EffekseerPlayer(ed);
@@ -1531,19 +1535,31 @@ fn visual_plugin_properties_and_livliv_clone_state() {
             if(effect.playing || effect.getCoord().y!=7 || effect.getRotate().z!=3 ||
                effect.getRenderMatrix().m22!=1) throw "particle defaults";
             var p=new LivLivPlayer();
+            if(p.loaded || p.actions.count!=32 || p.parameters.count==0) throw "empty player";
             p.load("avatar/model.json");
-            if(!p.loaded || p.name!="red" || p.hitTest(4,4).count!=0) throw "expression off";
-            if(!p.setExpression("happy") || p.hitTest(4,4)[0]!="face") throw "expression on";
+            if(!p.loaded || p.name!="red" || p.width!=256 || p.storage!="avatar/model.json") throw "load";
+            p.setMatrix(1,0,0,0,1,0);
+            if(p.hitTest(128,104).find("smile")>=0 || p.hitTest(128,60)[0]!="face") throw "expression off";
+            if(!p.setExpression("happy",1,0) || p.setExpression("nope")) throw "set expression";
+            p.progress(16);
+            if(p.expression!="happy" || p.hitTest(128,104).find("smile")<0) throw "expression on";
             var other=p.clone();
-            other.setExpression("happy");
+            other.setMatrix(1,0,0,0,1,0);
             other.setLayerVisible("face",false);
-            if(other.hitTest(4,4).count!=0 || p.hitTest(4,4).count!=1) throw "shared pose";
-            if(p.physicsScale!=1 || p.getTuning("hairBack")!==void || p.getTuning("hair")!=1) throw "tuning defaults";
-            if(!p.setTuning("hair_back",0.5) || p.setTuning("unknown",1)) throw "set tuning";
+            if(other.hitTest(128,60).find("face")>=0 || p.hitTest(128,60).find("face")<0) throw "shared pose";
+            if(other.expression!="" || other.layers[1].visible) throw "own face";
+            if(!p.setTuning("hair_back",0.5) || p.setTuning("unknown",1) || p.getTuning("hairBack")!=0.5) throw "set tuning";
             p.physicsScale=0.5;
             p.progress(16); p.resetPhysics();
             var third=p.clone();
-            if(third.getTuning("hairBack")!=0.5 || third.physicsScale!=0.5) throw "cloned tuning";
+            if(third.getTuning("hairBack")!=0.5 || third.physicsScale!=1) throw "cloned tuning";
+            p.setParameter("angleX",20); p.progress(500);
+            if(p.getParameter("angleX")!=20 || p.getShownParameter("angleX")<=0) throw "parameters";
+            gl.setScreenSize(64,64);
+            gl.capture(dest,function(width,height) { p.fit(0,0,width,height); if(!p.render()) throw "render"; },null,0);
+            var lit=0;
+            for(var y=0;y<64;y++) for(var x=0;x<64;x++) if(dest.getMainPixel(x,y)&0xff0000) lit++;
+            if(lit<100) throw "drawn "+lit;
             Debug.message("visual-state-ok");
         "#
                 .to_vec(),

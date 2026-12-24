@@ -21,6 +21,8 @@ forbidden.
 | `strand` | Cubism 4 `physics3.json` particle strands | `crysirror-puppet-live2d::physics` |
 | `hair2` | Cubism 2 `PhysicsHair` two-point pendulums (`physics_hair`) | `crysirror-puppet-live2d::framework2` |
 | `chain` | two-segment spring pairs and the hair field, Verlet point chains and their multi-bone skin (`skinOf`), pendulum sway, lash bounce and eye jelly | `crysirror-puppet::livliv` |
+| `livliv` | LivLiv facial and glasses relief, torso twist, talk coupling, the full-body pose, hip and hem springs, hanging hair cells | `crysirror-puppet::livliv` |
+| `soft` | LivLiv soft parts (`rig.parts`): ears, cheeks and masses, their fields, dents and pulls | `crysirror-puppet::livliv` |
 
 ## Contracts
 
@@ -50,10 +52,8 @@ forbidden.
 | `hair2` | Cubism 2.1 core `live2d.min.js` 2.1.00_1 `PhysicsHair` and `Live2DFramework_21.js` `L2DPhysics` (behaviour) |
 | `spring` | E-mote inertia as the CatSystem2 M2 driver and the eluna player drive it |
 | `emote` | the E-mote driver DLL's physics controls as recovered for `crysirror-codec-emote` (sub_101D4300, sub_10201AB0, sub_10202260, sub_1021A4F0, sub_1021AAE0, sub_1021B1B0); moved unchanged |
-| `chain` | wamsoft/krkrlivliv `167b98e4e495274f8a39b3aad992563d3035758b`, `src/core/Dynamics.cpp` and `Puppet.cpp` (`stepChains`, `skinOffset`), a C++ port of the LivLiv Player runtime; Apache-2.0, Copyright 2026 LivLiv; [notice](../../docs/third-party/livliv-notice.txt), [licence](../../docs/third-party/livliv-license.txt) |
+| `chain`, `livliv`, `soft` | wamsoft/krkrlivliv `167b98e4e495274f8a39b3aad992563d3035758b`, `src/core/Dynamics.cpp`, `Parts.cpp` and `Puppet.cpp`, a C++ port of the LivLiv Player runtime; Apache-2.0, Copyright 2026 LivLiv; [notice](../../docs/third-party/livliv-notice.txt), [licence](../../docs/third-party/livliv-license.txt) |
 | `pendulum`, `normalize`, `step`, `track` | CrySirror |
 
 ## Known gaps
 
-- LivLiv soft parts (`rig.parts`: ears, cheeks, masses in `Parts.cpp`)
-  and the full-body hip and hem springs (`stepFb`) are not here yet.
