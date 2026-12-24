@@ -30,8 +30,8 @@ const FLAGS: i32 = 8192;
 const THREAD: i32 = 256;
 const MAX_CALLS: usize = 64;
 const MAX_LOG: usize = 200;
-/// As in the descendant.
-const MAX_THREADS: usize = 100;
+/// *Ever17*'s pool: 420-byte threads from `0x4602e0` to `0x7a82e0` (`0x429440`).
+const MAX_THREADS: usize = 8192;
 /// Instructions that a thread behind the front may run in one tick.
 const TURN: usize = 10_000;
 /// Which script slot an address belongs to is kept above its offset.
@@ -1093,6 +1093,8 @@ impl Machine {
         let state = &mut self.state;
         match op {
             Op::Mark => {}
+            // A negative number reads as a thread in [`Space::Remote`].
+            Op::Handle => state.run.store(7, state.run.id.wrapping_neg())?,
             // Stays here; other threads may still run.
             Op::End => {
                 state.run.at.pc -= 2;

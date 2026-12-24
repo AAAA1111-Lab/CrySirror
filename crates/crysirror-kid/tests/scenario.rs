@@ -772,6 +772,7 @@ fn profile_tables_are_consistent() {
                     | Op::MovieDone
                     | Op::FlagOn(_)
                     | Op::Mark
+                    | Op::Handle
                     | Op::Return
                     | Op::HideBox
                     | Op::ClockVariables(..)

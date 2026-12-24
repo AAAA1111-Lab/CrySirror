@@ -43,9 +43,14 @@ fn sound(sound: &waf::Sound) -> Result<(String, Decoded)> {
     Ok((text, vec![("wav".into(), sound.wav()?)]))
 }
 
+/// The listing is written even when blocks fail, so the failures can be read in place.
 fn listing((text, failed): (String, usize)) -> Result<(String, Decoded)> {
-    ensure!(failed == 0, "{failed} blocks do not decode\n{text}");
-    Ok(("scenario".into(), vec![("txt".into(), text.into_bytes())]))
+    let summary = if failed == 0 {
+        "scenario".to_owned()
+    } else {
+        format!("scenario, {failed} blocks do not decode")
+    };
+    Ok((summary, vec![("txt".into(), text.into_bytes())]))
 }
 
 /// The contents of a `BIP`, which are images, a scenario or unknown.

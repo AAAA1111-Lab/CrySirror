@@ -17,6 +17,8 @@ pub enum Op {
     End,
     /// Marks a place; there is nothing to do.
     Mark,
+    /// Leaves the running thread's handle in its variable 7 (`0x427df0`).
+    Handle,
     Jump(usize),
     /// The table is a data block of words.
     JumpTable {
@@ -423,7 +425,9 @@ const fn image(view: View, transition: usize, keep: bool) -> Op {
 const LAST_SLOT: Slot = Slot::Fixed(4);
 
 const EVER17_INSTRUCTIONS: &[Instruction] = &[
-    (0x001a, "", Some(Op::Mark)),
+    (0x001a, "", Some(Op::Handle)),
+    // `0x427f70`: sets `dword_455e88` and gives up the tick.
+    (0x0020, "", None),
     (0x0021, "", None),
     // `0x428000`: gives up the rest of the tick.
     (0x0023, "", Some(Op::Yield)),
@@ -440,18 +444,34 @@ const EVER17_INSTRUCTIONS: &[Instruction] = &[
     ),
     // `0x4280f0`: sets flag 37.
     (0x0028, "", Some(Op::FlagOn(37))),
-    (0x0100, "e", None),
+    // Group 01 from Ever17's handler table at `0x44c620`: off-screen surfaces
+    // (`0x42bc70` creates a 32-bit DIB per id) and thread motion parameters.
+    (0x0100, "d", None),
     (0x0101, "aa", None),
-    (0x0103, "aaaaaaaaaaaaaaaaaaaaw", None),
+    (0x0102, "a4nad", None),
+    (0x0103, "aaaad", None),
     (0x0104, "a", None),
+    (0x0105, "aa", None),
     (0x0106, "aad", None),
     (0x0107, "aa", None),
-    (0x0113, "88d", None),
+    (0x0108, "aaaa", None),
+    (0x0109, "", None),
+    (0x010a, "aa", None),
+    (0x010b, "a", None),
+    (0x010c, "a", None),
+    (0x010d, "", None),
+    (0x010e, "", None),
+    (0x010f, "aa", None),
+    (0x0110, "a", None),
+    (0x0111, "", None),
+    (0x0112, "aa", None),
+    (0x0113, "aa4nad", None),
     (0x0114, "aa", None),
     (0x0115, "aa", None),
     (0x0116, "aa", None),
+    (0x0117, "aa", None),
     (0x0118, "", None),
-    (0x0119, "aa4", None),
+    (0x0119, "a", None),
     (0x1000, "", None),
     (0x1001, "s.", Some(Op::Script(0))),
     (
@@ -558,11 +578,13 @@ const EVER17_INSTRUCTIONS: &[Instruction] = &[
     (0x1025, "a", None),
     (0x1026, "a", None),
     (0x1027, "faa", Some(image(View::Whole, 1, false))),
+    // `0x422cf0`: shows the character picture queued by `10-27`.
+    (0x1028, "", None),
     (0x1029, "", None),
     (0x102a, "a", None),
     // `0x4236e0`: the text box's picture (0 to 2) and fading (3, 4); own look here.
     (0x102b, "a", Some(Op::Mark)),
-    (0x102c, "ba", None),
+    (0x102c, "c", None),
     (0x102d, "a", None),
     (0x102e, "aa", None),
     (0x1037, "f", Some(Op::Wallpaper(0))),
@@ -574,6 +596,8 @@ const EVER17_INSTRUCTIONS: &[Instruction] = &[
     (0x103a, "", Some(Op::Mark)),
     (0x103b, "a", Some(Op::Mark)),
     (0x103c, "", Some(Op::MovieDone)),
+    // `0x4252f0`: two data blocks.
+    (0x103e, "dd", None),
     (0x103f, "a", None),
     (0x1040, "faaaaaa", Some(image(View::Rect(3), 1, true))),
     (
@@ -587,13 +611,28 @@ const EVER17_INSTRUCTIONS: &[Instruction] = &[
     ),
     // `0x424c50`: music volume in hundredths of the setting; the player keeps its own.
     (0x1043, "a", Some(Op::Mark)),
-    (0x1044, "2", None),
+    (0x1044, "", None),
     (0x1045, "aa", Some(Op::TransitionTime(0))),
     (0x1046, "a", Some(Op::Perspective(0))),
     // `0x427280` reads a word.
     (0x8005, "w", Some(Op::Delay(0))),
     (0x8013, "w", Some(Op::ClearFlag(0))),
     (0x8018, "bl", Some(Op::Own { index: 0, value: 1 })),
+    // Group 10 layouts read from the handler table at `0x44ccb0`.
+    (0x1002, "as", None),
+    (0x1009, "", None),
+    (0x100a, "faaa", None),
+    (0x100b, "aa", None),
+    (0x101c, "aad", None),
+    (0x102f, "a", None),
+    (0x1030, "f", None),
+    (0x1031, "aaa", None),
+    (0x1032, "aa", None),
+    (0x1033, "a", None),
+    (0x1034, "aa", None),
+    (0x1035, "aaa", None),
+    (0x1036, "aaa", None),
+    (0x103d, "a", None),
 ];
 
 /// Meanings that the descendant engine shows, with the same numbers and operands.

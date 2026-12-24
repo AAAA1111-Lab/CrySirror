@@ -21,9 +21,12 @@ pub enum Arg {
     Expr(Expr),
     Block(u16),
     Data(u16),
-    /// Index in the script's file name table and four expressions of unknown use.
-    File(u16, [Expr; 4]),
+    /// Index in the script's file name table and the image attribute word the
+    /// program keeps beside it (`dword_45A0A4` in *Ever17*, `0x41e170`).
+    File(u16, u32),
     Name(String),
+    /// Index in the script's file name table.
+    NameRef(u16),
     Raw(Vec<u8>),
 }
 
@@ -37,6 +40,7 @@ impl Display for Arg {
             Self::Data(block) => write!(f, "data {block}"),
             Self::File(file, _) => write!(f, "file {file}"),
             Self::Name(name) => write!(f, "{name:?}"),
+            Self::NameRef(index) => write!(f, "name {index}"),
             Self::Raw(raw) => write!(f, "{raw:02x?}"),
         }
     }
@@ -84,11 +88,20 @@ pub fn instruction(profile: &Profile, input: &mut Cursor) -> Result<Instruction>
             b'e' => Arg::Block(input.u16()?),
             b'd' => Arg::Data(input.u16()?),
             b'f' => {
-                let mut next = || Expr::parse(input);
-                let extra = [next()?, next()?, next()?, next()?];
-                Arg::File(input.u16()?, extra)
+                let attributes = input.u32()?;
+                Arg::File(input.u16()?, attributes)
+            }
+            // A selector byte; selectors 0 and 2 carry one expression (`0x423a10`).
+            b'c' => {
+                let selector = input.u8()?;
+                args.push(Arg::Number(selector.into()));
+                if matches!(selector, 0 | 2) {
+                    args.push(Arg::Expr(Expr::parse(input)?));
+                }
+                continue;
             }
             b's' => Arg::Name(name(input)?),
+            b'n' => Arg::NameRef(input.u16()?),
             b'z' => {
                 ensure!(
                     input.u8()? == 0,
