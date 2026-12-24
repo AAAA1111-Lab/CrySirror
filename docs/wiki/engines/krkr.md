@@ -27,9 +27,15 @@ PackinOne temporary files, live script object proxies, additional OLE classes,
 Steam and DMM online services, native window hooks, arbitrary dialog templates,
 modal popups and resourceRW icon and version helpers.
 
-Wamsoft plug-ins without bindings include `clipfile`, `krkreffekseer`,
-`krkrlive2d`, `krkrlivliv` and `krkrthreepp`. The `krkrgles` capture path
-does not expose a native graphics context, effect groups or stencil masks.
+Wamsoft graphics plug-ins use offscreen captures. `krkrgles` lacks native GL
+access, effect groups and stencil masks. `krkrlive2d` supports one foreground
+motion manager and lacks proprietary driver packages and nested offscreen
+groups. `krkrlivliv` uses simplified poses without keyform files, full-body
+rigs or spring chains. `krkreffekseer` lacks custom materials, distortion,
+lighting, scene depth sampling and sound. `krkrthreepp` has primitive meshes
+and diffuse lighting without VRM, skinning or physically based shading.
+`clipfile` requires SQLite and lacks storage URIs, structural edits, pixel
+replacement and complex blends.
 
 <!-- vndb:begin -->
 
