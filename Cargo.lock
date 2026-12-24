@@ -2776,6 +2776,7 @@ dependencies = [
  "adler2",
  "anyhow",
  "base64 0.22.1",
+ "blake2",
  "boa_engine",
  "crc32fast",
  "crysirror-codec-emote",
