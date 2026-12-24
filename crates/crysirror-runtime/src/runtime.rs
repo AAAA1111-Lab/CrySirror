@@ -119,6 +119,7 @@ pub struct SharedHost {
     native_restore_requests: native_restore::Requests,
     host_tasks: crysirror_tasks::TaskPool,
     //Owner-only capabilities: never serialized from VM/project/save data.
+    loopback_ports: BTreeMap<ClientId, BTreeSet<u16>>,
     http_origins: BTreeMap<ClientId, BTreeSet<String>>,
     audio_capture: BTreeMap<ClientId, Arc<dyn crysirror_core::service::AudioCaptureSource>>,
     pub(crate) published_images: crate::published_images::PublishedImages,
@@ -246,6 +247,16 @@ impl SharedHost {
     /// Replacing it before a tick replaces unpublished hardware observations.
     pub fn publish_input_sources(&mut self,mut sources:crysirror_core::service::InputSourcesFrame)->Result<()> {
         sources.validate()?;sources.controllers.sort_by_key(|pad|pad.id);self.pending_input_sources=Some(sources);Ok(())
+    }
+    /// Grant one client an inbound loopback port before boot. Zero permits
+    /// only ephemeral assignment. Independent of outgoing HTTP permissions.
+    pub fn grant_loopback_http_port(&mut self, client:ClientId, port:u16)->crysirror_core::Result<()> {
+        if !self.clients.contains(&client) {return Err(Error::NotFound);}
+        if cfg!(any(target_arch="wasm32",target_os="horizon",target_os="vita")) {
+            return Err(Error::Unsupported("loopback HTTP server"));
+        }
+        self.loopback_ports.entry(client).or_default().insert(port);
+        Ok(())
     }
     /// Grant an existing client one exact HTTP(S) origin. Only the presenting
     /// host owner can call this; HostServices deliberately has no grant method.
@@ -739,6 +750,12 @@ impl HostServices for SharedHost {
         crate::civil_time::begin_timezone(&self.host_tasks, client)
     }
 
+    fn loopback_http(&self,client:ClientId)->Option<Arc<dyn crysirror_core::service::LoopbackHttpGrant>> {
+        #[cfg(not(any(target_arch="wasm32",target_os="horizon",target_os="vita")))]
+        { Some(Arc::new(crysirror_network::loopback::Ports(self.loopback_ports.get(&client)?.clone()))) }
+        #[cfg(any(target_arch="wasm32",target_os="horizon",target_os="vita"))]
+        { let _=client; None }
+    }
     fn http_origin_allowed(&self,client:ClientId,origin:&str)->crysirror_core::Result<bool> {
         if !self.clients.contains(&client) {return Err(Error::NotFound);}
         #[cfg(not(target_arch="wasm32"))]
@@ -2764,6 +2781,7 @@ impl Runtime {
                 native_restore_requests: native_restore::Requests::new()?,
                 text_input: crate::text_input::TextInputBroker::default(),
                 host_tasks: assets.io_tasks(),
+                loopback_ports: BTreeMap::new(),
                 http_origins: BTreeMap::new(),
                 audio_capture: BTreeMap::new(),
                 published_images,

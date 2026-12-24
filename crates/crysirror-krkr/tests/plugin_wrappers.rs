@@ -1006,3 +1006,62 @@ fn portable_ole_dispatch_handles_objects_streams_and_unknown_ids() {
         Debug.message("portable-ole-ok");
     "#.to_vec())],json!({}),"portable-ole-ok");
 }
+
+#[test]
+fn loopback_server_requires_a_separate_grant_and_dispatches_on_the_vm() {
+    use std::net::{TcpListener,TcpStream};
+    use std::io::Read;
+    use std::time::{Instant,Duration};
+    run(&[("startup.tjs",br#"
+        Plugins.link("httpserv.dll");
+        var s=new SimpleHTTPServer(),denied=false;
+        try{s.start();}catch(e){denied=true;}
+        if(!denied)throw "unexpected grant";
+        Debug.message("listener-denied");
+    "#.to_vec())],json!({}),"listener-denied");
+    let tmp=tempfile::tempdir().unwrap();
+    let assets=tmp.path().join("game");
+    std::fs::create_dir_all(&assets).unwrap();
+    std::fs::write(assets.join("startup.tjs"),br#"
+        Plugins.link("httpserv.dll");
+        var s=new SimpleHTTPServer(0,4,SimpleHTTPServer.cpUTF8);
+        s.onRequest=function(r){
+            if(r.method!="POST" || r.path!="/test now" || r.form.q!="x y") throw "request";
+            return %[text:r.form.name+"!",content_type:"text/plain; charset=UTF-8",status:201];
+        };
+        var port=s.start();
+        if(!port || port!=s.port || s.timeout!=4)throw "port";
+        Debug.message("listening="+port);
+    "#).unwrap();
+    let project=serde_json::from_value(json!({"schema":2,"name":"local",
+        "content_revision":"1","assets":"game","canvas":[64,64],
+        "clients":[{"name":"game","game":"authored","adapter":"krkr","config":{"canvas":[64,64]}}]})).unwrap();
+    let mut registry=AdapterRegistry::default();
+    crysirror_krkr::register(&mut registry).unwrap();
+    let mut rt=Runtime::with_asset_root(project,&assets,&tmp.path().join("state"),registry).unwrap();
+    rt.host.grant_loopback_http_port(crysirror_core::state::ClientId(1),0).unwrap();
+    let end=Instant::now()+Duration::from_secs(10);
+    let port=loop{
+        rt.tick(1,InputFrame::default()).unwrap();
+        let log=rt.inspect()["sessions"][0]["native"]["log_tail"].to_string();
+        if let Some((_,s))=log.split_once("listening="){
+            break s.split(|c:char|!c.is_ascii_digit()).next().unwrap().parse::<u16>().unwrap();
+        }
+        assert!(Instant::now()<end,"{log}");
+    };
+    let task=std::thread::spawn(move||{
+        let mut sock=TcpStream::connect(("127.0.0.1",port)).unwrap();
+        sock.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        write!(sock,"POST /test%20now?q=x+y HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 8\r\n\r\nname=abc").unwrap();
+        let mut answer=String::new();sock.read_to_string(&mut answer).unwrap();answer
+    });
+    while !task.is_finished(){
+        rt.tick(1,InputFrame::default()).unwrap();
+        assert!(Instant::now()<end);
+        std::thread::yield_now();
+    }
+    let reply=task.join().unwrap();
+    assert!(reply.starts_with("HTTP/1.1 201")&&reply.ends_with("abc!"),"{reply} {:?}",rt.inspect()["sessions"][0]["native"]["log_tail"]);
+    drop(rt);
+    assert!(TcpListener::bind(("127.0.0.1",port)).is_ok());
+}

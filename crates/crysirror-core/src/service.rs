@@ -1940,6 +1940,8 @@ pub trait HostServices: FileSystem {
         Err(crate::Error::Unsupported("host civil timezone policy"))
     }
 
+    /// Optional client-specific inbound HTTP capability, independent of outbound origins.
+    fn loopback_http(&self, _client: ClientId) -> Option<Arc<dyn LoopbackHttpGrant>> { None }
     /// Observe an exact-origin grant installed by the host owner. VM/project
     /// data cannot install grants. The request still requires separate admission.
     fn http_origin_allowed(&self, _client: ClientId, _origin: &str) -> Result<bool> {

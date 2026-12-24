@@ -208,6 +208,7 @@ pub struct KrkrHost {
     #[cfg(all(feature="flash",not(any(target_arch="wasm32",target_os="vita",target_os="horizon"))))]
     pub(crate) flash: crate::flash_player::State,
     pub(crate) ole_streams: std::collections::BTreeMap<usize, crate::ole::Stream>,
+    pub(crate) httpserv: crate::httpserv::State,
     pub(crate) http: crate::http_plugin::Http,
     pub(crate) system_ex: crate::system_ex::State,
     pub(crate) binary_stream: crate::binary_stream::State,
@@ -384,6 +385,7 @@ impl KrkrHost {
             #[cfg(all(feature="flash",not(any(target_arch="wasm32",target_os="vita",target_os="horizon"))))]
             flash: Default::default(),
             ole_streams: Default::default(),
+            httpserv: Default::default(),
             http: Default::default(),
             system_ex: Default::default(),
             binary_stream: Default::default(),
@@ -1230,6 +1232,7 @@ impl TjsHost for KrkrHost {
         self.wave_data.invalidate(handle.0);
         self.multitrack.retire(handle.0);
         self.ole_streams.remove(&handle.0);
+        self.httpserv.invalidate(handle);
         self.http.invalidate(handle.0);
         self.draws.invalidate(handle.0);
         self.object_collected(handle);

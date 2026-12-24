@@ -3057,6 +3057,7 @@ dependencies = [
  "crysirror-core",
  "crysirror-tasks",
  "futures",
+ "httparse",
  "nfs-rs",
  "percent-encoding",
  "reqwest",

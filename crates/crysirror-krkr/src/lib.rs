@@ -99,6 +99,7 @@ mod offline_plugins;
 mod ole;
 mod get_sample;
 mod http_plugin;
+mod httpserv;
 mod wrapper_plugins;
 
 mod storage_plugins;

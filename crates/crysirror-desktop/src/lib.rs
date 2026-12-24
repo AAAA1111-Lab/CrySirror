@@ -70,6 +70,9 @@ struct PlayOptions {
     /// for additional origins. Game/project data cannot grant network access.
     #[arg(long = "allow-http-origin")]
     allow_http_origins: Vec<String>,
+    /// Permit a loopback HTTP listener on this port (0 for OS-assigned only).
+    #[arg(long = "allow-loopback-http-port")]
+    loopback_ports: Vec<u16>,
     /// Explicitly authorize the default audio input device (a microphone)
     /// for the game's capture APIs. Without a grant there is no capture device.
     #[arg(long = "allow-audio-capture")]
@@ -487,6 +490,7 @@ fn installed_game_font(project: &Project) -> Option<PathBuf> {
 fn play(options: PlayOptions) -> Result<()> {
     let PlayOptions {
         allow_http_origins,
+        loopback_ports,
         allow_audio_capture,
         audio_capture_file,
         game,
@@ -594,6 +598,11 @@ fn play(options: PlayOptions) -> Result<()> {
         provider_runtime(&dir, project, &state_dir, font.as_deref())?
     };
     desktop_provider::install(&mut rt,false)?;
+    for port in loopback_ports {
+        for index in 0..rt.project.clients.len() {
+            rt.host.grant_loopback_http_port(crysirror_core::state::ClientId((index+1) as u32),port)?;
+        }
+    }
     for origin in &allow_http_origins {
         for index in 0..rt.project.clients.len() {
             rt.host.grant_http_origin(crysirror_core::state::ClientId((index+1) as u32),origin)?;

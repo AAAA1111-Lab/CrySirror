@@ -229,6 +229,7 @@ impl KrkrVm {
         storage.media = Some(h.mounted_media(self.client).map_err(err)?);
         let mut host = KrkrHost::new(self.config.canvas, self.config.font_alias.clone());
         host.client = self.client.0;
+        host.httpserv.grant = h.loopback_http(self.client);
         for codec in ["opus","vorbis","ms-adpcm"] {
             if h.audio_codec_supported(self.client,codec).map_err(err)? { host.audio_codecs.insert(codec.into()); }
         }
@@ -829,6 +830,7 @@ impl KrkrVm {
             crate::layer_movie::observe(self.rt.as_mut().unwrap(),h,self.client)?;
             crate::sigcheck_plugin::poll(self.rt.as_mut().unwrap())?;
             crate::layer_ex_save::poll(self.rt.as_mut().unwrap())?;
+            crate::httpserv::poll(self.rt.as_mut().unwrap());
             for target in crate::clipboard::watchers(self.rt.as_mut().unwrap()) {
                 self.call(target, "onDrawClipboard", vec![])?;
             }

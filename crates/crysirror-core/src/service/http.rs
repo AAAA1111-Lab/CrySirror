@@ -51,3 +51,32 @@ pub trait HttpRequestJob: Send {
     fn client(&self) -> ClientId;
     fn poll(&mut self) -> Result<HttpRequestState>;
 }
+
+/// Host-issued permission to listen on designated IPv4 loopback ports only.
+/// Port zero means a fresh OS-assigned port. No outbound grant is implied.
+pub trait LoopbackHttpGrant: Send + Sync {
+    fn listen(&self, port:u16, timeout_secs:u32) -> crate::Result<alloc::boxed::Box<dyn LoopbackHttpServer>>;
+}
+
+/// A nonblocking listener. Poll on the owner step and respond to the returned
+/// request before polling again. Dropping the listener closes all connections.
+pub trait LoopbackHttpServer: Send {
+    fn port(&self)->u16;
+    fn poll(&mut self)->crate::Result<Option<LocalHttpRequest>>;
+    fn respond(&mut self,response:LocalHttpResponse)->crate::Result<()>;
+}
+pub struct LocalHttpRequest {
+    pub method:String,
+    pub uri:String,
+    pub path:Vec<u8>,
+    pub host:String,
+    pub client:String,
+    pub headers:Vec<(String,Vec<u8>)>,
+    pub form:Vec<(Vec<u8>,Vec<u8>)>,
+}
+pub struct LocalHttpResponse {
+    pub status:u16,
+    pub content_type:String,
+    pub redirect:String,
+    pub body:Vec<u8>,
+}
