@@ -449,6 +449,8 @@ fn validate_effect_context(input: &ImageInput, effects: &[ImageEffect]) -> Resul
                 | ImageEffect::AlphaClipRect { .. }
                 | ImageEffect::ShrinkCopy { .. }
                 | ImageEffect::StretchCopyAa { .. }
+                | ImageEffect::VectorScenePair { .. }
+                | ImageEffect::PerspectiveCopy { .. }
                 | ImageEffect::OverwrapRect { .. }
                 | ImageEffect::StitchWrappedCopy { .. }
                 | ImageEffect::GlitchCopy { .. }
@@ -483,6 +485,8 @@ fn validate_effect_context(input: &ImageInput, effects: &[ImageEffect]) -> Resul
                     | ImageEffect::AlphaClipRect { .. }
                     | ImageEffect::ShrinkCopy { .. }
                     | ImageEffect::StretchCopyAa { .. }
+                    | ImageEffect::VectorScenePair { .. }
+                    | ImageEffect::PerspectiveCopy { .. }
                     | ImageEffect::OverwrapRect { .. }
                 | ImageEffect::StitchWrappedCopy { .. }
                 | ImageEffect::GlitchCopy { .. }
@@ -671,6 +675,20 @@ fn process_input(
         } else if let ImageEffect::ChannelShiftBlocks { spec } = &effect {
             cancel.check()?;
             spec.apply(&image, other.as_ref().ok_or_else(|| anyhow::anyhow!("channel shift source absent"))?)?
+        } else if let ImageEffect::VectorScenePair { nodes } = &effect {
+            let source = other.as_ref().ok_or_else(|| anyhow::anyhow!("vector scene source absent"))?;
+            crysirror_image::vector_scene::draw_onto(
+                &image,
+                nodes,
+                &std::collections::BTreeMap::from([(0, source)]),
+                &|| cancel.check(),
+            )?
+        } else if let ImageEffect::PerspectiveCopy { spec } = &effect {
+            spec.apply(
+                &image,
+                other.as_ref().ok_or_else(|| anyhow::anyhow!("perspective copy source absent"))?,
+                &|| cancel.check(),
+            )?
         } else if let ImageEffect::StretchCopyAa { spec } = &effect {
             cancel.check()?;
             spec.apply(&image, other.as_ref().ok_or_else(|| anyhow::anyhow!("stretchCopyAA source absent"))?)?

@@ -313,6 +313,22 @@ pub enum ImageEffect {
     Vector {
         path: crate::vector::VectorPath,
     },
+    /// Shared vector scene nodes drawn over the existing image (source-over;
+    /// untouched pixels keep their bytes). No bitmap/texture brushes.
+    VectorScene {
+        nodes: Vec<crate::vector_scene::VectorNode>,
+    },
+    /// Two-input vector scene: the second input is bitmap id 0 for bitmap and
+    /// texture brushes (image draws, texture fills).
+    VectorScenePair {
+        nodes: Vec<crate::vector_scene::VectorNode>,
+    },
+    /// Two-input perspective copy: map `source` (x, y, w, h) of the second
+    /// input onto the destination quad (top-left, top-right, bottom-right,
+    /// bottom-left) and composite it over the destination.
+    PerspectiveCopy {
+        spec: crate::warp::PerspectiveCopy,
+    },
     /// Stored RGBA integer DDA strokes with explicit signed half-bias rounding.
     IntegerLines { lines:Vec<crate::integer_lines::IntegerLine> },
     /// Map the whole source into a convex quad, keeping canvas dimensions.
@@ -544,6 +560,12 @@ impl ImageEffect {
             Self::MaskedPairBlend { spec } => spec.validate()?,
             Self::Transition { spec } => spec.validate()?,
             Self::Vector { path } => path.validate()?,
+            Self::VectorScene { nodes } => {
+                crysirror_core::vector_scene::validate_nodes(nodes, &Default::default())
+                    .map_err(|e| anyhow::anyhow!("{e}"))?;
+            }
+            Self::VectorScenePair { .. } => {}
+            Self::PerspectiveCopy { spec } => spec.validate()?,
             Self::IntegerLines { lines } => crate::integer_lines::validate(lines)?,
             Self::Perspective { quad } => crate::warp::validate_quad(quad)?,
             Self::Gamma {
@@ -720,6 +742,8 @@ impl ImageSurface {
                 | ImageEffect::AlphaClipRect { .. }
                 | ImageEffect::ShrinkCopy { .. }
                 | ImageEffect::StretchCopyAa { .. }
+                | ImageEffect::VectorScenePair { .. }
+                | ImageEffect::PerspectiveCopy { .. }
                 | ImageEffect::OverwrapRect { .. }
                 | ImageEffect::StitchWrappedCopy { .. }
                 | ImageEffect::GlitchCopy { .. }
@@ -858,6 +882,9 @@ impl ImageSurface {
         }
         if let ImageEffect::Vector { path } = effect {
             return self.draw_vector(path, check);
+        }
+        if let ImageEffect::VectorScene { nodes } = effect {
+            return crate::vector_scene::draw_onto(self, nodes, &Default::default(), check);
         }
         if let ImageEffect::FloatingLines{lines}=effect{return self.floating_lines(lines,check);}
         if let ImageEffect::NeighborRelief{spec}=effect{return spec.apply(self,check);}
