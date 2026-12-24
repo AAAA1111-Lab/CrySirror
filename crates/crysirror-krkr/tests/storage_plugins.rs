@@ -383,3 +383,38 @@ fn video_encoder_records_layer_frames_at_the_requested_time_base() {
     }).unwrap();
     assert_eq!(pts,[0,40]);
 }
+
+#[test]
+fn layer_ex_avi_wav_records_one_raw_pcm_interval_only_with_owner_input() {
+    let script = r#"
+        Plugins.link("layerExAVI.dll");
+        var w=new Window(), l=new Layer(w,null);
+        var denied=false;
+        try{l.openWAV("savedata/input.pcm",1,8000,8,10);}catch(e){denied=true;}
+        if(denied)Debug.message("no-device");
+        else{
+            l.startWAV();
+            global.timer=new Timer(function(){
+                global.timer.enabled=false;
+                global.l.stopWAV();global.l.closeWAV();global.l.closeWAV();
+                Debug.message("capture-closed");
+            },"");
+            timer.interval=25;timer.enabled=true;
+        }
+    "#;
+    let (_dir,mut denied)=fixture(script);
+    finish(&mut denied,"no-device");
+    let (_dir,mut r)=fixture(script);
+    let source=crysirror_audio::capture::ReplayCapture::new(vec![[0.;2];256],8000).unwrap();
+    r.host.grant_audio_capture(ClientId(1),std::sync::Arc::new(source)).unwrap();
+    finish(&mut r,"capture-closed");
+    let path=VfsPath::new(Mount::Save,"input.pcm").unwrap();
+    for _ in 0..1000 {
+        if let Ok(bytes)=r.host.storage(ClientId(1)).unwrap().read(&path){
+            assert_eq!(bytes,vec![128;80]);return;
+        }
+        r.tick(1,InputFrame::default()).unwrap();
+        std::thread::yield_now();
+    }
+    panic!("PCM capture missing");
+}

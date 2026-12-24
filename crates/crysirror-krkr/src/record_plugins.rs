@@ -9,10 +9,10 @@
 //! BGRA frames at their frame positions) and write the finished file through
 //! the savedata overlay with the shared `crysirror_video::avi_writer`; the
 //! frames are held in memory until `closeAVI` under that writer's budget.
-//! `openCompressedAVI` opens the system codec chooser dialog and
-//! `openWAV` records from the audio input device; the player does neither,
-//! so both fail visibly and are logged. `startWAV`/`stopWAV`/`closeWAV`
-//! without an opened device do nothing, as natively.
+//! `openWAV` records one interval of raw PCM from a host-authorized input
+//! (wamsoft/layerExAVI a56ffa67 Main.cpp, WIM_DATA writes dwBufferLength
+//! bytes, without a RIFF header or requeue). The system codec chooser for
+//! `openCompressedAVI` is unavailable.
 //!
 //! videoEncoder (217f6057 Main.cpp) uses the shared intra-only WMV2
 //! encoder in place of the Windows WMV3 SDK. Every frame is a key frame.
@@ -30,6 +30,8 @@ use std::collections::BTreeMap;
 /// Open AVI recordings by layer handle: (file name, writer, last frame).
 #[derive(Default)]
 pub(crate) struct State {
+    pub(crate) capture_available: bool,
+    wav: BTreeMap<usize, Capture>,
     wmv: BTreeMap<usize, (String, WmvWriter)>,
     pool: Option<TaskPool>,
     pending: Option<(ObjectHandle, String, Task<WmvWriter>)>,
@@ -49,6 +51,16 @@ impl State {
         writes: &mut std::collections::VecDeque<Box<dyn crysirror_core::service::StorageWrite>>,
         log: &mut Vec<String>,
     ) {
+        if let Some(wav) = self.wav.remove(&handle) {
+            let job = storage
+                .filter(|_| writes.len() < 64)
+                .ok_or_else(|| anyhow::anyhow!("no storage write capacity"))
+                .and_then(|s| s.begin_write(&wav.path, wav.bytes().into()));
+            match job {
+                Ok(job) => writes.push_back(job),
+                Err(e) => log.push(format!("recording: {} was not written: {e:#}", wav.path)),
+            }
+        }
         let (name, bytes) = if let Some((name, writer, _)) = self.avi.remove(&handle) {
             (name, writer.finish())
         } else if let Some((name, writer)) = self.wmv.remove(&handle) {
@@ -187,16 +199,33 @@ pub(crate) fn install_layer_ex_avi(rt: &mut Rt) {
                 close_avi(rt, h)?;
                 Ok(Variant::Void)
             }),
-            ("openWAV", |rt, _, _| {
-                Err(declined(
-                    rt,
-                    "Layer.openWAV",
-                    "audio input device recording",
-                ))
+            ("openWAV", open_wav),
+            ("startWAV", |rt, t, _| {
+                let h = this_of(rt, t, "Layer.startWAV")?;
+                if let Some(c) = rt.host_mut().record.wav.get_mut(&h.0) {
+                    if !c.started {
+                        c.started = true;
+                        c.running = true;
+                        if rt.host().can_suspend {
+                            rt.request_suspend();
+                        }
+                    }
+                }
+                Ok(Variant::Void)
             }),
-            ("startWAV", |_, _, _| Ok(Variant::Void)),
-            ("stopWAV", |_, _, _| Ok(Variant::Void)),
-            ("closeWAV", |_, _, _| Ok(Variant::Void)),
+            ("stopWAV", |rt, t, _| {
+                let h = this_of(rt, t, "Layer.stopWAV")?;
+                let now = rt.host().now;
+                if let Some(c) = rt.host_mut().record.wav.get_mut(&h.0) {
+                    c.stop(now).map_err(err)?;
+                }
+                Ok(Variant::Void)
+            }),
+            ("closeWAV", |rt, t, _| {
+                let h = this_of(rt, t, "Layer.closeWAV")?;
+                close_wav(rt, h)?;
+                Ok(Variant::Void)
+            }),
         ],
     );
 }
@@ -361,7 +390,19 @@ fn encode_sample(rt: &mut Rt, t: Option<ObjectHandle>, args: Vec<Variant>) -> Re
     rt.request_suspend();
     Ok(Variant::Void)
 }
-pub(crate) fn poll(rt: &mut Rt) -> anyhow::Result<bool> {
+pub(crate) fn poll(
+    rt: &mut Rt,
+    host: &mut dyn crysirror_core::service::HostServices,
+    client: crysirror_core::state::ClientId,
+) -> anyhow::Result<bool> {
+    for wav in rt.host_mut().record.wav.values_mut().filter(|w| w.running) {
+        if wav.stream.is_none() {
+            let input = host.open_audio_capture(client, wav.rate)?;
+            anyhow::ensure!(input.sample_rate() == wav.rate, "capture rate mismatch");
+            wav.stream = Some(input);
+        }
+        wav.read(host.now_ms())?;
+    }
     let state = &mut rt.host_mut().record;
     if let Some((_, _, task)) = &mut state.pending {
         let Some(writer) = task.try_take()? else {
@@ -371,4 +412,113 @@ pub(crate) fn poll(rt: &mut Rt) -> anyhow::Result<bool> {
         state.wmv.insert(h.0, (name, writer));
     }
     Ok(true)
+}
+
+struct Capture {
+    path: String,
+    rate: u32,
+    started: bool,
+    running: bool,
+    stream: Option<Box<dyn crysirror_core::service::AudioCaptureStream>>,
+    pcm: crysirror_audio::capture::PcmCaptureBuffer,
+}
+impl Capture {
+    fn read(&mut self, now: u64) -> anyhow::Result<()> {
+        if let Some(stream) = &mut self.stream {
+            let mut frames = vec![];
+            stream.read(now, &mut frames)?;
+            if self.pcm.append(&frames) {
+                self.stream = None;
+                self.running = false;
+            }
+        }
+        Ok(())
+    }
+    fn stop(&mut self, now: u64) -> anyhow::Result<()> {
+        self.read(now)?;
+        self.stream = None;
+        self.running = false;
+        Ok(())
+    }
+    fn bytes(&self) -> &[u8] {
+        if self.started { self.pcm.bytes() } else { &[] }
+    }
+}
+fn open_wav(rt: &mut Rt, t: Option<ObjectHandle>, a: Vec<Variant>) -> Result<Variant> {
+    let h = this_of(rt, t, "Layer.openWAV")?;
+    rt.host().layer(h)?;
+    let [name, channels, rate, bits, interval, ..] = a.as_slice() else {
+        return Err(TjsError::bad_param_count());
+    };
+    if !rt.host().record.capture_available {
+        return Err(declined(
+            rt,
+            "Layer.openWAV",
+            "a granted audio capture source",
+        ));
+    }
+    let path = name.to_tjs_string()?;
+    if crate::storage::overlay_path(&path).map_err(err)?.is_none()
+        || rt.host().storage()?.asset_collision(&path)
+    {
+        return Err(err("cannot create WAV file"));
+    }
+    let rate = u32::try_from(rate.to_integer()?).map_err(err)?;
+    let interval = u32::try_from(interval.to_integer()?).map_err(err)?;
+    if !(8000..=192000).contains(&rate) || !(1..=60000).contains(&interval) {
+        return Err(err("waveInOpen"));
+    }
+    let frames = u64::from(rate) * u64::from(interval) / 1000;
+    let channels = u8::try_from(channels.to_integer()?).map_err(err)?;
+    let bits = u8::try_from(bits.to_integer()?).map_err(err)?;
+    let other: usize = rt
+        .host()
+        .record
+        .wav
+        .iter()
+        .filter(|(id, _)| **id != h.0)
+        .map(|(_, c)| c.pcm.bytes().len())
+        .sum();
+    if other as u64 + frames * u64::from(channels) * u64::from(bits) / 8 > 32 << 20
+        || (rt.host().record.wav.len() >= 4 && !rt.host().record.wav.contains_key(&h.0))
+    {
+        return Err(err("capture budget"));
+    }
+    let pcm = crysirror_audio::capture::PcmCaptureBuffer::new(channels, bits, frames as usize)
+        .map_err(err)?;
+    close_wav(rt, h)?;
+    rt.host_mut().record.wav.insert(
+        h.0,
+        Capture {
+            path,
+            rate,
+            started: false,
+            running: false,
+            stream: None,
+            pcm,
+        },
+    );
+    Ok(Variant::Void)
+}
+fn close_wav(rt: &mut Rt, h: ObjectHandle) -> Result<()> {
+    let now = rt.host().now;
+    let Some(c) = rt.host_mut().record.wav.get_mut(&h.0) else {
+        return Ok(());
+    };
+    c.stop(now).map_err(err)?;
+    if rt.host().writes.len() >= 64 {
+        return Err(err("capture write budget"));
+    }
+    let c = &rt.host().record.wav[&h.0];
+    let job = rt
+        .host()
+        .storage()?
+        .begin_write(&c.path, c.bytes().into())
+        .map_err(err)?;
+    rt.host_mut().record.wav.remove(&h.0);
+    rt.host_mut().writes.push_back(job);
+    if rt.host().can_suspend {
+        rt.request_suspend();
+    }
+    Ok(())
 }

@@ -230,6 +230,7 @@ impl KrkrVm {
         let mut host = KrkrHost::new(self.config.canvas, self.config.font_alias.clone());
         host.client = self.client.0;
         host.httpserv.grant = h.loopback_http(self.client);
+        host.record.capture_available = h.audio_capture_available(self.client);
         for codec in ["opus","vorbis","ms-adpcm"] {
             if h.audio_codec_supported(self.client,codec).map_err(err)? { host.audio_codecs.insert(codec.into()); }
         }
@@ -743,7 +744,7 @@ impl KrkrVm {
             if !crate::edit_dialog::poll(self.rt.as_mut().unwrap(), h, self.client)? {
                 return Ok(false);
             }
-            if !crate::record_plugins::poll(self.rt.as_mut().unwrap())? {return Ok(false);}
+            if !crate::record_plugins::poll(self.rt.as_mut().unwrap(), h, self.client)? {return Ok(false);}
             if !crate::save_struct::poll(self.rt.as_mut().unwrap())? {
                 return Ok(false);
             }

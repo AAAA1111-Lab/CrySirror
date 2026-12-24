@@ -2779,6 +2779,7 @@ dependencies = [
  "blake2",
  "boa_engine",
  "crc32fast",
+ "crysirror-audio",
  "crysirror-codec-emote",
  "crysirror-core",
  "crysirror-flash",

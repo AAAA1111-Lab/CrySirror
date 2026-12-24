@@ -18,6 +18,7 @@ blake2 = "0.10.6"
 boa_engine = "=0.21.1"
 crysirror-squirrel.workspace = true
 crysirror-core.workspace = true
+crysirror-audio.workspace = true
 crysirror-runtime.workspace = true
 crysirror-resource.workspace = true
 crysirror-text.workspace = true
