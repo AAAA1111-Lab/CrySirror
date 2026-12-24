@@ -1,5 +1,6 @@
 //! Opt-in Darwin arm64 experiment for CIL comparison-and-select leaves.
-//! Game domains also precompile supported DLL methods with LLVM by default.
+//! Every native tier needs its own environment variable; without one, all
+//! methods run in the interpreter.
 pub(super) mod baseline;
 mod llvm;
 mod lower;

@@ -461,6 +461,7 @@ impl Runtime {
                     | "System.Collections.Generic.PriorityQueue`2"
                     | "System.Collections.Generic.SortedSet`1"
                     | "System.Collections.Generic.SortedDictionary`2"
+                    | "System.Collections.Generic.SortedList`2"
                     | "System.Collections.Concurrent.ConcurrentQueue`1"
                     | "System.Collections.Concurrent.ConcurrentStack`1"
                     | "System.Collections.Concurrent.ConcurrentBag`1"
