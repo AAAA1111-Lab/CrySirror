@@ -2,10 +2,16 @@
 //! RGB composite fallback for PSDs without a merged preview. Adjustment
 //! records are the 8BIM additional layer data used by libpsd (a2b1f666).
 use super::*;
+mod color;
 
 #[derive(Clone, Debug)]
 pub(super) enum Adjustment {
     Invert,
+    Solid([u8; 3]),
+    Selective(bool, [[i16; 4]; 9]),
+    Gradient(Box<[[u8; 3]; 256]>),
+    Monochrome([f32; 6], Option<[u8; 3]>),
+    Vibrance(f32, f32),
     Mixer([[i16; 5]; 3]),
     Hue {
         colorize: bool,
@@ -22,6 +28,10 @@ impl Adjustment {
     pub(super) fn parse(key: &[u8; 4], body: &[u8]) -> Result<Option<Self>> {
         let mut c = Cursor::new(body, 0);
         Ok(Some(match key {
+            b"expA" => return color::exposure(&mut c),
+            b"blwh" | b"vibA" | b"SoCo" => return color::described(key, &mut c),
+            b"selc" => return color::selective(&mut c),
+            b"grdm" => return color::gradient(&mut c),
             b"nvrt" => Self::Invert,
             b"thrs" => Self::Threshold(u8::try_from(c.u16()?)?),
             b"post" => {
@@ -107,7 +117,7 @@ impl Adjustment {
                 });
                 Self::Balance(Box::new(lut), keep)
             }
-            b"hue2" => {
+            b"hue2" | b"hue " => {
                 if c.u16()? != 2 {
                     return Ok(None);
                 }
@@ -157,6 +167,14 @@ impl Adjustment {
     }
     fn apply(&self, rgb: [u8; 3]) -> [u8; 3] {
         match self {
+            Self::Solid(rgb) => *rgb,
+            Self::Monochrome(weights, tint) => color::monochrome(rgb, *weights, *tint),
+            Self::Vibrance(v, s) => color::vibrance(rgb, *v, *s),
+            Self::Selective(abs, plates) => color::correct(rgb, *abs, plates),
+            Self::Gradient(table) => {
+                let [r, g, b] = rgb.map(usize::from);
+                table[(77 * r + 151 * g + 28 * b) >> 8]
+            }
             Self::Mixer(rows) => rows.map(|row| {
                 let sum = row
                     .iter()
@@ -304,11 +322,15 @@ impl Document {
                 && ids
                     .get(j + 1)
                     .is_some_and(|&k| self.layers[k].clipping != 0);
-            let mode = l.blend_mode;
+            let dissolve = l.blend_mode == BlendMode::Dissolve;
+            let mode = if dissolve {
+                BlendMode::Normal
+            } else {
+                l.blend_mode
+            };
             let pass = mode == BlendMode::PassThrough;
             ensure!(
-                !matches!(mode, BlendMode::Dissolve | BlendMode::Invalid)
-                    && (!pass || l.layer_type == LayerType::Folder),
+                mode != BlendMode::Invalid && (!pass || l.layer_type == LayerType::Folder),
                 "unsupported PSD blend"
             );
             let opacity = (u32::from(l.opacity) * u32::from(l.fill_opacity) + 127) / 255;
@@ -339,9 +361,14 @@ impl Document {
             };
             let (rect, source) = match l.layer_type {
                 LayerType::Normal => self.layer_rgba(index, ImageMode::MaskedImage)?,
-                LayerType::Folder | LayerType::Adjust => {
+                LayerType::Folder | LayerType::Adjust | LayerType::Fill => {
                     let mut data = vec![];
-                    if l.layer_type == LayerType::Folder {
+                    if l.layer_type == LayerType::Fill {
+                        let Some(Adjustment::Solid([r, g, b])) = l.adjustment.as_ref() else {
+                            bail!("unsupported PSD fill")
+                        };
+                        data = [*r, *g, *b, 255].repeat(pixels as usize);
+                    } else if l.layer_type == LayerType::Folder {
                         data = if pass {
                             dst.to_vec()
                         } else {
@@ -375,7 +402,19 @@ impl Document {
                 None
             };
             for row in rect.top.max(y as i32)..rect.bottom.min((y + h) as i32) {
-                for col in rect.left.max(x as i32)..rect.right.min((x + w) as i32) {
+                let start = rect.left.max(x as i32);
+                // libpsd blend.c creates one document-wide rand() plane
+                // seeded with zero. Reconstruct only the requested span.
+                let mut rng = crate::temporal_pattern::PatternRng::msvc(0);
+                if dissolve {
+                    rng.advance(row as u64 * u64::from(self.width) + start as u64)?;
+                }
+                for col in start..rect.right.min((x + w) as i32) {
+                    let threshold = if dissolve {
+                        Some(rng.next_draw()? & 255)
+                    } else {
+                        None
+                    };
                     let i = ((row as u32 - y) * w + col as u32 - x) as usize;
                     let px = &mut dst[i * 4..i * 4 + 4];
                     let mut weight = opacity;
@@ -395,6 +434,9 @@ impl Document {
                         if px[3] == 0 {
                             continue;
                         }
+                        if let Some(t) = threshold {
+                            weight = dissolve_weight(weight, px[3], t);
+                        }
                         let rgb = [px[0], px[1], px[2]];
                         let color = layer_blend::color(mode, rgb, op.apply(rgb));
                         for (d, v) in px.iter_mut().zip(color) {
@@ -409,6 +451,8 @@ impl Document {
                             layer_blend::pass(px, src, weight)
                         } else {
                             let alpha = (weight * u32::from(src[3]) + 127) / 255;
+                            let alpha =
+                                threshold.map_or(alpha, |t| dissolve_weight(alpha, px[3], t));
                             if capture {
                                 base[i] = alpha as u8;
                             }
@@ -420,6 +464,13 @@ impl Document {
         }
         Ok(())
     }
+}
+fn dissolve_weight(alpha: u32, dst: u8, noise: u32) -> u32 {
+    if alpha == 0 || alpha == 255 {
+        return alpha;
+    }
+    let mix = (alpha << 8) / (alpha + (((256 - alpha) * u32::from(dst)) >> 8));
+    if noise <= mix { 255 } else { 0 }
 }
 // Natural cubic spline through the authored input/output pairs.
 fn curve_lut(points: &[(u16, u16)]) -> [u8; 256] {

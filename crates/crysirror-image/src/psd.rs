@@ -994,6 +994,7 @@ fn layer_info(layer: &mut Layer, key: &[u8; 4], body: &[u8]) -> Result<()> {
         b"SoCo" | b"GdFl" | b"PtFl" => {
             if layer.layer_type == LayerType::Normal {
                 layer.layer_type = LayerType::Fill;
+                layer.adjustment = adjust::Adjustment::parse(key, body)?;
             }
         }
         b"brit" | b"levl" | b"curv" | b"expA" | b"vibA" | b"hue " | b"hue2" | b"blnc" | b"blwh" | b"phfl" | b"mixr"
@@ -1217,6 +1218,7 @@ fn descriptor_depth(c: &mut Cursor, depth: u32) -> Result<Descriptor> {
 }
 
 fn item(c: &mut Cursor, depth: u32) -> Result<Item> {
+    ensure!(depth < 32, "descriptor list nesting");
     let kind = c.key()?;
     Ok(match &kind {
         b"Objc" | b"GlbO" => Item::Object(descriptor_depth(c, depth + 1)?),
