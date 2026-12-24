@@ -9,6 +9,9 @@
 //! is the decoded channels as Float32 (blend indices as UInt32) in stream 0.
 //! Optimize* keep the data order, which is a valid result of those calls.
 use super::*;
+mod plugin;
+pub(crate) use plugin::release_stale_views;
+use plugin::plugin_view;
 use crate::native::gfx::{MeshSkin, SubMesh};
 use std::collections::HashMap;
 
@@ -737,9 +740,22 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
     });
     on(vm, e, M, &["MarkModified"], 0, false, |e, _, a| { let id = me(e, a)?; update(e, id, |_| {})?; Ok(None) });
     on(vm, e, M, &["OptimizeImpl", "OptimizeIndexBuffersImpl", "OptimizeReorderVertexBufferImpl"], 0, false, |_, _, _| Ok(None));
-    // No native graphics buffers are exposed.
-    on(vm, e, M, &["GetNativeIndexBufferPtr"], 0, false, |_, _, _| Ok(Some(Value::NativeInt(0))));
-    on(vm, e, M, &["GetNativeVertexBufferPtr"], 1, false, |_, _, _| Ok(Some(Value::NativeInt(0))));
+    for (name, old, arity) in [
+        ("GetNativeIndexBufferPtr","INTERNAL_CALL_GetNativeIndexBufferPtr",0),
+        ("GetNativeVertexBufferPtr","INTERNAL_CALL_GetNativeVertexBufferPtr",1),
+    ] {
+        let read=move |e:&Engine,vm:&mut Runtime,a:&[Value]| {
+            let id=me(e,a)?;
+            let stream=if arity==1 { Some(a[1].as_i32()?) } else { None };
+            plugin_view(e,vm,id,stream)
+        };
+        on(vm,e,M,&[name],arity,false,move |e,vm,a| read(e,vm,a).map(Some));
+        on(vm,e,M,&[old],arity+2,true,move |e,vm,a| {
+            let value=read(e,vm,a)?;
+            crate::native::math::put(vm,&a[arity+1],value)?;
+            Ok(None)
+        });
+    }
 
     // ---- Layout ----
     on(vm, e, M, &["SetVertexBufferParams", "SetVertexBufferParamsFromArray"], 2, false, |e, vm, a| {

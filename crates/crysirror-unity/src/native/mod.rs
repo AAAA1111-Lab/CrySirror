@@ -122,6 +122,8 @@ pub(crate) struct Engine {
     pub player_loop: Mutex<bind::playerloop::Loop>,
     pub auto: Mutex<bind::auto::Statics>,
     pub wrappers: Mutex<bind::generated_wrappers::Plans>,
+    pub compute_buffers: Mutex<std::collections::BTreeMap<isize, bind::compute::Buffer>>,
+    pub readbacks: Mutex<bind::readback::Requests>,
     pub command_buffers: Mutex<bind::commandbuffer::Buffers>,
     pub animators: Mutex<bind::animation::Animators>,
     pub particles: Mutex<bind::particles::Particles>,

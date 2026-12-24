@@ -67,6 +67,19 @@ impl Containers {
         self.owners.entry(id).or_default().cursor = 0;
     }
 
+    pub(in crate::native::bind::imgui) fn contents_size(&self, id: i32) -> usize {
+        self.owners.get(&id).map_or(0, |x| x.controls.len())
+    }
+
+    // 3.4.2 IDList::SkipToControlID (0x14015c1c0) scans the second
+    // word of each record from the cursor and leaves a miss unchanged.
+    pub(in crate::native::bind::imgui) fn skip_to(&mut self, id: i32, control: i32) {
+        let Some(owner) = self.owners.get_mut(&id) else { return };
+        if let Some(n) = owner.controls[owner.cursor..].iter().position(|&(_, c)| c == control) {
+            owner.cursor += n;
+        }
+    }
+
     /// Allocate from a named owner, as the 2.5-3.5 id lists do.
     pub(in crate::native::bind::imgui) fn allocate_for(&mut self, id: i32, hint: i32) -> R<i32> {
         self.owners.entry(id).or_default();

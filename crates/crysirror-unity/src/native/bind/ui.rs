@@ -340,6 +340,50 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
 
     const CR: &str = "UnityEngine.CanvasRenderer";
     canvas_renderer_native::install(vm, e);
+    for (name, arity) in [("SetVerticesInternal", 1), ("SetVerticesInternalArray", 2)] {
+        on(vm, e, CR, &[name], arity, false, move |e, vm, a| {
+            use crate::native::gfx::{MeshData, SubMesh};
+            let id = e.world()?.id(&a[0])?;
+            let values = if arity == 1 {vm.list_values(a[1].as_object()?)?} else {vm.array_values(&a[1])?};
+            let count = if arity == 1 {values.len()} else {a[2].as_i32()? as usize};
+            if count > values.len() || count % 4 != 0 {
+                return Err(host("CanvasRenderer requires complete quads within the vertex array"));
+            }
+            let mut mesh = MeshData::default();
+            let mut indices = Vec::with_capacity(count / 4 * 6);
+            for (i, v) in values.iter().take(count).enumerate() {
+                let mut p = Vec3::ZERO;
+                let mut color = [1.;4];
+                let mut uv = [Vec2::ZERO; 2];
+                for (name, field) in uivertex(e, vm, v)? {
+                    if field.is_null() {continue;}
+                    match name.as_str() {
+                        "position" => p = e.layouts.vec3(vm, &field)?,
+                        "color" => {
+                            let c = e.layouts.read(vm, "UnityEngine.Color32", &field)?;
+                            color = std::array::from_fn(|k| c[k] / 255.);
+                        }
+                        "uv" | "uv0" => uv[0] = e.layouts.vec2(vm, &field)?,
+                        "uv1" => uv[1] = e.layouts.vec2(vm, &field)?,
+                        _ => {}
+                    }
+                }
+                mesh.positions.push(p);
+                mesh.colors.push(color);
+                for (channel, v) in uv.into_iter().enumerate() {
+                    mesh.uv[channel].push(v.extend(0.).extend(0.));
+                }
+                if i % 4 == 0 {
+                    let j = i as u32;
+                    indices.extend([j, j+1, j+2, j+2, j+3, j]);
+                }
+            }
+            mesh.submeshes.push(SubMesh { topology: 0, indices, base_vertex: 0 });
+            mesh.recalculate_bounds();
+            update(e, id, |r| r.mesh = (count != 0).then(|| std::sync::Arc::new(mesh)))?;
+            Ok(None)
+        });
+    }
     on(vm, e, CR, &["SetMesh"], 1, false, |e, _, a| {
         let id = e.world()?.id(&a[0])?;
         let m = match e.world()?.try_id(&a[1]) {

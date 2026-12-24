@@ -177,6 +177,7 @@ fn unity_mono_resources_lifecycle_associations_retire_and_reload() -> Result<()>
     let mut s = Session::start(
         &mut vm,
         Setup {
+            script_aliases: Default::default(),
             catalog: Default::default(),
             storage,
             registry,

@@ -128,6 +128,10 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     on(vm, e, CS, &["Begin", "End"], 0, false, |_, _, _| Ok(None));
     on(vm, e, CS, &["BeginWithObject"], 1, false, |_, _, _| Ok(None));
 
+    if e.unity_version.starts_with("5.5.") {
+        super::instrument::sampler55::install(vm, e);
+    }
+
     // ---- Garbage collector ----
     const GC: &str = "UnityEngine.Scripting.GarbageCollector";
     on(vm, e, GC, &["GetMode"], 0, true, |e, _, _| Ok(Some(Value::I32(lock(e)?.gc_mode))));

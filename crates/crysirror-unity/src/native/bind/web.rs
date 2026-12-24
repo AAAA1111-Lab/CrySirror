@@ -2,8 +2,11 @@
 //! Standalone UnityWebRequest. Guest file URLs use player storage; HTTP jobs
 //! are admitted and polled by the owning client at the host frame boundary.
 mod bindings;
+mod bundle_cache5;
+mod cloud5;
 mod handlers;
 mod legacy_www;
+mod legacy_request;
 use super::{on, scenes::Operation};
 use crate::native::{Engine, R, Shared, host, math::boolean, text};
 use crysirror_core::{
@@ -30,6 +33,7 @@ const BAD_URL: i32 = 4;
 const CANNOT_CONNECT: i32 = 7;
 const DENIED: i32 = 8;
 const HTTP_ERROR: i32 = 9;
+const WRITE_ERROR: i32 = 10;
 const READ_ERROR: i32 = 11;
 const ABORTED: i32 = 16;
 
@@ -39,6 +43,8 @@ pub(crate) struct Requests {
     requests: BTreeMap<isize, Request>,
     handlers: HashMap<isize, Handler>,
     callbacks: Vec<isize>,
+    cache: bundle_cache5::Cache,
+    cloud: cloud5::Cloud,
 }
 impl Requests {
     fn allocate(&mut self) -> R<isize> {
@@ -96,6 +102,8 @@ struct Handler {
     upload: bool,
     released: bool,
     bundle_crc: Option<u32>,
+    version: Option<[u8; 16]>,
+    movie: Option<crysirror_dotnet::clr::heap::RootedObject>,
     bundle: Option<crysirror_dotnet::clr::heap::RootedObject>,
 }
 struct Request {
@@ -111,6 +119,9 @@ struct Request {
     chunked: bool,
     download: Option<isize>,
     upload: Option<isize>,
+    // Unity 5 stores handler identity natively. Newer wrappers keep their
+    // own managed references, so they do not need these roots.
+    legacy_handlers: [Option<crysirror_dotnet::clr::heap::RootedObject>; 2],
     /// Redirect limit, error suppression, `Expect: 100-continue` and the
     /// certificate handler as configured (redirects follow the host's
     /// HTTP policy).
@@ -121,6 +132,7 @@ struct Request {
     uploaded: u64,
     downloaded: u64,
     phase: Phase,
+    pending_cache: Option<([u8; 16], Arc<dyn crysirror_core::service::AssetReader>)>,
     operation: Option<isize>,
     /// WWW.threadPriority; ThreadPriority.Normal is 2.
     priority: i32,
@@ -148,6 +160,7 @@ impl Default for Request {
             chunked: false,
             download: None,
             upload: None,
+            legacy_handlers: [None, None],
             redirect_limit: 32,
             suppress_errors: false,
             use_100_continue: true,
@@ -155,6 +168,7 @@ impl Default for Request {
             uploaded: 0,
             downloaded: 0,
             phase: Phase::Configuring,
+            pending_cache: None,
             operation: None,
             priority: 2,
         }
@@ -307,6 +321,7 @@ pub(crate) fn poll(
     begin: &mut BeginHttp<'_>,
     pool: &TaskPool,
 ) -> R<()> {
+    if cloud5::supported(e) {cloud5::poll(e,vm,begin)?;}
     let mut ready_bundles = Vec::new();
     let mut finished: Vec<(isize, bool)> = Vec::new();
     let mut store = state(e)?;
@@ -314,6 +329,7 @@ pub(crate) fn poll(
         requests,
         handlers,
         callbacks,
+        cache,
         ..
     } = &mut *store;
     for (&key, r) in requests.iter_mut() {
@@ -321,9 +337,12 @@ pub(crate) fn poll(
             .download
             .and_then(|id| handlers.get(&id))
             .and_then(|h| h.bundle_crc);
+        let version = r.download.and_then(|id| handlers.get(&id)).and_then(|h| h.version);
         let outcome = match &mut r.phase {
             Phase::Configuring | Phase::Done | Phase::Publishing => continue,
             Phase::Queued => {
+                if let (Some(stamp), Some(crc)) = (version, bundle_crc)
+                    && cache.hit(r, stamp, crc, key)? { continue; }
                 match submit(
                     e,
                     r,
@@ -366,6 +385,11 @@ pub(crate) fn poll(
                     let source =
                         Arc::new(crysirror_core::service::MemoryAssetReader(data.body.into()));
                     let crc = bundle_crc.unwrap_or(0);
+                    if let Some(stamp) = version && r.method == "GET" && r.headers.is_empty()
+                        && r.upload.is_none() && data.status == 200
+                    {
+                        r.pending_cache = Some((stamp, source.clone()));
+                    }
                     r.phase = Phase::DownloadedBundle(source, path, crc);
                     continue;
                 }
@@ -408,6 +432,7 @@ pub(crate) fn poll(
                 }
             }
             Err(code) => {
+                r.pending_cache = None;
                 r.error = code;
                 if let Some(h) = handler {
                     h.done = true;
@@ -442,11 +467,14 @@ pub(crate) fn poll(
         };
         let mut store = state(e)?;
         let Requests {
-            requests, handlers, ..
+            requests, handlers, cache, ..
         } = &mut *store;
         if let Some(r) = requests.get_mut(&key)
             && matches!(r.phase, Phase::Publishing)
         {
+            if let Some((stamp, reader)) = r.pending_cache.take() && wrapper.is_some() {
+                cache.insert(&r.url, stamp, reader, size);
+            }
             r.error = if wrapper.is_some() { OK } else { READ_ERROR };
             r.downloaded = size;
             if let Some(h) = r.download.and_then(|id| handlers.get_mut(&id)) {
@@ -465,10 +493,18 @@ pub(crate) fn poll(
     Ok(())
 }
 
+pub(super) fn install_cache5(vm: &mut Runtime, e: &Shared) -> bool {
+    if !legacy_request::active(e) && !bundle_cache5::middle(e) { return false; }
+    bundle_cache5::install(vm, e);
+    true
+}
+
 pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
+    cloud5::install(vm,e);
     bindings::install(vm, e);
     handlers::install(vm, e);
     handlers::install_kinds(vm, e);
     handlers::install_request_settings(vm, e);
     legacy_www::install(vm, e);
+    legacy_request::install(vm, e);
 }

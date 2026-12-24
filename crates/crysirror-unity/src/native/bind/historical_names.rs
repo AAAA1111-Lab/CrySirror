@@ -150,10 +150,16 @@ fn shaders(vm: &mut Runtime, e: &Shared) {
 
 /// Immediate-mode calls which later split their struct into scalars.
 fn immediate(vm: &mut Runtime, e: &Shared) {
+    // The 1.x scalar callbacks live on the private call reached by the
+    // framework relay. Lookup must follow the same rename as registration.
+    fn scalar(vm: &Runtime, name: &str, count: usize) -> Option<crysirror_dotnet::clr::runtime::HostCallback> {
+        vm.named_callback(GL, name, count, true)
+            .or_else(|| vm.named_callback(GL, &format!("Internal_{name}Custom"), count, true))
+    }
     /// Components of a struct operand, and the operands before it.
     fn spread(vm: &mut Runtime, e: &Shared, name: &str, kept: usize, color: bool, target: &str) {
         let width = if color { 4 } else { 3 };
-        let Some(shared) = vm.named_callback(GL, target, kept + width, true) else { return };
+        let Some(shared) = scalar(vm, target, kept + width) else { return };
         on(vm, e, GL, &[name], kept + 1, true, move |e, vm, a| {
             let mut args = a[..kept].to_vec();
             if color {
@@ -169,7 +175,7 @@ fn immediate(vm: &mut Runtime, e: &Shared) {
     spread(vm, e, "INTERNAL_CALL_MultiTexCoord", 1, false, "MultiTexCoord3");
     spread(vm, e, "INTERNAL_CALL_Color", 0, true, "ImmediateColor");
     for (name, arity, target) in [("TexCoord2", 2, "TexCoord3"), ("MultiTexCoord2", 3, "MultiTexCoord3")] {
-        if let Some(shared) = vm.named_callback(GL, target, arity + 1, true) {
+        if let Some(shared) = scalar(vm, target, arity + 1) {
             on(vm, e, GL, &[name], arity, true, move |_, vm, a| {
                 let mut args = a.to_vec();
                 args.push(Value::F32(0.0));

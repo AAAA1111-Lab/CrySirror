@@ -383,6 +383,24 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
         }
         Ok(Some(Value::Object(vm.new_array(ty, values)?)))
     });
+    // 5.6 adds debug-visualization settings after the build bounds.
+    // They do not alter the baked mesh. Do not silently discard requests
+    // for the editor's intermediate overlays.
+    for (method, asynchronous) in [("INTERNAL_CALL_UpdateNavMeshDataListInternal", false),
+        ("INTERNAL_CALL_UpdateNavMeshDataAsyncListInternal", true)] {
+        on(vm,e,BUILDER,&[method],5,true,move |e,vm,a| {
+            for name in ["m_ShowInputGeom","m_ShowVoxels","m_ShowRegions","m_ShowRawContours","m_ShowContours","m_ShowPolyMesh","m_ShowPolyMeshDetail","m_UseFocus"] {
+                if crate::native::bind::extras::get_field(vm,&a[4],name)?.as_i32()? != 0 {
+                    e.warn(format!("NavMesh build debug overlay {name} unavailable in standalone player"));
+                }
+            }
+            let ok = update(e,vm,&a[0],&a[1],&a[2],&a[3])?;
+            if !asynchronous {return Ok(Some(Value::I32(i32::from(ok))))}
+            let (obj,op)=e.new_operation(vm,"UnityEngine.AsyncOperation",super::super::scenes::Operation::default())?;
+            e.complete_op(vm,op)?;
+            Ok(Some(Value::Object(obj)))
+        });
+    }
     on(vm, e, BUILDER, &["UpdateNavMeshDataListInternal_Injected", "INTERNAL_CALL_UpdateNavMeshDataListInternal"], 4, true, |e, vm, a| {
         Ok(Some(Value::I32(i32::from(update(e, vm, &a[0], &a[1], &a[2], &a[3])?))))
     });

@@ -4,6 +4,7 @@
 //! samples, markers and recorders are accepted without a profiler attached;
 //! memory queries report the managed heap.
 mod modern_marker;
+pub(super) mod sampler55;
 use super::on;
 use crate::native::{Engine, R, Shared, host, math::bool_arg};
 use crysirror_dotnet::clr::{Runtime, Value, heap::RootedObject};
@@ -11,6 +12,7 @@ use std::collections::HashMap;
 
 #[derive(Default)]
 pub(crate) struct Attachments {
+    samples: sampler55::Samples,
     pub buffers: HashMap<(i32, i32), Vec<RootedObject>>,
 }
 

@@ -168,6 +168,7 @@ fn unity_mono_resource_async_preload_owner_publish_and_retire() -> Result<()> {
     let mut s = Session::start(
         &mut vm,
         Setup {
+            script_aliases: Default::default(),
             catalog: Default::default(),
             storage,
             registry,

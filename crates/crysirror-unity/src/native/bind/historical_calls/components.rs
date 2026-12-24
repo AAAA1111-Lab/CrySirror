@@ -9,6 +9,9 @@ const C2: &str = "UnityEngine.Collider2D";
 const P2: &str = "UnityEngine.Physics2D";
 
 pub(super) fn install(vm: &mut Runtime, e: &Shared) {
+    if release(&e.unity_version) == 1 {
+        lattice_settings(vm, e);
+    }
     physics2d(vm, e);
     animator(vm, e);
     animation(vm, e);
@@ -121,7 +124,9 @@ fn animation(vm: &mut Runtime, e: &Shared) {
     // GameObject's animation shortcuts act on its Animation component.
     const GO: &str = "UnityEngine.GameObject";
     let play = vm.named_callback(A, "PlayDefaultAnimation", 1, INSTANCE);
-    let stop = vm.named_callback(A, "INTERNAL_CALL_Stop", 1, STATIC);
+    let stop = vm.named_callback(A, "INTERNAL_CALL_Stop", 1, STATIC)
+        .or_else(|| vm.named_callback(A, "Internal_Stop", 1, STATIC))
+        .or_else(|| vm.named_callback(A, "Stop", 0, INSTANCE));
     let sample = vm.named_callback("UnityEngine.AnimationClip", "SampleAnimation", 2, INSTANCE)
         .or_else(|| vm.named_callback("UnityEngine.AnimationClip", "INTERNAL_CALL_SampleAnimation", 3, STATIC));
     let component = |e: &crate::native::Engine, go: &Value| -> crate::native::R<Option<Value>> {
@@ -131,7 +136,7 @@ fn animation(vm: &mut Runtime, e: &Shared) {
         found.map(|id| w.wrapper(id)).transpose()
     };
     if let Some(play) = play {
-        for (name, arity, is_static) in [("PlayAnimation", 1, INSTANCE), ("Internal_CUSTOM_PlayAnimation", 2, STATIC)] {
+        for (name, arity, is_static) in [("PlayAnimation", 1, INSTANCE), ("Internal_CUSTOM_PlayAnimation", 2, STATIC), ("Internal_PlayAnimation", 2, STATIC)] {
             let play = play.clone();
             on(vm, e, GO, &[name], arity, is_static, move |e, vm, a| {
                 // PlayAnimation(AnimationClip): the operand is the clip, played
@@ -141,7 +146,8 @@ fn animation(vm: &mut Runtime, e: &Shared) {
                     play(vm, &[animation, Value::I32(0)])?;
                     return Ok(None);
                 }
-                Err(host("GameObject.PlayAnimation with an explicit clip is unsupported"))
+                super::super::animation::play_clip(e, vm, &animation, &a[1])?;
+                Ok(None)
             });
         }
     }
@@ -274,4 +280,68 @@ fn others(vm: &mut Runtime, e: &Shared) {
             Ok(None)
         });
     }
+}
+
+// The original Managed get/set methods forward to Internal_*_DATAPROP
+// and access individual fields of class 150. This is component state,
+// independent of the lattice force solver and vertex deformation.
+fn lattice_settings(vm: &mut Runtime, e: &Shared) {
+    use crate::managed::Value as Field;
+    use crate::native::{
+        bind::{core, props},
+        classes::LATTICE,
+        world::Kind,
+    };
+    for (property, field) in [
+        ("elasticity", "m_Elasticity"),
+        ("snapBack", "m_SnapBack"),
+        ("floorSnapBack", "m_FloorSnapBack"),
+        ("snapFallOff", "m_SnapFallOff"),
+        ("baseSize", "m_BaseSize"),
+        ("midSize", "m_MidSize"),
+        ("topSize", "m_TopSize"),
+    ] {
+        on(
+            vm,
+            e,
+            LATTICE,
+            &[&format!("get_{property}")],
+            0,
+            false,
+            move |e, _, a| {
+                let id = e.world()?.id(&a[0])?;
+                let value = props::with_fields(e, id, |fields, _| props::num(fields.get(field)))?
+                    .ok_or_else(|| host(format!("missing lattice field {field}")))?;
+                Ok(Some(Value::F32(value as f32)))
+            },
+        );
+        on(
+            vm,
+            e,
+            LATTICE,
+            &[&format!("set_{property}")],
+            1,
+            false,
+            move |e, _, a| {
+                let id = e.world()?.id(&a[0])?;
+                let value = f32_arg(&a[1])?;
+                props::update_fields(e, id, |fields| {
+                    props::set_field(fields, field, Field::Float(value.into()))
+                })?;
+                Ok(None)
+            },
+        );
+    }
+    on(vm, e, LATTICE, &["get_enabled"], 0, false, |e, _, a| {
+        let w = e.world()?;
+        let Kind::Component(c) = &w.obj(w.id(&a[0])?)?.kind else {
+            return Err(host("expected GooLattice"));
+        };
+        Ok(boolean(c.enabled))
+    });
+    on(vm, e, LATTICE, &["set_enabled"], 1, false, |e, vm, a| {
+        let id = e.world()?.id(&a[0])?;
+        core::set_behaviour_enabled(e, vm, id, bool_arg(&a[1])?, true)?;
+        Ok(None)
+    });
 }

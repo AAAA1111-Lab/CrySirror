@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Unity 2019.4 VFX Graph value ABI. Exposed expression indices live in
+//! Unity 2019 VFX Graph value ABI. Exposed expression indices live in
 //! the asset. The component owns named overrides; event payloads own
 //! independent copies of the CPU layout. Callback dispatch lives in spawner.
 use super::{
@@ -14,11 +14,27 @@ use crate::native::{
 use crysirror_dotnet::clr::{Runtime, Value};
 use std::collections::HashMap;
 
+// VFXModule moved its types in 2019.3. The event/value signatures
+// survived the move, but event submission and spawner control did not.
+fn experimental(version: &str) -> bool {
+    version.starts_with("2019.1.") || version.starts_with("2019.2.")
+}
+fn supported(version: &str) -> bool {
+    super::is_2019(version) || matches!(version.split('.').next(), Some("2020" | "2021" | "2022" | "2023"))
+}
+macro_rules! owner {
+    ($e:expr, $name:literal) => {
+        if experimental(&$e.unity_version) {
+            concat!("UnityEngine.Experimental.VFX.", $name)
+        } else {
+            concat!("UnityEngine.VFX.", $name)
+        }
+    };
+}
+
 mod resources;
 mod noise_2019;
 pub(crate) mod spawner;
-const FX: &str = "UnityEngine.VFX.VisualEffect";
-const EVENT: &str = "UnityEngine.VFX.VFXEventAttribute";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(i32)]
@@ -338,7 +354,7 @@ fn value(
 /// vertex image. Offsets and strides count 4-byte lanes; offset -1 reads
 /// the player's all-ones invalid vector (GetFloat: 0).
 fn install_expression_mesh(vm: &mut Runtime, e: &Shared) {
-    const MESH: &str = "UnityEngine.VFX.VFXExpressionMesh";
+    let mesh_api = owner!(e, "VFXExpressionMesh");
     fn image(e: &Engine, mesh: &Value) -> R<super::mesh::VertexImage> {
         let id = e.world()?.id(mesh)?;
         super::mesh::vertex_image(e, id)
@@ -357,16 +373,16 @@ fn install_expression_mesh(vm: &mut Runtime, e: &Shared) {
         Ok(Some(bytes.chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect()))
     }
     let invalid = f32::from_bits(u32::MAX);
-    on(vm, e, MESH, &["GetVertexStride"], 1, true, |e, _, a| Ok(Some(Value::I32((image(e, &a[0])?.stride / 4) as i32))));
-    on(vm, e, MESH, &["GetChannelOffset"], 2, true, |e, _, a| {
+    on(vm, e, mesh_api, &["GetVertexStride"], 1, true, |e, _, a| Ok(Some(Value::I32((image(e, &a[0])?.stride / 4) as i32))));
+    on(vm, e, mesh_api, &["GetChannelOffset"], 2, true, |e, _, a| {
         let channel = a[1].as_i32()?;
         let img = image(e, &a[0])?;
         let offset = img.channels.iter().find(|c| c.0 == channel).map_or(-1, |c| (c.2 / 4) as i32);
         Ok(Some(Value::I32(if channel == -1 { -1 } else { offset })))
     });
-    on(vm, e, MESH, &["GetFloat"], 4, true, |e, _, a| Ok(Some(Value::F32(lanes(e, a, 1)?.map_or(0., |v| v[0])))));
+    on(vm, e, mesh_api, &["GetFloat"], 4, true, |e, _, a| Ok(Some(Value::F32(lanes(e, a, 1)?.map_or(0., |v| v[0])))));
     for (name, n, ty) in [("GetFloat2_Injected", 2, "UnityEngine.Vector2"), ("GetFloat3_Injected", 3, "UnityEngine.Vector3"), ("GetFloat4_Injected", 4, "UnityEngine.Vector4")] {
-        on(vm, e, MESH, &[name], 5, true, move |e, vm, a| {
+        on(vm, e, mesh_api, &[name], 5, true, move |e, vm, a| {
             let v = lanes(e, a, n)?.unwrap_or_else(|| vec![invalid; n]);
             let value = e.layouts.make(vm, ty, &v)?;
             crate::native::math::put(vm, &a[4], value)?;
@@ -375,7 +391,7 @@ fn install_expression_mesh(vm: &mut Runtime, e: &Shared) {
     }
     // 2A4FF0 reads four UNorm8 lanes and converts gamma to linear in a
     // linear-space project. A float color channel is read as floats.
-    on(vm, e, MESH, &["GetColor_Injected"], 5, true, move |e, vm, a| {
+    on(vm, e, mesh_api, &["GetColor_Injected"], 5, true, move |e, vm, a| {
         let color = if a[2].as_i32()? == -1 {
             [invalid; 4]
         } else {
@@ -407,6 +423,7 @@ fn install_expression_mesh(vm: &mut Runtime, e: &Shared) {
 /// none alive (3AB450) and culled (3AB520), and cameras need no VFX buffers
 /// (VFXManager 3A7520..3A76F0).
 fn install_unsimulated_systems(vm: &mut Runtime, e: &Shared) {
+    const FX: &str = "UnityEngine.VFX.VisualEffect";
     if e.unity_version != "2019.4.9f1" {
         return;
     }
@@ -442,27 +459,29 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
     install_expression_mesh(vm, e);
     install_unsimulated_systems(vm, e);
     noise_2019::install(vm, e);
-    if !e.unity_version.starts_with("2019.4.") {
+    if !supported(&e.unity_version) {
         return;
     }
+    let fx = owner!(e, "VisualEffect");
+    let attribute = owner!(e, "VFXEventAttribute");
     resources::install(vm, e);
     spawner::install(vm, e);
     props::table(
         vm,
         e,
-        FX,
+        fx,
         &[
             ("visualEffectAsset", "m_Asset", props::P::Object),
             ("resetSeedOnPlay", "m_ResetSeedOnPlay", props::P::Bool(true)),
         ],
     );
-    on(vm, e, FX, &["get_startSeed"], 0, false, |e, _, a| {
+    on(vm, e, fx, &["get_startSeed"], 0, false, |e, _, a| {
         let id = e.world()?.id(&a[0])?;
         Ok(Some(Value::I32(props::with_fields(e, id, |f, _| {
             f.int("m_StartSeed").unwrap_or(0) as i32
         })?)))
     });
-    on(vm, e, FX, &["set_startSeed"], 1, false, |e, _, a| {
+    on(vm, e, fx, &["set_startSeed"], 1, false, |e, _, a| {
         let id = e.world()?.id(&a[0])?;
         let seed = a[1].as_i32()? as u32;
         props::update_fields(e, id, |f| {
@@ -474,7 +493,7 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
         ("get_initialEventName", "set_initialEventName", false),
         ("get_initialEventID", "set_initialEventID", true),
     ] {
-        on(vm, e, FX, &[get], 0, false, move |e, vm, a| {
+        on(vm, e, fx, &[get], 0, false, move |e, vm, a| {
             let id = e.world()?.id(&a[0])?;
             let overridden = props::with_fields(e, id, |f, _| {
                 if f.bool("m_InitialEventNameOverriden")? {
@@ -501,7 +520,7 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
                 e.string(vm, &name)
             }
         });
-        on(vm, e, FX, &[set], 1, false, move |e, vm, a| {
+        on(vm, e, fx, &[set], 1, false, move |e, vm, a| {
             let id = e.world()?.id(&a[0])?;
             let name = if by_id {
                 let key = a[1].as_i32()?;
@@ -520,7 +539,7 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
             Ok(None)
         });
     }
-    on(vm, e, FX, &["ResetOverride"], 1, false, |e, _, a| {
+    on(vm, e, fx, &["ResetOverride"], 1, false, |e, _, a| {
         let id = e.world()?.id(&a[0])?;
         let name = e.gfx()?.property_name(a[1].as_i32()?);
         props::update_fields(e, id, |f| {
@@ -545,12 +564,12 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
         })?;
         Ok(None)
     });
-    on(vm, e, EVENT, &["Internal_Create"], 0, true, |e, _, _| {
+    on(vm, e, attribute, &["Internal_Create"], 0, true, |e, _, _| {
         Ok(Some(Value::NativeInt(
             e.native_new(NativeValue::Event(Attributes::default()))?,
         )))
     });
-    on(vm, e, EVENT, &["Internal_Destroy"], 1, true, |e, _, a| {
+    on(vm, e, attribute, &["Internal_Destroy"], 1, true, |e, _, a| {
         let p = a[0].as_native_int()?;
         event(e, p)?;
         e.native_drop(p);
@@ -559,7 +578,7 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
     on(
         vm,
         e,
-        EVENT,
+        attribute,
         &["Internal_InitFromAsset"],
         1,
         false,
@@ -575,7 +594,7 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
         ("Internal_InitFromEventAttribute", true),
         ("CopyValuesFrom", false),
     ] {
-        on(vm, e, EVENT, &[method], 1, false, move |e, vm, a| {
+        on(vm, e, attribute, &[method], 1, false, move |e, vm, a| {
             let p = values::ptr(vm, &a[0])?;
             let mut dst = event(e, p)?;
             let src = event(e, values::ptr(vm, &a[1])?)?;
@@ -599,7 +618,7 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
             Ok(None)
         });
     }
-    for (owner, is_event) in [(FX, false), (EVENT, true)] {
+    for (owner, is_event) in [(fx, false), (attribute, true)] {
         for ty in TYPES {
             let suffix = if is_event && ty == Ty::UInt {
                 "Uint"
@@ -826,18 +845,19 @@ mod tests {
         }
         let root = PathBuf::from(std::env::var_os("LEGACY_GUI_PROBES").unwrap());
         let probe = vm.load_assembly(&fs::read(root.join("VfxValues.dll"))?)?;
-        let e = session::empty_engine("2019.4.9f1", [640, 480]);
+        let version = std::env::var("VFX_TEST_VERSION").unwrap_or_else(|_| "2019.4.9f1".into());
+        let e = session::empty_engine(&version, [640, 480]);
         bind::install(&mut vm, &e);
         let scene = e.world()?.new_scene("FX", "FX.unity", 0);
         e.world()?.active_scene = scene;
         let mut args = vec![];
-        let ty = e.managed_type(&vm, FX)?;
+        let ty = e.managed_type(&vm, owner!(e, "VisualEffect"))?;
         for name in ["a", "b"] {
             let go = bind::core::create_game_object(&e, &mut vm, None, name, false)?;
             let id = bind::core::add_component(&e, &mut vm, go, &ty)?;
             args.push(e.world()?.wrapper(id)?);
         }
-        let graph = vm.new_object(&e.managed_type(&vm, "UnityEngine.VFX.VisualEffectAsset")?)?;
+        let graph = vm.new_object(&e.managed_type(&vm, owner!(e, "VisualEffectAsset"))?)?;
         let mut objects = vec![];
         for (class, name) in [
             (28, "Texture2D"),
@@ -850,6 +870,7 @@ mod tests {
             objects.push((id, Value::Object(obj)));
         }
         let mut data = asset(objects[0].0, objects[1].0);
+        let (play, stop) = if experimental(&e.unity_version) { ("OnPlay", "OnStop") } else { ("Fire", "Stop") };
         let handler = vm.new_object(&vm.find_type(probe, "CallbackProbe")?)?;
         let processor =
             bind::material::new_asset(&e, &mut vm, handler, 114, "Callback", Fields::default())?;
@@ -895,11 +916,11 @@ mod tests {
             "m_Infos.m_Events",
             Field::Array(vec![
                 record([
-                    ("name", Field::String("Fire".into())),
+                    ("name", Field::String(play.into())),
                     ("playSystems", Field::Array(vec![Field::Int(0)])),
                 ]),
                 record([
-                    ("name", Field::String("Stop".into())),
+                    ("name", Field::String(stop.into())),
                     ("stopSystems", Field::Array(vec![Field::Int(0)])),
                 ]),
             ]),
@@ -920,6 +941,14 @@ mod tests {
         invoke(&mut vm, "Resume", &args[..1])?;
         spawner::frame(&e, &mut vm)?;
         invoke(&mut vm, "Check", &[])?;
+        if version.starts_with("2023.2.") {
+            let id = e.world()?.id(&args[2])?;
+            props::update_fields(&e, id, |f| {
+                props::set_field(f, "m_Infos.m_PreWarmStepCount", Field::Int(2));
+                props::set_field(f, "m_Infos.m_PreWarmDeltaTime", Field::Float(0.0625));
+            })?;
+            invoke(&mut vm, "Warmup", &args[..1])?;
+        }
         for (method, error) in [
             ("StaleState", "expired VFX spawner"),
             ("StaleValues", "expired VFX expression"),

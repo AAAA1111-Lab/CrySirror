@@ -158,6 +158,11 @@ fn scenes(vm: &mut Runtime, e: &Shared) {
 }
 
 fn memory(vm: &mut Runtime, e: &Shared) {
+    // Do not preempt the typed allocator (including its ownership and
+    // label checks) with an untracked alias on a mismatched player.
+    if props::mono6::conflicting_core_target(vm, e) {
+        return;
+    }
     // The tracked forms add the caller's stack depth for leak reports.
     const U: &str = "Unity.Collections.LowLevel.Unsafe.UnsafeUtility";
     alias(vm, e, (U, "MallocTracked", 4, STATIC), (U, "Malloc", 3, STATIC), |a| Ok(a[..3].to_vec()));

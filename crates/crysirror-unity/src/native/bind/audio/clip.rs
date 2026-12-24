@@ -35,6 +35,14 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
         false,
         create,
     );
+    on(vm, e, CLIP, &["Init_Internal"], 6, false, |e, vm, a| {
+        let spatial = bool_arg(&a[5])?;
+        let name = text(vm, &a[1])?;
+        let id = e.world()?.id(&a[0])?;
+        create_resident(e, vm, &a[0], name, &[a[2].clone(), a[3].clone(), a[4].clone(), a[6].clone()])?;
+        props::update_fields(e, id, |f| props::set_field(f, "m_3D", managed::Value::Bool(spatial)))?;
+        Ok(None)
+    });
     // Some 2018 players still call the two-argument instance extern directly.
     let Ok(ty) = e.managed_type(vm, CLIP) else {
         return;

@@ -30,8 +30,8 @@ target/release/crysirror-unity-assets scene GooBall.app/Contents/Data/level3 goo
 
 The scene import uses the highest mesh LOD and the available material
 textures. ShaderLab materials use the shared shader mapping, which may
-approximate the original. Unity 1.x game execution remains unsupported in
-`crysirror play`. See the original-build validation.
+approximate the original. This static importer is independent of the
+standalone Mono path below.
 
 The asset reader also handles the recursive formats observed in Unity 2.x
 and 3.x and the framed type trees used in Unity 6.6, 6.7 and 7.0 beta.
@@ -58,6 +58,91 @@ adapters. It matches a Windows executable to its sibling `*_Data`, checks the
 build managers, first level and scripting backend, and reads assets through
 the client storage capability. Select the executable if a directory contains
 multiple complete Unity players.
+
+For pre-versioned standalone builds select the macOS `.app` directory
+(`Contents/Data/mainData` and `Contents/Resources/UnityEngine.dll`) or a
+Windows executable with `mainData` and `Managed/UnityEngine.dll` in its
+data folder. The framework's module identity selects the ABI. Format 5 is
+paired with 1.2.2, 1.6.1 and 1.6.2, format 6 with 2.0.0, 2.1.0, 2.5.1 and
+2.6.1. The MonoManager identifies script modules by file and language key.
+The loaded assembly manifest supplies the type identity. The first scene
+shares `mainData` with the managers, and the next one uses `level0`.
+The original Web Player, editor projects and unrecognized framework builds
+are outside this boot path.
+
+In the 1.x ABI, class 150 is GooLattice. Its seven scalar settings,
+enabled state, up basis and local force accumulation are implemented.
+The force solver and mesh deformation remain unavailable. Later profiles
+retain their own mapping for PreloadData. Class 33 maps the old LodMesh
+reference to the shared MeshFilter path. Frame selection in animated
+textures accounts for the whole mip chain of preceding images.
+
+The format 5 tests exercise the original managed wrappers. Set
+`UNITY_FRAMEWORK_DIR` to the directory containing the original
+`UnityEngine.dll` and set `UNITY_FRAMEWORK_VERSION` to its matching version.
+Run the publisher test only for the 1.6.1 framework that declares it.
+
+```sh
+export UNITY_FRAMEWORK_BACKEND=mono UNITY_FRAMEWORK_TARGET=macos
+export UNITY_FRAMEWORK_OUT="$PWD/target/unity-bindings-$UNITY_FRAMEWORK_VERSION"
+cargo test --release -p crysirror-unity --features player --lib \
+  mono_inventory::standalone_framework -- --ignored
+for check in original_format5_components original_format5_graphics \
+  original_format5_mesh_and_web original_lattice_settings original_legacy_animation
+do
+  cargo test --release -p crysirror-unity --features player --lib "$check" -- --ignored
+done
+```
+
+The inventory records candidate callbacks per module identity and method
+token. The immediate GL path supports one texture stage and a subset of
+application blend pairs. Setting the texture environment color preserves
+state, but arbitrary fixed-function combiners are unavailable. Pixel light
+queries use enabled lights and bounds, without the original hardware ranking.
+Synchronous WWW.GetURL accepts scoped file URLs. Network transfers still
+require asynchronous WWW. Standalone LoadUnityWeb issues the player warning.
+
+The 1.6.1 GooBall extension uses `player::register_with_legacy_services` for
+per-client publisher services. Without an authorized provider, identity,
+registration and update-page requests fail explicitly and the version
+poll reports no available record. The harness tests dispatch with a test
+provider. It never opens a browser, registers a product or contacts a server.
+
+The [Unity 2–4 validation record](../../docs/validation/unity-2-4-mono-2026-12-24.md)
+lists 17 standalone Mono module identities with binding candidates for all
+36,505 internal calls. The legacy terrain renderers share height edits with
+terrain sampling, geometry and patch queries. Static shader parameter
+storage alone does not execute the original GPU programs.
+
+In 2.0.0, `AnimationClip.SetKey` submits the credential to the client's
+`LegacyServices::verify_curve_key`. Without verification, `SetCurve` logs
+an error and leaves the clip unchanged. `Caching.Authorize` forwards
+the original request to `LegacyServices::verify_cache_request`. Failure
+leaves the current cache unchanged. Verified namespaces use the same
+bounded, client-local in-memory cache. No publisher trust provider is
+installed by default.
+
+To exercise the local harness, provide a matching UnityEngine.dll and
+Mono's C# compiler. No Unity binaries are distributed. This example uses
+the 1.6.1 Mac profile. For Windows 2.5.1 use `--format 6` without `--mac`.
+
+```sh
+export UNITY_EARLY_BOOT="$PWD/target/early-unity-harness"
+python3 crates/crysirror-unity/tests/fixtures/early/build.py \
+  /path/to/UnityEngine.dll "$UNITY_EARLY_BOOT" --format 5 --mac
+cargo test --release -p crysirror-unity --features player --lib \
+  original_early_boot_and_script -- --ignored
+cargo test --release -p crysirror-launch --features unity-player --lib \
+  detect_pre_versioned_player -- --ignored
+```
+
+The harness supplies its own scenes and C# code. A successful run checks
+callback order, level replacement and return, coroutine ownership, camera
+clear commands and rejection of an unresolved script. It does not establish
+playability of a commercial game. The optional `UNITY_FRAMEWORK_WITH_CORELIB=1`
+inventory pass uses the matching `mscorlib.dll` beside the module for the
+compact 3.0/3.1 profiles. Compare its results separately from a framework-only
+scan.
 
 For Mono builds the adapter loads the game's own managed assemblies into the
 CrySirror Rust CLR. The build's startup lists determine the callback order.
@@ -239,13 +324,19 @@ implementations over CrySirror capabilities (`src/native/bind`):
   Generation is synchronous. Installed test: `installed_kks_font_engine_*`
   (UNITY_KKS_DATA, UNITY_QA_STATE, CRYSIRROR_TEST_FONT).
 - `web.rs`: UnityWebRequest over guest `file:` URLs and the host HTTP
-  service. Download handlers: buffer, AssetBundle (CRC checked; cached
-  requests behave as uncached), Texture (PNG/JPEG decoded on request into a
+  service. Unity 5.2–5.6 uses instance handles and returns AsyncOperation.
+  Versioned HTTP AssetBundle GETs without custom headers share a per-player
+  LRU with WWW in those releases. It retains up to 64 validated encoded
+  bodies within 16 MiB, sharing the loader's backing. This limit excludes
+  in-flight requests, decoder scratch and live assets. Cache hits repeat
+  CRC checks. Other versions fetch on demand. No disk cache is written.
+  Download handlers include buffer, AssetBundle, Texture (PNG/JPEG decoded on request into a
   new Texture2D), AudioClip/`WWW` audio (decoded whole into a resident
   stereo clip), File (written to the guest save/cache mount on completion,
   optionally appended, removed on abort when asked) and Script (the
   handler's `ReceiveContentLength(Header)`/`ReceiveData`/`CompleteContent`
-  run once with the whole body). Upload handlers: raw and file. Certificate
+  run at completion, splitting delivery into chunks when a preallocated
+  buffer is supplied). Upload handlers include raw and file. Certificate
   handlers are stored, but TLS is validated by the host's HTTP service;
   redirects follow its policy; there is no shared cookie store; MovieTexture
   fails visibly. Installed test: `installed_texture_and_file_download_handlers`.

@@ -412,6 +412,66 @@ pub(crate) struct Frame {
     pub mean_energy: f32,
 }
 
+// Unity 2.6.1 ParticleRenderer::Render (0x4de7cd..0x4de859).
+// Each renderer has one set of curves. Sample them on presentation so
+// rendering repeatedly never changes the emitter's source particles.
+#[derive(Default)]
+struct SpriteCurves {
+    width: super::super::values::Curve,
+    height: super::super::values::Curve,
+    rotation: super::super::values::Curve,
+}
+
+impl SpriteCurves {
+    fn read(f: &Fields) -> Self {
+        let channel = |name| f.fields(name)
+            .map(super::super::values::curve_from_fields).unwrap_or_default();
+        Self {
+            width: channel("m_WidthCurve"),
+            height: channel("m_HeightCurve"),
+            rotation: channel("m_RotationCurve"),
+        }
+    }
+
+    fn sample(&self, p: &Particle) -> ([f32; 2], f32) {
+        let t = if p.start_energy > 0. {
+            (1. - p.energy / p.start_energy).clamp(0., 1.)
+        } else {
+            1.
+        };
+        let eval = |curve: &super::super::values::Curve, default| {
+            if curve.keys.len() < 2 { default } else { curve.evaluate(t) }
+        };
+        let width = eval(&self.width, 1.);
+        // With no independent height curve the renderer uses the width.
+        let height = eval(&self.height, width);
+        let rotation = p.rotation + eval(&self.rotation, 0.);
+        ([width * p.size, height * p.size], -rotation.to_radians())
+    }
+}
+
+#[test]
+fn legacy_billboard_curves_sample_age_and_share_width() {
+    use super::super::values::{Curve, Key};
+    let linear = |end: f32| Curve {
+        keys: vec![Key { out_tangent: end, ..Default::default() },
+                   Key { time: 1., value: end, in_tangent: end, ..Default::default() }],
+        ..Default::default()
+    };
+    let mut c = SpriteCurves {
+        width: linear(4.), rotation: linear(90.), ..Default::default()
+    };
+    let p = Particle { size: 3., rotation: 15., energy: 2., start_energy: 4., ..Default::default() };
+    assert_eq!(c.sample(&p).0, [6., 6.]);
+    assert!((c.sample(&p).1 + std::f32::consts::FRAC_PI_3).abs() < 1e-5);
+    c.height = linear(2.);
+    assert_eq!(c.sample(&p).0, [6., 3.]);
+    assert_eq!(c.sample(&Particle {energy: 0., ..p}).0, [12., 6.]);
+    c.height.keys.truncate(1);
+    assert_eq!(c.sample(&p).0, [6., 6.]);
+    assert_eq!(SpriteCurves::default().sample(&p), ([3., 3.], -15f32.to_radians()));
+}
+
 /// Step emitter `id` and return its presentation, if it has an enabled
 /// ParticleRenderer.
 pub(crate) fn frame(e: &Engine, vm: &mut Runtime, id: i32) -> R<Option<Frame>> {
@@ -437,11 +497,14 @@ pub(crate) fn frame(e: &Engine, vm: &mut Runtime, id: i32) -> R<Option<Frame>> {
     let s = e.particles()?;
     let Some(em) = s.legacy.get(&id) else { return Ok(None) };
     let lin = |c: f32| crate::particles::srgb_to_linear(c.clamp(0.0, 1.0));
+    let curves = SpriteCurves::read(&renderer_fields);
     let particles = em
         .particles
         .iter()
         .enumerate()
-        .map(|(i, p)| crysirror_vfx::Particle {
+        .map(|(i, p)| {
+            let (size, rotation) = curves.sample(p);
+            crysirror_vfx::Particle {
             id: i as u64,
             position: to_engine(p.position, true).to_array(),
             previous_position: to_engine(p.position - p.velocity * (1.0 / 60.0), true).to_array(),
@@ -449,9 +512,10 @@ pub(crate) fn frame(e: &Engine, vm: &mut Runtime, id: i32) -> R<Option<Frame>> {
             age: (p.start_energy - p.energy).max(0.0),
             lifetime: p.start_energy.max(1e-3),
             color: [lin(p.color[0]), lin(p.color[1]), lin(p.color[2]), p.color[3].clamp(0.0, 1.0)],
-            size: [p.size; 2],
-            rotation: -p.rotation.to_radians(),
+            size,
+            rotation,
             ribbon_id: 0,
+            }
         })
         .collect::<Vec<_>>();
     let mean_energy = if em.particles.is_empty() { 1.0 } else { em.particles.iter().map(|p| p.start_energy).sum::<f32>() / em.particles.len() as f32 };

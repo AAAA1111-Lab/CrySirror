@@ -151,10 +151,10 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
         let mut g = e.gfx()?;
         let mvp = g.gl.projection * g.gl.model_view;
         if !solid.is_empty() {
-            g.gl.primitives.push((4, mvp, solid, main));
+            g.gl.primitives.push((4, mvp, solid, main, None));
         }
         if !text.is_empty() {
-            g.gl.primitives.push((4, mvp, text, font_texture));
+            g.gl.primitives.push((4, mvp, text, font_texture, None));
         }
         Ok(None)
     });

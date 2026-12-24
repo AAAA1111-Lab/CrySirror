@@ -72,6 +72,7 @@ pub(super) struct Instances {
     entries: BTreeMap<i32, Registered>,
     links: BTreeMap<i32, Link>,
     next_link: i32,
+    scene_links: BTreeMap<i32, i32>,
     scenes: BTreeMap<i32, Option<Baked>>,
     next: i32,
     /// Surfaces built at run time, by NavMeshData asset.
@@ -204,11 +205,12 @@ fn sync_scenes(e: &Engine) -> R<()> {
         let mut baked = None;
         if let Some(info) = info {
             let bytes = files.files[file].file.bytes(info).map_err(anyhow_err)?;
-            if bytes.len() != 12 {
+            if !matches!(bytes.len(), 8 | 12) {
                 return Err(host("unsupported NavMeshSettings PPtr layout"));
             }
             let file_id = i32::from_le_bytes(bytes[0..4].try_into().unwrap());
-            let path_id = i64::from_le_bytes(bytes[4..12].try_into().unwrap());
+            let path_id = if bytes.len() == 8 {i64::from(i32::from_le_bytes(bytes[4..8].try_into().unwrap()))}
+                else {i64::from_le_bytes(bytes[4..12].try_into().unwrap())};
             if path_id != 0 {
                 let file = files
                     .resolve(file, file_id)
@@ -487,7 +489,66 @@ pub(super) fn project(e: &Engine, at: Vec3, radius: f32, agent: Option<i32>, are
     Ok(placement(e, at, radius, agent, areas)?.map(|(hit, _)| hit.point))
 }
 
+// In the early API the scene asks the manager to publish all authored
+// OffMeshLink components. Keep their handles stable across repeated calls.
+fn publish_scene_links(e: &Engine, vm: &mut Runtime) -> R<()> {
+    use crate::native::bind::props;
+    let ids = {
+        let w = e.world()?;
+        w.component_ids(191).iter().copied().filter(|&id| {
+            w.obj(id).is_ok_and(|o| matches!(&o.kind, Kind::Component(c) if c.enabled && w.active_in_hierarchy(c.go)
+                && w.go(c.go).is_ok_and(|go| go.scene != crate::native::loader::ASSET_SCENE)))
+        }).collect::<Vec<_>>()
+    };
+    let mut found = Vec::new();
+    for id in ids {
+        let Some(a) = props::object_id(e, vm, id, "m_Start")? else {continue};
+        let Some(b) = props::object_id(e, vm, id, "m_End")? else {continue};
+        let (start, end) = {let w = e.world()?; (w.world_position(a)?, w.world_position(b)?)};
+        let (f, _) = props::component_fields(e, id)?;
+        let area = f.int("m_NavMeshLayer").or_else(|| f.int("m_Area")).unwrap_or(0);
+        if !(0..32).contains(&area) {return Err(host("invalid OffMeshLink area"));}
+        found.push((id, Link {
+            active: f.bool("m_Activated").unwrap_or(true), area: area as u32,
+            agent: f.int("m_AgentTypeID").unwrap_or(0) as i32,
+            cost: f.float("m_CostOverride").unwrap_or(-1.) as f32,
+            bidirectional: f.bool("m_BiDirectional").unwrap_or(true),
+            start, end, width: 0., owner: id,
+        }));
+    }
+    let mut settings = data(e)?;
+    let inst = &mut settings.baked;
+    let mut old = std::mem::take(&mut inst.scene_links);
+    for (id, link) in found {
+        let handle = match old.remove(&id) {
+            Some(i) => i,
+            None => {
+                inst.next_link = inst.next_link.checked_add(1).ok_or_else(||host("NavMesh link handle space exhausted"))?;
+                inst.next_link
+            }
+        };
+        inst.scene_links.insert(id, handle);
+        inst.links.insert(handle, link);
+    }
+    for handle in old.values() {inst.links.remove(handle);}
+    settings.agent_runtime.invalidate(None);
+    Ok(())
+}
+
 pub(super) fn install(vm: &mut Runtime, e: &Shared) {
+    on(vm, e, NAV, &["AddOffMeshLinks"], 0, true, |e, vm, _| {
+        publish_scene_links(e, vm)?;
+        Ok(None)
+    });
+    on(vm, e, NAV, &["RestoreNavMesh"], 0, true, |e, _, _| {
+        let old = std::mem::take(&mut data(e)?.baked.scenes);
+        if let Err(err) = sync_scenes(e) {
+            data(e)?.baked.scenes = old;
+            return Err(err);
+        }
+        data(e)?.agent_runtime.invalidate(None);
+        Ok(None)
+    });
     on(
         vm,
         e,
@@ -741,6 +802,7 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
         let baked = &mut settings.baked;
         baked.entries.clear();
         baked.links.clear();
+        baked.scene_links.clear();
         for scene in baked.scenes.values_mut() {
             *scene = None;
         }

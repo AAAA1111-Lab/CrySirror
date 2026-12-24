@@ -76,6 +76,10 @@ mod reports;
 /// Mutable engine settings scripts read back.
 #[derive(Clone, Debug)]
 pub(crate) struct Settings {
+    pub publisher: Option<std::sync::Arc<dyn crate::player::LegacyServices>>,
+    pub curve_key_verified: bool,
+    pub panther: Option<bool>,
+    pub publisher_version: Option<String>,
     pub capture_exceptions: bool,
     pub(crate) report_metadata_2019: std::collections::BTreeMap<String, String>,
     pub(crate) report_log_lines_2019: u32,
@@ -95,6 +99,10 @@ pub(crate) struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            publisher: None,
+            curve_key_verified: false,
+            panther: None,
+            publisher_version: None,
             capture_exceptions: true,
             report_metadata_2019: Default::default(),
             // Retail 33AEB0 sizes the captured-log ring at 10 lines.
@@ -134,7 +142,7 @@ fn next(st: &mut [u32; 4]) -> u32 {
     st[3]
 }
 
-fn unit(st: &mut [u32; 4]) -> f32 {
+pub(super) fn unit(st: &mut [u32; 4]) -> f32 {
     (next(st) & 0x7f_ffff) as f32 / 8_388_607.0
 }
 
@@ -199,7 +207,14 @@ fn key_code(name: &str) -> Option<i32> {
 pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     reports::install(vm,e);
     const A: &str = "UnityEngine.Application";
-    on(vm, e, A, &["get_platform"], 0, true, |_, _, _| Ok(Some(Value::I32(2)))); // WindowsPlayer
+    on(vm, e, A, &["get_platform"], 0, true, |e, _, _| {
+        let platform = match e.build_target {
+            Some(2 | 3 | 4 | 27) => 1, // OSXPlayer
+            Some(17 | 24 | 25) => 13,  // LinuxPlayer
+            _ => 2,                    // WindowsPlayer
+        };
+        Ok(Some(Value::I32(platform)))
+    });
     on(vm, e, A, &["get_isPlaying"], 0, true, |_, _, _| Ok(boolean(true)));
     on(vm, e, A, &["get_isEditor"], 0, true, |_, _, _| Ok(boolean(false)));
     on(vm, e, A, &["get_isBatchMode"], 0, true, |_, _, _| Ok(boolean(false)));
@@ -476,9 +491,22 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         (&["GetGraphicsDeviceVersion", "get_graphicsDeviceVersion"], "Direct3D 11.0 [level 11.1]"),
         (&["GetOperatingSystem", "get_operatingSystem"], "Windows 10  (10.0.0) 64bit"),
         (&["GetProcessorType", "get_processorType"], "CrySirror CPU"),
-        (&["GetDeviceUniqueIdentifier", "get_deviceUniqueIdentifier"], "00000000000000000000000000000000"),
+        (&["GetDeviceUniqueIdentifier", "get_deviceUniqueIdentifier"], VIRTUAL_DEVICE_ID),
     ] {
         on(vm, e, SI, names, 0, true, move |e, vm, _| e.string(vm, v));
+    }
+    // Unity 5.1 Win64 31e120 is shared by both getters. 5.2 and 5.3
+    // analytics tail-call SystemInfo (617e80 / 687f20). Keep the same
+    // virtual identity; Windows has no mobile ad tracking provider.
+    const VIRTUAL_DEVICE_ID: &str = "00000000000000000000000000000000";
+    if e.unity_version == "5.1.5f1" {
+        on(vm,e,SI,&["get_cleanDeviceUniqueIdentifier"],0,true,|e,vm,_| e.string(vm,VIRTUAL_DEVICE_ID));
+    }
+    if e.build_target == Some(19) && matches!(e.unity_version.as_str(), "5.2.5f1" | "5.3.8f2") {
+        const A: &str = "UnityEngine.Analytics.UnityAnalyticsManager";
+        on(vm,e,A,&["get_deviceUniqueIdentifier"],0,true,|e,vm,_| e.string(vm,VIRTUAL_DEVICE_ID));
+        on(vm,e,A,&["get_unityAdsId"],0,true,|e,vm,_| e.string(vm,""));
+        on(vm,e,A,&["get_unityAdsTrackingEnabled"],0,true,|_,_,_| Ok(boolean(false)));
     }
     for name in [
         "SupportsImageEffects", "get_supportsImageEffects",
@@ -613,24 +641,7 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     for name in ["UnityEngine.IPlayerEditorConnectionNative.Initialize", "UnityEngine.IPlayerEditorConnectionNative.Poll", "UnityEngine.IPlayerEditorConnectionNative.DisconnectAll"] {
         on(vm, e, PC, &[name], 0, false, |_, _, _| Ok(None));
     }
-    // One display: the window. Coordinates are already window-relative.
-    const DS: &str = "UnityEngine.Display";
-    on(vm, e, DS, &["RelativeMouseAtImpl"], 4, true, |_, vm, a| {
-        put(vm, &a[2], a[0].clone())?;
-        put(vm, &a[3], a[1].clone())?;
-        Ok(Some(Value::I32(0)))
-    });
-    on(vm, e, DS, &["GetSystemExtImpl", "GetRenderingExtImpl"], 3, true, |e, vm, a| {
-        let [w, h] = *e.screen.lock().map_err(|_| crate::native::host("screen lock"))?;
-        put(vm, &a[1], Value::I32(w as i32))?;
-        put(vm, &a[2], Value::I32(h as i32))?;
-        Ok(None)
-    });
-    on(vm, e, DS, &["GetActiveImp", "GetActiveImpl"], 1, true, |_, _, _| Ok(boolean(true)));
-    on(vm, e, DS, &["RequiresBlitToBackbufferImpl", "RequiresSrgbBlitToBackbufferImpl"], 1, true, |_, _, _| Ok(boolean(false)));
-    on(vm, e, DS, &["ActivateDisplayImpl", "SetParamsImpl"], 4, true, |_, _, _| Ok(None));
-    on(vm, e, DS, &["SetRenderingResolutionImpl"], 3, true, |_, _, _| Ok(None));
-    on(vm, e, DS, &["GetRenderingBuffersImpl"], 3, true, |_, _, _| Ok(None));
+    display_calls(vm, e);
     const CU2: &str = "UnityEngine.ColorUtility";
     on(vm, e, CU2, &["DoTryParseHtmlColor"], 2, true, |e, vm, a| {
         let s = text(vm, &a[0])?;
@@ -1033,4 +1044,97 @@ pub(crate) fn half_to_f32(h: u16) -> f32 {
         _ => sign | ((exp + 127 - 15) << 23) | (man << 13),
     };
     f32::from_bits(bits)
+}
+
+// Virtual display parameters belong to the player, not to the OS monitor.
+// A resize on the main surface changes the camera/UI canvas as well.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct DisplayMode {
+    system: [u32; 2],
+    render: [u32; 2],
+    origin: [i32; 2],
+}
+
+fn display_mode(e: &Engine, id: isize) -> R<DisplayMode> {
+    let s = *e.screen.lock().map_err(|_| host("screen lock"))?;
+    Ok(e.gfx()?.display_modes.get(&id).copied().unwrap_or(DisplayMode {
+        system: s, render: s, origin: [0; 2],
+    }))
+}
+
+fn display_calls(vm: &mut Runtime, e: &Shared) {
+    const DS: &str = "UnityEngine.Display";
+    on(vm, e, DS, &["RelativeMouseAtImpl"], 4, true, |e, vm, a| {
+        let (x, y) = (a[0].as_i32()?, a[1].as_i32()?);
+        let result = {
+            let gfx = e.gfx()?;
+            gfx.display_modes.iter().filter(|(id, _)| gfx.active_displays.contains(id))
+                .filter_map(|(&id, m)| {
+                    let dx = x.checked_sub(m.origin[0])?;
+                    let dy = y.checked_sub(m.origin[1])?;
+                    ((dx as u32) < m.system[0] && (dy as u32) < m.system[1]).then_some((id, dx, dy))
+                }).min_by_key(|item| item.0).unwrap_or((0, x, y))
+        };
+        put(vm, &a[2], Value::I32(result.1))?;
+        put(vm, &a[3], Value::I32(result.2))?;
+        Ok(Some(Value::I32(result.0 as i32)))
+    });
+    for (name, render) in [("GetSystemExtImpl", false), ("GetRenderingExtImpl", true)] {
+        on(vm, e, DS, &[name], 3, true, move |e, vm, a| {
+            let mode = display_mode(e, a[0].as_native_int()?)?;
+            let [w, h] = if render { mode.render } else { mode.system };
+            put(vm, &a[1], Value::I32(w as i32))?;
+            put(vm, &a[2], Value::I32(h as i32))?;
+            Ok(None)
+        });
+    }
+    on(vm, e, DS, &["GetActiveImp", "GetActiveImpl"], 1, true, |e, _, a| {
+        let id = a[0].as_native_int()?;
+        Ok(boolean(id == 0 || e.gfx()?.active_displays.contains(&id)))
+    });
+    for (name, n) in [("ActivateDisplayImpl", 1), ("ActivateDisplayImpl", 4),
+        ("SetParamsImpl", 5), ("SetRenderingResolutionImpl", 3)] {
+        on(vm, e, DS, &[name], n, true, move |e, _, a| {
+            let id = a[0].as_native_int()?;
+            let mut mode = display_mode(e, id)?;
+            if n > 1 {
+                let (w, h) = (a[1].as_i32()?, a[2].as_i32()?);
+                if n == 4 && w == 0 && h == 0 {
+                    mode.render = mode.system;
+                } else if (1..=16384).contains(&w) && (1..=16384).contains(&h) {
+                    mode.render = [w as u32, h as u32];
+                } else {
+                    return Err(host("invalid display resolution"));
+                }
+                if n == 5 {
+                    mode.origin = [a[3].as_i32()?, a[4].as_i32()?];
+                    mode.system = mode.render;
+                }
+            }
+            if id == 0 {
+                *e.screen.lock().map_err(|_| host("screen lock"))? = mode.render;
+            }
+            let mut gfx = e.gfx()?;
+            gfx.display_modes.insert(id, mode);
+            if name == "ActivateDisplayImpl" || id == 0 { gfx.active_displays.insert(id); }
+            Ok(None)
+        });
+    }
+    on(vm, e, DS, &["RequiresBlitToBackbufferImpl"], 1, true, |e, _, a| {
+        let mode = display_mode(e, a[0].as_native_int()?)?;
+        Ok(boolean(mode.render != mode.system))
+    });
+    on(vm, e, DS, &["RequiresSrgbBlitToBackbufferImpl"], 1, true, |e, _, a| {
+        let mode = display_mode(e, a[0].as_native_int()?)?;
+        Ok(boolean(mode.render != mode.system && e.settings()?.quality.color_space == 1))
+    });
+    on(vm, e, DS, &["GetRenderingBuffersImpl"], 3, true, |e, vm, a| {
+        if a[0].as_native_int()? != 0 {
+            return Err(host("secondary display has no host render surface"));
+        }
+        for (depth, out) in [(false, &a[1]), (true, &a[2])] {
+            super::rendertexture::buffer(e, vm, 0, depth, out)?;
+        }
+        Ok(None)
+    });
 }

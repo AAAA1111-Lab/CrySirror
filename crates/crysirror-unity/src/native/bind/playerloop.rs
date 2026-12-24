@@ -176,7 +176,7 @@ fn native_step(e: &Engine, vm: &mut Runtime, phase: &str, system: &str) -> R<()>
         }
         ("PreLateUpdate", "AIUpdatePostScript") => super::nav_settings::agent_frame(e, e.clock()?.delta),
         ("PreLateUpdate", "DirectorUpdateAnimationBegin") => {
-            super::playables::frame(e)?;
+            super::playables::frame(e, vm)?;
             super::indirect::frame(e)?;
             super::video::frame(e, vm)?;
             super::culling::frame(e, vm)?;

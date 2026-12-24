@@ -40,6 +40,8 @@ pub(super) struct Relay {
 /// several verified relays stays unbound.
 fn selected_overload(owner: &str, name: &str) -> Option<&'static [&'static str]> {
     Some(match (owner, name) {
+        ("UnityEngine.Random", "Range") => &["System.Single", "System.Single"],
+        ("UnityEngine.Transform", "LookAt") => &["UnityEngine.Vector3", "UnityEngine.Vector3"],
         _ => return None,
     })
 }

@@ -171,7 +171,7 @@ pub(crate) fn build(
     }
     let mut admitted = Vec::new();
     let mut rejected = Vec::new();
-    for (class, tree) in crate::layouts::for_version(&version) {
+    for (class, tree) in crate::layouts::for_classes(&version, |id| samples.contains_key(&id)) {
         let Some((file, path_id)) = samples.get(&class) else { continue };
         let fits = open(file).ok().and_then(|f| {
             let info = f.object(*path_id)?;

@@ -126,9 +126,17 @@ impl Pipeline {
         Ok(self.serial)
     }
 }
+// 2019.1/2 moved the render types to UnityEngine.Rendering but kept
+// DoRenderLoop_Internal(asset, Camera[], IntPtr). In 2019.3 the manager
+// started pulling the camera array through the context.
+fn pulls_cameras(version: &str) -> bool {
+    version.starts_with("2019.3.") || version.starts_with("2019.4.")
+}
+
 pub(crate) fn run(e: &Engine, vm: &mut Runtime) -> R<()> {
-    let modern = e.unity_version == "2019.4.9f1";
-    if !modern && !e.unity_version.starts_with("2018.2.") {
+    let modern = super::is_2019(&e.unity_version);
+    let legacy56 = camera::sorting_2017::active(e) && e.unity_version.starts_with("5.6.");
+    if !modern && !legacy56 && !e.unity_version.starts_with("2018.2.") {
         return Ok(());
     }
     let (f, file) = auto::static_fields(e, "UnityEngine.Rendering.GraphicsSettings")?;
@@ -139,6 +147,11 @@ pub(crate) fn run(e: &Engine, vm: &mut Runtime) -> R<()> {
             g.srp.active = false;
             g.srp.submitted = Default::default();
             g.srp.culls.clear();
+            if legacy56 {
+                drop(g);
+                let module=e.managed_type(vm,MAN)?.assembly;
+                vm.invoke_static(module,MAN,"CleanupRenderPipeline",&[])?;
+            }
         }
         return Ok(());
     }
@@ -146,15 +159,19 @@ pub(crate) fn run(e: &Engine, vm: &mut Runtime) -> R<()> {
     if pipe.is_null() {
         return Err(host("unresolved custom render pipeline"));
     }
+    if legacy56 {
+        return legacy2017::run_automatic(e,vm,pipe);
+    }
     invoke_pipeline(e, vm, pipe, camera::cameras(e)?, modern)
 }
 
 /// Version-specific managed call boundary: 2018 passes the camera array,
-/// 2019 lets the manager pull cameras through its context.
+/// 2019.3+ lets the manager pull cameras through its context.
 fn invoke_pipeline(e: &Engine, vm: &mut Runtime, pipe: Value, cameras: Vec<i32>, modern: bool) -> R<()> {
     let manager = if modern { MAN_2019 } else { MAN };
     let module = e.managed_type(vm, manager)?.assembly;
-    let camera_array = if modern {
+    let pull = modern && pulls_cameras(&e.unity_version);
+    let camera_array = if pull {
         None
     } else {
         let ty = e.managed_type(vm, "UnityEngine.Camera")?;
@@ -177,7 +194,7 @@ fn invoke_pipeline(e: &Engine, vm: &mut Runtime, pipe: Value, cameras: Vec<i32>,
         p.running = true;
         p.active = true;
         p.camera = None;
-        p.cameras_2019 = if modern { cameras } else { Vec::new() };
+        p.cameras_2019 = if pull { cameras } else { Vec::new() };
         p.pending_2019.clear();
         p.culls.clear();
         p.draws = Default::default();
@@ -215,7 +232,7 @@ fn matrix(e: &Engine, vm: &mut Runtime, m: Mat4) -> R<Value> {
 fn vector(e: &Engine, vm: &mut Runtime, v: Vec4) -> R<Value> {
     e.layouts.make(vm, "UnityEngine.Vector4", &v.to_array())
 }
-fn test(planes: &[Vec4], c: Vec3, b: Vec3) -> bool {
+pub(super) fn test(planes: &[Vec4], c: Vec3, b: Vec3) -> bool {
     planes
         .iter()
         .all(|v| v.dot(c.extend(1.)) + v.truncate().abs().dot(b) >= 0.)
@@ -601,10 +618,10 @@ fn cull(e: &Engine, vm: &mut Runtime, a: &[Value]) -> R<Option<Value>> {
     Ok(None)
 }
 pub(super) fn install(vm: &mut Runtime, e: &Shared) {
-    if e.unity_version == "2017.4.24f1" {
+    if camera::sorting_2017::active(e) {
         legacy2017::install(vm, e);
     }
-    if e.unity_version == "2019.4.9f1" {
+    if super::is_2019(&e.unity_version) {
         context::install_2019_frontend(vm, e);
         modern::install(vm, e);
     }
@@ -667,7 +684,7 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
     });
     on(vm, e, CULL, &["FillLightIndices"], 2, true, |e, vm, a| {
         let indices = e.gfx()?.srp.get(a[0].as_native_int()?)?.indices();
-        compute::fill_indices(vm, &a[1], &indices)?;
+        compute::fill_indices(e, vm, &a[1], &indices)?;
         Ok(None)
     });
     shadows::install(vm, e);

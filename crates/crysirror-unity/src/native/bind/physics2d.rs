@@ -586,7 +586,7 @@ fn layer_filter(settings: &managed::Fields, layer: u32) -> u32 {
     }
 }
 
-fn sync(e: &Engine, s: &mut Sim, settings: &managed::Fields) -> R<()> {
+fn sync(e: &Engine, s: &mut Sim, settings: &managed::Fields) -> R<Vec<Collider2>> {
     let cols = colliders(e)?;
     let w = e.world()?;
     let mut actors: BTreeMap<i32, (Option<i32>, BodyDesc, Vec<ColliderDesc>, f32)> = BTreeMap::new();
@@ -666,10 +666,10 @@ fn sync(e: &Engine, s: &mut Sim, settings: &managed::Fields) -> R<()> {
             }
         }
     }
-    Ok(())
+    Ok(cols)
 }
 
-fn prepare<'a>(slot: &'a mut Option<Sim>, e: &Engine, dt: f32) -> R<&'a mut Sim> {
+fn prepare<'a>(slot: &'a mut Option<Sim>, e: &Engine, dt: f32, stepping: bool) -> R<&'a mut Sim> {
     let (settings, _) = auto::static_fields(e, P2)?;
     let g = super::props::floats(settings.get("m_Gravity"), 2).map_or(Vec2::new(0.0, -9.81), |v| Vec2::new(v[0], v[1]));
     if slot.is_none() {
@@ -678,7 +678,11 @@ fn prepare<'a>(slot: &'a mut Option<Sim>, e: &Engine, dt: f32) -> R<&'a mut Sim>
     }
     let s = slot.as_mut().expect("Physics2D world");
     s.world.configure(g.extend(0.0), dt).map_err(anyhow_err)?;
-    sync(e, s, &settings)?;
+    let cols = sync(e, s, &settings)?;
+    if stepping {
+        let w = e.world()?;
+        forces::accumulate(e, &w, s, &settings, &cols, dt)?;
+    }
     Ok(s)
 }
 
@@ -698,7 +702,7 @@ fn simulate(e: &Engine, dt: f32) -> R<()> {
     if !has_bodies && slot.is_none() {
         return Ok(());
     }
-    let s = prepare(&mut slot, e, dt)?;
+    let s = prepare(&mut slot, e, dt, true)?;
     for (id, p) in std::mem::take(&mut s.pending) {
         let Some(b) = s.bodies.get(&id) else { continue };
         let h = b.handle;
@@ -765,7 +769,7 @@ fn simulate(e: &Engine, dt: f32) -> R<()> {
 fn with_body<T>(e: &Engine, id: i32, f: impl FnOnce(&mut Sim, Option<BodyHandle>) -> R<T>) -> R<T> {
     let mut slot = sim(e)?;
     let dt = e.clock()?.fixed_delta;
-    let s = prepare(&mut slot, e, dt)?;
+    let s = prepare(&mut slot, e, dt, false)?;
     let h = s.bodies.get(&id).map(|b| b.handle);
     f(s, h)
 }
@@ -773,7 +777,7 @@ fn with_body<T>(e: &Engine, id: i32, f: impl FnOnce(&mut Sim, Option<BodyHandle>
 fn pend(e: &Engine, id: i32, f: impl FnOnce(&mut Pending)) -> R<()> {
     let mut slot = sim(e)?;
     if slot.is_none() {
-        prepare(&mut slot, e, e.clock()?.fixed_delta)?;
+        prepare(&mut slot, e, e.clock()?.fixed_delta, false)?;
     }
     f(slot.as_mut().expect("Physics2D world").pending.entry(id).or_default());
     Ok(())
@@ -789,6 +793,7 @@ mod legacy_collider_ray55;
 mod legacy_shape_casts;
 #[path = "physics2d/joints.rs"]
 mod joints;
+mod forces;
 #[path = "physics2d/contact_normal.rs"]
 mod contact_normal;
 mod mesh;
@@ -980,7 +985,7 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         Ok(None)
     };
     on(vm, e, POLYGON, &["CreatePrimitive_Internal_Injected"], 4, false, create);
-    if e.unity_version == "2017.4.24f1" {
+    if e.unity_version == "2017.4.24f1" || e.unity_version.starts_with("4.") || e.unity_version.starts_with("5.") {
         on(vm, e, POLYGON, &["INTERNAL_CALL_CreatePrimitive"], 4, true, create);
     }
     if e.unity_version == "2019.4.9f1" {

@@ -201,6 +201,24 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
         Ok(None)
     });
 
+    // 5.5 has a single bit mask. From 5.6 the API accepts a list of
+    // individual fields, whose enum ordinals are not bit values.
+    if e.unity_version.starts_with("5.5.") {
+        const FIELDS: i32 = (1 << 14) - 1;
+        const BASE: i32 = 1 | 2 | 8 | 16; // Position, Normal, Color, UV
+        for (name, n) in [("Internal_SetVertexStreams", 2), ("Internal_GetEnabledVertexStreams", 1)] {
+            on(vm, e, PSR, &[name], n, false, move |e, _, a| {
+                let id = e.world()?.id(&a[0])?;
+                let mask = a[1].as_i32()? & FIELDS;
+                let bits = props::get_num(e, id, "m_VertexStreams", f64::from(BASE))? as i32;
+                if n == 1 { return Ok(Some(Value::I32(bits & mask))); }
+                let next = if crate::native::math::bool_arg(&a[2])? { bits | mask } else { bits & !mask };
+                props::update_fields(e, id, |f| props::set_field(f, "m_VertexStreams", managed::Value::Int(i64::from(next))))?;
+                Ok(None)
+            });
+        }
+    }
+
     // ---- Vertex streams (ParticleSystemVertexStream values) ----
     fn streams(e: &Engine, id: i32) -> R<Vec<i32>> {
         let (f, _) = props::component_fields(e, id)?;

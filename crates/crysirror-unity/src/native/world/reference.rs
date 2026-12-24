@@ -14,6 +14,7 @@ pub(super) enum Layout {
     Pointer,
     Split,
     Nested {
+        field: &'static str,
         id: FieldHandle,
         cache: FieldHandle,
         narrow: bool,
@@ -66,7 +67,10 @@ impl Layout {
                 let reference = vm.find_type(module, "UnityEngine.ReferenceData").ok()?;
                 if header.owner != object.token
                     || (header.flags | id.flags) & 0x10 != 0
-                    || header.name != "m_UnityRuntimeReferenceData"
+                    || !matches!(
+                        header.name.as_str(),
+                        "m_UnityRuntimeReferenceData" | "reference"
+                    )
                     || header.ty != TypeSig::ValueType(reference.token)
                     || id.owner != reference.token
                     || id.name != "instanceID"
@@ -87,6 +91,11 @@ impl Layout {
                     _ => return None,
                 };
                 Some(Self::Nested {
+                    field: if header.name == "reference" {
+                        "UnityEngine.Object::reference"
+                    } else {
+                        HEADER
+                    },
                     id: FieldHandle::new(module, id.token, reference.clone()),
                     cache: FieldHandle::new(module, cache.token, reference),
                     narrow,
@@ -98,8 +107,13 @@ impl Layout {
 
     fn write(&self, vm: &mut Runtime, obj: ObjectRef, live_id: i32) -> R<()> {
         match self {
-            Self::Nested { id, cache, narrow } => {
-                let Value::Struct(mut header) = vm.get_field(obj, HEADER)? else {
+            Self::Nested {
+                field,
+                id,
+                cache,
+                narrow,
+            } => {
+                let Value::Struct(mut header) = vm.get_field(obj, field)? else {
                     return Err(host("expected UnityEngine.ReferenceData"));
                 };
                 if live_id != 0 {
@@ -111,7 +125,7 @@ impl Layout {
                     Value::NativeInt(live_id as isize)
                 };
                 header.fields.insert(cache.clone(), pointer);
-                vm.set_field(obj, HEADER, Value::Struct(header))
+                vm.set_field(obj, field, Value::Struct(header))
             }
             Self::Split | Self::Pointer => {
                 if matches!(self, Self::Split) && live_id != 0 {

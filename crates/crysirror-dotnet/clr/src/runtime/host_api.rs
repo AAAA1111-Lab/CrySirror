@@ -111,6 +111,11 @@ impl Runtime {
         self.named_bindings.contains_key(&NamedKey { type_name: type_name.into(), name: name.into(), arity, is_static })
     }
 
+    /// Only an exact key can replace a method with a managed body.
+    pub fn has_exact_binding(&self, key: &MethodKey) -> bool {
+        self.bindings.contains_key(key)
+    }
+
     /// Whether any binding (name/arity or exact signature) covers a method.
     pub fn has_any_binding(&self, type_name: &str, name: &str, arity: usize, is_static: bool) -> bool {
         self.has_named_binding(type_name, name, arity, is_static)

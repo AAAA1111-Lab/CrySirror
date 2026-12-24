@@ -148,7 +148,7 @@ fn event_object(e: &Engine, vm: &mut Runtime, s: &State, event: &Event) -> R<(Va
         let id = native_event::lend(vm, &this, native_event::Data {
             time: event.time, function: event.function.clone(), string: event.string.clone(),
             float: event.float, int: event.int, object, options: event.options,
-            state: Some(s.wrapper.clone()),
+            state: s.wrapper.clone(),
         })?;
         return Ok((this, Some(id)));
     }
@@ -164,7 +164,7 @@ fn event_object(e: &Engine, vm: &mut Runtime, s: &State, event: &Event) -> R<(Va
         ("m_IntParameter", Value::I32(event.int)),
         ("m_MessageOptions", Value::I32(event.options)),
         ("m_Source", Value::I32(1)),
-        ("m_StateSender", Value::Object(s.wrapper.object())),
+        ("m_StateSender", s.wrapper.as_ref().map_or(Value::Null, |w| Value::Object(w.object()))),
     ] {
         vm.set_field(o, key, v)?;
     }

@@ -2,6 +2,8 @@
 //! Standalone player bootstrap. Build assets select scripts, assemblies and the first scene.
 #[path = "player_camera.rs"]
 mod camera;
+#[path = "player_legacy12.rs"]
+pub(crate) mod legacy12;
 #[path = "player_legacy3.rs"]
 pub(crate) mod legacy3;
 #[path = "player_legacy5.rs"]
@@ -77,7 +79,9 @@ fn filename(name: &str) -> String {
 }
 
 pub(crate) fn original_main_data_engine(vm: &Runtime, version: &str) -> Option<usize> {
-    legacy3::original_main_data_engine(vm, version).or_else(|| legacy5::original_engine(vm, version))
+    legacy3::original_main_data_engine(vm, version)
+        .or_else(|| legacy5::original_engine(vm, version))
+        .or_else(|| vm.assemblies().find_map(|(id,a)| (legacy12::version(a)==Some(version)).then_some(id)))
 }
 
 fn prepare(config: Config, storage: Arc<dyn ClientStorage>, cancel: Cancellation) -> Result<Boot> {
@@ -250,6 +254,7 @@ fn prepare(config: Config, storage: Arc<dyn ClientStorage>, cancel: Cancellation
     drop(resources);
     let application = crate::player_settings::ApplicationInfo::read(&managers, &registry, &identity.product_name, &identity.company_name);
     let native = crate::native::session::Setup {
+        script_aliases: Default::default(),
         catalog,
         storage,
         data_dir: config.data_dir.clone(),
@@ -328,7 +333,12 @@ struct Live {
     frame: i32,
 }
 impl Live {
+    #[cfg(test)]
     fn start(boot: Boot, now: u64) -> Result<Self> {
+        Self::start_with_services(boot, now, None)
+    }
+
+    fn start_with_services(boot: Boot, now: u64, services: Option<Arc<dyn LegacyServices>>) -> Result<Self> {
         let (p, aot_callbacks, native_module) = match boot {
             Boot::Mono(p) => (p, 0, None),
             Boot::Il2cpp {
@@ -400,7 +410,7 @@ impl Live {
             let historical_main_data = original_main_data_engine(&vm, &setup.unity_version).is_some();
             crate::burst::install(&mut vm);
             crate::scene_utility::install(&mut vm, p.build_scenes);
-            let session = crate::native::session::Session::start(&mut vm, setup, &p.callbacks, now)?;
+            let session = crate::native::session::Session::start_with_services(&mut vm, setup, &p.callbacks, now, services)?;
             let receiver_count = if historical_main_data {
                 session
                     .engine
@@ -523,6 +533,7 @@ enum State {
     Failed,
 }
 struct Player {
+    services: Option<Arc<dyn LegacyServices>>,
     client: ClientId,
     config: Config,
     pool: TaskPool,
@@ -549,7 +560,7 @@ impl Player {
                     else {
                         unreachable!()
                     };
-                    self.state = State::Live(Live::start(p, now)?);
+                    self.state = State::Live(Live::start_with_services(p, now, self.services.clone())?);
                 }
                 if let State::Live(live) = &mut self.state {
                     if let Some(session) = &mut live.session {
@@ -667,7 +678,45 @@ impl VmAdapter for Player {
         Err(Error::Unsupported("Unity player snapshots"))
     }
 }
-struct Factory;
+/// Optional trusted integration with the original standalone publisher
+/// services. Supply a fresh capability for each authorized client. Never
+/// source registration data from game files or script-controlled settings.
+pub trait LegacyServices: Send + Sync + std::fmt::Debug {
+    /// Check a Unity 2.0 curve-editing credential with its original authority.
+    /// None means that no verifier is available. Never log or persist the key.
+    fn verify_curve_key(&self, _key: &str) -> Option<bool> {
+        None
+    }
+    /// Verify the complete original cache request including the signature,
+    /// origin and expiration against trusted publisher policy. The four-argument
+    /// ABI has no expiration. Only a verified request may receive a byte quota.
+    /// Implementations must never use a guest-supplied trust root.
+    fn verify_cache_request(
+        &self,
+        _name: &str,
+        _domain: &str,
+        _bytes: i64,
+        _expiration: Option<i32>,
+        _signature: &str,
+    ) -> Option<bool> {
+        None
+    }
+
+    /// Read the publisher's Panther status. This is opaque to the player.
+    fn panther_status(&self) -> Result<bool>;
+    /// Name reported by the original publisher service for this client.
+    fn license_name(&self) -> Result<String>;
+    /// Submit an interactive registration request. Success means accepted
+    /// by the registration UI, not that a license has been issued.
+    fn request_registration(&self) -> Result<()>;
+    /// The update channel's $VERSION value, or None while unavailable.
+    fn gooball_version(&self) -> Result<Option<String>>;
+    /// Hand the original title's fixed update page to the host's URL policy.
+    fn request_update_page(&self, url: &str) -> Result<()>;
+}
+
+type LegacyProvider = dyn Fn(ClientId) -> Option<Arc<dyn LegacyServices>> + Send + Sync;
+struct Factory(Option<Arc<LegacyProvider>>);
 impl crysirror_runtime::runtime::VmFactory for Factory {
     fn create(
         &self,
@@ -684,6 +733,7 @@ impl crysirror_runtime::runtime::VmFactory for Factory {
             "invalid Unity player data directory"
         );
         Ok(Box::new(Player {
+            services: self.0.as_ref().and_then(|provide| provide(client)),
             client,
             config,
             pool: TaskPool::new("unity-boot", 1, 1)?,
@@ -692,7 +742,17 @@ impl crysirror_runtime::runtime::VmFactory for Factory {
     }
 }
 pub fn register(registry: &mut crysirror_runtime::AdapterRegistry) -> Result<()> {
-    registry.register("unity", Arc::new(Factory))
+    registry.register("unity", Arc::new(Factory(None)))
+}
+
+/// Register the player with a client-scoped legacy publisher service.
+/// Normal registration never launches external applications or supplies
+/// registration state when this service is unavailable.
+pub fn register_with_legacy_services(
+    registry: &mut crysirror_runtime::AdapterRegistry,
+    provide: impl Fn(ClientId) -> Option<Arc<dyn LegacyServices>> + Send + Sync + 'static,
+) -> Result<()> {
+    registry.register("unity", Arc::new(Factory(Some(Arc::new(provide)))))
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Unity 2019.4.9f1's retail InputModule. The earlier Mono releases use
+//! Unity 2019.1–4 InputModule (five-field NativeInputEventBuffer). The earlier Mono releases use
 //! different packet layouts and callback signatures.
 use super::{super::*, HEADER, MAX_BYTES, TY};
 use crysirror_dotnet::clr::value::{ManagedByRef, TypeHandle};
@@ -79,6 +79,7 @@ pub(super) struct Events {
     discover: bool,
     next_device: u16,
     next_event: u64,
+    id_before_time: bool,
     // Addr remains valid between callbacks until capacity changes. A
     // replacement buffer belongs to the guest, not to the engine.
     storage: Storage,
@@ -90,7 +91,7 @@ pub(super) struct Events {
 }
 
 pub(super) fn enabled(e: &Engine) -> bool {
-    e.unity_version == "2019.4.9f1"
+    matches!(e.unity_version.rsplit_once('.').map(|v| v.0), Some("2019.1" | "2019.2" | "2019.3" | "2019.4"))
 }
 
 fn size(bytes: &[u8]) -> usize {
@@ -106,9 +107,15 @@ impl Events {
         Ok(i32::from(self.next_device))
     }
 
+    fn id_offset(&self) -> usize {
+        if self.id_before_time { 8 } else { 16 }
+    }
+
     fn stamp(&mut self, packet: &mut [u8]) {
-        // Retail 2EEB53 atomic xadd writes the old low 32 bits at +0x10.
-        packet[16..20].copy_from_slice(&(self.next_event as i32).to_le_bytes());
+        // 2019.1 Win64 RVA 2DD310 writes to +8. From 2019.2 the
+        // timestamp precedes the ID, which moves to +16.
+        let at = self.id_offset();
+        packet[at..at + 4].copy_from_slice(&(self.next_event as i32).to_le_bytes());
         self.next_event = self.next_event.wrapping_add(1);
     }
 
@@ -130,9 +137,8 @@ impl Events {
                 let mut delta = Vec::with_capacity(28 + data.len());
                 delta.extend_from_slice(&DELTA.to_le_bytes());
                 delta.extend_from_slice(&((28 + data.len()) as u16).to_le_bytes());
-                delta.extend_from_slice(&state[6..16]);
-                delta.extend_from_slice(&[0; 4]);
-                delta.extend_from_slice(&state[20..24]);
+                // stamp replaces the ID and preserves the versioned timestamp.
+                delta.extend_from_slice(&state[6..24]);
                 delta.extend_from_slice(&((i * (MAX_PACKET - 28)) as u32).to_le_bytes());
                 delta.extend_from_slice(data);
                 self.stamp(&mut delta);
@@ -150,7 +156,8 @@ impl Events {
             return Err(host("2019 native input queue capacity exceeded"));
         }
         self.stamp(&mut packet);
-        vm.write_native(ptr + 16, &packet[16..20])?;
+        let at = self.id_offset();
+        vm.write_native(ptr + at, &packet[at..at + 4])?;
         self.queue.append(&packet)
     }
 
@@ -175,8 +182,9 @@ impl Events {
             packet.extend_from_slice(&STATE.to_le_bytes());
             packet.extend_from_slice(&136_u16.to_le_bytes());
             packet.extend_from_slice(&(device as u16).to_le_bytes());
-            packet.extend_from_slice(&now.to_le_bytes());
-            packet.extend_from_slice(&[0; 4]);
+            packet.resize(20, 0);
+            let time = if self.id_before_time { 12 } else { 8 };
+            packet[time..time + 8].copy_from_slice(&now.to_le_bytes());
             packet.extend_from_slice(b"JOY ");
             for axis in axes {
                 packet.extend_from_slice(&axis.to_le_bytes());
@@ -382,6 +390,37 @@ fn transfer(
 }
 
 pub(super) fn install(vm: &mut Runtime, e: &Shared) {
+    if e.unity_version.starts_with("2019.1.") {
+        // Win64 constructor 2DC697/2DC6B5 starts with Dynamic | Fixed
+        // and sequence 1. The managed delegate takes precedence over
+        // ShouldUpdateFallback (2DDDE0). In 2019.2 SetUpdateMask is IL.
+        if let Ok(mut input) = e.input() {
+            let s = &mut input.events.legacy19;
+            if !s.id_before_time {
+                s.id_before_time = true;
+                s.next_event = 1;
+            }
+        }
+        on(vm, e, TY, &["SetUpdateMask"], 1, true, |e, _, a| {
+            let mut input = e.input()?;
+            input.events.mask = Some(a[0].as_i32()?);
+            input.events.legacy19.active = true;
+            Ok(None)
+        });
+        on(vm, e, TY, &["ShouldUpdateFallback"], 1, true, |e, vm, a| {
+            let mask = e.input()?.events.mask.unwrap_or(3);
+            let mode = a[0].as_i32()?;
+            if mode == i32::MIN || mode & mask == 0 {
+                return Ok(boolean(false));
+            }
+            if matches!(mode, 1 | 2 | 4) && mask >= 0 && !e.settings()?.run_in_background {
+                let app = "UnityEngine.Application";
+                let module = e.managed_type(vm, app)?.assembly;
+                return vm.invoke_static(module, app, "get_isFocused", &[]);
+            }
+            Ok(boolean(true))
+        });
+    }
     // 97F370 returns the player's global queue pointer. Hand managed code a
     // stable domain-local identity; no host queue is exposed.
     on(vm, e, "UnityEngine.UnityEventQueueSystem", &["GetGlobalEventQueue"], 0, true, |e, vm, _| {
@@ -537,13 +576,25 @@ fn installed_kks_native_event_buffer_2019() -> anyhow::Result<()> {
     let probe = vm.load_assembly(&fs::read(
         std::env::var_os("UNITY_EVENT_PROBE_2019").unwrap(),
     )?)?;
-    let e = session::empty_engine("2019.4.9f1", [640, 480]);
+    let e = session::empty_engine(&std::env::var("UNITY_TEST_VERSION").unwrap_or_else(|_| "2019.4.9f1".into()), [640, 480]);
     bind::install(&mut vm, &e);
     let call =
         |vm: &mut Runtime, n: &str, a: &[Value]| vm.invoke_static(probe, "NativeEvents2019", n, a);
     let get = |vm: &mut Runtime, n: &str| -> anyhow::Result<i32> {
         Ok(call(vm, n, &[])?.unwrap().as_i32()?)
     };
+    let early = e.unity_version.starts_with("2019.1.");
+    let id = if early { 8 } else { 16 };
+    let time = if early { 12 } else { 8 };
+    if early {
+        assert!(allowed(&mut vm, module, 1)?);
+        assert!(allowed(&mut vm, module, 2)?);
+        assert!(!allowed(&mut vm, module, 4)?);
+        vm.invoke_static(module, TY, "SetUpdateMask", &[Value::I32(i32::MIN | 4)])?;
+        assert!(!allowed(&mut vm, module, i32::MIN)?);
+        assert!(allowed(&mut vm, module, 4)?);
+        assert!(!allowed(&mut vm, module, 1)?);
+    }
     call(&mut vm, "Begin", &[])?;
     controller(&e, &mut vm, "Fixture Pad")?;
     let device = get(&mut vm, "Device")?;
@@ -569,8 +620,8 @@ fn installed_kks_native_event_buffer_2019() -> anyhow::Result<()> {
         bytes[..4].copy_from_slice(&0x5445_5854_u32.to_le_bytes());
         bytes[4..6].copy_from_slice(&(n as u16).to_le_bytes());
         bytes[6..8].copy_from_slice(&(device as u16).to_le_bytes());
-        bytes[8..16].copy_from_slice(&3.125_f64.to_le_bytes());
-        bytes[16..20].copy_from_slice(&(-42_i32).to_le_bytes());
+        bytes[time..time + 8].copy_from_slice(&3.125_f64.to_le_bytes());
+        bytes[id..id + 4].copy_from_slice(&(-42_i32).to_le_bytes());
         bytes[20] = data;
         vm.write_native(addr, &bytes)?;
         Ok(bytes)
@@ -578,14 +629,18 @@ fn installed_kks_native_event_buffer_2019() -> anyhow::Result<()> {
     let enqueue = |vm: &mut Runtime, addr| call(vm, "Enqueue", &[Value::NativeInt(addr as isize)]);
     let mut left = queue(&mut vm, addr, 21, 10)?;
     enqueue(&mut vm, addr)?;
-    let first_id = i32::from_le_bytes(vm.read_native(addr + 16, 4)?.try_into().unwrap());
+    let first_id = i32::from_le_bytes(vm.read_native(addr + id, 4)?.try_into().unwrap());
     assert_ne!(first_id, -42);
+    if early {
+        assert_eq!(first_id, 1);
+    }
+    assert_eq!(vm.read_native(addr + time, 8)?, 3.125_f64.to_le_bytes());
     let mut right = queue(&mut vm, addr, 23, 20)?;
     enqueue(&mut vm, addr)?;
-    let second_id = i32::from_le_bytes(vm.read_native(addr + 16, 4)?.try_into().unwrap());
+    let second_id = i32::from_le_bytes(vm.read_native(addr + id, 4)?.try_into().unwrap());
     assert_eq!(second_id, first_id + 1);
-    left[16..20].copy_from_slice(&7_i32.to_le_bytes());
-    right[16..20].copy_from_slice(&8_i32.to_le_bytes());
+    left[id..id + 4].copy_from_slice(&7_i32.to_le_bytes());
+    right[id..id + 4].copy_from_slice(&8_i32.to_le_bytes());
     vm.write_native(new, &left)?;
     vm.write_native(new + 24, &right)?;
     queue(&mut vm, addr, 23, 30)?;
@@ -641,7 +696,7 @@ fn installed_kks_native_event_buffer_2019() -> anyhow::Result<()> {
         "post-callback count overwrites nested enqueue just like retail"
     );
     assert_eq!(
-        i32::from_le_bytes(vm.read_native(addr + 16, 4)?.try_into().unwrap()),
+        i32::from_le_bytes(vm.read_native(addr + id, 4)?.try_into().unwrap()),
         second_id + 1
     );
     enqueue(&mut vm, addr)?;

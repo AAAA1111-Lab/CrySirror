@@ -44,7 +44,26 @@ impl Layouts {
         }
         let ty = crate::player_resources::managed_type(vm, name, None)
             .map_err(|e| host(format!("{e:#}")))?;
-        let mut fields = vm.instance_fields(&ty)?;
+        let mut fields = match vm.instance_fields(&ty) {
+            Ok(fields) => fields,
+            Err(err) => {
+                // Some older Mono reference sets omit mscorlib. ValueType
+                // contributes no payload fields, so the TypeDef suffices for
+                // non-generic structs that extend it directly.
+                let a = vm.assembly(ty.assembly)?;
+                let def = a.type_def(ty.token)?;
+                if !ty.generic_args.is_empty() || def.extends.and_then(|t| a.type_name(t).ok()).as_deref() != Some("System.ValueType") {
+                    return Err(err);
+                }
+                let mut fields = Vec::new();
+                for &token in &def.fields {
+                    if a.field(token)?.flags & 0x10 == 0 {
+                        fields.push(FieldHandle::new(ty.assembly, token, ty.clone()));
+                    }
+                }
+                fields
+            }
+        };
         let mut packed = None;
         // Color32's explicit layout overlays `rgba` on r, g, b, a.
         if name == "UnityEngine.Color32" {

@@ -61,6 +61,13 @@ fn standalone_framework() -> Result<()> {
         "missing UnityEngine.dll or CoreModule"
     );
     let mut vm = Runtime::with_game_config(Default::default());
+    // Optional second pass with the matching compact Mono library. Keep
+    // the framework-only baseline and MethodDef denominator unchanged.
+    if env::var_os("UNITY_FRAMEWORK_WITH_CORELIB").is_some() {
+        let core = vm.load_assembly(&fs::read(input.join("mscorlib.dll"))?)?;
+        ensure!(vm.assembly(core)?.name == "mscorlib", "expected mscorlib");
+        vm.select_core_library_types(core, crate::native::CORLIB_IL_TYPES)?;
+    }
     let mut seen = BTreeSet::new();
     for name in &names {
         let id = vm

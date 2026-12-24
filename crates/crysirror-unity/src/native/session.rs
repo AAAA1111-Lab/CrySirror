@@ -18,6 +18,7 @@ use std::{
 };
 
 pub(crate) struct Setup {
+    pub script_aliases: HashMap<String,String>,
     pub catalog: Arc<crate::player_paths::prefetch::Pipeline>,
     pub storage: Arc<dyn ClientStorage>,
     pub data_dir: String,
@@ -168,6 +169,8 @@ impl Managers {
             fonts: Default::default(),
             player_loop: Default::default(),
             auto: Default::default(),
+            compute_buffers: Default::default(),
+            readbacks: Default::default(),
             wrappers: Default::default(),
             command_buffers: Default::default(),
             animators: Default::default(),
@@ -218,6 +221,7 @@ pub(crate) fn empty_engine_for_target(version: &str, canvas: [u32; 2], build_tar
         }
     }
     let setup = Setup {
+        script_aliases: Default::default(),
         catalog: Default::default(),
         storage: Arc::new(Empty), data_dir: String::new(), registry: TreeRegistry::default(),
         build_scenes: vec![], unity_version: version.into(), canvas, log: vec![],
@@ -249,9 +253,18 @@ pub(crate) fn mount_test_assets(e: &Engine, modules: &std::path::Path, scope: &s
 }
 
 impl Session {
-    pub fn start(vm: &mut Runtime, mut setup: Setup, callbacks: &[Callback], now: u64) -> Result<Self> {
+    #[cfg(test)]
+    pub fn start(vm: &mut Runtime, setup: Setup, callbacks: &[Callback], now: u64) -> Result<Self> {
+        Self::start_with_services(vm, setup, callbacks, now, None)
+    }
+
+    pub fn start_with_services(
+        vm: &mut Runtime, mut setup: Setup, callbacks: &[Callback], now: u64,
+        services: Option<Arc<dyn crate::player::LegacyServices>>,
+    ) -> Result<Self> {
         let mut files = Files::new(setup.storage.clone(), &setup.data_dir, std::mem::take(&mut setup.registry));
         files.select_original_player(vm, &setup.unity_version);
+        files.script_aliases = std::mem::take(&mut setup.script_aliases);
         let manager_name = files.manager_filename();
         let managers_index = files.player_file(manager_name)?;
         let managers = &files.files[managers_index].file;
@@ -262,7 +275,9 @@ impl Session {
         };
         let (tags, layers, sorting_layers) = tag_manager(managers);
         let resources = if manager_name == "mainData" {
-            if crate::player::legacy5::matches_main_data(managers, &setup.unity_version) {
+            if crate::player::legacy12::matches(managers, &setup.unity_version) {
+                crate::player::legacy12::resources(managers)?
+            } else if crate::player::legacy5::matches_main_data(managers, &setup.unity_version) {
                 crate::player::legacy5::resources(managers)?
             } else {
                 crate::player::legacy3::resources(managers)?
@@ -281,10 +296,19 @@ impl Session {
         let nav_settings = bind::nav_settings::Settings::load(&files, managers_index)?;
         let input = bind::runtime::InputState::load(&files, managers_index)?;
         let vfx = bind::vfx::spawner::Manager::load(&files, managers_index)?;
+        // Formats 5 and 6 have no BuildTarget in the serialized header.
+        let target = if matches!(managers.format, 5 | 6) {
+            if setup.data_dir == "Contents/Data" { 2 } else { 5 }
+        } else {
+            managers.platform
+        };
         let engine = Managers {
             tags, layers, sorting_layers, resources, resource_file: Some(managers_index),
-            build_target: Some(managers.platform), clock, quality, nav_settings, input, vfx,
+            build_target: Some(target), clock, quality, nav_settings, input, vfx,
         }.into_engine(setup, files);
+        if matches!(engine.unity_version.split('.').next(), Some("1" | "2" | "3" | "4" | "5")) {
+            engine.settings()?.publisher = services;
+        }
         bind::install(vm, &engine);
         let missing = std::env::var_os("CRYSIRROR_UNITY_ICALL_REPORT");
         let inventory = std::env::var_os("CRYSIRROR_UNITY_ICALL_MATRIX");
@@ -651,7 +675,7 @@ fn icall_report(vm: &Runtime, engine: &Engine, missing: Option<&std::path::Path>
                 }
                 let arity = method.signature.params.len();
                 let found = vm.has_any_binding(&owner, &method.name, arity, !method.signature.has_this)
-                    || bind::generated_wrappers::covered(vm, asm, &ty.methods, &owner, method);
+                    || bind::generated_wrappers::covered(engine, vm, asm, &ty.methods, &owner, method);
                 let unavailable = bind::player_stubs::known_native_unavailable(
                     engine, &asm.module_name, asm.module_version_id, token,
                 );

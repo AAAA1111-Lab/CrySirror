@@ -62,6 +62,8 @@ pub(crate) struct MeshData {
     pub colors: Vec<[f32; 4]>,
     pub uv: [Vec<Vec4>; 8],
     pub submeshes: Vec<SubMesh>,
+    /// Retain degenerate stitch indices only when the caller supplied a strip.
+    pub legacy_strips: HashMap<usize, std::sync::Arc<[u32]>>,
     pub bounds: (Vec3, Vec3),
 }
 
@@ -128,6 +130,8 @@ pub(crate) struct MaterialData {
     pub colors: HashMap<String, Vec4>,
     pub textures: HashMap<String, TexEnv>,
     pub matrices: HashMap<String, glam::Mat4>,
+    /// Non-owning ComputeBuffer IDs. Zero is an explicit unbinding.
+    pub compute_buffers: HashMap<i32, isize>,
     /// Float/vector/matrix array properties as flat components.
     pub arrays: HashMap<String, Vec<f32>>,
     /// Typed CPU property slots of a Unity 5.5.6f1 MaterialPropertyBlock.
@@ -183,6 +187,9 @@ impl Default for CanvasRendererState {
 
 #[derive(Default)]
 pub(crate) struct Gfx {
+    pub terrain_data: HashMap<i32, super::bind::terrain::Data>,
+    pub(crate) early_director: super::bind::playables::LegacyDirector,
+    pub early_terrain: super::bind::terrain::early::State,
     // The last completed world and projected 2D passes. A frame with no
     // submission replaces the corresponding set with an empty one.
     pub visible_world: std::collections::HashSet<i32>,
@@ -202,6 +209,9 @@ pub(crate) struct Gfx {
     /// (Allocator.None arrays the mesh owns): skin identity, weights and
     /// per-vertex count addresses.
     pub skin_views: HashMap<i32, (usize, usize, usize)>,
+    // Only requested plugin buffer views occupy guest storage.
+    pub plugin_mesh_views: HashMap<(i32, Option<i32>), (u64, usize)>,
+    pub plugin_events: Vec<(crysirror_dotnet::clr::heap::RootedObject, i32)>,
     pub mesh_buffers: HashMap<i32, super::bind::mesh::Buffers>,
     pub meshes: HashMap<i32, std::sync::Arc<MeshData>>,
     pub materials: HashMap<i32, std::sync::Arc<MaterialData>>,
@@ -229,10 +239,17 @@ pub(crate) struct Gfx {
     pub moon_programs: HashMap<i32, Option<crate::native::bind::graphics::offscreen::Program>>,
     pub offscreen_mips: Option<(i32, std::sync::Arc<Vec<crysirror_image::ImageSurface>>)>,
     pub sky_samples: Option<super::render::static_world::programs::sky::ambient::SkySamples>,
+    pub texture_borders: HashMap<i32, [f32; 4]>,
     pub offscreen_depth: HashMap<i32, Vec<f32>>,
     pub global_floats: HashMap<String, f32>,
     pub global_vectors: HashMap<String, Vec4>,
     pub global_textures: HashMap<String, i32>,
+    pub global_texgen: HashMap<String, i32>,
+    pub global_texture_matrices: HashMap<String, String>,
+    pub material_buffers: HashMap<(i32, String), isize>,
+    pub temporary_render_texture_depth: i32,
+    pub display_modes: HashMap<isize, crate::native::bind::runtime::DisplayMode>,
+    pub active_displays: std::collections::HashSet<isize>,
     pub global_matrices: HashMap<String, glam::Mat4>,
     /// Global float/vector/matrix arrays as flat components.
     pub global_arrays: HashMap<String, Vec<f32>>,
@@ -335,6 +352,9 @@ impl Gfx {
     }
     /// Object.Destroy and AssetBundle.Unload(true) retire the same backing.
     pub(crate) fn forget_asset(&mut self, id: i32, class: i32) {
+        if class == 21 {self.material_buffers.retain(|(owner,_),_| *owner != id);}
+        self.terrain_data.remove(&id);
+        self.early_terrain.release(id);
         self.renderer_bounds.remove(&id);
         self.property_block_owners.forget_renderer(&mut self.property_blocks, id);
         use super::bind::{material, mesh, rendertexture};
@@ -369,6 +389,7 @@ impl Gfx {
             self.sky_samples = None;
         }
         self.movies.remove(&id);
+        self.texture_borders.remove(&id);
         self.offscreen_depth.remove(&id);
         if self.offscreen_mips.as_ref().is_some_and(|(tex, _)| *tex == id) {
             self.offscreen_mips = None;

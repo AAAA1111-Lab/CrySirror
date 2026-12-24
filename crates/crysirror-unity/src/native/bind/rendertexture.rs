@@ -197,7 +197,7 @@ fn apply(e: &Engine, id: i32, values: &[(&'static str, i64)]) -> R<()> {
     })
 }
 
-fn buffer(e: &Engine, vm: &mut Runtime, id: i32, depth: bool, out: &Value) -> R<()> {
+pub(super) fn buffer(e: &Engine, vm: &mut Runtime, id: i32, depth: bool, out: &Value) -> R<()> {
     let ty = e.managed_type(vm, "UnityEngine.RenderBuffer")?;
     let mut s = match vm.default_value(&ty)? {
         Value::Struct(s) => *s,

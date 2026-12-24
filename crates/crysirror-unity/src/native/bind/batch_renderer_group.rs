@@ -30,7 +30,27 @@ struct Array {
     element: usize,
 }
 
+#[derive(Clone, Copy)]
+struct BatchBounds {
+    center: Vec3,
+    extents: Vec3,
+}
+
+impl BatchBounds {
+    fn read(e: &Engine, vm: &mut Runtime, arg: &Value) -> R<Self> {
+        let bounds = crate::native::math::deref(vm, arg)?;
+        let center = super::physics::member(vm, &bounds, "m_Center")?;
+        let extents = super::physics::member(vm, &bounds, "m_Extents")?;
+        Ok(Self { center: e.layouts.vec3(vm, &center)?, extents: e.layouts.vec3(vm, &extents)? })
+    }
+
+    fn intersects(self, planes: &[Vec4]) -> bool {
+        super::srp::test(planes, self.center, self.extents)
+    }
+}
+
 pub(crate) struct Batch {
+    bounds: BatchBounds,
     mesh: i32,
     submesh: i32,
     material: Option<i32>,
@@ -143,7 +163,7 @@ fn matrices(e: &Engine, vm: &mut Runtime, b: &mut Batch, keep: Option<Vec<u8>>) 
 }
 
 pub(super) fn install(vm: &mut Runtime, e: &Shared) {
-    if e.unity_version != "2019.4.9f1" {
+    if !super::is_2019(&e.unity_version) {
         return;
     }
     on(vm, e, BRG, &["Create"], 1, true, |e, vm, a| {
@@ -168,6 +188,7 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
         let id = |v: &Value| -> R<Option<i32>> { Ok(e.world()?.try_id(v)) };
         let count = usize::try_from(a[9].as_i32()?).map_err(|_| host("negative batch instance count"))?;
         let mut batch = Batch {
+            bounds: BatchBounds::read(e, vm, &a[8])?,
             mesh: id(&a[1])?.ok_or_else(|| host("BatchRendererGroup batch without a mesh"))?,
             submesh: a[2].as_i32()?,
             material: id(&a[3])?,
@@ -201,8 +222,14 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
         }
         Ok(None)
     });
-    on(vm, e, BRG, &["SetBatchBounds_Injected"], 2, false, |_, vm, a| {
-        handle(vm, &a[0])?;
+    on(vm, e, BRG, &["SetBatchBounds_Injected"], 2, false, |e, vm, a| {
+        let h = handle(vm, &a[0])?;
+        let index = usize::try_from(a[1].as_i32()?).map_err(|_| host("negative batch index"))?;
+        let bounds = BatchBounds::read(e, vm, &a[2])?;
+        let mut g = e.gfx()?;
+        let group = g.brg.live.get_mut(&h).ok_or_else(|| host("destroyed BatchRendererGroup"))?;
+        let batch = group.batches.get_mut(index).ok_or_else(|| host("invalid batch index"))?;
+        batch.bounds = bounds;
         Ok(None)
     });
     on(vm, e, BRG, &["SetInstancingData"], 3, false, |e, vm, a| {
@@ -228,7 +255,7 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
             let mut g = e.gfx()?;
             let group = g.brg.live.get_mut(&h).ok_or_else(|| host("destroyed BatchRendererGroup"))?;
             let b = &mut group.batches[index as usize];
-            Batch { mesh: b.mesh, submesh: b.submesh, material: b.material, layer: b.layer, casting: b.casting, receive: b.receive, count, seed, arrays: BTreeMap::new() }
+            Batch { bounds: b.bounds, mesh: b.mesh, submesh: b.submesh, material: b.material, layer: b.layer, casting: b.casting, receive: b.receive, count, seed, arrays: BTreeMap::new() }
         };
         matrices(e, vm, &mut b, keep)?;
         let mut g = e.gfx()?;
@@ -268,7 +295,7 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
             let mut b = {
                 let g = e.gfx()?;
                 let src = &g.brg.live[&h].batches[i];
-                Batch { mesh: src.mesh, submesh: src.submesh, material: src.material, layer: src.layer, casting: src.casting, receive: src.receive, count: src.count, seed: src.seed.clone(), arrays }
+                Batch { bounds: src.bounds, mesh: src.mesh, submesh: src.submesh, material: src.material, layer: src.layer, casting: src.casting, receive: src.receive, count: src.count, seed: src.seed.clone(), arrays }
             };
             let result = array(e, vm, &mut b, id, element);
             if let Some(slot) = e.gfx()?.brg.live.get_mut(&h).and_then(|g| g.batches.get_mut(i)) {
@@ -363,6 +390,9 @@ pub(crate) fn visible(e: &Engine, vm: &mut Runtime, camera: i32) -> R<Vec<Instan
                 let (mesh, submesh, material, layer, receive, arrays) = {
                     let g = e.gfx()?;
                     let Some(b) = g.brg.live.get(&h).and_then(|g| g.batches.get(bi)) else { break };
+                    // Do not compact the callback arrays. Their offsets refer
+                    // to the original batch indices, including culled groups.
+                    if !b.bounds.intersects(&planes) { continue; }
                     let Some(material) = b.material else { continue };
                     let arrays: Vec<(String, usize, usize, usize)> =
                         b.arrays.iter().map(|(&id, a)| (g.property_name(id), a.ptr, a.count, a.element)).collect();
@@ -405,4 +435,45 @@ pub(crate) fn visible(e: &Engine, vm: &mut Runtime, camera: i32) -> R<Vec<Instan
         out.extend(result?);
     }
     Ok(out)
+}
+
+#[test]
+#[ignore = "UNITY_MODULES_2019 and UNITY_TEST_VERSION for the standalone Mono player"]
+fn managed_2019_batch_bounds_change_visibility() -> anyhow::Result<()> {
+    let dir = std::path::PathBuf::from(std::env::var("UNITY_MODULES_2019")?);
+    let mut vm = Runtime::with_game_config(Default::default());
+    vm.load_assembly(&std::fs::read(dir.join("mscorlib.dll"))?)?;
+    let core = vm.load_assembly(&std::fs::read(dir.join("UnityEngine.CoreModule.dll"))?)?;
+    let e = crate::native::session::empty_engine(&std::env::var("UNITY_TEST_VERSION")?, [64, 64]);
+    crate::native::bind::install(&mut vm, &e);
+    let group = vm.new_object(&vm.find_type(core, BRG)?)?;
+    let ptr = vm.invoke_static(core, BRG, "Create", &[Value::Object(group)])?.unwrap();
+    vm.set_field(group, "m_GroupHandle", ptr.clone())?;
+    let h = ptr.as_native_int()?;
+    let mesh = vm.new_object(&vm.find_type(core, "UnityEngine.Mesh")?)?;
+    super::material::new_asset(&e, &mut vm, mesh, 43, "test", Default::default())?;
+    let bounds = |vm: &mut Runtime, x| {
+        let center = e.layouts.new_vec3(vm, Vec3::X * x)?;
+        let half = e.layouts.new_vec3(vm, Vec3::splat(0.5))?;
+        named(&e, vm, "UnityEngine.Bounds", &[("m_Center", center), ("m_Extents", half)])
+    };
+    let outer = bounds(&mut vm, 2.)?;
+    let add = vm.find_method(core, BRG, "AddBatch", 12)?;
+    let obj = Value::Object(group);
+    let zero = Value::I32(0);
+    assert_eq!(vm.invoke(add, &[obj.clone(), Value::Object(mesh), zero.clone(), Value::Null,
+        zero.clone(), zero.clone(), zero.clone(), zero.clone(), outer, Value::I32(2),
+        Value::Null, Value::Null, Value::I64(-1)])?, Some(zero.clone()));
+    let planes = super::culling::frustum_planes(Mat4::IDENTITY);
+    let visible = || e.gfx().unwrap().brg.live[&h].batches[0].bounds.intersects(&planes);
+    assert!(!visible());
+    let set = vm.find_method(core, BRG, "SetBatchBounds", 2)?;
+    for (x, expected) in [(1.5, true), (0., true), (-2., false)] {
+        let next = bounds(&mut vm, x)?;
+        vm.invoke(set.clone(), &[obj.clone(), zero.clone(), next])?;
+        assert_eq!(visible(), expected);
+    }
+    vm.invoke_static(core, BRG, "Destroy", &[ptr])?;
+    assert!(!e.gfx()?.brg.any());
+    Ok(())
 }

@@ -62,6 +62,7 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
                 let r = s.request_mut(id)?;
                 if let Some(op) = r.operation.take() {
                     r.phase = Phase::Done;
+                    r.pending_cache = None;
                     r.error = ABORTED;
                     let download = r.download;
                     if let Some(h) = download.and_then(|n| s.handlers.get_mut(&n)) {
@@ -102,7 +103,11 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
             }
             let (wrapper, op) = e.new_operation(
                 vm,
-                "UnityEngine.Networking.UnityWebRequestAsyncOperation",
+                if legacy_request::active(e) {
+                    "UnityEngine.AsyncOperation"
+                } else {
+                    "UnityEngine.Networking.UnityWebRequestAsyncOperation"
+                },
                 Operation::default(),
             )?;
             let mut s = state(e)?;
@@ -302,6 +307,7 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
                     BAD_URL => "Malformed URL",
                     DENIED => "Access denied",
                     HTTP_ERROR => "HTTP error",
+                    WRITE_ERROR => "Write error",
                     READ_ERROR => "Failed to read data",
                     ABORTED => "Request aborted",
                     CANNOT_CONNECT => "Cannot connect to destination host",

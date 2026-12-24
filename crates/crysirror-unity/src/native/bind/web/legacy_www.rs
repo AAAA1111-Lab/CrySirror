@@ -2,7 +2,7 @@
 //! `UnityEngine.WWW` while it was a native object (1.2–5.6; later releases
 //! wrap UnityWebRequest in managed code). A request starts when constructed
 //! and shares UnityWebRequest's transport, body limits and decoders. The
-//! download cache is always empty, so `LoadFromCacheOrDownload` downloads.
+//! 5.2–5.6 cache is shared with UnityWebRequest.
 use super::*;
 use crate::native::bind::{assets, audio, generated_wrappers::release, material, native_entry};
 use crysirror_dotnet::clr::Error;
@@ -49,7 +49,7 @@ fn body(e: &Engine, vm: &mut Runtime, this: &Value) -> R<Arc<[u8]>> {
     found.ok_or_else(not_ready)
 }
 
-fn reason(status: i64) -> &'static str {
+pub(super) fn reason(status: i64) -> &'static str {
     match status {
         400 => "Bad Request",
         401 => "Unauthorized",
@@ -155,9 +155,70 @@ fn message(e: &Engine, vm: &mut Runtime, this: &Value) -> R<Option<String>> {
     })
 }
 
+// The legacy static call returns the text synchronously. Only the
+// scoped file transport can complete inside a guest callback. Waiting
+// on a queued HTTP job here would deadlock the host frame pump.
+fn synchronous_get(
+    storage: &dyn crysirror_core::service::ClientStorage,
+    name: &str,
+    include_header: bool,
+) -> R<String> {
+    let url = Url::parse(name).map_err(|_| host("WWW.GetURL: malformed URL"))?;
+    if url.scheme() != "file" {
+        return Err(host("WWW.GetURL: synchronous network transport unavailable"));
+    }
+    let path = file_guest(&url).map_err(|_| host("WWW.GetURL: denied file URL"))?;
+    let (mount, relative) = crate::player_paths::scope_read(storage, &path)?;
+    let path = VfsPath::new(mount, &relative).map_err(|err| host(err.to_string()))?;
+    let reader = storage.open_read(&path).map_err(|err| host(err.to_string()))?;
+    let bytes = crysirror_resource::io::read_all_checked(reader.as_ref(), u64::from(BODY_LIMIT), &|| Ok(()))
+        .map_err(|err| host(err.to_string()))?;
+    let mut result = String::new();
+    if include_header {
+        result.push_str(&format!("Content-Length: {}\r\n\r\n", bytes.len()));
+    }
+    let end = bytes.iter().position(|&c| c == 0).unwrap_or(bytes.len());
+    result.push_str(&String::from_utf8_lossy(&bytes[..end]));
+    Ok(result)
+}
+
 pub(super) fn install(vm: &mut Runtime, e: &Shared) {
     if !(1..=5).contains(&release(&e.unity_version)) {
         return;
+    }
+    if (2..=5).contains(&release(&e.unity_version)) {
+        on(vm, e, WWW, &["GetURL"], 1, true, |e, vm, a| {
+            let url = text(vm, &a[0])?;
+            let result = synchronous_get(&*e.storage, &url, false)?;
+            e.string(vm, &result)
+        });
+    }
+    if release(&e.unity_version) <= 4 {
+        // Standalone 1.6.1 0xade2a only logs the URL. UnityWeb content
+        // would be handed to a browser plug-in in the web player.
+        on(vm, e, WWW, &["LoadUnityWeb"], 0, false, |e, vm, a| {
+            let ptr = id(vm, &a[0])?;
+            let url = state(e)?.request_mut(ptr)?.url.clone();
+            let scheme = Url::parse(&url).map(|u| u.scheme().to_owned()).unwrap_or_default();
+            e.warn(format!("WWW.LoadUnityWeb ({scheme}): only loaded in the web player"));
+            Ok(None)
+        });
+    }
+    if release(&e.unity_version) == 1 {
+        on(vm, e, WWW, &["Internal_GetURLCustom"], 2, true, |e, vm, a| {
+            let url = text(vm, &a[0])?;
+            let include_header = crate::native::math::bool_arg(&a[1])?;
+            let result = synchronous_get(&*e.storage, &url, include_header)?;
+            e.string(vm, &result)
+        });
+        for (name, encode) in [("Internal_EscapeURLCustom",true),("Internal_UnEscapeURLCustom",false)] {
+            on(vm,e,WWW,&[name],1,true,move |e,vm,a| {
+                if a[0].is_null() { return Ok(Some(Value::Null)); }
+                let input = text(vm,&a[0])?;
+                let result = if encode { escape_url(&input) } else { unescape_url(&input) };
+                e.string(vm,&result)
+            });
+        }
     }
     on(vm, e, WWW, &["InitWWW"], 3, false, |e, vm, a| {
         begin(e, vm, &a[0], &a[1], Some(&a[2]), Some(&a[3]), None)?;
@@ -168,15 +229,26 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
         Ok(None)
     });
     // LoadFromCacheOrDownload(url, version[, crc]).
+    fn versioned(e:&Engine,vm:&mut Runtime,a:&[Value],crc:u32)->R<()>{
+        let version=if super::legacy_request::active(e) || super::bundle_cache5::middle(e){Some(super::bundle_cache5::stamp(vm,&a[2])?)}else{None};
+        begin(e, vm, &a[0], &a[1], None, None, Some(crc))?;
+        if let Some(version)=version{
+            let key=id(vm,&a[0])?;
+            let mut s=state(e)?;
+            let download=s.request_mut(key)?.download.ok_or_else(||host("missing WWW download"))?;
+            s.handlers.get_mut(&download).ok_or_else(||host("missing WWW handler"))?.version=Some(version);
+        }
+        Ok(())
+    }
     for arity in [2, 3] {
         on(vm, e, WWW, &[".ctor"], arity, false, |e, vm, a| {
             let crc = a.get(3).map(Value::as_i32).transpose()?.unwrap_or(0) as u32;
-            begin(e, vm, &a[0], &a[1], None, None, Some(crc))?;
+            versioned(e,vm,a,crc)?;
             Ok(None)
         });
     }
     on(vm, e, WWW, &["INTERNAL_CALL_WWW"], 4, true, |e, vm, a| {
-        begin(e, vm, &a[0], &a[1], None, None, Some(a[3].as_i32()? as u32))?;
+        versioned(e,vm,a,a[3].as_i32()? as u32)?;
         Ok(None)
     });
     for arity in [0, 1] {
@@ -270,22 +342,51 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
             crysirror_dotnet::clr::metadata::TypeSig::Class(t) => vm.assembly(module).and_then(|a| a.type_name(t)).is_ok_and(|n| n == "UnityEngine.Texture2D"),
             _ => false,
         });
-    if returns_texture {
+    if returns_texture || e.unity_version.starts_with("1.2.") {
         on(vm, e, WWW, &["get_texture"], 0, false, move |e, vm, a| texture(e, vm, &a[0], true));
     }
     on(vm, e, WWW, &["GetTexture"], 1, false, move |e, vm, a| {
         let unreadable = crate::native::math::bool_arg(&a[1])?;
         texture(e, vm, &a[0], !unreadable)
     });
-    on(vm, e, WWW, &["LoadImageIntoTexture"], 1, false, |e, vm, a| {
+    let load_image = |e: &Engine, vm: &mut Runtime, a: &[Value]| -> R<Option<Value>> {
         let bytes = body(e, vm, &a[0])?;
         let id = e.world()?.id(&a[1])?;
         if !material::load_image_into(e, id, &bytes, true)? {
             e.warn("WWW.LoadImageIntoTexture: the download is not a PNG or JPEG image");
         }
         Ok(None)
+    };
+    if e.unity_version.starts_with("1.") {
+        // In 1.6 the FileTexture adapter and Texture2D overload have the
+        // same arity. Only the latter is an InternalCall.
+        on(vm, e, WWW, &["Internal_CUSTOM_LoadImageIntoTexture"], 2, true, load_image);
+    } else {
+        on(vm, e, WWW, &["LoadImageIntoTexture"], 1, false, load_image);
+    }
+    on(vm, e, WWW, &["get_movie", "GetMovieTextureInternal"], 0, false, |e, vm, a| {
+        let key = id(vm, &a[0])?;
+        let download = {
+            let mut s = state(e)?;
+            let request = s.request_mut(key)?;
+            if !matches!(request.phase, Phase::Done) {return Err(not_ready());}
+            if request.error != OK {return Ok(Some(Value::Null));}
+            let download = request.download.ok_or_else(||host("WWW has no download"))?;
+            if let Some(movie) = s.handlers.get(&download).and_then(|h|h.movie.as_ref()) {
+                return Ok(Some(Value::Object(movie.object())));
+            }
+            download
+        };
+        let bytes = body(e, vm, &a[0])?;
+        let ty = e.managed_type(vm, "UnityEngine.MovieTexture")?;
+        let obj = vm.new_object(&ty)?;
+        let root = vm.root(obj)?;
+        let fields = crate::managed::Fields(vec![("m_MovieData".into(),crate::managed::Value::Bytes(bytes.to_vec()))]);
+        material::new_asset(e, vm, obj, 152, "WWW", fields)?;
+        state(e)?.handlers.get_mut(&download).ok_or_else(||host("WWW released"))?.movie=Some(root);
+        Ok(Some(Value::Object(obj)))
     });
-    on(vm, e, WWW, &["get_assetBundle"], 0, false, |e, vm, a| {
+    on(vm, e, WWW, &["get_assetBundle", "get_resourceFile"], 0, false, |e, vm, a| {
         let id = id(vm, &a[0])?;
         let (published, download, failed) = {
             let mut s = state(e)?;
@@ -332,4 +433,91 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
         on(vm, e, WWW, &["GetAudioClip"], arity, false, clip);
     }
     on(vm, e, WWW, &["GetAudioClipInternal"], 4, false, clip);
+}
+
+// The 2.1 managed WWWTranscoder provides an observable reference for the
+// older native string API. It uses form encoding with lowercase hex and a
+// Unity-specific forbidden set, unlike a general URL path encoder.
+fn escape_url(text: &str) -> String {
+    const HEX: &[u8] = b"0123456789abcdef";
+    let mut result = String::with_capacity(text.len());
+    for b in text.bytes() {
+        if b == b' ' {
+            result.push('+');
+        } else if b.is_ascii_graphic() && !br#"@&;:<>=?"'/\!#%+"#.contains(&b) {
+            result.push(b as char);
+        } else {
+            result.push('%');
+            result.push(HEX[(b >> 4) as usize] as char);
+            result.push(HEX[(b & 15) as usize] as char);
+        }
+    }
+    result
+}
+
+fn unescape_url(input: &str) -> String {
+    if !input.contains(['%', '+']) {
+        return input.to_owned();
+    }
+    let mut bytes = input.encode_utf16().map(|v| if v < 128 { v as u8 } else { b'?' });
+    let mut out = Vec::with_capacity(input.len());
+    while let Some(b) = bytes.next() {
+        match b {
+            b'+' => out.push(b' '),
+            b'%' => {
+                let Some(a) = bytes.next() else { out.push(b'%'); break };
+                let Some(b) = bytes.next() else { out.extend([b'%',a]); break };
+                let n = (a as char).to_digit(16).zip((b as char).to_digit(16));
+                out.push(n.map_or(b'?', |(h,l)| (h * 16 + l) as u8));
+            }
+            c => out.push(c),
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+#[cfg(test)]
+#[test]
+fn managed_www_transcoder_vectors() {
+    assert_eq!(escape_url("a+b c/%/日"), "a%2bb+c%2f%25%2f%e6%97%a5");
+    assert_eq!(escape_url("/?#@= &()~*.,:;!$[]"), "%2f%3f%23%40%3d+%26()~*.,%3a%3b%21$[]");
+    assert_eq!(unescape_url("%xx%4z%0"),"??%0");
+    assert_eq!(unescape_url("%e6%97%a5"),"日");
+    assert_eq!(unescape_url("日+日"),"? ?");
+    assert_eq!(unescape_url("日"),"日");
+    assert_eq!(unescape_url("a%2b+b"),"a+ b");
+}
+
+#[test]
+fn standalone_get_is_scoped_and_preserves_utf8_byte_count() {
+    use crysirror_core::{
+        Result, path::Mount,
+        service::{AssetReader, ClientStorage, MemoryAssetReader},
+    };
+    struct Files;
+    impl ClientStorage for Files {
+        fn open_read(&self, path: &VfsPath) -> Result<Arc<dyn AssetReader>> {
+            assert_eq!(path.mount(), Mount::Asset);
+            assert_eq!(path.relative(), "text 1");
+            Ok(Arc::new(MemoryAssetReader(Arc::from("水".as_bytes()))))
+        }
+        fn read(&self, _: &VfsPath) -> Result<Vec<u8>> {
+            unreachable!()
+        }
+        fn write_atomic(&self, _: &VfsPath, _: &[u8]) -> Result<()> {
+            unreachable!()
+        }
+        fn remove(&self, _: &VfsPath) -> Result<()> {
+            unreachable!()
+        }
+        fn list(&self, _: Mount, _: &str) -> Result<Vec<String>> {
+            unreachable!()
+        }
+    }
+    let url = "file:///C:/game/text%201";
+    assert_eq!(synchronous_get(&Files, url, false).unwrap(), "水");
+    assert_eq!(synchronous_get(&Files, url, true).unwrap(), "Content-Length: 3\r\n\r\n水");
+    for denied in ["file://other/C:/game/text", "file:///etc/passwd", "file:///C:/game/../windows/file"] {
+        assert!(synchronous_get(&Files, denied, false).is_err());
+    }
 }

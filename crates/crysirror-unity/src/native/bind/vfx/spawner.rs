@@ -8,10 +8,6 @@ use std::{
     sync::MutexGuard,
 };
 
-const MANAGER: &str = "UnityEngine.VFX.VFXManager";
-const STATE: &str = "UnityEngine.VFX.VFXSpawnerState";
-const VALUES: &str = "UnityEngine.VFX.VFXExpressionValues";
-const CALLBACK: &str = "UnityEngine.VFX.VFXSpawnerCallbacks";
 const CUSTOM: i64 = 0x10000004;
 const CLASS: i32 = 2083052967;
 
@@ -83,6 +79,7 @@ struct Instance {
     graph: Option<Graph>,
     asset: i32,
     started: bool,
+    elapsed: f64,
     lanes: BTreeMap<usize, Lane>,
     queue: VecDeque<(String, Option<Attributes>)>,
 }
@@ -99,7 +96,7 @@ fn borrowed(e: &Engine, vm: &mut Runtime, ty: &str, p: isize) -> R<Value> {
     Ok(Value::Object(obj))
 }
 fn state_methods(vm: &mut Runtime, e: &Shared) {
-    on(vm, e, STATE, &["Internal_Create"], 0, true, |e, _, _| {
+    on(vm, e, owner!(e, "VFXSpawnerState"), &["Internal_Create"], 0, true, |e, _, _| {
         let event = e.native_new(NativeValue::Event(Attributes::default()))?;
         let ptr = e.native_new(NativeValue::Spawner(State {
             event,
@@ -107,7 +104,7 @@ fn state_methods(vm: &mut Runtime, e: &Shared) {
         }))?;
         Ok(Some(Value::NativeInt(ptr)))
     });
-    on(vm, e, STATE, &["Internal_Destroy"], 1, true, |e, _, a| {
+    on(vm, e, owner!(e, "VFXSpawnerState"), &["Internal_Destroy"], 1, true, |e, _, a| {
         let ptr = a[0].as_native_int()?;
         let ev = with_state(e, ptr, |s| s.event)?;
         e.native_drop(ev);
@@ -119,7 +116,7 @@ fn state_methods(vm: &mut Runtime, e: &Shared) {
             on(
                 vm,
                 e,
-                STATE,
+                owner!(e, "VFXSpawnerState"),
                 &[concat!("get_", $property)],
                 0,
                 false,
@@ -132,7 +129,7 @@ fn state_methods(vm: &mut Runtime, e: &Shared) {
             on(
                 vm,
                 e,
-                STATE,
+                owner!(e, "VFXSpawnerState"),
                 &[concat!("set_", $property)],
                 1,
                 false,
@@ -144,6 +141,20 @@ fn state_methods(vm: &mut Runtime, e: &Shared) {
             );
         };
     }
+    if experimental(&e.unity_version) {
+        // Before loopState, playing was itself the native property.
+        let state = owner!(e, "VFXSpawnerState");
+        on(vm, e, state, &["get_playing"], 0, false, |e, vm, a| {
+            with_state(e, values::ptr(vm, &a[0])?, |s| boolean(s.phase != 0))
+        });
+        on(vm, e, state, &["set_playing"], 1, false, |e, vm, a| {
+            let playing = bool_arg(&a[1])?;
+            with_state(e, values::ptr(vm, &a[0])?, |s| {
+                s.phase = if playing { 2 } else { 0 };
+            })?;
+            Ok(None)
+        });
+    }
     field!("loopState", phase, I32, Value::as_i32);
     field!("loopIndex", loop_index, I32, Value::as_i32);
     field!("loopCount", loop_count, I32, Value::as_i32);
@@ -153,19 +164,23 @@ fn state_methods(vm: &mut Runtime, e: &Shared) {
     field!("loopDuration", duration, F32, f32_arg);
     field!("delayBeforeLoop", before, F32, f32_arg);
     field!("delayAfterLoop", after, F32, f32_arg);
-    on(vm, e, STATE, &["get_newLoop"], 0, false, |e, vm, a| {
+    on(vm, e, owner!(e, "VFXSpawnerState"), &["get_newLoop"], 0, false, |e, vm, a| {
         with_state(e, values::ptr(vm, &a[0])?, |s| boolean(s.new_loop))
     });
     on(
         vm,
         e,
-        STATE,
-        &["get_vfxEventAttribute"],
+        owner!(e, "VFXSpawnerState"),
+        &["get_vfxEventAttribute", "Internal_GetVFXEventAttribute"],
         0,
         false,
         |e, vm, a| {
             let p = with_state(e, values::ptr(vm, &a[0])?, |s| s.event)?;
-            let value = borrowed(e, vm, EVENT, p)?;
+            let value = borrowed(e, vm, owner!(e, "VFXEventAttribute"), p)?;
+            // 2019.1 has just m_Ptr and m_Owner.
+            if e.unity_version.starts_with("2019.1.") {
+                return Ok(Some(value));
+            }
             let asset = with_event(e, p, |ev| Ok(ev.asset))?;
             vm.set_field(
                 value.as_object()?,
@@ -220,7 +235,7 @@ fn expression_methods(vm: &mut Runtime, e: &Shared) {
         on(
             vm,
             e,
-            VALUES,
+            owner!(e, "VFXExpressionValues"),
             &[&name],
             if injected { 2 } else { 1 },
             false,
@@ -234,7 +249,7 @@ fn expression_methods(vm: &mut Runtime, e: &Shared) {
         ("Internal_GetAnimationCurveFromScript", true),
         ("Internal_GetGradientFromScript", false),
     ] {
-        on(vm, e, VALUES, &[method], 2, false, move |e, vm, a| {
+        on(vm, e, owner!(e, "VFXExpressionValues"), &[method], 2, false, move |e, vm, a| {
             let (Field::Struct(f), _) = expression(
                 e,
                 vm,
@@ -261,7 +276,7 @@ fn expression_methods(vm: &mut Runtime, e: &Shared) {
         });
     }
     for (method, mesh) in [("GetTexture", false), ("GetMesh", true)] {
-        on(vm, e, VALUES, &[method], 1, false, move |e, vm, a| {
+        on(vm, e, owner!(e, "VFXExpressionValues"), &[method], 1, false, move |e, vm, a| {
             let (Field::PPtr(p), file) = expression(e, vm, a, "m_NamedObject")? else {
                 return Err(host("VFX task reference layout"));
             };
@@ -413,8 +428,8 @@ fn dispatch(
     lane: &mut Lane,
     method: &str,
 ) -> R<()> {
-    let base = e.managed_type(vm, CALLBACK)?;
-    let entry = vm.find_method(base.assembly, CALLBACK, method, 3)?;
+    let base = e.managed_type(vm, owner!(e, "VFXSpawnerCallbacks"))?;
+    let entry = vm.find_method(base.assembly, owner!(e, "VFXSpawnerCallbacks"), method, 3)?;
     let component = e.world()?.wrapper(id)?;
     for task in &g.systems[system] {
         let receiver = props::resolve_pointer(e, vm, g.file, Some(task.processor))?;
@@ -439,8 +454,8 @@ fn dispatch(
         let expr = scope.push(NativeValue::Expressions(ctx))?;
         let args = [
             receiver,
-            borrowed(e, vm, STATE, state)?,
-            borrowed(e, vm, VALUES, expr)?,
+            borrowed(e, vm, owner!(e, "VFXSpawnerState"), state)?,
+            borrowed(e, vm, owner!(e, "VFXExpressionValues"), expr)?,
             component.clone(),
         ];
         vm.invoke(method, &args)?;
@@ -616,8 +631,30 @@ fn simulate(e: &Engine, vm: &mut Runtime, id: i32, dt: f32, count: u32) -> R<()>
             .graph
             .take()
             .ok_or_else(|| host("missing VFX task graph"))?;
-        for _ in 0..count {
-            step(e, vm, id, &graph, &mut inst, dt)?;
+        let (warm, warm_dt) = if inst.started {
+            (0, 0.)
+        } else {
+            props::with_fields(e, asset, |fields, _| {
+                let info = fields.fields("m_Infos");
+                let steps = info.and_then(|f| f.int("m_PreWarmStepCount")).unwrap_or(0);
+                let delta = info.and_then(|f| f.float("m_PreWarmDeltaTime")).unwrap_or(0.);
+                (steps, delta as f32)
+            })?
+        };
+        let warm = u32::try_from(warm).map_err(|_| host("invalid VFX prewarm step count"))?;
+        if warm > 1_000_000 - count || (warm != 0 && (!warm_dt.is_finite() || warm_dt <= 0.)) {
+            return Err(host("invalid VFX prewarm budget or timestep"));
+        }
+        // Warm up the initial event before consuming events explicitly sent
+        // by the script. Callback-generated events stay on the normal queue.
+        let mut delayed = if warm == 0 { VecDeque::new() } else { std::mem::take(&mut inst.queue) };
+        for index in 0..warm + count {
+            if index == warm {
+                inst.queue.append(&mut delayed);
+            }
+            let delta = if index < warm { warm_dt } else { dt };
+            step(e, vm, id, &graph, &mut inst, delta)?;
+            inst.elapsed += f64::from(delta);
             if let Some(pending) = manager(e)?.instances.get_mut(&id) {
                 if pending.asset == asset {
                     inst.queue.append(&mut pending.queue)
@@ -641,7 +678,7 @@ fn simulate(e: &Engine, vm: &mut Runtime, id: i32, dt: f32, count: u32) -> R<()>
 }
 
 pub(crate) fn frame(e: &Engine, vm: &mut Runtime) -> R<()> {
-    if !e.unity_version.starts_with("2019.4.") {
+    if !supported(&e.unity_version) {
         return Ok(());
     }
     let (all, enabled) = {
@@ -677,13 +714,42 @@ pub(crate) fn frame(e: &Engine, vm: &mut Runtime) -> R<()> {
     Ok(())
 }
 
+fn enqueue(e: &Engine, vm: &mut Runtime, component: &Value, name: String, attribute: &Value) -> R<Option<Value>> {
+    let id = e.world()?.id(component)?;
+    let Some(asset) = props::object_id(e, vm, id, "m_Asset")? else {
+        return Ok(None);
+    };
+    let payload = if attribute.is_null() {
+        None
+    } else {
+        let ev = event(e, values::ptr(vm, attribute)?)?;
+        if ev.asset != Some(asset) {
+            return Err(host("VFX event asset mismatch"));
+        }
+        Some(ev)
+    };
+    let mut m = manager(e)?;
+    let inst = m.instances.entry(id).or_default();
+    if inst.asset != asset {
+        *inst = Instance {
+            asset,
+            ..Default::default()
+        }
+    }
+    inst.queue
+        .try_reserve(1)
+        .map_err(|_| host("VFX event queue allocation"))?;
+    inst.queue.push_back((name, payload));
+    Ok(None)
+}
+
 pub(super) fn install(vm: &mut Runtime, e: &Shared) {
     state_methods(vm, e);
     expression_methods(vm, e);
     props::table(
         vm,
         e,
-        FX,
+        owner!(e, "VisualEffect"),
         &[
             ("pause", "crysirror.vfxPaused", props::P::Bool(false)),
             ("playRate", "crysirror.vfxPlayRate", props::P::Float(1.)),
@@ -693,7 +759,7 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
         on(
             vm,
             e,
-            MANAGER,
+            owner!(e, "VFXManager"),
             &[&format!("get_{name}")],
             0,
             true,
@@ -710,7 +776,7 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
         on(
             vm,
             e,
-            MANAGER,
+            owner!(e, "VFXManager"),
             &[&format!("set_{name}")],
             1,
             true,
@@ -732,7 +798,7 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
     on(
         vm,
         e,
-        MANAGER,
+        owner!(e, "VFXManager"),
         &["get_renderPipeSettingsPath"],
         0,
         true,
@@ -741,41 +807,36 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
             e.string(vm, &path)
         },
     );
-    on(vm, e, FX, &["SendEventFromScript"], 2, false, |e, vm, a| {
-        let id = e.world()?.id(&a[0])?;
-        let Some(asset) = props::object_id(e, vm, id, "m_Asset")? else {
-            return Ok(None);
-        };
+    let fx = owner!(e, "VisualEffect");
+    let send = if e.unity_version.starts_with("2019.1.") {
+        "SendEvent"
+    } else if experimental(&e.unity_version) {
+        "Internal_SendEvent"
+    } else {
+        "SendEventFromScript"
+    };
+    on(vm, e, fx, &[send], 2, false, |e, vm, a| {
         let name = e.gfx()?.property_name(a[1].as_i32()?);
-        let payload = if a[2].is_null() {
-            None
-        } else {
-            let ev = event(e, values::ptr(vm, &a[2])?)?;
-            if ev.asset != Some(asset) {
-                return Err(host("VFX event asset mismatch"));
-            }
-            Some(ev)
-        };
-        let mut m = manager(e)?;
-        let inst = m.instances.entry(id).or_default();
-        if inst.asset != asset {
-            *inst = Instance {
-                asset,
-                ..Default::default()
-            }
-        }
-        inst.queue
-            .try_reserve(1)
-            .map_err(|_| host("VFX event queue allocation"))?;
-        inst.queue.push_back((name, payload));
-        Ok(None)
+        enqueue(e, vm, &a[0], name, &a[2])
     });
-    on(vm, e, FX, &["Simulate"], 2, false, |e, vm, a| {
+    if experimental(&e.unity_version) {
+        let (play, stop) = if e.unity_version.starts_with("2019.1.") {
+            ("Play", "Stop")
+        } else {
+            ("SendPlay", "SendStop")
+        };
+        for (method, event) in [(play, "OnPlay"), (stop, "OnStop")] {
+            on(vm, e, fx, &[method], 1, false, move |e, vm, a| {
+                enqueue(e, vm, &a[0], event.to_owned(), &a[1])
+            });
+        }
+    }
+    on(vm, e, owner!(e, "VisualEffect"), &["Simulate"], 2, false, |e, vm, a| {
         let id = e.world()?.id(&a[0])?;
         simulate(e, vm, id, f32_arg(&a[1])?, a[2].as_i32()? as u32)?;
         Ok(None)
     });
-    on(vm, e, FX, &["AdvanceOneFrame"], 0, false, |e, vm, a| {
+    on(vm, e, owner!(e, "VisualEffect"), &["AdvanceOneFrame"], 0, false, |e, vm, a| {
         let id = e.world()?.id(&a[0])?;
         if props::get_num(e, id, "crysirror.vfxPaused", 0.)? != 0. {
             let dt = manager(e)?.fixed.unwrap_or(e.clock()?.fixed_delta);
@@ -783,15 +844,32 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
         }
         Ok(None)
     });
-    on(vm, e, FX, &["Reinit"], 0, false, |e, _, a| {
+    let fx = owner!(e, "VisualEffect");
+    on(vm, e, fx, &["get_time"], 0, false, |e, vm, a| {
         let id = e.world()?.id(&a[0])?;
+        let asset = props::object_id(e, vm, id, "m_Asset")?;
+        let elapsed = manager(e)?.instances.get(&id)
+            .filter(|inst| Some(inst.asset) == asset).map_or(0., |inst| inst.elapsed);
+        Ok(Some(Value::F32(elapsed as f32)))
+    });
+    let reset = |e: &Engine, vm: &mut Runtime, a: &[Value]| {
+        let id = e.world()?.id(&a[0])?;
+        let send_initial = a.get(1).map(bool_arg).transpose()?.unwrap_or(true);
+        let asset = props::object_id(e, vm, id, "m_Asset")?;
         let mut m = manager(e)?;
         if m.active.contains(&id) {
             return Err(host("reentrant VFX Reinit during callback"));
         }
         m.instances.remove(&id);
+        if !send_initial && let Some(asset) = asset {
+            m.instances.insert(id, Instance { asset, started: true, ..Instance::default() });
+        }
         Ok(None)
-    });
+    };
+    on(vm, e, fx, &["Reinit"], 0, false, reset);
+    if !super::super::is_2019(&e.unity_version) {
+        on(vm, e, fx, &["Reinit"], 1, false, reset);
+    }
 }
 
 #[cfg(test)]

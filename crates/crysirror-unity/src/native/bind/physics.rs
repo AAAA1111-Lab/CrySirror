@@ -5,7 +5,7 @@ mod batch;
 mod bounds;
 pub(crate) mod body;
 mod planes;
-mod geometry;
+pub(super) mod geometry;
 mod primitive_mono;
 
 /// A local post-processing volume uses the closest enabled 3D collider

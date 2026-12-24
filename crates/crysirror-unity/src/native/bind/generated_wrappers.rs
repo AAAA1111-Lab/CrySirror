@@ -10,7 +10,7 @@
 //! registrations are collected first and bound by `finish`.
 use super::{Engine, R, Runtime, Shared, Value, early_wrappers};
 use crysirror_dotnet::clr::{
-    TypeHandle,
+    TypeHandle, runtime::MethodKey,
     metadata::{Assembly, MethodDef, TypeSig},
 };
 use std::collections::BTreeMap;
@@ -24,16 +24,17 @@ struct Pending {
     arity: usize,
     is_static: bool,
     icall: (String, usize),
+    exact: Option<(MethodKey, u32)>,
     out: Option<TypeHandle>,
     f: Handler,
 }
 
 /// `None` once `finish` ran: later registrations bind at once.
-pub(crate) struct Plans(Option<BTreeMap<(String, String, usize, bool), Pending>>);
+pub(crate) struct Plans(Option<BTreeMap<(String, String, usize, bool), Pending>>, std::collections::BTreeSet<(String, u32)>);
 
 impl Default for Plans {
     fn default() -> Self {
-        Self(Some(BTreeMap::new()))
+        Self(Some(BTreeMap::new()), Default::default())
     }
 }
 
@@ -81,6 +82,11 @@ pub(super) fn plan(
     let def = asm.type_def(ty.token)?;
     let mut found = None;
     let mut candidates = 0;
+    // The CLR only consults name/arity callbacks for bodyless methods.
+    // For 2023 use the signature of the actual generated wrapper. A string
+    // convenience overload calling the integer overload keeps its own IL.
+    let exact_wrapper = release(&e.unity_version) == 2023;
+    let mut wrapper = None;
     for method in def.methods.iter().filter_map(|t| asm.method(*t).ok()).filter(|m| m.name == name) {
         let sig = &method.signature;
         let arguments = sig.params.len() + usize::from(sig.has_this);
@@ -95,6 +101,10 @@ pub(super) fn plan(
         }
         // The host key has no parameter types, so managed overloads with the
         // same argument count would be replaced as well.
+        let target = injected(asm, &def.methods, method);
+        if exact_wrapper && method.body.is_some() && target.is_none() {
+            continue;
+        }
         candidates += 1;
         // Blittable struct receivers need no marshalling: from 2023.1 their
         // former `_Injected` calls are instance InternalCalls on the struct.
@@ -102,7 +112,13 @@ pub(super) fn plan(
             found = Some((sig.params.len(), !sig.has_this, (method.name.clone(), sig.params.len()), None));
             continue;
         }
-        if let Some(target) = injected(asm, &def.methods, method) {
+        if let Some(target) = target {
+            if exact_wrapper {
+                if sig.generic_arity != 0 || sig.sentinel.is_some() {
+                    return Ok(false);
+                }
+                wrapper = Some((sig.params.clone(), target.token));
+            }
             found = Some((sig.params.len(), !sig.has_this, (target.name.clone(), target.signature.params.len()), out.then(|| sig.return_type.clone())));
         }
     }
@@ -111,7 +127,17 @@ pub(super) fn plan(
         Some(sig) => Some(vm.signature_type(ty.assembly, &sig, &[], &[])?),
         None => None,
     };
-    let pending = Pending { owner: owner.into(), name: name.into(), arity, is_static, icall, out, f: Arc::new(f) };
+    let exact = if let Some((params, token)) = wrapper {
+        let mut parameter_types = Vec::with_capacity(params.len());
+        for param in &params {
+            let t = vm.signature_type(ty.assembly, param, &[], &[])?;
+            parameter_types.push(vm.type_name(&t)?);
+        }
+        Some((MethodKey { type_name: owner.into(), name: name.into(), parameter_types, is_static }, token))
+    } else {
+        None
+    };
+    let pending = Pending { exact, owner: owner.into(), name: name.into(), arity, is_static, icall, out, f: Arc::new(f) };
     let mut plans = super::super::lock(&e.wrappers, "generated wrappers")?;
     if let Some(plans) = &mut plans.0 {
         plans.insert((owner.into(), name.into(), arity, is_static), pending);
@@ -127,7 +153,29 @@ pub(super) fn is_planned(e: &Engine, owner: &str, name: &str, arity: usize, is_s
 }
 
 fn bind(vm: &mut Runtime, e: &Shared, p: Pending) {
-    if vm.has_any_binding(&p.owner, &p.icall.0, p.icall.1, true) || vm.has_any_binding(&p.owner, &p.name, p.arity, p.is_static) {
+    if vm.has_any_binding(&p.owner, &p.icall.0, p.icall.1, true) {
+        return;
+    }
+    if let Some((key, token)) = p.exact {
+        // An exact managed override captures the owning world. Do not
+        // pin an incompatible target into a subsequently valid install.
+        if super::props::mono6::conflicting_core_target(vm, e) {
+            return;
+        }
+        if !vm.has_exact_binding(&key) {
+            let engine = e.clone();
+            let (out, f) = (p.out, p.f);
+            vm.bind(key, move |vm, args| match &out {
+                Some(ty) => early_wrappers::call_with_out(vm, ty, args, |vm, a| f(&engine, vm, a)),
+                None => f(&engine, vm, args),
+            });
+        }
+        if let Ok(mut plans) = e.wrappers.lock() {
+            plans.1.insert((p.owner, token));
+        }
+        return;
+    }
+    if vm.has_any_binding(&p.owner, &p.name, p.arity, p.is_static) {
         return;
     }
     let Pending { owner, name, arity, is_static, out, f, .. } = p;
@@ -146,7 +194,30 @@ pub(super) fn finish(vm: &mut Runtime, e: &Shared) {
 
 /// Whether an InternalCall is reached only through a generated method that
 /// the host binds.
-pub(crate) fn covered(vm: &Runtime, asm: &Assembly, methods: &[u32], owner: &str, icall: &MethodDef) -> bool {
+pub(crate) fn covered(engine: &Engine, vm: &Runtime, asm: &Assembly, methods: &[u32], owner: &str, icall: &MethodDef) -> bool {
+    if release(&engine.unity_version) == 2023 {
+        if engine.wrappers.lock().is_ok_and(|p| p.1.contains(&(owner.to_owned(), icall.token))) {
+            return true;
+        }
+        // Bootstrap services (application paths, preferences and scene
+        // lookup) install typed callbacks independently of the planner.
+        let Some(name) = icall.name.strip_suffix("_Injected") else { return false };
+        return methods.iter().filter_map(|t| asm.method(*t).ok()).any(|m| {
+            if m.name != name || !injected(asm, methods, m).is_some_and(|target| target.token == icall.token) {
+                return false;
+            }
+            let mut params = Vec::new();
+            for sig in &m.signature.params {
+                params.push(match sig {
+                    TypeSig::I4 => "System.Int32",
+                    TypeSig::R4 => "System.Single",
+                    TypeSig::String => "System.String",
+                    _ => return false,
+                });
+            }
+            vm.has_exact_binding(&MethodKey::new(owner, name, &params, !m.signature.has_this))
+        });
+    }
     let Some(name) = icall.name.strip_suffix("_Injected") else { return false };
     methods.iter().filter_map(|t| asm.method(*t).ok()).any(|m| {
         m.name == name

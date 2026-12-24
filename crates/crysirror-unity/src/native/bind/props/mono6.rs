@@ -84,6 +84,16 @@ pub(in crate::native::bind) fn verified_linux_core(e: &Engine, mvid: [u8; 16]) -
     e.build_target == Some(24) && VERIFIED_LINUX_CORE_MVIDS.contains(&(e.unity_version.as_str(), mvid))
 }
 
+/// Reject an explicit target that contradicts a known Linux player image.
+/// A target-free managed probe can still use platform-independent wrappers.
+pub(in crate::native::bind) fn conflicting_core_target(vm: &Runtime, e: &Engine) -> bool {
+    e.build_target.is_some_and(|target| target != 24)
+        && vm.assemblies().any(|(_, a)| {
+            a.name == "UnityEngine.CoreModule"
+                && VERIFIED_LINUX_CORE_MVIDS.contains(&(e.unity_version.as_str(), a.module_version_id))
+        })
+}
+
 pub(in crate::native::bind) fn pointer_abi_profile(version: &str, mvid: [u8; 16]) -> bool {
     version.starts_with("6000.") || VERIFIED_LINUX_CORE_MVIDS.contains(&(version, mvid))
 }

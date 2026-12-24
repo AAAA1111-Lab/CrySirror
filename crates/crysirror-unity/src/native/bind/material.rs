@@ -212,6 +212,7 @@ pub(crate) fn model_pixels(e: &Engine, id: i32) -> R<Option<Pixels>> {
 pub(crate) fn authored_program_bc(e: &Engine, id: i32, budget: u64, started: bool, full_size: bool)
     -> R<Option<(u64, Option<Vec<u8>>)>> {
     use crysirror_scene::program::{BcFormat, encode_bc_texture, encode_full_bc_texture};
+    if e.unity_version.starts_with("1.") && props::get_num(e, id, "m_Frame", 0.)? != 0. { return Ok(None); }
     if e.gfx()?.textures.contains_key(&id) || pages::resolve(e, id)? != id {
         return Ok(None);
     }
@@ -262,6 +263,7 @@ pub(crate) fn compact_program_bc_base(e: &Engine, id: i32) -> R<Option<(u64, Vec
             return Ok(None);
         }
     }
+    if e.unity_version.starts_with("1.") && props::get_num(e, id, "m_Frame", 0.)? != 0. { return Ok(None); }
     let (format, level, file) = {
         let world = e.world()?;
         let obj = world.obj(id)?;
@@ -297,9 +299,12 @@ fn serialized_pixels(e: &Engine, id: i32, mip: u32) -> R<Option<Pixels>> {
         if obj.class != CLASS_TEXTURE_2D { return Ok(None); }
         let Kind::Asset(asset) = &obj.kind else { return Ok(None) };
         let Some(fields) = &asset.fields else { return Ok(None) };
-        (crate::unity6::TextureLevel::select(fields, mip), asset.source.map(|s| s.file))
+        let image = if e.unity_version.starts_with("1.") { fields.int("m_Frame").unwrap_or(0) as u32 } else { 0 };
+        (crate::unity6::TextureLevel::select_image(fields, mip, image), asset.source.map(|s| s.file))
     };
-    let surface = {
+    let surface = if e.unity_version.starts_with("1.") {
+        level.and_then(crate::unity6::TextureLevel::decode_legacy)
+    } else {
         let files = e.files()?;
         level.and_then(|level| level.decode(&|path| texture_stream(&files, file, path)))
     };
@@ -1503,7 +1508,11 @@ pub(crate) fn load_image_into(e: &Engine, id: i32, bytes: &[u8], readable: bool)
 
 /// A new Texture2D holding a decoded PNG/JPEG file, or null.
 pub(crate) fn texture_from_image(e: &Engine, vm: &mut Runtime, bytes: &[u8], readable: bool) -> R<Value> {
-    let ty = e.managed_type(vm, "UnityEngine.Texture2D")?;
+    let ty = e.managed_type(vm, if e.unity_version.starts_with("1.2.") {
+        "UnityEngine.FileTexture"
+    } else {
+        "UnityEngine.Texture2D"
+    })?;
     let obj = vm.new_object(&ty)?;
     let _root = vm.root(obj)?;
     let mut f = Fields::default();

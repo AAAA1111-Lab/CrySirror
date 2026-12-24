@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! `AsyncGPUReadback` of textures.
+//! `AsyncGPUReadback` of textures and CPU-backed compute buffers.
 //!
 //! A request copies the texture's current pixels (base level, Unity's
 //! bottom-up row order) in the requested region and destination format,
@@ -8,41 +8,43 @@
 //! immediately. Data stays readable through the frame after completion.
 //! Textures keep only their base level on the CPU here, so requests for
 //! other mip levels, for formats without an uncompressed encoding, or for
-//! textures without pixels report `hasError`. Compute buffer readbacks fail
-//! visibly: compute buffers are not executed on a GPU in this player.
+//! textures without pixels report `hasError`. Compute uploads are readable
+//! without executing GPU kernels. A NativeArray destination must stay alive
+//! in the same CLR allocation generation until completion.
 use super::{material, on};
 use crate::native::bind::extras::{get_field, put_fields};
 use crate::native::math::boolean;
 use crate::native::{Engine, R, Shared, host};
 use crysirror_dotnet::clr::heap::RootedObject;
+use crysirror_dotnet::clr::runtime::NativeBufferBorrow;
 use crysirror_dotnet::clr::{Runtime, Value};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+struct Destination {
+    addr: usize,
+    generation: NativeBufferBorrow,
+}
+
 struct Request {
-    /// Per layer (depth slice) bytes; empty with `error`.
-    layers: Vec<Vec<u8>>,
-    width: i32,
-    height: i32,
-    depth: i32,
+    /// Immutable staging image owned by the session until retirement.
+    base: Option<usize>,
+    layer_size: usize,
+    dimensions: [i32; 3],
+    destination: Option<Destination>,
     error: bool,
-    done: bool,
-    /// Frame on which the request completed.
     completed: Option<i32>,
     callback: Option<Arc<RootedObject>>,
-    /// Native copies handed to managed code (released with the request).
-    native: BTreeMap<i32, usize>,
 }
 
 #[derive(Default)]
-struct Requests {
+pub(crate) struct Requests {
     live: BTreeMap<isize, Request>,
     next: isize,
 }
 
-fn requests() -> R<std::sync::MutexGuard<'static, Requests>> {
-    static Q: std::sync::OnceLock<std::sync::Mutex<Requests>> = std::sync::OnceLock::new();
-    Q.get_or_init(Default::default).lock().map_err(|_| host("readback lock"))
+fn requests(e: &Engine) -> R<std::sync::MutexGuard<'_, Requests>> {
+    e.readbacks.lock().map_err(|_| host("readback lock"))
 }
 
 fn handle(vm: &Runtime, v: &Value) -> R<isize> {
@@ -50,7 +52,11 @@ fn handle(vm: &Runtime, v: &Value) -> R<isize> {
 }
 
 fn put_request(vm: &mut Runtime, out: &Value, h: isize) -> R<()> {
-    put_fields(vm, out, &[("m_Ptr", Value::NativeInt(h)), ("m_Version", Value::I32(1))])
+    put_fields(
+        vm,
+        out,
+        &[("m_Ptr", Value::NativeInt(h)), ("m_Version", Value::I32(1))],
+    )
 }
 
 /// The texture's format as a TextureFormat id (GraphicsFormat mapped).
@@ -66,33 +72,51 @@ fn source_format(e: &Engine, id: i32) -> R<i32> {
 }
 
 /// Bytes of the region in `format`, bottom-up rows; None on error.
-fn capture(e: &Engine, id: i32, mip: i32, region: Option<[i32; 6]>, format: Option<i32>) -> R<Option<(Vec<Vec<u8>>, [i32; 3])>> {
-    let volume=e.gfx()?.volumes.get(&id).map(|v|v.published_level(mip));
-    if let Some(level)=volume {
-        let Some(([w,h,d],data))=level else{return Ok(None)};
-        let [x,rw,y,rh,z,depth]=region.unwrap_or([0,w as i32,0,h as i32,0,d as i32]);
-        if [(x,rw,w),(y,rh,h),(z,depth,d)].iter().any(|&(a,n,dim)|a<0||n<=0||a as usize+n as usize>dim){return Ok(None)}
-        let fmt=match format{Some(f)=>f,None=>source_format(e,id)?};
-        let mut layers=Vec::new();
-        for layer in z..z+depth{
-            let mut bytes=Vec::new();
-            for row in y..y+rh{
-                let start=(layer as usize*h+row as usize)*w+x as usize;
-                bytes.extend_from_slice(data[start..start+rw as usize].as_flattened());
-            }
-            layers.push(super::material::textures::encode_texels(&bytes,fmt)?);
+fn capture(
+    e: &Engine,
+    id: i32,
+    mip: i32,
+    region: Option<[i32; 6]>,
+    format: Option<i32>,
+) -> R<Option<(Vec<Vec<u8>>, [i32; 3])>> {
+    let volume = e.gfx()?.volumes.get(&id).map(|v| v.published_level(mip));
+    if let Some(level) = volume {
+        let Some(([w, h, d], data)) = level else {
+            return Ok(None);
+        };
+        let [x, rw, y, rh, z, depth] = region.unwrap_or([0, w as i32, 0, h as i32, 0, d as i32]);
+        if [(x, rw, w), (y, rh, h), (z, depth, d)]
+            .iter()
+            .any(|&(a, n, dim)| a < 0 || n <= 0 || a as usize + n as usize > dim)
+        {
+            return Ok(None);
         }
-        return Ok(Some((layers,[rw,rh,depth])));
+        let fmt = match format {
+            Some(f) => f,
+            None => source_format(e, id)?,
+        };
+        let mut layers = Vec::new();
+        for layer in z..z + depth {
+            let mut bytes = Vec::new();
+            for row in y..y + rh {
+                let start = (layer as usize * h + row as usize) * w + x as usize;
+                bytes.extend_from_slice(data[start..start + rw as usize].as_flattened());
+            }
+            layers.push(super::material::textures::encode_texels(&bytes, fmt)?);
+        }
+        return Ok(Some((layers, [rw, rh, depth])));
     }
     if mip != 0 {
         return Ok(None);
     }
-    let Some(p) = material::pixels(e, id)? else { return Ok(None) };
+    let Some(p) = material::pixels(e, id)? else {
+        return Ok(None);
+    };
     let edits = e.gfx()?.texture_edits.get(&id).cloned();
     let p = edits.unwrap_or(p);
     let (w, h) = (p.width as i32, p.height as i32);
     let [x, rw, y, rh, z, depth] = region.unwrap_or([0, w, 0, h, 0, 1]);
-    if x < 0 || y < 0 || rw <= 0 || rh <= 0 || x + rw > w || y + rh > h || z != 0 || depth != 1 {
+    if x < 0 || y < 0 || rw <= 0 || rh <= 0 || rw > w - x || rh > h - y || z != 0 || depth != 1 {
         return Ok(None);
     }
     let bottom_up = super::material::textures::flip_rows(&p.rgba, p.width, p.height);
@@ -111,20 +135,138 @@ fn capture(e: &Engine, id: i32, mip: i32, region: Option<[i32; 6]>, format: Opti
     }
 }
 
-fn submit(vm: &mut Runtime, out: &Value, captured: Option<(Vec<Vec<u8>>, [i32; 3])>) -> R<Option<Value>> {
-    let h = {
-        let mut q = requests()?;
-        q.next += 1;
-        let h = q.next;
-        let (layers, [width, height, depth], error) = match captured {
-            Some((l, d)) => (l, d, false),
-            None => (Vec::new(), [0, 0, 0], true),
-        };
-        q.live.insert(h, Request { layers, width, height, depth, error, done: false, completed: None, callback: None, native: BTreeMap::new() });
-        h
+enum Source {
+    Buffer(usize, usize),
+    Texture(Vec<Vec<u8>>, [i32; 3]),
+}
+
+fn stage(vm: &mut Runtime, source: Option<Source>, desc: Option<&Value>) -> R<Request> {
+    let mut r = Request {
+        base: None,
+        layer_size: 0,
+        dimensions: [0; 3],
+        destination: None,
+        error: true,
+        completed: None,
+        callback: None,
     };
-    put_request(vm, out, h)?;
+    let Some(source) = source else { return Ok(r) };
+    let (layer_size, dims) = match &source {
+        Source::Buffer(_, len) => (*len, [*len as i32, 1, 1]),
+        Source::Texture(layers, dims) => {
+            let Some(first) = layers.first() else {
+                return Ok(r);
+            };
+            if layers.len() != dims[2] as usize || layers.iter().any(|l| l.len() != first.len()) {
+                return Err(host("readback layer layout mismatch"));
+            }
+            (first.len(), *dims)
+        }
+    };
+    let size = layer_size
+        .checked_mul(dims[2] as usize)
+        .filter(|n| *n > 0 && *n <= i32::MAX as usize)
+        .ok_or_else(|| host("readback size out of range"))?;
+    if let Some(desc) = desc {
+        // AsyncRequestNativeArrayData on standalone 64-bit Mono.
+        let bytes = vm.read_native(desc.as_native_int()? as usize, 16)?;
+        let addr = u64::from_le_bytes(bytes[..8].try_into().unwrap()) as usize;
+        let capacity = i64::from_le_bytes(bytes[8..].try_into().unwrap());
+        if capacity < size as i64 {
+            return Ok(r);
+        }
+        r.destination = Some(Destination {
+            addr,
+            generation: vm.borrow_native_buffer(addr, size)?,
+        });
+    }
+    let base = vm.allocate_domain_storage(size, 16)?;
+    let written = match source {
+        Source::Buffer(src, len) => vm.move_guest_memory(base, src, len),
+        Source::Texture(layers, _) => layers
+            .iter()
+            .enumerate()
+            .try_for_each(|(i, l)| vm.write_native(base + i * layer_size, l)),
+    };
+    if let Err(err) = written {
+        vm.release_domain_storage(base)?;
+        return Err(err);
+    }
+    r.base = Some(base);
+    r.layer_size = layer_size;
+    r.dimensions = dims;
+    r.error = false;
+    Ok(r)
+}
+
+fn submit(
+    e: &Engine,
+    vm: &mut Runtime,
+    a: &[Value],
+    src: Option<Source>,
+    into: bool,
+) -> R<Option<Value>> {
+    let mut q = requests(e)?;
+    let h = q
+        .next
+        .checked_add(1)
+        .ok_or_else(|| host("readback handle overflow"))?;
+    let r = stage(vm, src, into.then(|| &a[a.len() - 2]))?;
+    if let Err(err) = put_request(vm, &a[a.len() - 1], h) {
+        if let Some(base) = r.base {
+            vm.release_domain_storage(base)?;
+        }
+        return Err(err);
+    }
+    q.next = h;
+    q.live.insert(h, r);
     Ok(None)
+}
+
+fn types(e: &Engine) -> (&'static str, &'static str) {
+    if e.unity_version.starts_with("2018.1.") {
+        (
+            "UnityEngine.Experimental.Rendering.AsyncGPUReadback",
+            "UnityEngine.Experimental.Rendering.AsyncGPUReadbackRequest",
+        )
+    } else {
+        (
+            "UnityEngine.Rendering.AsyncGPUReadback",
+            "UnityEngine.Rendering.AsyncGPUReadbackRequest",
+        )
+    }
+}
+
+impl Request {
+    fn publish(&mut self, vm: &mut Runtime, frame: i32) -> R<()> {
+        if let (Some(base), Some(dst)) = (self.base, &self.destination) {
+            let size = self.layer_size * self.dimensions[2] as usize;
+            if vm.borrow_native_buffer(dst.addr, size).ok() == Some(dst.generation) {
+                vm.move_guest_memory(dst.addr, base, size)?;
+            } else {
+                self.error = true;
+            }
+        }
+        self.completed = Some(frame);
+        Ok(())
+    }
+
+    fn address(&self, vm: &Runtime, layer: i32) -> R<usize> {
+        if self.completed.is_none() || self.error || !(0..self.dimensions[2]).contains(&layer) {
+            return Err(host("AsyncGPUReadbackRequest data is not available"));
+        }
+        let base = if let Some(dst) = &self.destination {
+            if vm.borrow_native_buffer(dst.addr, self.layer_size * self.dimensions[2] as usize)?
+                != dst.generation
+            {
+                return Err(host("expired readback destination"));
+            }
+            dst.addr
+        } else {
+            self.base.ok_or_else(|| host("readback data missing"))?
+        };
+        Ok(base + self.layer_size * layer as usize)
+    }
 }
 
 /// Complete pending requests (callbacks run in submission order) and
@@ -132,14 +274,13 @@ fn submit(vm: &mut Runtime, out: &Value, captured: Option<(Vec<Vec<u8>>, [i32; 3
 fn complete(e: &Engine, vm: &mut Runtime, only: Option<isize>) -> R<()> {
     let frame = e.clock()?.frame;
     let callbacks: Vec<(isize, Value)> = {
-        let mut q = requests()?;
+        let mut q = requests(e)?;
         let mut out = Vec::new();
         for (&h, r) in q.live.iter_mut() {
-            if r.done || only.is_some_and(|o| o != h) {
+            if r.completed.is_some() || only.is_some_and(|o| o != h) {
                 continue;
             }
-            r.done = true;
-            r.completed = Some(frame);
+            r.publish(vm, frame)?;
             if let Some(cb) = &r.callback {
                 out.push((h, Value::Object(cb.object())));
             }
@@ -147,134 +288,228 @@ fn complete(e: &Engine, vm: &mut Runtime, only: Option<isize>) -> R<()> {
         out
     };
     for (h, cb) in callbacks {
-        let ty = e.managed_type(vm, "UnityEngine.Rendering.AsyncGPUReadbackRequest")?;
-        let Value::Struct(mut req) = vm.default_value(&ty)? else { return Err(host("AsyncGPUReadbackRequest layout")) };
+        let ty = e.managed_type(vm, types(e).1)?;
+        let Value::Struct(mut req) = vm.default_value(&ty)? else {
+            return Err(host("AsyncGPUReadbackRequest layout"));
+        };
         let fields: Vec<_> = req.fields.iter().map(|(f, _)| f.clone()).collect();
         for f in fields {
             match vm.assembly(f.assembly)?.field(f.token)?.name.as_str() {
-                "m_Ptr" => { req.fields.insert(f, Value::NativeInt(h)); }
-                "m_Version" => { req.fields.insert(f, Value::I32(1)); }
+                "m_Ptr" => {
+                    req.fields.insert(f, Value::NativeInt(h));
+                }
+                "m_Version" => {
+                    req.fields.insert(f, Value::I32(1));
+                }
                 _ => {}
             }
         }
         let cb_ty = vm.runtime_type(&cb)?;
         let invoke = {
             let asm = vm.assembly(cb_ty.assembly)?;
-            asm.type_def(cb_ty.token)?.methods.iter().copied().find(|&t| asm.method(t).is_ok_and(|m| m.name == "Invoke"))
+            asm.type_def(cb_ty.token)?
+                .methods
+                .iter()
+                .copied()
+                .find(|&t| asm.method(t).is_ok_and(|m| m.name == "Invoke"))
         };
-        let Some(invoke) = invoke else { return Err(host("AsyncGPUReadback callback without Invoke")) };
+        let Some(invoke) = invoke else {
+            return Err(host("AsyncGPUReadback callback without Invoke"));
+        };
         let invoke = crysirror_dotnet::clr::MethodHandle::new(cb_ty.assembly, invoke);
-        crate::native::lifecycle::guarded(e, vm, "AsyncGPUReadback callback", |vm| vm.invoke(invoke, &[cb.clone(), Value::Struct(req)]))?;
+        crate::native::lifecycle::guarded(e, vm, "AsyncGPUReadback callback", |vm| {
+            vm.invoke(invoke, &[cb.clone(), Value::Struct(req)])
+        })?;
     }
     Ok(())
 }
 
 /// Frame start: complete last frame's requests; free expired data.
 pub(crate) fn frame(e: &Engine, vm: &mut Runtime) -> R<()> {
-    if requests()?.live.is_empty() {
+    if requests(e)?.live.is_empty() {
         return Ok(());
     }
     let frame = e.clock()?.frame;
-    let expired: Vec<(isize, Vec<usize>)> = {
-        let q = requests()?;
-        q.live.iter().filter(|(_, r)| r.completed.is_some_and(|c| c + 1 < frame)).map(|(&h, r)| (h, r.native.values().copied().collect())).collect()
-    };
-    for (h, addresses) in expired {
-        for a in addresses {
-            vm.release_domain_storage(a)?;
+    let mut q = requests(e)?;
+    let expired: Vec<_> = q
+        .live
+        .iter()
+        .filter(|(_, r)| r.completed.is_some_and(|c| frame.saturating_sub(c) > 1))
+        .map(|(&h, r)| (h, r.base))
+        .collect();
+    for (h, base) in expired {
+        if let Some(base) = base {
+            vm.release_domain_storage(base)?;
         }
-        requests()?.live.remove(&h);
+        q.live.remove(&h);
     }
+    drop(q);
     complete(e, vm, None)
 }
 
 pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
-    const A: &str = "UnityEngine.Rendering.AsyncGPUReadback";
-    const Q: &str = "UnityEngine.Rendering.AsyncGPUReadbackRequest";
-    on(vm, e, A, &["Request_Internal_Texture_1_Injected"], 3, true, |e, vm, a| {
-        let id = e.world()?.id(&a[0])?;
-        let c = capture(e, id, a[1].as_i32()?, None, None)?;
-        submit(vm, &a[2], c)
-    });
-    // Destination TextureFormat (2019.4: GraphicsFormat in some overloads).
-    on(vm, e, A, &["Request_Internal_Texture_2_Injected"], 4, true, |e, vm, a| {
-        let id = e.world()?.id(&a[0])?;
-        let f = a[2].as_i32()?;
-        let c = capture(e, id, a[1].as_i32()?, None, Some(f))?;
-        submit(vm, &a[3], c)
-    });
-    on(vm, e, A, &["Request_Internal_Texture_3_Injected"], 9, true, |e, vm, a| {
-        let id = e.world()?.id(&a[0])?;
-        let r = [a[2].as_i32()?, a[3].as_i32()?, a[4].as_i32()?, a[5].as_i32()?, a[6].as_i32()?, a[7].as_i32()?];
-        let c = capture(e, id, a[1].as_i32()?, Some(r), None)?;
-        submit(vm, &a[8], c)
-    });
-    on(vm, e, A, &["Request_Internal_Texture_4_Injected"], 10, true, |e, vm, a| {
-        let id = e.world()?.id(&a[0])?;
-        let r = [a[2].as_i32()?, a[3].as_i32()?, a[4].as_i32()?, a[5].as_i32()?, a[6].as_i32()?, a[7].as_i32()?];
-        let c = capture(e, id, a[1].as_i32()?, Some(r), Some(a[8].as_i32()?))?;
-        submit(vm, &a[9], c)
-    });
-    for (name, arity) in [
-        ("Request_Internal_ComputeBuffer_1_Injected", 2usize), ("Request_Internal_ComputeBuffer_2_Injected", 4),
-        ("Request_Internal_ComputeBuffer_3_Injected", 3), ("Request_Internal_ComputeBuffer_4_Injected", 5),
-        ("Request_Internal_Texture_5_Injected", 4), ("Request_Internal_Texture_6_Injected", 5), ("Request_Internal_Texture_7_Injected", 11),
+    let (api, request) = types(e);
+    for (name, arity, slice, into) in [
+        ("Request_Internal_ComputeBuffer_1_Injected", 2, false, false),
+        ("Request_Internal_ComputeBuffer_2_Injected", 4, true, false),
+        ("Request_Internal_ComputeBuffer_3_Injected", 3, false, true),
+        ("Request_Internal_ComputeBuffer_4_Injected", 5, true, true),
     ] {
-        on(vm, e, A, &[name], arity, true, move |_, _, _| {
-            Err(host(format!("AsyncGPUReadback.{name}: compute buffer and NativeArray-destination readbacks are not implemented")))
+        on(vm, e, api, &[name], arity, true, move |e, vm, a| {
+            let slice = if slice {
+                Some((a[1].as_i32()?, a[2].as_i32()?))
+            } else {
+                None
+            };
+            let src = super::compute::readback_range(e, vm, &a[0], slice)?
+                .map(|(base, size)| Source::Buffer(base, size));
+            submit(e, vm, a, src, into)
         });
     }
-    on(vm, e, A, &["WaitAllRequests"], 0, true, |e, vm, _| { complete(e, vm, None)?; Ok(None) });
+    for (name, arity, region, convert, into) in [
+        (
+            "Request_Internal_Texture_1_Injected",
+            3,
+            false,
+            false,
+            false,
+        ),
+        ("Request_Internal_Texture_2_Injected", 4, false, true, false),
+        ("Request_Internal_Texture_3_Injected", 9, true, false, false),
+        ("Request_Internal_Texture_4_Injected", 10, true, true, false),
+        ("Request_Internal_Texture_5_Injected", 4, false, false, true),
+        ("Request_Internal_Texture_6_Injected", 5, false, true, true),
+        ("Request_Internal_Texture_7_Injected", 11, true, true, true),
+    ] {
+        on(vm, e, api, &[name], arity, true, move |e, vm, a| {
+            let id = e.world()?.id(&a[0])?;
+            let rect = if region {
+                Some([
+                    a[2].as_i32()?,
+                    a[3].as_i32()?,
+                    a[4].as_i32()?,
+                    a[5].as_i32()?,
+                    a[6].as_i32()?,
+                    a[7].as_i32()?,
+                ])
+            } else {
+                None
+            };
+            let format = if convert {
+                let f = a[if region { 8 } else { 2 }].as_i32()?;
+                if super::generated_wrappers::release(&e.unity_version) >= 2019 {
+                    let Ok(mapped) = super::graphics_format::texture_id(f) else {
+                        return submit(e, vm, a, None, into);
+                    };
+                    Some(mapped)
+                } else {
+                    Some(f)
+                }
+            } else {
+                None
+            };
+            let src =
+                capture(e, id, a[1].as_i32()?, rect, format)?.map(|(l, d)| Source::Texture(l, d));
+            submit(e, vm, a, src, into)
+        });
+    }
+    on(vm, e, api, &["WaitAllRequests"], 0, true, |e, vm, _| {
+        complete(e, vm, None)?;
+        Ok(None)
+    });
 
-    on(vm, e, Q, &["IsDone_Injected"], 1, true, |_, vm, a| { let h = handle(vm, &a[0])?; Ok(boolean(requests()?.live.get(&h).is_none_or(|r| r.done))) });
-    on(vm, e, Q, &["HasError_Injected"], 1, true, |_, vm, a| { let h = handle(vm, &a[0])?; Ok(boolean(requests()?.live.get(&h).is_none_or(|r| r.error))) });
-    on(vm, e, Q, &["Update_Injected"], 1, true, |_, _, _| Ok(None));
-    on(vm, e, Q, &["WaitForCompletion_Injected"], 1, true, |e, vm, a| { let h = handle(vm, &a[0])?; complete(e, vm, Some(h))?; Ok(None) });
-    for (name, field) in [("GetWidth_Injected", 0usize), ("GetHeight_Injected", 1), ("GetDepth_Injected", 2), ("GetLayerCount_Injected", 3), ("GetLayerDataSize_Injected", 4)] {
-        on(vm, e, Q, &[name], 1, true, move |_, vm, a| {
+    on(vm, e, request, &["IsDone_Injected"], 1, true, |e, vm, a| {
+        let h = handle(vm, &a[0])?;
+        Ok(boolean(
+            requests(e)?
+                .live
+                .get(&h)
+                .is_none_or(|r| r.completed.is_some()),
+        ))
+    });
+    on(
+        vm,
+        e,
+        request,
+        &["HasError_Injected"],
+        1,
+        true,
+        |e, vm, a| {
             let h = handle(vm, &a[0])?;
-            let q = requests()?;
-            let Some(r) = q.live.get(&h) else { return Ok(Some(Value::I32(0))) };
+            Ok(boolean(requests(e)?.live.get(&h).is_none_or(|r| r.error)))
+        },
+    );
+    on(
+        vm,
+        e,
+        request,
+        &["WaitForCompletion_Injected", "Update_Injected"],
+        1,
+        true,
+        |e, vm, a| {
+            let h = handle(vm, &a[0])?;
+            complete(e, vm, Some(h))?;
+            Ok(None)
+        },
+    );
+    for (name, field) in [
+        ("GetWidth_Injected", 0usize),
+        ("GetHeight_Injected", 1),
+        ("GetDepth_Injected", 2),
+        ("GetLayerCount_Injected", 3),
+        ("GetLayerDataSize_Injected", 4),
+    ] {
+        on(vm, e, request, &[name], 1, true, move |e, vm, a| {
+            let h = handle(vm, &a[0])?;
+            let q = requests(e)?;
+            let Some(r) = q.live.get(&h) else {
+                return Ok(Some(Value::I32(0)));
+            };
             Ok(Some(Value::I32(match field {
-                0 => r.width,
-                1 => r.height,
-                2 => r.depth,
-                3 => r.layers.len() as i32,
-                _ => r.layers.first().map_or(0, |l| l.len() as i32),
+                0..=2 => r.dimensions[field],
+                3 => r.dimensions[2],
+                _ => r.layer_size as i32,
             })))
         });
     }
-    on(vm, e, Q, &["SetScriptingCallback_Injected"], 2, true, |_, vm, a| {
-        let h = handle(vm, &a[0])?;
-        let cb = match &a[1] { Value::Object(o) => Some(Arc::new(vm.root(*o)?)), _ => None };
-        if let Some(r) = requests()?.live.get_mut(&h) {
-            r.callback = cb;
-        }
-        Ok(None)
-    });
-    on(vm, e, Q, &["GetDataRaw_Injected"], 2, true, |_, vm, a| {
-        let h = handle(vm, &a[0])?;
-        let layer = a[1].as_i32()?;
-        let (existing, bytes) = {
-            let q = requests()?;
-            let r = q.live.get(&h).ok_or_else(|| host("AsyncGPUReadbackRequest is no longer valid"))?;
-            if !r.done || r.error {
-                return Err(host("AsyncGPUReadbackRequest data is not available"));
+    on(
+        vm,
+        e,
+        request,
+        &["SetScriptingCallback_Injected"],
+        2,
+        true,
+        |e, vm, a| {
+            let h = handle(vm, &a[0])?;
+            let cb = match &a[1] {
+                Value::Object(o) => Some(Arc::new(vm.root(*o)?)),
+                _ => None,
+            };
+            if let Some(r) = requests(e)?.live.get_mut(&h) {
+                r.callback = cb;
             }
-            let bytes = r.layers.get(usize::try_from(layer).unwrap_or(usize::MAX)).cloned().ok_or_else(|| host("AsyncGPUReadbackRequest layer out of range"))?;
-            (r.native.get(&layer).copied(), bytes)
-        };
-        let address = match existing {
-            Some(a) => a,
-            None => {
-                let a = vm.allocate_domain_storage(bytes.len().max(1), 16)?;
-                vm.write_native(a, &bytes)?;
-                if let Some(r) = requests()?.live.get_mut(&h) {
-                    r.native.insert(layer, a);
-                }
-                a
-            }
-        };
-        Ok(Some(Value::NativeInt(address as isize)))
-    });
+            Ok(None)
+        },
+    );
+    on(
+        vm,
+        e,
+        request,
+        &["GetDataRaw_Injected"],
+        2,
+        true,
+        |e, vm, a| {
+            let h = handle(vm, &a[0])?;
+            let layer = a[1].as_i32()?;
+            let q = requests(e)?;
+            let r = q
+                .live
+                .get(&h)
+                .ok_or_else(|| host("expired AsyncGPUReadbackRequest"))?;
+            Ok(Some(Value::NativeInt(r.address(vm, layer)? as isize)))
+        },
+    );
 }
+
+#[cfg(test)]
+mod tests;

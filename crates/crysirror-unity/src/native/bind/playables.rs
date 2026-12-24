@@ -14,6 +14,10 @@ use crysirror_dotnet::clr::{Runtime, Value};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
+mod experimental;
+mod legacy;
+pub(crate) use legacy::LegacyDirector;
+mod edges;
 mod kinds;
 mod outputs;
 
@@ -57,6 +61,8 @@ struct Tables {
     graphs: HashMap<isize, Graph>,
     playables: HashMap<isize, Playable>,
     outputs: HashMap<isize, outputs::Output>,
+    // Destination input -> source output port, including parallel edges.
+    ports: HashMap<(isize, usize), usize>,
     /// Graphs standing for a native-owned graph, by owner instance id.
     owned: HashMap<i32, isize>,
     next: isize,
@@ -68,11 +74,29 @@ fn tables() -> R<std::sync::MutexGuard<'static, Tables>> {
 }
 
 fn handle(vm: &Runtime, v: &Value) -> R<isize> {
-    Ok(get_field(vm, v, "m_Handle")?.as_native_int()?)
+    if let Value::Object(obj) = v {
+        if let crysirror_dotnet::clr::value::ObjectData::Instance {fields,..} = vm.heap.get(*obj)? {
+            for (field, value) in fields.iter() {
+                if vm.assembly(field.assembly)?.field(field.token)?.name == "m_Ptr" {
+                    return Ok(value.as_native_int()?);
+                }
+            }
+        }
+        return Err(host("missing Director.Playable.m_Ptr"));
+    }
+    let mut value = v.clone();
+    for _ in 0..=2 {
+        if let Ok(field) = get_field(vm, &value, "m_Handle") {
+            return Ok(field.as_native_int()?);
+        }
+        value = get_field(vm, &value, "handle")?;
+    }
+    Err(host("invalid nested Director handle"))
 }
 
 fn put_handle(vm: &mut Runtime, out: &Value, h: isize) -> R<()> {
-    put_fields(vm, out, &[("m_Handle", Value::NativeInt(h)), ("m_Version", Value::I32(i32::from(h != 0)))])
+    let target = legacy::handle_slot(vm, out)?;
+    put_fields(vm, &target, &[("m_Handle", Value::NativeInt(h)), ("m_Version", Value::I32(i32::from(h != 0)))])
 }
 
 fn playable<T>(vm: &Runtime, v: &Value, f: impl FnOnce(&mut Playable) -> T) -> R<T> {
@@ -88,22 +112,35 @@ fn advance(t: &mut Tables, graph: isize, delta: f64) {
         if let Some(p) = t.playables.get_mut(&id)
             && p.playing
         {
-            p.previous = p.time;
-            p.time += delta * p.speed;
-            if p.duration.is_finite() && p.duration > 0.0 && p.time >= p.duration {
-                match p.wrap {
-                    1 => p.time %= p.duration, // Loop
-                    0 => { p.time = p.duration; p.done = true; } // Hold
-                    _ => p.done = true,         // None
-                }
-            }
+            advance_node(p,delta);
         }
     }
 }
 
+fn advance_node(p: &mut Playable, delta: f64) {
+    if !p.playing {return;}
+    p.previous = p.time;
+    p.time += delta * p.speed;
+    if p.duration.is_finite() && p.duration > 0.0 && p.time >= p.duration {
+        match p.wrap {
+            1 => p.time %= p.duration, // Loop
+            0 => { p.time = p.duration; p.done = true; } // Hold
+            _ => p.done = true,         // None
+        }
+    }
+}
+
+pub(super) fn controller_kind(h: isize, kind: &'static str) -> R<()> {
+    tables()?.playables.get_mut(&h).ok_or_else(|| kinds::invalid(h))?.kind = Some(kind);
+    Ok(())
+}
+
 /// A new playable in `graph`.
 pub(crate) fn create_playable(g: isize) -> R<isize> {
-    let mut t = tables()?;
+    add_node(&mut *tables()?, g)
+}
+
+fn add_node(t: &mut Tables, g: isize) -> R<isize> {
     if !t.graphs.contains_key(&g) {
         return Err(host("invalid PlayableGraph"));
     }
@@ -143,7 +180,7 @@ pub(crate) fn owned_graph(owner: i32, name: &str, playing: bool) -> R<isize> {
 pub(crate) fn release_owned_graph(owner: i32) -> R<()> {
     let mut t = tables()?;
     if let Some(h) = t.owned.remove(&owner) {
-        t.graphs.remove(&h);
+        t.drop_graph(h);
     }
     Ok(())
 }
@@ -208,8 +245,9 @@ pub(crate) fn playing_graphs() -> R<Vec<isize>> {
 }
 
 /// Playing graphs in game-time mode advance with the frame.
-pub(crate) fn frame(e: &Engine) -> R<()> {
+pub(crate) fn frame(e: &Engine, vm: &mut Runtime) -> R<()> {
     let delta = f64::from(e.clock()?.delta);
+    if e.unity_version.starts_with("5.") {legacy::frame(e, vm, delta)?;}
     let mut t = tables()?;
     let graphs: Vec<isize> = t.graphs.iter().filter(|(_, g)| g.playing && g.update_mode == 1).map(|(&h, _)| h).collect();
     for g in graphs {
@@ -234,11 +272,7 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     on(vm, e, GRAPH, &["Destroy_Injected"], 1, true, |_, vm, a| {
         let h = handle(vm, &a[0])?;
         let mut t = tables()?;
-        if let Some(g) = t.graphs.remove(&h) {
-            for p in g.playables {
-                t.playables.remove(&p);
-            }
-        }
+        t.drop_graph(h);
         Ok(None)
     });
     on(vm, e, GRAPH, &["IsValid_Injected"], 1, true, |_, vm, a| Ok(boolean(tables()?.graphs.contains_key(&handle(vm, &a[0])?))));
@@ -289,35 +323,23 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         put_handle(vm, &a[1], h)?;
         Ok(None)
     });
-    on(vm, e, GRAPH, &["DestroyPlayableInternal_Injected", "DestroySubgraphInternal_Injected"], 2, true, |_, vm, a| {
-        let (g, h) = (handle(vm, &a[0])?, handle(vm, &a[1])?);
-        let mut t = tables()?;
-        t.playables.remove(&h);
-        if let Some(g) = t.graphs.get_mut(&g) { g.playables.retain(|&p| p != h); }
-        for p in t.playables.values_mut() {
-            for input in &mut p.inputs { if input.0 == h { input.0 = 0; } }
-            p.outputs.retain(|&o| o != h);
-        }
-        Ok(None)
-    });
+    for (name, recursive) in [("DestroyPlayableInternal_Injected",false), ("DestroySubgraphInternal_Injected",true)] {
+        on(vm, e, GRAPH, &[name], 2, true, move |_, vm, a| {
+            let (graph, id) = (handle(vm, &a[0])?, handle(vm, &a[1])?);
+            tables()?.remove_nodes(graph, id, recursive)?;
+            Ok(None)
+        });
+    }
     on(vm, e, GRAPH, &["ConnectInternal_Injected"], 5, true, |_, vm, a| {
-        let (source, port, dest, input) = (handle(vm, &a[1])?, a[2].as_i32()?, handle(vm, &a[3])?, a[4].as_i32()? as usize);
-        let mut t = tables()?;
-        if !t.playables.contains_key(&source) { return Ok(boolean(false)); }
-        let Some(d) = t.playables.get_mut(&dest) else { return Ok(boolean(false)) };
-        if d.inputs.len() <= input { d.inputs.resize(input + 1, (0, 0.0)); }
-        d.inputs[input] = (source, 0.0);
-        let s = t.playables.get_mut(&source).unwrap();
-        let port = port.max(0) as usize;
-        if s.outputs.len() <= port { s.outputs.resize(port + 1, 0); }
-        s.outputs[port] = dest;
-        Ok(boolean(true))
+        let (g, source, dest) = (handle(vm, &a[0])?, handle(vm, &a[1])?, handle(vm, &a[3])?);
+        Ok(boolean(tables()?.connect(g, source, a[2].as_i32()?, dest, a[4].as_i32()?)))
     });
     on(vm, e, GRAPH, &["DisconnectInternal_Injected"], 3, true, |_, vm, a| {
-        let (h, input) = (handle(vm, &a[1])?, a[2].as_i32()?.max(0) as usize);
+        let (g, h) = (handle(vm, &a[0])?, handle(vm, &a[1])?);
+        let i = usize::try_from(a[2].as_i32()?).map_err(|_| host("negative playable input"))?;
         let mut t = tables()?;
-        let source = t.playables.get_mut(&h).and_then(|p| p.inputs.get_mut(input).map(|i| std::mem::replace(&mut i.0, 0)));
-        if let Some(s) = source.and_then(|s| t.playables.get_mut(&s)) { s.outputs.retain(|&o| o != h); }
+        if t.playables.get(&h).is_none_or(|p| p.graph != g) {return Err(host("foreign playable"));}
+        t.disconnect(h, i);
         Ok(None)
     });
     on(vm, e, GRAPH, &["GetPlayableCount_Injected"], 1, true, |_, vm, a| Ok(Some(Value::I32(tables()?.graphs.get(&handle(vm, &a[0])?).map_or(0, |g| g.playables.len() as i32)))));
@@ -378,9 +400,9 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         Ok(None)
     });
     on(vm, e, HANDLE, &["GetInputCount_Injected"], 1, true, |_, vm, a| Ok(Some(Value::I32(playable(vm, &a[0], |p| p.inputs.len() as i32)?))));
-    on(vm, e, HANDLE, &["SetInputCount_Injected"], 2, true, |_, vm, a| { let n = a[1].as_i32()?.max(0) as usize; playable(vm, &a[0], |p| p.inputs.resize(n, (0, 0.0)))?; Ok(None) });
+    on(vm, e, HANDLE, &["SetInputCount_Injected"], 2, true, |_, vm, a| { tables()?.resize_ports(handle(vm, &a[0])?, a[1].as_i32()?, true)?; Ok(None) });
     on(vm, e, HANDLE, &["GetOutputCount_Injected"], 1, true, |_, vm, a| Ok(Some(Value::I32(playable(vm, &a[0], |p| p.outputs.len() as i32)?))));
-    on(vm, e, HANDLE, &["SetOutputCount_Injected"], 2, true, |_, vm, a| { let n = a[1].as_i32()?.max(0) as usize; playable(vm, &a[0], |p| p.outputs.resize(n, 0))?; Ok(None) });
+    on(vm, e, HANDLE, &["SetOutputCount_Injected"], 2, true, |_, vm, a| { tables()?.resize_ports(handle(vm, &a[0])?, a[1].as_i32()?, false)?; Ok(None) });
     on(vm, e, HANDLE, &["GetInputHandle_Injected"], 3, true, |_, vm, a| {
         let i = a[1].as_i32()?.max(0) as usize;
         let h = playable(vm, &a[0], |p| p.inputs.get(i).map_or(0, |x| x.0))?;
@@ -476,4 +498,8 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         let ty = super::jobs::reflection_type(e, job)?;
         Ok(Some(Value::Object(vm.type_object(&ty)?)))
     });
+    if e.unity_version.starts_with("5.") {
+        experimental::install(vm, e);
+        legacy::install(vm, e);
+    }
 }

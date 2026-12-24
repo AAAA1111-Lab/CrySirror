@@ -187,6 +187,17 @@ pub(super) fn ptr(vm: &mut Runtime, this: &Value) -> R<isize> {
     }
 }
 
+pub(super) fn wrap_curve(e: &Engine, vm: &mut Runtime, curve: Curve) -> R<Value> {
+    let ty = e.managed_type(vm, "UnityEngine.AnimationCurve")?;
+    let obj = vm.new_object(&ty)?;
+    let ptr = e.native_new(NativeValue::Curve(curve))?;
+    if let Err(err) = vm.set_field(obj, "m_Ptr", Value::NativeInt(ptr)) {
+        e.native_drop(ptr);
+        return Err(err);
+    }
+    Ok(Value::Object(obj))
+}
+
 fn curve(e: &Engine, vm: &mut Runtime, this: &Value) -> R<(isize, Curve)> {
     let p = ptr(vm, this)?;
     match e.native_get(p)? {
@@ -319,6 +330,13 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         let p = e.native_new(NativeValue::Curve(Curve { keys, ..Curve::default() }))?;
         Ok(Some(Value::NativeInt(p)))
     });
+    if e.unity_version.starts_with("2.") {
+        on(vm, e, AC, &[".ctor"], 0, false, |e, vm, a| {
+            let p = e.native_new(NativeValue::Curve(Curve::default()))?;
+            vm.set_field(a[0].as_object()?, "m_Ptr", Value::NativeInt(p))?;
+            Ok(None)
+        });
+    }
     // 2017.4: Init(Keyframe[]) stores m_Ptr itself.
     on(vm, e, AC, &["Init"], 1, false, |e, vm, a| {
         let keys = keys_from(e, vm, &a[1])?;

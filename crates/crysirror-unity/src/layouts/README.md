@@ -23,3 +23,25 @@ The 2019.1.15f1 and 2019.2.23f1 startup profiles share the class layouts
 recorded in `2019.1.15f1.txt`. The release trees come from UnityPy's
 versioned class database. Startup callback tables are read separately
 because the second release adds the subsystem-registration lists.
+
+## Stripped standalone classes before Unity 6
+
+`release.tsv` stores a shared dictionary of fields in child-first order.
+The rows after `#versions` select a dictionary root by class ID and the
+first applicable Unity build. A negative root removes a class. The reader
+expands only classes requested by the player. It uses the player's own
+type trees first and preserves the measured per-player layouts above.
+This table contains no game scripts or MonoBehaviour class 114.
+
+Regenerate from the binary [UnityPy lzma.tpk](https://github.com/K0lb3/UnityPy/blob/master/UnityPy/resources/lzma.tpk)
+with SHA-256 `992f93470c19f43805cd443ce6b74c9d79e5d12ebae1c9b77112de73e909478c`.
+The tool checks the input digest and emits only release serialization fields.
+
+```sh
+cd crates/crysirror-unity
+python3 tools/gen_release_layouts.py /path/to/lzma.tpk | cmp - src/layouts/release.tsv
+```
+
+The table covers 90 class IDs with 899 change records from 5.0 through
+2023. Serialized layout selection alone gives no assurance that a build
+can start or execute its managed scripts.

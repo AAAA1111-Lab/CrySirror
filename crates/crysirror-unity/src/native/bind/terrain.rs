@@ -15,6 +15,7 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 
 mod legacy;
+pub(crate) mod early;
 
 const T: &str = "UnityEngine.Terrain";
 const TD: &str = "UnityEngine.TerrainData";
@@ -23,7 +24,8 @@ const CLASS_TERRAIN_DATA: i32 = 156;
 const HEIGHT_SCALE: f32 = 32766.0;
 
 #[derive(Clone, Default)]
-struct Data {
+pub(crate) struct Data {
+    revision: u64,
     width: usize,
     height: usize,
     heights: Vec<f32>,
@@ -35,18 +37,13 @@ struct Data {
     holes: Vec<bool>,
 }
 
-fn cache() -> R<std::sync::MutexGuard<'static, HashMap<i32, Data>>> {
-    static C: std::sync::OnceLock<Mutex<HashMap<i32, Data>>> = std::sync::OnceLock::new();
-    C.get_or_init(Default::default).lock().map_err(|_| host("terrain lock"))
-}
-
 fn neighbors() -> R<std::sync::MutexGuard<'static, HashMap<i32, [Option<i32>; 4]>>> {
     static N: std::sync::OnceLock<Mutex<HashMap<i32, [Option<i32>; 4]>>> = std::sync::OnceLock::new();
     N.get_or_init(Default::default).lock().map_err(|_| host("terrain neighbors lock"))
 }
 
 fn load(e: &Engine, id: i32) -> R<Data> {
-    if let Some(d) = cache()?.get(&id) {
+    if let Some(d) = e.gfx()?.terrain_data.get(&id) {
         return Ok(d.clone());
     }
     let (f, _) = props::component_fields(e, id)?;
@@ -54,20 +51,28 @@ fn load(e: &Engine, id: i32) -> R<Data> {
     let hm = match hm { Some(managed::Value::Struct(s)) => s.clone(), _ => managed::Fields::default() };
     let width = props::num(props::field(&hm, "m_Width")).or_else(|| props::num(props::field(&hm, "m_Resolution"))).unwrap_or(33.0) as usize;
     let height = props::num(props::field(&hm, "m_Height")).or_else(|| props::num(props::field(&hm, "m_Resolution"))).unwrap_or(33.0) as usize;
+    if width > 8193 || height > 8193 || width == 0 || height == 0 {
+        return Err(host("terrain heightmap dimensions outside the supported range"));
+    }
     let heights = match props::field(&hm, "m_Heights") {
         Some(managed::Value::Array(v)) => v.iter().map(|x| props::num(Some(x)).unwrap_or(0.0) as f32 / HEIGHT_SCALE).collect(),
         Some(managed::Value::Bytes(b)) => b.chunks_exact(2).map(|c| f32::from(i16::from_le_bytes([c[0], c[1]])) / HEIGHT_SCALE).collect(),
         _ => vec![0.0; width * height],
     };
+    if heights.len() != width * height {
+        return Err(host("terrain height sample count does not match dimensions"));
+    }
     let scale = props::floats(props::field(&hm, "m_Scale"), 3).map_or(Vec3::ONE, |s| Vec3::new(s[0], s[1], s[2]));
     let data = Data { width, height, heights, scale, ..Default::default() };
-    cache()?.insert(id, data.clone());
+    e.gfx()?.terrain_data.insert(id, data.clone());
     Ok(data)
 }
 
-fn update(id: i32, f: impl FnOnce(&mut Data)) -> R<()> {
-    if let Some(d) = cache()?.get_mut(&id) {
+fn update(e: &Engine, id: i32, f: impl FnOnce(&mut Data)) -> R<()> {
+    if !e.gfx()?.terrain_data.contains_key(&id) { load(e, id)?; }
+    if let Some(d) = e.gfx()?.terrain_data.get_mut(&id) {
         f(d);
+        d.revision = d.revision.wrapping_add(1);
     }
     Ok(())
 }
@@ -126,6 +131,10 @@ pub(crate) fn navmesh_triangles(e: &Engine, id: i32, spacing: f32) -> R<Vec<[Vec
     Ok(out)
 }
 
+fn lightmap_index(i: i32) -> i32 {
+    if (0..65535).contains(&i) {i} else {-1}
+}
+
 fn terrain_data(e: &Engine, vm: &mut Runtime, terrain: i32) -> R<Option<i32>> {
     props::object_id(e, vm, terrain, "m_TerrainData")
 }
@@ -139,11 +148,6 @@ fn float_2d(vm: &mut Runtime, rows: usize, cols: usize, values: Vec<f32>) -> R<V
 const PATCH: usize = 16;
 
 /// Script overrides of patch extents and height errors.
-fn float_overrides() -> R<std::sync::MutexGuard<'static, HashMap<(i32, &'static str), Vec<f32>>>> {
-    static O: std::sync::OnceLock<Mutex<HashMap<(i32, &'static str), Vec<f32>>>> = std::sync::OnceLock::new();
-    O.get_or_init(Default::default).lock().map_err(|_| host("terrain override lock"))
-}
-
 fn patches(d: &Data) -> (usize, usize) {
     ((d.width.saturating_sub(1) / PATCH).max(1), (d.height.saturating_sub(1) / PATCH).max(1))
 }
@@ -177,10 +181,15 @@ fn install_rest(vm: &mut Runtime, e: &Shared) {
     });
     on(vm, e, TD, &["GetPatchMinMaxHeights"], 0, false, |e, vm, a| {
         let id = me(e, a)?;
-        let stored = float_overrides()?.get(&(id, "patchExtents")).cloned();
+        let stored = e.gfx()?.early_terrain.overrides.get(&(id, "patchExtents")).cloned();
         let list = match stored {
             Some(v) => v.chunks_exact(2).map(|c| (c[0], c[1])).collect(),
-            None => patch_extents(&load(e, id)?),
+            None => {
+                let d = load(e, id)?;
+                e.gfx()?.early_terrain.ranges.get(&id)
+                    .filter(|(revision, _)| *revision == d.revision)
+                    .map_or_else(|| patch_extents(&d), |(_, limits)| limits.clone())
+            },
         };
         let ty = e.managed_type(vm, "UnityEngine.PatchExtents")?;
         let mut items = Vec::with_capacity(list.len());
@@ -197,13 +206,13 @@ fn install_rest(vm: &mut Runtime, e: &Shared) {
             flat.push(crate::native::math::f32_arg(&super::extras::get_field(vm, v, "m_min")?)?);
             flat.push(crate::native::math::f32_arg(&super::extras::get_field(vm, v, "m_max")?)?);
         }
-        float_overrides()?.insert((id, "patchExtents"), flat);
+        e.gfx()?.early_terrain.overrides.insert((id, "patchExtents"), flat);
         Ok(None)
     });
     // Per-patch LOD error: the patch's height range in world units.
     on(vm, e, TD, &["GetMaximumHeightError"], 0, false, |e, vm, a| {
         let id = me(e, a)?;
-        let stored = float_overrides()?.get(&(id, "heightError")).cloned();
+        let stored = e.gfx()?.early_terrain.overrides.get(&(id, "heightError")).cloned();
         let list = match stored {
             Some(v) => v,
             None => {
@@ -217,7 +226,7 @@ fn install_rest(vm: &mut Runtime, e: &Shared) {
     on(vm, e, TD, &["OverrideMaximumHeightError"], 1, false, |e, vm, a| {
         let id = me(e, a)?;
         let v = if a[1].is_null() { Vec::new() } else { vm.array_values(&a[1])?.iter().map(|x| crate::native::math::f32_arg(x)).collect::<R<Vec<_>>>()? };
-        float_overrides()?.insert((id, "heightError"), v);
+        e.gfx()?.early_terrain.overrides.insert((id, "heightError"), v);
         Ok(None)
     });
     // GPU textures of the hole map are not kept: null.
@@ -261,9 +270,37 @@ fn install_rest(vm: &mut Runtime, e: &Shared) {
         }
         Ok(Some(Value::Object(go)))
     });
-    // No reflection probes affect terrain here.
+    if e.unity_version.starts_with("5.0.") || e.unity_version.starts_with("5.1.") {
+        // Win64 5.0.4f1 Terrain::ShiftLightmapIndex 0x5419d0. Decode
+        // 0xffff as -1 *before* adding the signed scene offset.
+        on(vm,e,T,&["get_lightmapIndex"],0,false,|e,_,a|{
+            let id=e.world()?.id(&a[0])?;
+            let idx=props::with_fields(e,id,|f,_|props::num(props::field(f,"m_LightmapIndex")).unwrap_or(-1.) as i32)?;
+            Ok(Some(Value::I32(lightmap_index(idx))))
+        });
+        for name in ["set_lightmapIndex","ShiftLightmapIndex"] {
+            on(vm,e,T,&[name],1,false,move|e,_,a|{
+                let id=e.world()?.id(&a[0])?;
+                let arg=a[1].as_i32()?;
+                props::update_fields(e,id,|f|{
+                    let idx=if name=="ShiftLightmapIndex" {
+                        let old=props::num(props::field(f,"m_LightmapIndex")).unwrap_or(-1.) as i32;
+                        lightmap_index(old).wrapping_add(arg)
+                    } else {arg};
+                    let raw=lightmap_index(idx) as u16;
+                    props::set_field(f,"m_LightmapIndex",managed::Value::Int(i64::from(raw)));
+                })?;
+                Ok(None)
+            });
+        }
+    }
+    on(vm, e, T, &["GetTerrainDataInternal"], 0, false, |e, vm, a| {
+        let id = e.world()?.id(&a[0])?;
+        let data = terrain_data(e, vm, id)?;
+        Ok(Some(e.world()?.wrapper_opt(data)))
+    });
     props::table(vm,e,T,&[("reflectionProbeUsage","m_ReflectionProbeUsage",props::P::Int(1))]);
-    on(vm, e, T, &["GetClosestReflectionProbes"], 1, false, |e, vm, a| {
+    on(vm, e, T, &["GetClosestReflectionProbes", "GetClosestReflectionProbesInternal"], 1, false, |e, vm, a| {
         let id=e.world()?.id(&a[0])?;
         if let Some(data)=terrain_data(e,vm,id)? {
             let extent=data_size(e,data)?*0.5;
@@ -279,7 +316,7 @@ fn copy_active(e: &Engine, id: i32, (rx, ry, rw, rh): (i32, i32, i32, i32), (dx,
     let px = e.gfx()?.textures.get(&rt).cloned().ok_or_else(|| host("active RenderTexture has no pixels"))?;
     let d = load(e, id)?;
     let (w, h) = (px.width as i32, px.height as i32);
-    update(id, |d| {
+    update(e, id, |d| {
         if holes && d.holes.len() != d.width * d.height {
             d.holes = vec![false; d.width * d.height];
         }
@@ -362,7 +399,7 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     });
 
     // ---- TerrainData ----
-    on(vm, e, TD, &["Internal_Create"], 1, true, |e, vm, a| {
+    let create = |e: &Engine, vm: &mut Runtime, a: &[Value]| -> R<Option<Value>> {
         if e.world()?.try_id(&a[0]).is_some() {
             return Ok(None);
         }
@@ -377,7 +414,12 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         ])));
         w.insert(vm, id, a[0].as_object()?, CLASS_TERRAIN_DATA, ty, String::new(), Kind::Asset(world::Asset { source: None, fields: Some(fields) }))?;
         Ok(None)
-    });
+    };
+    on(vm, e, TD, &["Internal_Create"], 1, true, create);
+    if (2..=5).contains(&super::generated_wrappers::release(&e.unity_version)) {
+        on(vm, e, TD, &["Internal_Create"], 1, false, move |e, vm, a| create(e, vm, &a[1..]));
+        early::install(vm, e);
+    }
     on(vm, e, TD, &["Internal_GetHeights"], 4, false, |e, vm, a| {
         let d = load(e, me(e, a)?)?;
         let (x, y, w, h) = (a[1].as_i32()?.max(0) as usize, a[2].as_i32()?.max(0) as usize, a[3].as_i32()?.max(0) as usize, a[4].as_i32()?.max(0) as usize);
@@ -397,7 +439,7 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         let (dims, values) = vm.array_dims(&a[5])?;
         let (h, w) = (dims.first().copied().unwrap_or(0), dims.get(1).copied().unwrap_or(0));
         let values: Vec<f32> = values.iter().map(|v| crate::native::math::f32_arg(v).unwrap_or(0.0).clamp(0.0, 1.0)).collect();
-        update(id, |d| for row in 0..h {
+        update(e, id, |d| for row in 0..h {
             for col in 0..w {
                 if y + row < d.height && x + col < d.width {
                     d.heights[(y + row) * d.width + x + col] = values[row * w + col];
@@ -436,7 +478,12 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
             Some(managed::Value::Array(v)) => v.len(),
             _ => ids.len() * 4,
         }.max(1);
-        let mut out = vec![0f32; resolution * resolution * layers];
+        let layers = if let Some(root) = stored_array(e,id,"crysirror:get_splatPrototypes")? {
+            vm.array_values(&Value::Object(root.object()))?.len().max(1)
+        } else {layers};
+        let len = resolution.checked_mul(resolution).and_then(|n| n.checked_mul(layers))
+            .filter(|&n| n > 0 && n <= 64*1024*1024).ok_or_else(||host("terrain alpha map dimensions exceed limit"))?;
+        let mut out = vec![0f32; len];
         for (t, tex) in ids.iter().enumerate() {
             let Some(px) = super::material::pixels(e, *tex)? else { continue };
             for y in 0..resolution.min(px.height as usize) {
@@ -450,8 +497,25 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
                 }
             }
         }
-        update(id, |d| d.alpha = Some((resolution, layers, out.clone())))?;
+        update(e, id, |d| d.alpha = Some((resolution, layers, out.clone())))?;
         Ok((resolution, layers, out))
+    }
+    if matches!(e.unity_version.split('.').next(), Some("2" | "3" | "4")) {
+        on(vm, e, TD, &["RecalculateBaseMapIfDirty", "RecalculateBasemapIfDirty"], 0, false, |e, vm, a| {
+            let id = me(e, a)?;
+            if e.gfx()?.early_terrain.base_dirty.contains(&id)
+                || props::object_id(e,vm,id,"m_SplatDatabase.m_BaseMap")?.is_none() {
+                let alpha = alphamaps(e, vm, id)?;
+                early::base_map(e, vm, id, alpha)?;
+                e.gfx()?.early_terrain.base_dirty.remove(&id);
+            }
+            Ok(None)
+        });
+        on(vm, e, TD, &["SetBaseMapDirty"], 0, false, |e, _, a| {
+            let id = me(e,a)?;
+            e.gfx()?.early_terrain.base_dirty.insert(id);
+            Ok(None)
+        });
     }
     on(vm, e, TD, &["Internal_GetAlphamaps"], 4, false, |e, vm, a| {
         let id = me(e, a)?;
@@ -474,7 +538,8 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         let (dims, values) = vm.array_dims(&a[5])?;
         let (h, w, l) = (dims.first().copied().unwrap_or(0), dims.get(1).copied().unwrap_or(0), dims.get(2).copied().unwrap_or(0));
         let values: Vec<f32> = values.iter().map(|v| crate::native::math::f32_arg(v).unwrap_or(0.0)).collect();
-        update(id, |d| if let Some((_, _, data)) = d.alpha.as_mut() {
+        e.gfx()?.early_terrain.base_dirty.insert(id);
+        update(e, id, |d| if let Some((_, _, data)) = d.alpha.as_mut() {
             for row in 0..h { for col in 0..w { for k in 0..l.min(layers) {
                 if y + row < res && x + col < res {
                     data[((y + row) * res + x + col) * layers + k] = values[(row * w + col) * l + k];
@@ -494,7 +559,7 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         let id = me(e, a)?;
         load(e, id)?;
         let r = (a[1].as_i32()?, a[2].as_i32()?);
-        update(id, |d| { d.detail_resolution = Some(r); d.details.clear(); })?;
+        update(e, id, |d| { d.detail_resolution = Some(r); d.details.clear(); })?;
         Ok(None)
     });
     fn detail_resolution(e: &Engine, id: i32) -> R<usize> {
@@ -527,12 +592,23 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         let (dims, values) = vm.array_dims(&a[6])?;
         let (h, w) = (dims.first().copied().unwrap_or(0), dims.get(1).copied().unwrap_or(0));
         let values: Vec<i32> = values.iter().map(|v| v.as_i32().unwrap_or(0)).collect();
-        update(id, |d| {
+        update(e, id, |d| {
             let (_, grid) = d.details.entry(layer).or_insert_with(|| (res, vec![0; res * res]));
             for row in 0..h { for col in 0..w {
                 if y + row < res && x + col < res { grid[(y + row) * res + x + col] = values[row * w + col]; }
             }}
         })?;
+        if w > 0 && h > 0 && x < res && y < res {
+            let mut g = e.gfx()?;
+            let per = g.terrain_data.get(&id).and_then(|d| d.detail_resolution)
+                .map_or(PATCH, |p| p.1.max(1) as usize);
+            let dirty = g.early_terrain.dirty.entry(id).or_default();
+            for row in y/per..y.saturating_add(h).min(res).div_ceil(per) {
+                for col in x/per..x.saturating_add(w).min(res).div_ceil(per) {
+                    dirty.insert((col, row));
+                }
+            }
+        }
         Ok(None)
     });
     // ---- Trees and prototypes: managed values kept on the asset ----
@@ -559,9 +635,16 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
             let id = me(e, a)?;
             let values = if a[1].is_null() { Vec::new() } else { vm.array_values(&a[1])? };
             let ty = e.managed_type(vm, element)?;
+            if getter == "get_splatPrototypes" {
+                let layers = values.len();
+                update(e, id, |d| {
+                    if d.alpha.as_ref().is_some_and(|(_, n, _)| *n != layers) {d.alpha = None;}
+                })?;
+                e.gfx()?.early_terrain.base_dirty.insert(id);
+            }
             let copy = vm.new_array(ty, values)?;
             let root = vm.root(copy)?;
-            arrays()?.insert((id, slot), std::sync::Arc::new(root));
+            e.gfx()?.early_terrain.arrays.insert((id, slot), std::sync::Arc::new(root));
             Ok(None)
         });
     }
@@ -569,12 +652,8 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
 }
 
 type Stored = std::sync::Arc<crysirror_dotnet::clr::heap::RootedObject>;
-fn arrays() -> R<std::sync::MutexGuard<'static, HashMap<(i32, &'static str), Stored>>> {
-    static A: std::sync::OnceLock<Mutex<HashMap<(i32, &'static str), Stored>>> = std::sync::OnceLock::new();
-    A.get_or_init(Default::default).lock().map_err(|_| host("terrain arrays lock"))
-}
-fn stored_array(_e: &Engine, id: i32, slot: &'static str) -> R<Option<Stored>> {
-    Ok(arrays()?.get(&(id, slot)).cloned())
+fn stored_array(e: &Engine, id: i32, slot: &'static str) -> R<Option<Stored>> {
+    Ok(e.gfx()?.early_terrain.arrays.get(&(id, slot)).cloned())
 }
 
 fn bool_2d(vm: &mut Runtime, rows: usize, cols: usize, values: Vec<bool>) -> R<Value> {
@@ -609,7 +688,7 @@ fn store_trees(e: &Engine, vm: &mut Runtime, id: i32, values: Vec<Value>) -> R<(
     let ty = e.managed_type(vm, "UnityEngine.TreeInstance")?;
     let copy = vm.new_array(ty, values)?;
     let root = vm.root(copy)?;
-    arrays()?.insert((id, TREES), std::sync::Arc::new(root));
+    e.gfx()?.early_terrain.arrays.insert((id, TREES), std::sync::Arc::new(root));
     Ok(())
 }
 
@@ -695,7 +774,7 @@ fn install_more(vm: &mut Runtime, e: &Shared) {
         let (dims, values) = vm.array_dims(&a[5])?;
         let (h, w) = (dims.first().copied().unwrap_or(0), dims.get(1).copied().unwrap_or(0));
         let values: Vec<f32> = values.iter().map(|v| f32_arg(v).unwrap_or(0.0).clamp(0.0, 1.0)).collect();
-        update(id, |d| for row in 0..h {
+        update(e, id, |d| for row in 0..h {
             for col in 0..w {
                 if y + row < d.height && x + col < d.width {
                     d.heights[(y + row) * d.width + x + col] = values[row * w + col];
@@ -727,10 +806,34 @@ fn install_more(vm: &mut Runtime, e: &Shared) {
         (TD, "ResetDirtyDetails", 0), (TD, "RefreshPrototypes", 0), (TD, "RecalculateTreePositions", 0), (TD, "Internal_SyncHoles", 0),
         (TD, "Internal_DirtyHolesRegion", 5), (TD, "UpgradeScaledTreePrototype", 0), (T, "ApplyDelayedHeightmapModification", 0),
     ] {
+        if matches!(e.unity_version.split('.').next(),Some("2"|"3"|"4")) && matches!(name, "RecalculateBasemapIfDirty" | "SetBaseMapDirty") {continue;}
         on(vm, e, owner, &[name], arity, false, |_, _, _| Ok(None));
     }
     on(vm, e, T, &["SetConnectivityDirty"], 0, true, |_, _, _| Ok(None));
-    on(vm, e, "UnityEngine.TerrainExtensions", &["UpdateGIMaterialsForTerrain_Injected"], 2, true, |_, _, _| Ok(None));
+    for (owner,name) in [
+        ("UnityEngine.TerrainExtensions","UpdateGIMaterialsForTerrain_Injected"),
+        ("UnityEngine.DynamicGI","INTERNAL_CALL_UpdateMaterialsForTerrain"),
+    ] {
+        on(vm,e,owner,&[name],2,true,|e,vm,a| {
+            let id = e.world()?.id(&a[0])?;
+            let data = terrain_data(e,vm,id)?.ok_or_else(|| host("Invalid terrainData."))?;
+            let bounds = e.layouts.rect(vm,&a[1])?;
+            let size = data_size(e,data)?;
+            let (scene,origin) = {
+                let w=e.world()?;
+                let go=w.owner(id)?;
+                (w.go(go)?.scene, w.world_position(w.transform_of(go)?)?)
+            };
+            let override_color = e.gfx()?.property_blocks.get(&(id,-1))
+                .and_then(|m|m.colors.get("_EmissionColor")).copied();
+            let emission = if let Some(c)=override_color { c.truncate() }
+                else if let Some(mid)=props::object_id(e,vm,id,"m_MaterialTemplate")? {
+                    super::material::material(e,vm,mid)?.colors.get("_EmissionColor").map_or(Vec3::ZERO, |c| c.truncate())
+                } else { Vec3::ZERO };
+            e.gfx()?.indirect.terrain_emission(id,scene,origin,size,bounds,emission);
+            Ok(None)
+        });
+    }
     on(vm, e, TD, &["NeedUpgradeScaledTreePrototypes", "IsHolesTextureCompressed"], 0, false, |_, _, _| Ok(boolean(false)));
     on(vm, e, TD, &["GetAlphamapResolutionInternal"], 0, false, |e, _, a| {
         let id = me(e, a)?;
@@ -757,7 +860,7 @@ fn install_more(vm: &mut Runtime, e: &Shared) {
         let (dims, values) = vm.array_dims(&a[5])?;
         let (h, w) = (dims.first().copied().unwrap_or(0), dims.get(1).copied().unwrap_or(0));
         let surface: Vec<bool> = values.iter().map(|v| v.as_i32().unwrap_or(1) != 0).collect();
-        update(id, |d| {
+        update(e, id, |d| {
             let cells = d.width.saturating_sub(1);
             if d.holes.is_empty() {
                 d.holes = vec![false; cells * d.height.saturating_sub(1)];
@@ -854,7 +957,7 @@ fn install_more(vm: &mut Runtime, e: &Shared) {
                 let ty = e.managed_type(vm, element)?;
                 let copy = vm.new_array(ty, values)?;
                 let root = vm.root(copy)?;
-                arrays()?.insert((id, slot), std::sync::Arc::new(root));
+                e.gfx()?.early_terrain.arrays.insert((id, slot), std::sync::Arc::new(root));
             }
             if name == "RemoveTreePrototype" {
                 // Instances of the removed prototype go; later ones shift down.

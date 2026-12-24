@@ -37,7 +37,10 @@ impl Clock {
                 .with_context(|| format!("TimeManager {key}"))
         };
         clock.fixed_delta = read("Fixed Timestep")?;
-        clock.maximum_delta = read("Maximum Allowed Timestep")?;
+        // The original format-5 TimeManager stores only fixed step and scale.
+        if files.files[index].file.format > 6 || data.get("Maximum Allowed Timestep").is_some() {
+            clock.maximum_delta = read("Maximum Allowed Timestep")?;
+        }
         clock.time_scale = read("m_TimeScale")?;
         anyhow::ensure!(
             clock.fixed_delta > 0.0

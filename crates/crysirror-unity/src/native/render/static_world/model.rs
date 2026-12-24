@@ -22,56 +22,57 @@ pub(super) fn materials(
             out.push(None);
             continue;
         };
-        let mut m = std::sync::Arc::unwrap_or_clone(material::material(e, vm, mid)?);
-        let gfx = e.gfx()?;
-        // The per-material block takes precedence over the renderer-wide block.
-        if let Some(b) = gfx
-            .property_blocks
-            .get(&(id, slot as i32))
-            .or_else(|| gfx.property_blocks.get(&(id, -1)))
-        {
-            m.colors.extend(b.colors.clone());
-            m.textures.extend(b.textures.clone());
-            m.floats.extend(b.floats.clone());
-        }
-        drop(gfx);
-        let name = e.world()?.obj(mid)?.name.clone();
-        out.push(Some(UnityMaterial {
-            name,
-            shader: m
-                .shader
-                .map(|s| material::shader_name(e, s))
-                .transpose()?
-                .unwrap_or_default(),
-            floats: m.floats,
-            colors: m
-                .colors
-                .into_iter()
-                .map(|(n, c)| (n, c.to_array()))
-                .collect(),
-            textures: m
-                .textures
-                .into_iter()
-                .filter_map(|(n, t)| {
-                    Some((
-                        n,
-                        TexEnv {
-                            texture: PPtr {
-                                file_id: 0,
-                                path_id: i64::from(t.texture?),
-                            },
-                            scale: t.scale.to_array(),
-                            offset: t.offset.to_array(),
-                        },
-                    ))
-                })
-                .collect(),
-            keywords: m.keywords,
-            render_queue: m.render_queue,
-            ..Default::default()
-        }));
+        let block = {
+            let gfx = e.gfx()?;
+            gfx.property_blocks.get(&(id, slot as i32)).or_else(|| gfx.property_blocks.get(&(id, -1))).cloned()
+        };
+        out.push(Some(draw_material(e, vm, mid, block.as_deref())?));
     }
     Ok(out)
+}
+
+pub(super) fn draw_material(e:&Engine,vm:&mut Runtime,mid:i32,block:Option<&crate::native::gfx::MaterialData>) -> Result<UnityMaterial> {
+    let mut m = std::sync::Arc::unwrap_or_clone(material::material(e, vm, mid)?);
+    if let Some(b) = block {
+        m.colors.extend(b.colors.clone());
+        m.textures.extend(b.textures.clone());
+        m.floats.extend(b.floats.clone());
+    }
+    let name = e.world()?.obj(mid)?.name.clone();
+    Ok(UnityMaterial {
+        name,
+        shader: m
+            .shader
+            .map(|s| material::shader_name(e, s))
+            .transpose()?
+            .unwrap_or_default(),
+        floats: m.floats,
+        colors: m
+            .colors
+            .into_iter()
+            .map(|(n, c)| (n, c.to_array()))
+            .collect(),
+        textures: m
+            .textures
+            .into_iter()
+            .filter_map(|(n, t)| {
+                Some((
+                    n,
+                    TexEnv {
+                        texture: PPtr {
+                            file_id: 0,
+                            path_id: i64::from(t.texture?),
+                        },
+                        scale: t.scale.to_array(),
+                        offset: t.offset.to_array(),
+                    },
+                ))
+            })
+            .collect(),
+        keywords: m.keywords,
+        render_queue: m.render_queue,
+        ..Default::default()
+    })
 }
 
 /// Encoded texture images by texture, usage and pixel revision, shared by

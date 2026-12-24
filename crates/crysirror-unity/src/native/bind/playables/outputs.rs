@@ -40,7 +40,7 @@ impl OutputKind {
 pub(super) struct Output {
     graph: isize,
     kind: OutputKind,
-    source: isize,
+    pub(super) source: isize,
     source_port: i32,
     weight: f32,
     reference: Option<Arc<RootedObject>>,
@@ -91,7 +91,7 @@ pub(super) fn destroy(graph: isize, h: isize) -> R<()> {
     if let Some(g) = t.graphs.get_mut(&graph) {
         g.outputs.retain(|o| o.0 != h);
     }
-    t.outputs.remove(&h);
+    if t.outputs.get(&h).is_some_and(|o| o.graph == graph) { t.outputs.remove(&h); }
     Ok(())
 }
 

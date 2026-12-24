@@ -137,6 +137,16 @@ pub(crate) fn render_target(e: &Engine, vm: &mut Runtime, camera: i32) -> R<()> 
         return Ok(());
     };
     let pass = pass::Pass::begin(e, vm, camera, Some(target))?;
+    let flags = clear_target(e, vm, camera, target)?;
+    super::graphics::render_meshes_to_target(e, vm, camera, target, flags)?;
+    pass.finish(vm)?;
+    if super::rendertexture::auto_mips(e, target)? {
+        super::rendertexture::generate_mips(e, target)?;
+    }
+    Ok(())
+}
+
+fn clear_target(e: &Engine, vm: &mut Runtime, camera: i32, target: i32) -> R<i32> {
     let flags = props::get_num(e, camera, "m_ClearFlags", 1.)? as i32;
     if matches!(flags, 1 | 2) {
         let c = props::get_floats(e, camera, "m_BackGroundColor", &[0.19, 0.3, 0.47, 0.])?;
@@ -151,10 +161,18 @@ pub(crate) fn render_target(e: &Engine, vm: &mut Runtime, camera: i32) -> R<()> 
             "Camera.Render retained clear color for unsupported sky: {err:#}"
         ));
     }
-    super::graphics::render_meshes_to_target(e, vm, camera, target, flags)?;
-    pass.finish(vm)?;
-    if super::rendertexture::auto_mips(e, target)? {
-        super::rendertexture::generate_mips(e, target)?;
+    if matches!(flags, 1..=3) {
+        e.gfx()?.offscreen_depth.remove(&target);
+    }
+    Ok(flags)
+}
+
+pub(super) fn do_clear(e: &Engine, vm: &mut Runtime, camera: i32) -> R<()> {
+    let active = e.gfx()?.active_render_texture;
+    if let Some(target) = props::object_id(e, vm, camera, "m_TargetTexture")?.or(active) {
+        clear_target(e, vm, camera, target)?;
+    } else {
+        e.gfx()?.gl.explicit_clears.push(camera);
     }
     Ok(())
 }
@@ -278,6 +296,29 @@ impl View {
 mod remaining;
 
 pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
+    // Camera::GetHDRWarnings, 5.5.6f1 Win64 58d20: quality sample count
+    // first, then actual rendering path. No test of the HDR request bit.
+    if matches!(e.unity_version.as_str(), "5.2.5f1"|"5.3.8f2"|"5.4.6f3"|"5.5.6f1") {
+        on(vm, e, C, &["GetHDRWarnings"], 0, false, |e,vm,a| {
+            let id = e.world()?.id(&a[0])?;
+            let path = props::get_num(e, id, "m_RenderingPath", -1.)? as i32;
+            let aa = {
+                let settings = e.settings()?;
+                let active = &settings.quality.active;
+                let key = super::auto::path_for(super::quality::OWNER, "antiAliasing", active);
+                active.int(&key).unwrap_or_default()
+            };
+            let mut warnings = Vec::new();
+            if aa > 0 && matches!(path, -1 | 1) {
+                warnings.push(Value::Object(vm.string(concat!(
+                    "HDR and MultisampleAntiAliasing (in Forward Rendering Path) is not supported. ",
+                    "This camera will render without HDR buffers. Disable Antialiasing in the Quality settings if you want to use HDR."
+                ))?));
+            }
+            let ty = vm.builtin("System.String");
+            Ok(Some(Value::Object(vm.new_array(ty,warnings)?)))
+        });
+    }
     legacy_pick_55::install(vm, e);
     sorting_2017::install(vm, e);
     culling_2017::install(vm, e);

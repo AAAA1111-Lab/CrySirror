@@ -215,7 +215,7 @@ pub(crate) fn spooky128(data: &[u8], seed1: u64, seed2: u64) -> (u64, u64) {
     (s[0], s[1])
 }
 
-fn hash_bytes(vm: &Runtime, v: &Value) -> R<[u8; 16]> {
+pub(super) fn hash_bytes(vm: &Runtime, v: &Value) -> R<[u8; 16]> {
     let mut out = [0u8; 16];
     for i in 0..4 {
         let w = get_field(vm, v, &format!("m_u32_{i}"))?.as_i32()? as u32;

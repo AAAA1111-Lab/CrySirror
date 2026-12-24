@@ -289,11 +289,16 @@ fn kks_ui_channels(f: &crate::managed::Fields) -> Option<(&[u8], &[u8], &[u8])> 
     Some((&vertices_bytes[..positions_len], &vertices_bytes[uv_start..uv_end], indices))
 }
 
+// SpriteChannelInfo, SpriteBone and the raw extensions moved out of
+// Experimental together. Both 2019.3 and 2019.4 use VertexAttribute.
+fn u2d_2019(version: &str) -> bool {
+    version.starts_with("2019.3.") || version.starts_with("2019.4.")
+}
 fn initial(e: &Engine, vm: &mut Runtime, id: i32) -> R<()> {
     if e.gfx()?.sprites.data.contains_key(&id) {
         return Ok(());
     }
-    if e.unity_version == "2019.4.9f1" {
+    if u2d_2019(&e.unity_version) {
         let cooked = props::with_fields(e, id, |f, _| {
             let Some((_, _, idx)) = kks_ui_channels(f) else { return Ok(None) };
             let raw = raw19::Raw::serialized(vm, f)?
@@ -343,7 +348,7 @@ fn initial(e: &Engine, vm: &mut Runtime, id: i32) -> R<()> {
         c.release(vm)?;
         return Err(err);
     }
-    if e.unity_version == "2019.4.9f1" {
+    if u2d_2019(&e.unity_version) {
         // Preserve existing legacy presenter fallback for unsupported
         // serialized layouts: do not publish a fabricated raw vertex buffer.
         let has_serialized_data = props::with_fields(e, id, |f, _| {
@@ -363,7 +368,7 @@ fn info(e: &Engine, vm: &mut Runtime, out: &Value, k: i32, s: Slice) -> R<()> {
     write_info(e, vm, out, s.addr, s.n, 0, stride(k)?)
 }
 fn write_info(e: &Engine, vm: &mut Runtime, out: &Value, ptr: usize, count: usize, offset: usize, step: usize) -> R<()> {
-    let owner = if e.unity_version == "2019.4.9f1" {
+    let owner = if u2d_2019(&e.unity_version) {
         "UnityEngine.U2D.SpriteChannelInfo"
     } else {
         "UnityEngine.Experimental.U2D.SpriteChannelInfo"
@@ -610,10 +615,10 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
     modern_sort_point::install(vm, e);
     modern_color::install(vm, e);
     modern_flip::install(vm, e);
-    if e.unity_version == "2019.4.9f1" {
+    if u2d_2019(&e.unity_version) {
         install_group_2019(vm, e);
     }
-    let profile_2019 = e.unity_version == "2019.4.9f1";
+    let profile_2019 = u2d_2019(&e.unity_version);
     if profile_2019 { install_renderer_2019(vm, e); }
     let data_owner = if profile_2019 { DATA_2019 } else { DATA };
     let snap_owner = if profile_2019 { "UnityEngine.U2D.PixelPerfectRendering" } else { SNAP };
@@ -990,7 +995,7 @@ mod tests {
         let mut vm = Runtime::with_game_config(Default::default());
         vm.load_assembly(&std::fs::read(dir.join("mscorlib.dll"))?)?;
         let core = vm.load_assembly(&std::fs::read(dir.join("UnityEngine.CoreModule.dll"))?)?;
-        let e = crate::native::session::empty_engine("2019.4.9f1", [640, 480]);
+        let e = crate::native::session::empty_engine(&std::env::var("UNITY_TEST_VERSION").unwrap_or_else(|_| "2019.4.9f1".into()), [640, 480]);
         crate::native::bind::install(&mut vm, &e);
         let ty = e.managed_type(&vm, "UnityEngine.Sprite")?;
         let obj = vm.new_object(&ty)?;

@@ -7,6 +7,8 @@ use super::{Runtime, Shared, Value, engine_module, generated_wrappers::release, 
 use crate::native::math::{bool_arg, boolean};
 
 mod components;
+mod unity1;
+mod standalone;
 mod immediate;
 mod values;
 
@@ -48,6 +50,8 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
     services(vm, e);
     caching(vm, e);
     components::install(vm, e);
+    if release(&e.unity_version) == 1 { unity1::install(vm, e); }
+    if (2..=5).contains(&release(&e.unity_version)) { standalone::install(vm, e); }
     values::install(vm, e);
     immediate::install(vm, e);
 }
@@ -58,6 +62,10 @@ fn objects(vm: &mut Runtime, e: &Shared) {
     alias(vm, e, (O, "FindObjectsOfTypeAll", 1, STATIC), (O, "FindObjectsOfTypeIncludingAssets", 1, STATIC), same);
     // The loader creates the native half before it runs constructors.
     on(vm, e, "UnityEngine.MonoBehaviour", &[".ctor"], 0, INSTANCE, |_, _, _| Ok(None));
+    const SO: &str = "UnityEngine.ScriptableObject";
+    if native_entry(vm, engine_module(vm), SO, ".ctor", 0).is_some() {
+        alias(vm, e, (SO, ".ctor", 0, INSTANCE), (SO, "Internal_CreateScriptableObject", 1, STATIC), same);
+    }
     const CLIP: &str = "UnityEngine.AnimationClip";
     alias(vm, e, (CLIP, ".ctor", 0, INSTANCE), (CLIP, "Internal_CreateAnimationClip", 1, STATIC), same);
     alias(vm, e, (CLIP, "AddEvent", 1, INSTANCE), (CLIP, "AddEventInternal", 1, INSTANCE), same);
@@ -296,8 +304,7 @@ fn services(vm: &mut Runtime, e: &Shared) {
     }
 }
 
-/// Downloads are not kept between requests, so every query finds nothing
-/// cached, as in the versions with a `Cache` object.
+/// Only the versioned Unity 5 transport retains validated downloads.
 fn caching(vm: &mut Runtime, e: &Shared) {
     const C: &str = "UnityEngine.Caching";
     let Some(module) = super::framework_before(vm, e, 6) else { return };
@@ -306,6 +313,7 @@ fn caching(vm: &mut Runtime, e: &Shared) {
         let answers = sig.return_type != crysirror_dotnet::clr::metadata::TypeSig::Void;
         on(vm, e, C, &[name], arity, STATIC, move |_, _, _| Ok(if answers { boolean(true) } else { None }));
     }
+    if super::web::install_cache5(vm, e) { return; }
     for name in ["IsVersionCached", "MarkAsUsed"] {
         on(vm, e, C, &[name], 2, STATIC, |_, _, _| Ok(boolean(false)));
         let old = format!("INTERNAL_CALL_{name}");

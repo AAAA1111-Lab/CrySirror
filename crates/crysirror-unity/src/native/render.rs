@@ -46,7 +46,7 @@ fn gl_parts(e: &Engine, screen: Vec2) -> R<Vec<DrawPart>> {
     let g = e.gfx()?;
     let viewport = if g.gl.viewport[2] > 0. && g.gl.viewport[3] > 0. { g.gl.viewport } else { [0., 0., screen.x, screen.y] };
     let mut parts = Vec::new();
-    for (mode, mvp, verts, texture) in &g.gl.primitives {
+    for (mode, mvp, verts, texture, blend) in &g.gl.primitives {
         let corner = |(p, color, uv): &(glam::Vec3, glam::Vec4, glam::Vec3)| {
             let c = *mvp * p.extend(1.0);
             let w = if c.w.abs() < 1e-12 { 1e-12 } else { c.w };
@@ -59,7 +59,7 @@ fn gl_parts(e: &Engine, screen: Vec2) -> R<Vec<DrawPart>> {
             7 => (0..verts.len() / 4).flat_map(|q| [[4 * q, 4 * q + 1, 4 * q + 2], [4 * q, 4 * q + 2, 4 * q + 3]]).collect(),
             _ => continue,
         };
-        let mut part = Part { program: None, depth_test: false, depth_write: false, vertices: Vec::new(), indices: Vec::new(), texture: None, blend: None, add: [0.0; 3], linear: true };
+        let mut part = Part { program: None, depth_test: false, depth_write: false, vertices: Vec::new(), indices: Vec::new(), texture: None, blend: *blend, add: [0.0; 3], linear: true };
         let mut geom = canvas_geometry::Geometry::new(&mut part, screen.y);
         for t in tris {
             geom.triangle(t.map(|i| corner(&verts[i])), None);
@@ -334,9 +334,14 @@ pub(crate) fn frame(e: &Engine, vm: &mut Runtime) -> R<Frame> {
     super::bind::srp::run(e,vm)?;
     // Runtime UIElements panels repaint after cameras (UIR draws).
     super::bind::uir::repaint_overlays(e, vm)?;
+    super::bind::graphics::render_events(e, vm)?;
     let mut clears = Vec::new();
     let mut skyboxes = Vec::new();
-    for (order, cam) in camera::cameras(e)?.into_iter().enumerate() {
+    let mut cameras = camera::cameras(e)?;
+    let automatic = cameras.len();
+    cameras.append(&mut e.gfx()?.gl.explicit_clears);
+    for (order, cam) in cameras.into_iter().enumerate() {
+        if order >= automatic && e.world()?.obj(cam).is_err() { continue; }
         let (fields, _) = props::component_fields(e, cam)?;
         if !screen_camera(&fields) {
             if fields.pptr("m_TargetTexture").is_some_and(|p| !p.is_null()) {

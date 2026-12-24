@@ -314,6 +314,41 @@ fn get_interpolated(e: &Engine, vm: &mut Runtime, position: &Value, renderer: &V
 
 pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     modern_self::install(vm, e);
+    // Pre-SphericalHarmonicsL2 versions pass all 27 coefficients in a
+    // flat Single[] and select the probe set with an explicit receiver.
+    on(vm, e, LP, &["get_coefficients"], 0, false, |e, vm, a| {
+        let id = e.world()?.id(&a[0])?;
+        let flat = probes(e, id)?.coefficients.into_iter().flatten().map(Value::F32).collect();
+        Ok(Some(Value::Object(vm.new_array(crysirror_dotnet::clr::TypeHandle::builtin(12), flat)?)))
+    });
+    on(vm, e, LP, &["set_coefficients"], 1, false, |e, vm, a| {
+        let id = e.world()?.id(&a[0])?;
+        let count = probes(e, id)?.positions.len();
+        let values = vm.array_values(&a[1])?;
+        if values.len() != count * 27 {return Err(host("LightProbes requires 27 floats per probe"));}
+        let mut rows = Vec::with_capacity(count);
+        for row in values.chunks_exact(27) {
+            let floats = row.iter().map(crate::native::math::f32_arg).collect::<R<Vec<_>>>()?;
+            rows.push(managed::Value::Floats(floats));
+        }
+        props::update_fields(e, id, |f| props::set_field(f, "m_BakedCoefficients", managed::Value::Array(rows)))?;
+        Ok(None)
+    });
+    on(vm, e, LP, &["INTERNAL_CALL_GetInterpolatedLightProbe"], 4, true, |e, vm, a| {
+        let p = e.layouts.vec3(vm, &a[1])?;
+        let renderer = e.world()?.try_id(&a[2]);
+        let array = a[3].as_object()?;
+        if vm.array_values(&a[3])?.len() < 27 {return Err(host("Light probe output needs 27 floats"));}
+        let pr = if a[0].is_null() {current_probes(e, vm)?} else {
+            let id = e.world()?.id(&a[0])?;
+            probes(e, id)?
+        };
+        let (sh, _) = interpolate(e, &pr, p, renderer)?;
+        for (index, x) in sh.into_iter().enumerate() {
+            vm.write_byref(&crysirror_dotnet::clr::value::ManagedByRef::ArrayElement {array, index}, Value::F32(x))?;
+        }
+        Ok(None)
+    });
     on(vm, e, LP, &["GetInterpolatedProbe_Injected", "INTERNAL_CALL_GetInterpolatedProbe"], 3, true, |e, vm, a| {
         get_interpolated(e, vm, &a[0], &a[1], &a[2])
     });

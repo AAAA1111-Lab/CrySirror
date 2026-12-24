@@ -347,6 +347,8 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
     }
     for (name, human) in [
         ("BuildHumanAvatarInternal_Injected", true),
+        ("INTERNAL_CALL_BuildHumanAvatar", true),
+        ("BuildHumanAvatar", true),
         ("BuildGenericAvatar", false),
     ] {
         on(

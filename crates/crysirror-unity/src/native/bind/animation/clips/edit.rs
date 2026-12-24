@@ -53,9 +53,15 @@ fn commit(e: &Engine, id: i32, f: Fields) -> R<()> {
 }
 
 fn set_curve(e: &Engine, vm: &mut Runtime, a: &[Value]) -> R<Option<Value>> {
+    // 2.0.0 Mac player 1df5b2 checks the session registration before
+    // inspecting the binding or dereferencing any curve. Failure is a log.
+    if e.unity_version.starts_with("2.0.") && !e.settings()?.curve_key_verified {
+        e.warn("AnimationClip.SetCurve: Invalid key");
+        return Ok(None);
+    }
     let id = e.world()?.id(&a[0])?;
     let (mut f, _) = props::component_fields(e, id)?;
-    if f.bool("m_Legacy") != Some(true) {
+    if f.bool("m_Legacy") != Some(true) && !matches!(e.unity_version.split('.').next(), Some("1" | "2" | "3")) {
         return Err(host("runtime SetCurve requires a legacy AnimationClip"));
     }
     let path = text(vm, &a[1])?;
@@ -173,6 +179,39 @@ fn continuity(e: &Engine, id: i32) -> R<Option<Value>> {
 }
 pub(super) fn install(vm: &mut Runtime, e: &Shared) {
     const CLIP: &str = "UnityEngine.AnimationClip";
+    // 2.0.0 Mac player 1df504 replaces the process-wide credential.
+    // Store only its verification result, scoped to the embedding client.
+    if e.unity_version.starts_with("2.0.") {
+        on(vm, e, CLIP, &["SetKey"], 1, true, |e, vm, a| {
+            let service = {
+                let mut settings = e.settings()?;
+                settings.curve_key_verified = false;
+                settings.publisher.clone()
+            };
+            let key = text(vm, &a[0])?;
+            match service.and_then(|s| s.verify_curve_key(&key)) {
+                Some(valid) => e.settings()?.curve_key_verified = valid,
+                None => e.warn("AnimationClip.SetKey: no trusted verifier"),
+            }
+            Ok(None)
+        });
+    }
+    on(vm, e, CLIP, &["GetCurve"], 3, false, |e, vm, a| {
+        let id = e.world()?.id(&a[0])?;
+        let path = text(vm, &a[1])?;
+        let ty = vm.type_of_object(&a[2])?.ok_or_else(|| host("GetCurve expects System.Type"))?;
+        let (class, property) = binding(&vm.type_name(&ty)?, &text(vm, &a[3])?)?;
+        let (f, _) = props::component_fields(e, id)?;
+        for track in f.array("m_FloatCurves").unwrap_or_default() {
+            if let Field::Struct(t) = track
+                && t.int("classID") == Some(class) && t.string("attribute") == Some(&property)
+                && t.string("path") == Some(&path) && let Some(c) = t.fields("curve")
+            {
+                return values::wrap_curve(e, vm, values::curve_from_fields(c)).map(Some);
+            }
+        }
+        Ok(Some(Value::Null))
+    });
     on(vm, e, CLIP, &["SetCurve"], 4, false, set_curve);
     for (prefix, n, static_call) in [("", 0, false), ("INTERNAL_CALL_", 1, true)] {
         on(

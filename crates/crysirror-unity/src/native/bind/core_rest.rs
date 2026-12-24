@@ -48,8 +48,34 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         Ok(None)
     });
     on(vm, e, A, &["ForceCrash"], 1, true, |_, _, a| Err(host(&format!("Application.ForceCrash({}) requested by the game", a[0].as_i32()?))));
-    on(vm, e, A, &["RequestUserAuthorization"], 1, true, |e, vm, _| {
+    // 4.0.1 standalone UserAuthorizationManager, RVAs 316810/316740.
+    // Grants belong to this guest session and never open a host device.
+    let early = matches!(e.unity_version.split('.').next(), Some("3" | "4" | "5"));
+    if early {
+        on(vm, e, A, &["GetUserAuthorizationRequestMode_Internal"], 0, true, |e, _, _| {
+            Ok(Some(Value::I32(super::devices::state(e)?.pending.map_or(0, |p| p.0))))
+        });
+        on(vm, e, A, &["ReplyToUserAuthorizationRequest"], 2, true, |e, _, a| {
+            let reply = a[0].as_i32()? != 0;
+            let mut auth = super::devices::state(e)?;
+            if let Some((mask, id)) = auth.pending.take() {
+                if reply {auth.granted |= mask;}
+                drop(auth);
+                e.defer_op(id)?;
+            }
+            Ok(None)
+        });
+    }
+    on(vm, e, A, &["RequestUserAuthorization"], 1, true, move |e, vm, a| {
+        let mask = a[0].as_i32()?;
         let (obj, id) = e.new_operation(vm, "UnityEngine.AsyncOperation", Operation::default())?;
+        if early {
+            let mut auth = super::devices::state(e)?;
+            if auth.pending.is_none() && auth.granted & mask != mask {
+                auth.pending = Some((mask, id));
+                return Ok(Some(Value::Object(obj)));
+            }
+        }
         e.defer_op(id)?;
         Ok(Some(Value::Object(obj)))
     });
@@ -60,6 +86,19 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         Ok(boolean(f.bool("m_HasPROVersion").unwrap_or(false)))
     });
 
+    if crate::player::legacy5::release(&e.unity_version) {
+        on(vm, e, "UnityEngine.Display", &["MultiDisplayLicenseImpl"], 0, true, |e, _, _| {
+            let main = {
+                let mut files = e.files()?;
+                let index = files.player_file("mainData").map_err(crate::native::anyhow_err)?;
+                files.files[index].file.clone()
+            };
+            let flag = crate::player::legacy5::multi_display(&main, &e.unity_version)
+                .map_err(crate::native::anyhow_err)?;
+            Ok(boolean(flag))
+        });
+    }
+
     const D: &str = "UnityEngine.Debug";
     on(vm, e, D, &["GetDiagnosticSwitches"], 1, true, |_, _, _| Ok(None));
     on(vm, e, D, &["GetDiagnosticSwitch"], 1, true, |_, _, _| Ok(Some(Value::Null)));
@@ -68,7 +107,6 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         Err(host(&format!("no diagnostic switch named {name}")))
     });
     on(vm, e, D, &["OpenConsoleFile"], 0, true, |_, _, _| Ok(None));
-    on(vm, e, "UnityEngine.Display", &["SetParamsImpl"], 5, true, |_, _, _| Ok(None));
 
     // The scene's RenderSettings object (class 104).
     on(vm, e, "UnityEngine.RenderSettings", &["GetRenderSettings"], 0, true, |e, _, _| {

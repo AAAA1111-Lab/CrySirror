@@ -89,7 +89,9 @@ fn script_type(
     };
     let class = fields.string("m_ClassName").unwrap_or_default();
     let ns = fields.string("m_Namespace").unwrap_or_default();
-    let assembly = fields.string("m_AssemblyName").unwrap_or_default();
+    let assembly = fields.string("m_AssemblyName").or_else(|| fields.string("m_AssemblyIdentifier")).unwrap_or_default();
+    let resolved = engine.files()?.script_aliases.get(assembly).cloned();
+    let assembly = resolved.as_deref().unwrap_or(assembly);
     let full = if ns.is_empty() { class.to_owned() } else { format!("{ns}.{class}") };
     let asm = assembly.strip_suffix(".dll").unwrap_or(assembly);
     let mut found = vm
@@ -106,6 +108,8 @@ fn script_type(
     }
     if let Some(ty) = &found {
         super::lifecycle::register_script_order(engine, vm, ty, fields.int("m_ExecutionOrder").unwrap_or_default() as i32)?;
+    } else if fields.string("m_AssemblyIdentifier").is_some() {
+        return Err(host(format!("legacy MonoScript {assembly}!{full} has no loaded type")));
     } else {
         engine.warn(format!("MonoScript {assembly}!{full} has no loaded type"));
     }
@@ -216,7 +220,19 @@ fn load_one(engine: &Engine, vm: &mut Runtime, src: Source) -> R<Option<i32>> {
         super::assets::release_decoded_payload(class, &mut fields);
     }
     // Wrapper type.
-    let ty = if class == world::CLASS_MONO_BEHAVIOUR {
+    let lod_filter = class == 33 && engine.unity_version.starts_with("1.")
+        && fields.pptr("m_Mesh").is_none() && fields.pptr("m_LodMesh").is_some();
+    let early = if lod_filter {
+        for (key, _) in &mut fields.0 {
+            if key == "m_LodMesh" { *key = "m_Mesh".into(); }
+        }
+        Some("UnityEngine.LodMeshFilter")
+    } else {
+        classes::early_component(&engine.unity_version, class)
+    };
+    let ty = if let Some(name) = early {
+        engine.managed_type(vm, name)?
+    } else if class == world::CLASS_MONO_BEHAVIOUR {
         match script_type(
             engine, vm, src.file, fields.pptr("m_Script").unwrap_or_default(), script_payload.is_some()
         )? {
@@ -277,7 +293,7 @@ fn load_one(engine: &Engine, vm: &mut Runtime, src: Source) -> R<Option<i32>> {
                 ..Script::default()
             })
         }
-        c if classes::is_component(c) => Kind::Component(Component {
+        c if early.is_some() || classes::is_component(c) => Kind::Component(Component {
             go: 0,
             enabled: fields.bool("m_Enabled").unwrap_or(true),
             fields: Fields::default(),
@@ -376,7 +392,7 @@ fn load_one(engine: &Engine, vm: &mut Runtime, src: Source) -> R<Option<i32>> {
             };
             engine.schedule()?.pending.restores.push((id, restore));
         }
-        c if classes::is_component(c) => {
+        c if early.is_some() || classes::is_component(c) => {
             let go = link(vm, fields.pptr("m_GameObject"))?;
             let mut w = engine.world()?;
             if let Kind::Component(k) = &mut w.obj_mut(id)?.kind {

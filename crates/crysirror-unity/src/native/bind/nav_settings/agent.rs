@@ -608,6 +608,15 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
         state(e, id, |s| { s.stopped = true; s.velocity = Vec3::ZERO; })?;
         Ok(None)
     });
+    on(vm, e, AGENT, &["Stop"], 1, false, |e, _, a| {
+        let id = e.world()?.id(&a[0])?;
+        let immediate = a[1].as_i32()? != 0;
+        state(e, id, |s| {
+            s.stopped = true;
+            if immediate { s.velocity = Vec3::ZERO; }
+        })?;
+        Ok(None)
+    });
     on(vm, e, AGENT, &["Resume"], 0, false, |e, _, a| {
         let id = e.world()?.id(&a[0])?;
         state(e, id, |s| s.stopped = false)?;

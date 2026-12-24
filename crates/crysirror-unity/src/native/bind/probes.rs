@@ -32,7 +32,7 @@ impl Probes {
 }
 
 pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
-    let (name, arity) = if e.unity_version.starts_with("2017.") {
+    let (name, arity) = if e.unity_version.starts_with("2017.") || e.unity_version.starts_with("5.") {
         ("RenderProbe", 1)
     } else {
         ("ScheduleRender", 2)

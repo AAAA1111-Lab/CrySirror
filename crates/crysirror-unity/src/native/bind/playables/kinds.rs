@@ -95,10 +95,7 @@ fn create(vm: &mut Runtime, graph: &Value, out: &Value, kind: &'static str, prop
 }
 
 fn set_inputs(h: isize, n: i32) -> R<()> {
-    if let Some(p) = tables()?.playables.get_mut(&h) {
-        p.inputs.resize(n.max(0) as usize, (0, 0.0));
-    }
-    Ok(())
+    tables()?.resize_ports(h, n, true)
 }
 
 /// The managed type of a typed playable.

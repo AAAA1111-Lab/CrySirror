@@ -97,6 +97,7 @@ pub(crate) struct Files {
     pub(super) sources: Arc<sources::Sources>,
     data_dir: String,
     historical_main_data: Option<String>,
+    pub(super) script_aliases: HashMap<String,String>,
     stock_mesh_writer: Option<crate::player::legacy5::StockMeshProfile>,
     pub files: Vec<LoadedFile>,
     pub(super) unavailable_after_patch: std::collections::HashSet<Source>,
@@ -135,6 +136,7 @@ impl Files {
             sources: Arc::new(sources::Sources::new(storage)),
             data_dir: data_dir.to_owned(),
             historical_main_data: None,
+            script_aliases: HashMap::new(),
             stock_mesh_writer: None,
             files: Vec::new(),
             unavailable_after_patch: std::collections::HashSet::new(),
@@ -217,7 +219,12 @@ impl Files {
             "resources/unity_builtin_extra" => "Resources/unity_builtin_extra".to_owned(),
             other => other.to_owned(),
         };
-        let path = self.data_path(&relative)?;
+        let path = if k == "library/unity default resources"
+            && self.historical_main_data.as_deref().is_some_and(|v| v.starts_with("1.") || v.starts_with("2."))
+            && let Some(contents) = self.data_dir.strip_suffix("/Data")
+        {
+            VfsPath::new(Mount::Asset, &format!("{contents}/{relative}"))?
+        } else { self.data_path(&relative)? };
         let source = self.reader(&path)?;
         let file = SerializedFile::open(source).with_context(|| format!("Unity file {name}"))?;
         if let Some(expected) = &self.historical_main_data
@@ -226,7 +233,8 @@ impl Files {
             }))
         {
             anyhow::ensure!(
-                crate::player::legacy3::matches_main_data(&file, expected)
+                crate::player::legacy12::matches(&file, expected)
+                    || crate::player::legacy3::matches_main_data(&file, expected)
                     || crate::player::legacy5::matches_main_data(&file, expected),
                 "Unity scene release mismatch in {name}"
             );

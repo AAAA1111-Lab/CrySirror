@@ -327,6 +327,9 @@ fn probe(
         return Ok(None);
     }
     let format = u32::from_be_bytes(format);
+    if newer && matches!(format, 5 | 6) {
+        return super::legacy12::probe(framework, main);
+    }
     if format != 8 && !(win64 && format == 9) && !(newer && format == 15) {
         return Ok(None);
     }
@@ -373,6 +376,12 @@ pub(super) fn prepare(
     let mut fmt = [0u8; 4];
     crate::read_exact(source.as_ref(), 8, &mut fmt)?;
     let format = u32::from_be_bytes(fmt);
+    if matches!(format, 5 | 6) {
+        let file = SerializedFile::open(source)?;
+        let player = super::legacy12::prepare(config, storage.as_ref(), cancel, &file)?;
+        return finish(config, storage, cancel, player.vm, player.identity, player.canvas,
+            player.scenes, vec![], false, player.aliases);
+    }
     if !matches!(format, 8 | 9 | 15) {
         return Ok(None);
     }
@@ -437,7 +446,16 @@ pub(super) fn prepare(
         .map(|(id, _)| id)
         .context("original Unity mscorlib missing")?;
     vm.select_core_library_types(corlib, crate::native::CORLIB_IL_TYPES)?;
-    crate::player_objects::install_legacy_constructor(&mut vm, &main.unity_version)?;
+    finish(config, storage, cancel, vm, identity, canvas, scenes, callbacks, early5, Default::default())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn finish(config: &Config, storage: Arc<dyn ClientStorage>, cancel: &Cancellation,
+    mut vm: crysirror_dotnet::clr::Runtime, identity: super::PlayerIdentity, canvas: [u32; 2],
+    scenes: Vec<String>, callbacks: Vec<super::Callback>, early5: bool,
+    script_aliases: std::collections::HashMap<String,String>,
+) -> Result<Option<Prepared>> {
+    crate::player_objects::install_legacy_constructor(&mut vm, &identity.unity_version)?;
     vm.set_game_network_interfaces(Vec::new())?;
     let mut log = Vec::new();
     let registry = if early5 {
@@ -453,6 +471,7 @@ pub(super) fn prepare(
     )?;
     let catalog = crate::player_paths::install(&mut vm, &config.data_dir, storage.clone());
     let setup = crate::native::session::Setup {
+        script_aliases,
         catalog,
         storage,
         data_dir: config.data_dir.clone(),

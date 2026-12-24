@@ -290,7 +290,7 @@ fn callback(vm: &mut Runtime, v: &Value) -> R<Option<RootedObject>> {
 
 pub(super) fn install(vm: &mut Runtime, e: &Shared) {
     movie::install(vm,e);
-    if e.unity_version == "2019.4.9f1" {
+    if super::super::is_2019(&e.unity_version) {
         // The Windows retail player queries and activates a decoder at
         // c67a80. Query the actual decoder used in this runtime instead
         // of guessing from the host OS or from a filename.
@@ -314,10 +314,10 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
         m.items.retain(|_, v| v.owner != owner);
         Ok(None)
     });
-    // 2019 adds an explicit split-alpha flag to the registration that
+    // 2019.3 adds an explicit split-alpha flag to the registration that
     // creates a native decoder. The shared decoder doesn't implement Unity's
     // packed color / alpha layout; never accept true and present it as RGBA.
-    let create_arity = if e.unity_version == "2019.4.9f1" { 5 } else { 4 };
+    let create_arity = if e.unity_version.starts_with("2019.3.") || e.unity_version.starts_with("2019.4.") { 5 } else { 4 };
     let s = state.clone();
     on(
         vm,
@@ -442,7 +442,7 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
         }
         Ok(None)
     });
-    if e.unity_version == "2019.4.9f1" {
+    if super::super::is_2019(&e.unity_version) {
         let s = state.clone();
         on(vm, e, M, &["get_videoPlaybackCount"], 0, false, move |_, vm, a| {
             let owner = handle(vm, &a[0])?;
@@ -453,6 +453,9 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
             Ok(Some(Value::I64(m.items.values().filter(|item| item.owner == owner).count() as i64)))
         });
         for (name, arity) in [("SetSkipOnDrop", 1), ("GetTexture", 2), ("GetFrameCount", 0), ("SetAdjustToLinearSpace", 1), ("SeekToFrame", 2), ("SeekToTime", 2), ("GetAudioTrackCount", 0), ("GetAudioChannelCount", 1), ("GetAudioSampleRate", 1), ("SetAudioTarget", 4), ("GetAudioSampleProviderId", 1)] {
+            if name == "SetAdjustToLinearSpace" && e.unity_version.starts_with("2019.1.") {
+                continue;
+            }
             let s = state.clone();
             on(vm, e, V, &[name], arity, false, move |e, vm, a| {
                 let id = handle(vm, &a[0])?;
@@ -587,8 +590,6 @@ fn dispatch(
             None
         }
         "GetFrameCount" => Some(Value::I64(t.and_then(|t| t.count).unwrap_or_default() as i64)),
-        // Frames are uploaded as decoded; the flag is the consumer's
-        // color-space request and is retained.
         "SetAdjustToLinearSpace" => {
             i.linear = bool_arg(&a[1])?;
             None
@@ -664,7 +665,18 @@ fn dispatch(
                 Pixels {
                     width: t.frame.width,
                     height: t.frame.height,
-                    rgba: Arc::from(t.frame.rgba.as_slice()),
+                    rgba: if i.linear {
+                        // Keep the decoder frame intact for seeks and repeated reads.
+                        let mut pixels: Arc<[u8]> = Arc::from(t.frame.rgba.as_slice());
+                        for pixel in Arc::make_mut(&mut pixels).chunks_exact_mut(4) {
+                            for c in &mut pixel[..3] {
+                                *c = (crate::particles::srgb_to_linear(*c as f32 / 255.) * 255.).round() as u8;
+                            }
+                        }
+                        pixels
+                    } else {
+                        Arc::from(t.frame.rgba.as_slice())
+                    },
                     revision,
                 },
             );
@@ -844,7 +856,7 @@ fn installed_kks_2019_pull_video_keeps_texture_frame_and_owner() -> anyhow::Resu
     vm.load_assembly(&std::fs::read(dir.join("mscorlib.dll"))?)?;
     vm.load_assembly(&std::fs::read(dir.join("UnityEngine.CoreModule.dll"))?)?;
     let video = vm.load_assembly(&std::fs::read(dir.join("UnityEngine.VideoModule.dll"))?)?;
-    let mut e = crate::native::session::empty_engine("2019.4.9f1", [640, 480]);
+    let mut e = crate::native::session::empty_engine(&std::env::var("UNITY_TEST_VERSION").unwrap_or_else(|_| "2019.4.9f1".into()), [640, 480]);
     let bytes = std::fs::read(std::env::var_os("UNITY_VP8_PROBE").unwrap())?;
     let mut decoder = crysirror_video::open(bytes.clone())?;
     let golden = (0..5).map(|_| decoder.next_frame().unwrap().unwrap().rgba).collect::<Vec<_>>();
@@ -868,11 +880,15 @@ fn installed_kks_2019_pull_video_keeps_texture_frame_and_owner() -> anyhow::Resu
     assert_eq!(mgr(&mut vm, "get_videoPlaybackCount", &[])?, Value::I64(0));
     let url = e.string(&mut vm, "C:/game/frames.webm")?.unwrap();
     let mut args = [url, Value::Null, Value::Null, Value::Null, Value::I32(1)];
-    let err = mgr(&mut vm, "CreateVideoPlayback", &args).unwrap_err().to_string();
-    assert!(err.contains("split-alpha VideoPlayback"), "{err}");
-    assert_eq!(mgr(&mut vm, "get_videoPlaybackCount", &[])?, Value::I64(0));
-    args[4] = Value::I32(0);
-    let player = mgr(&mut vm, "CreateVideoPlayback", &args)?;
+    let player = if e.unity_version.starts_with("2019.1.") || e.unity_version.starts_with("2019.2.") {
+        mgr(&mut vm, "CreateVideoPlayback", &args[..4])?
+    } else {
+        let err = mgr(&mut vm, "CreateVideoPlayback", &args).unwrap_err().to_string();
+        assert!(err.contains("split-alpha VideoPlayback"), "{err}");
+        assert_eq!(mgr(&mut vm, "get_videoPlaybackCount", &[])?, Value::I64(0));
+        args[4] = Value::I32(0);
+        mgr(&mut vm, "CreateVideoPlayback", &args)?
+    };
     let _player = vm.root(player.as_object()?)?;
     assert_eq!(mgr(&mut vm, "get_videoPlaybackCount", &[])?, Value::I64(1));
     assert_eq!(call(&mut vm, M, &Value::Object(other), "get_videoPlaybackCount", &[])?, Value::I64(0));
@@ -921,7 +937,21 @@ fn installed_kks_2019_pull_video_keeps_texture_frame_and_owner() -> anyhow::Resu
     get(&mut vm, None)?;
     run(&mut vm, "SeekToTime", &[Value::F64(0.65), Value::Null])?;
     get(&mut vm, Some(3))?;
-    run(&mut vm, "SetAdjustToLinearSpace", &[Value::I32(1)])?;
+    if !e.unity_version.starts_with("2019.1.") {
+        run(&mut vm, "SetAdjustToLinearSpace", &[Value::I32(1)])?;
+        run(&mut vm, "SeekToFrame", &[Value::I64(1), Value::Null])?;
+        let dst = Value::ByRef(ManagedByRef::ArrayElement { array, index: 0 });
+        assert_eq!(run(&mut vm, "GetTexture", &[Value::Object(texture), dst])?, Value::I32(1));
+        let pixels = e.gfx()?.textures[&id].rgba.clone();
+        assert_ne!(*pixels, golden[1]);
+        for (raw, linear) in golden[1].chunks_exact(4).zip(pixels.chunks_exact(4)) {
+            assert_eq!(raw[3], linear[3]);
+            assert!(linear[..3].iter().zip(raw).all(|(x, y)| x <= y));
+        }
+        run(&mut vm, "SetAdjustToLinearSpace", &[Value::I32(0)])?;
+        run(&mut vm, "SeekToFrame", &[Value::I64(0), Value::Null])?;
+        get(&mut vm, Some(0))?;
+    }
     mgr(&mut vm, "ReleaseVideoPlayback", std::slice::from_ref(&player))?;
     assert_eq!(mgr(&mut vm, "get_videoPlaybackCount", &[])?, Value::I64(0));
     mgr(&mut vm, "Dispose", &[])?;

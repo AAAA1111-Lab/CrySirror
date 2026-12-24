@@ -412,11 +412,11 @@ fn contact(e: &Engine, vm: &mut Runtime, x: &Collider2, y: &Collider2) -> R<Opti
     ])?))
 }
 
-fn touching(x: &Collider2, y: &Collider2) -> bool {
+pub(super) fn touching(x: &Collider2, y: &Collider2) -> bool {
     x.id != y.id && prims_separation(&x.prims, &y.prims).is_some_and(|s| s.0 <= CONTACT_OFFSET)
 }
 
-fn ignored(_e: &Engine, a: i32, b: i32) -> R<bool> {
+pub(super) fn ignored(_e: &Engine, a: i32, b: i32) -> R<bool> {
     let key = (a.min(b), a.max(b));
     Ok(state()?.ignored.contains(&key))
 }
@@ -905,6 +905,29 @@ fn install_components(vm: &mut Runtime, e: &Shared) {
     const C2: &str = "UnityEngine.Collider2D";
     fn me(e: &Engine, a: &[Value]) -> R<i32> { e.world()?.id(&a[0]) }
     // ---- Collider2D casts and raycasts ----
+    on(vm, e, C2, &["INTERNAL_CALL_Cast"], 5, true, |e, vm, a| {
+        let id = me(e, a)?;
+        let dir = e.layouts.vec2(vm, &a[1])?;
+        let max = f32_arg(&a[3])?;
+        let cols = colliders(e)?;
+        let mut filter = default_filter(e)?;
+        if let Some(c) = cols.iter().find(|c| c.id == id) {
+            filter.mask = Some(layer_filter(&auto::static_fields(e, P2)?.0, c.layer));
+        }
+        let hits = self_cast(&cols, &[id], &filter, dir, max, bool_arg(&a[4])?);
+        hits_out(e, vm, Out::Buffer, hits, Some(&a[2]))
+    });
+    on(vm, e, C2, &["INTERNAL_CALL_Raycast"], 7, true, |e, vm, a| {
+        let id = me(e, a)?;
+        let origin = {let w=e.world()?;w.world_position(w.transform_of(w.owner(id)?)?)?.truncate()};
+        let cols: Vec<_> = colliders(e)?.into_iter().filter(|c|c.id != id).collect();
+        let mut f = default_filter(e)?;
+        f.mask = Some(a[4].as_i32()? as u32);
+        let (a0, a1) = (f32_arg(&a[5])?, f32_arg(&a[6])?);
+        f.depth = Some((a0.min(a1),a0.max(a1),false));
+        let hits = cast(&cols, &f, origin, e.layouts.vec2(vm, &a[1])?, f32_arg(&a[3])?, 0.);
+        hits_out(e, vm, Out::Buffer, hits, Some(&a[2]))
+    });
     for (name, out) in [("Cast_Internal_Injected", Out::Buffer), ("CastArray_Internal_Injected", Out::Buffer), ("CastList_Internal_Injected", Out::List)] {
         on(vm, e, C2, &[name], 5, false, move |e, vm, a| {
             let id = me(e, a)?;
@@ -1169,7 +1192,7 @@ fn install_components(vm: &mut Runtime, e: &Shared) {
 
     // ---- Materials and collider geometry ----
     const PM: &str = "UnityEngine.PhysicsMaterial2D";
-    on(vm, e, PM, &["Create_Internal"], 2, true, |e, vm, a| {
+    on(vm, e, PM, &["Create_Internal", "Internal_Create"], 2, true, |e, vm, a| {
         let name = if a[1].is_null() { String::new() } else { crate::native::text(vm, &a[1])? };
         let mut f = managed::Fields::default();
         super::super::props::set_field(&mut f, "friction", managed::Value::Float(0.4));
@@ -1250,7 +1273,7 @@ fn install_components(vm: &mut Runtime, e: &Shared) {
         e.warn("CompositeCollider2D.GenerateGeometry: composite paths are not regenerated");
         Ok(None)
     });
-    on(vm, e, CC, &["GetPathPointCount_Internal"], 1, false, |e, _, a| {
+    on(vm, e, CC, &["GetPathPointCount_Internal","Internal_GetPathPointCount"], 1, false, |e, _, a| {
         let id = me(e, a)?;
         let counts = path_count(e, id, "m_CompositePaths.m_Paths")?;
         Ok(Some(Value::I32(usize::try_from(a[1].as_i32()?).ok().and_then(|i| counts.get(i)).copied().unwrap_or(0) as i32)))

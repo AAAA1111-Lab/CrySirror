@@ -442,7 +442,7 @@ pub(crate) fn candidates(e: &Engine) -> Result<Vec<(i32, i32)>> {
         let Kind::Component(c) = &o.kind else {
             continue;
         };
-        if !matches!(o.class, 23 | renderer::CLASS_SKINNED_MESH_RENDERER)
+        if !matches!(o.class, 23 | 161 | renderer::CLASS_SKINNED_MESH_RENDERER)
             || !c.fields.bool("m_Enabled").unwrap_or(c.enabled)
             || !w.active_in_hierarchy(c.go)
             || c.fields.bool("m_ForceRenderingOff") == Some(true)
@@ -1298,16 +1298,71 @@ impl Presentation {
                 // have no renderer component, so they use synthetic keys
                 // and their per-instance values as the key's property block.
                 let mut transient = Vec::new();
+                let mut tree_shadows = Vec::new();
                 {
                     let g = e.gfx()?;
                     for d in g.draw_queue.iter().filter(|d| d.camera.is_none_or(|c| c == view.camera)) {
-                        if let Some(m) = d.material {
-                            transient.push((d.mesh, d.submesh, m, d.matrix, d.layer, true, None));
+                        if let Some(renderer) = d.shadow_prototype {
+                            if layer_matches(*mask, d.layer) {
+                                tree_shadows.push((Some(renderer), d.clone()));
+                            }
+                        } else if let Some(m) = d.material {
+                            let instance = d.instance.as_ref();
+                            if instance.is_some_and(|i| i.casting != 0) && layer_matches(*mask,d.layer) {
+                                tree_shadows.push((None,d.clone()));
+                            }
+                            if !instance.is_some_and(|i| i.casting == 3) {
+                                transient.push((d.mesh, d.submesh, m, d.matrix, d.layer,
+                                    instance.is_none_or(|i| i.receive), instance.and_then(|i| i.block.clone())));
+                            }
                         }
                     }
                 }
+                // Program meshes alone never enter the scene shadow pass.
+                // Reuse a retained alpha-cutout caster for each prototype instance.
+                for (i, (renderer, draw)) in tree_shadows.into_iter().enumerate() {
+                    let (mid,matrix)=(draw.mesh,draw.matrix);
+                    let Some((transform, residual)) = split_transform(matrix) else { continue };
+                    let id = 0x6e00_0000_i32.checked_add(i32::try_from(i)?).context("tree entity index")?;
+                    let decoded = mesh::mesh(e, mid)?;
+                    let (mut materials,batch) = if let Some(renderer) = renderer {
+                        (model::materials(e,vm,renderer)?,None)
+                    } else {
+                        let Some(mat)=draw.material else {continue};
+                        let block=draw.instance.as_ref().and_then(|i|i.block.as_deref());
+                        (vec![Some(model::draw_material(e,vm,mat,block)?)],Some((draw.submesh as usize,1)))
+                    };
+                    for m in materials.iter_mut().flatten() { model::shadow_inputs(m)?; }
+                    let textures = texture_revisions(e, &materials, None)?;
+                    let geometry = Geometry { mesh: mid, revision: decoded.revision, batch,
+                        materials, atlas: None, rig: None, textures, residual };
+                    let prev = self.retained.get(&id);
+                    let asset = if let Some(p) = prev.filter(|p| p.geometry == geometry) {
+                        p.asset.clone()
+                    } else {
+                        let mut images = model::ModelImages::embedded(&mut self.encoded);
+                        let glb = model::build("tree shadow", &decoded, &geometry, None,
+                            |tex| Ok(material::model_pixels(e, tex)?), &mut images)?;
+                        let Some(glb) = glb else { continue };
+                        let asset = host.upload_model(client, id as u32, &glb)?;
+                        uploads.push(asset.clone());
+                        Some(asset)
+                    };
+                    let Some(path) = asset.as_ref() else { continue };
+                    if prev.and_then(|p| p.asset.as_ref()) != Some(path) {
+                        if prev.is_some() { ops.push(json!({"op":"despawn","id":id as u32})); }
+                        ops.push(json!({"op":"spawn","entity":{"id":id as u32,"name":"tree shadow",
+                            "geometry":{"kind":"scene","asset":path.relative()},"transform":transform,
+                            "shadow_casting":ShadowCasting::Only}}));
+                    } else if prev.is_some_and(|p| p.transform != transform) {
+                        ops.push(json!({"op":"set_transform","id":id as u32,"transform":transform}));
+                    }
+                    shadow_only += 1;
+                    next.insert(id, Retained {geometry, image_leases:Default::default(), transform, asset,
+                        animation:None, casting:ShadowCasting::Only, program_materials:None});
+                }
                 for i in crate::native::bind::batch_renderer_group::visible(e, vm, view.camera)? {
-                    transient.push((i.mesh, i.submesh, i.material, i.matrix, i.layer, i.receive, Some(i.values)));
+                    transient.push((i.mesh, i.submesh, i.material, i.matrix, i.layer, i.receive, Some(std::sync::Arc::new(i.values))));
                 }
                 if frame.is_none() && !transient.is_empty() {
                     self.warn_once(e, "script mesh draws are presented only by the program renderer".into());
@@ -1321,7 +1376,7 @@ impl Presentation {
                         {
                             let mut g = e.gfx()?;
                             match values {
-                                Some(v) => { g.property_blocks.insert((key, -1), std::sync::Arc::new(v)); }
+                                Some(v) => { g.property_blocks.insert((key, -1), v); }
                                 None => { g.property_blocks.remove(&(key, -1)); }
                             }
                         }
@@ -1339,6 +1394,7 @@ impl Presentation {
                             Ok(None) => {}
                             Err(err) => self.warn_once(e, format!("script mesh draw {mesh_id}: {err:#}")),
                         }
+                        e.gfx()?.property_blocks.remove(&(key,-1));
                     }
                 }
                 for &(ps, renderer_id, layer) in &systems {

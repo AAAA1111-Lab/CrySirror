@@ -167,14 +167,14 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
 pub(super) fn finish(e: &Engine, vm: &mut Runtime, id: isize, ok: bool) -> R<()> {
     enum Work {
         File(String, bool, bool),
-        Script(crysirror_dotnet::clr::ObjectRef),
+        Script(crysirror_dotnet::clr::ObjectRef, Option<crysirror_dotnet::clr::ObjectRef>),
     }
     let (work, body) = {
         let s = state(e)?;
         let Some(h) = s.handlers.get(&id) else { return Ok(()) };
         let w = match &h.sink {
             Sink::File { path, append, remove_on_abort } => Work::File(path.clone(), *append, *remove_on_abort),
-            Sink::Script { object, .. } => Work::Script(object.object()),
+            Sink::Script { object, buffer } => Work::Script(object.object(), buffer.as_ref().map(|b| b.object())),
             _ => return Ok(()),
         };
         (w, h.bytes.clone())
@@ -197,7 +197,9 @@ pub(super) fn finish(e: &Engine, vm: &mut Runtime, id: isize, ok: bool) -> R<()>
             data.extend_from_slice(&body);
             e.storage.write_atomic(&p, &data).map_err(|err| host(err.to_string()))?;
         }
-        Work::Script(obj) => {
+        Work::Script(obj, buffer) => {
+            let _receiver = vm.root(obj)?;
+            let _buffer = buffer.map(|array| vm.root(array)).transpose()?;
             // ReceiveContentLengthHeader (2019.4) / ReceiveContentLength
             // (2017.4), ReceiveData(byte[], int), CompleteContent.
             let ty = vm.runtime_type(&Value::Object(obj))?;
@@ -209,8 +211,42 @@ pub(super) fn finish(e: &Engine, vm: &mut Runtime, id: isize, ok: bool) -> R<()>
             if ok && !body.is_empty()
                 && let Some(m) = e.message(vm, &ty, "ReceiveData")?
             {
-                let array = bytes(vm, &body)?;
-                vm.invoke(m, &[Value::Object(obj), array, Value::I32(body.len() as i32)])?;
+                // A preallocated array retains its identity for every callback.
+                // Only the prefix described by dataLength is valid on the last chunk.
+                let width = if let Some(array) = buffer {
+                    let ObjectData::Array { elements, .. } = vm.heap.get(array)? else {
+                        return Err(host("expected download buffer"));
+                    };
+                    if elements.is_empty() { return Err(host("empty download buffer")); }
+                    elements.len()
+                } else {
+                    body.len()
+                };
+                for chunk in body.chunks(width) {
+                    let data = if let Some(array) = buffer {
+                        let ObjectData::Array { elements, .. } = vm.heap.get_mut(array)? else {
+                            return Err(host("expected download buffer"));
+                        };
+                        if let Some(dest) = elements.bytes_mut() {
+                            dest[..chunk.len()].copy_from_slice(chunk);
+                        } else {
+                            for (i, byte) in chunk.iter().enumerate() {
+                                elements.set(i, Value::I32(i32::from(*byte)))?;
+                            }
+                        }
+                        Value::Object(array)
+                    } else {
+                        bytes(vm, chunk)?
+                    };
+                    let accepted = vm.invoke(m.clone(), &[Value::Object(obj), data, Value::I32(chunk.len() as i32)])?;
+                    if accepted == Some(Value::I32(0)) {
+                        let mut store = state(e)?;
+                        for r in store.requests.values_mut().filter(|r| r.download == Some(id)) {
+                            r.error = WRITE_ERROR;
+                        }
+                        return Ok(());
+                    }
+                }
             }
             if let Some(m) = e.message(vm, &ty, "CompleteContent")? {
                 vm.invoke(m, &[Value::Object(obj)])?;

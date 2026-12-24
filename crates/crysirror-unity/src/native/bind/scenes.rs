@@ -45,6 +45,7 @@ pub(crate) struct Operation {
     /// Completes at the start of the next frame.
     pub deferred: bool,
     pub skip_bundle_checks: bool,
+    pub bundle_check_mask: i32,
     pub legacy_2017_bundle: Option<super::assets::request_2017::Pending>,
     pub(crate) local_resources_2017: Option<super::assets::resources_2017::Pending>,
 }
@@ -58,7 +59,8 @@ enum SceneAction {
 pub(crate) struct SceneRequest {
     action: SceneAction,
     must_complete_next_frame: bool,
-    op: isize,
+    // The early void LoadLevel API queues a scene with no managed handle.
+    op: Option<isize>,
 }
 
 impl Engine {
@@ -324,7 +326,7 @@ fn unload_ready(e: &Engine, h: i32) -> R<bool> {
 
 fn enqueue_unload(e: &Engine, h: i32, op: isize) -> R<()> {
     e.scene_requests.lock().map_err(|_| host("scene requests"))?.push_back(SceneRequest {
-        action: SceneAction::Unload(h), must_complete_next_frame: false, op,
+        action: SceneAction::Unload(h), must_complete_next_frame: false, op: Some(op),
     });
     Ok(())
 }
@@ -354,22 +356,23 @@ pub(crate) fn process_requests(e: &Engine, vm: &mut Runtime) -> R<()> {
     for i in 0..count {
         let request = e.scene_requests.lock().map_err(|_| host("scene requests"))?
             .front().cloned().ok_or_else(|| host("scene request disappeared"))?;
-        if forced.is_some_and(|until| i <= until) {
+        if forced.is_some_and(|until| i <= until) && let Some(op) = request.op {
             // Native forced scene loads drain earlier preload operations
             // before the corresponding scene can enter Awake. Keep the
             // separately verified TextAsset queue in that earlier order.
-            super::assets::resources_async::complete_before_scene(e, vm, request.op)?;
+            super::assets::resources_async::complete_before_scene(e, vm, op)?;
         }
         let result = match request.action {
             SceneAction::Load { source, additive, handle } => {
-                let held = forced.is_none_or(|until| i > until)
-                    && !e.with_op(request.op, |o| o.allow_activation)?;
-                if held {
+                if let Some(op) = request.op
+                    && forced.is_none_or(|until| i > until)
+                    && !e.with_op(op, |o| o.allow_activation)?
+                {
                     // Resolve the serialized scene before publishing readiness,
                     // but do not materialize objects or invoke guest callbacks.
                     match source.file(e) {
                         Ok(_) => {
-                            e.with_op(request.op, |o| o.progress = 0.9)?;
+                            e.with_op(op, |o| o.progress = 0.9)?;
                             break;
                         }
                         Err(err) => Err(err),
@@ -387,7 +390,7 @@ pub(crate) fn process_requests(e: &Engine, vm: &mut Runtime) -> R<()> {
         let popped = e.scene_requests.lock().map_err(|_| host("scene requests"))?.pop_front();
         debug_assert!(popped.is_some_and(|r| r.op == request.op));
         result?;
-        e.complete_op(vm, request.op)?;
+        if let Some(op) = request.op { e.complete_op(vm, op)?; }
     }
     Ok(())
 }
@@ -413,6 +416,12 @@ fn request(e: &Engine, vm: &mut Runtime, name: &Value, index: i32, additive: boo
     let Some(source) = scene_source(e, name.as_deref(), index)? else {
         return Ok(Some(Value::Null));
     };
+    if must_complete_next_frame && matches!(super::generated_wrappers::release(&e.unity_version), 1 | 2) {
+        // No result is exposed by these overloads, and pre-2.6 frameworks
+        // do not declare AsyncOperation. Preserve the normal frame boundary.
+        queue_load(e, source, additive, true, None)?;
+        return Ok(None);
+    }
     let (obj, op) = e.new_operation(vm, "UnityEngine.AsyncOperation", Operation {
         scene_load: true, ..Operation::default()
     })?;
@@ -421,6 +430,10 @@ fn request(e: &Engine, vm: &mut Runtime, name: &Value, index: i32, additive: boo
 }
 
 fn enqueue_load(e: &Engine, source: SceneSource, additive: bool, must_complete_next_frame: bool, op: isize) -> R<()> {
+    queue_load(e, source, additive, must_complete_next_frame, Some(op))
+}
+
+fn queue_load(e: &Engine, source: SceneSource, additive: bool, must_complete_next_frame: bool, op: Option<isize>) -> R<()> {
     // The public Scene is a value type holding a stable handle. Scripts
     // can cache it immediately after LoadScene and wait on that same
     // handle, before the hierarchy becomes reachable on the next frame.
@@ -599,6 +612,31 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared, binding_spans: Option<&super
         let h = handle_arg(e, vm, &a[0])?;
         request_unload(e, vm, h, false)
     });
+    if e.unity_version.starts_with("5.") {
+        // Before the async overload, all three forms return a synchronous
+        // success flag. Do not allocate an AsyncOperation for these calls.
+        let unload = |e: &Engine, vm: &mut Runtime, h: Option<i32>| {
+            let Some(h) = h else { return Ok(Some(Value::I32(0))); };
+            if !unload_ready(e, h)? { return Ok(Some(Value::I32(0))); }
+            unload_selected(e, vm, h)?;
+            Ok(Some(Value::I32(1)))
+        };
+        on(vm, e, SM, &["INTERNAL_CALL_UnloadScene"], 1, true, move |e, vm, a| {
+            let h = handle_arg(e, vm, &a[0])?;
+            unload(e, vm, Some(h))
+        });
+        for (ty, name) in [(SM, "UnloadSceneNameIndexInternal"), ("UnityEngine.Application", "UnloadLevel")] {
+            on(vm, e, ty, &[name], 2, true, move |e, vm, a| {
+                let name = if a[0].is_null() { String::new() } else { text(vm, &a[0])? };
+                let index = a[1].as_i32()?;
+                let h = e.world()?.scenes.iter().find(|s| {
+                    if name.is_empty() { index >= 0 && s.build_index == index }
+                    else { s.name.eq_ignore_ascii_case(&name) || s.path.eq_ignore_ascii_case(&name) }
+                }).map(|s| s.handle);
+                unload(e, vm, h)
+            });
+        }
+    }
     // 2018.x (name, index, immediately, out success); 2019.x adds
     // UnloadSceneOptions before the out parameter.
     for arity in [4usize, 5] {

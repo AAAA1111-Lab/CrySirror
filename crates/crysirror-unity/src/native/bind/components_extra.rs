@@ -15,6 +15,7 @@ use crate::native::{Engine, R, Shared, host};
 use crysirror_dotnet::clr::{Runtime, Value};
 use glam::{Vec3, Vec4};
 
+mod billboard5;
 mod probe_group55;
 
 fn me(e: &Engine, a: &[Value]) -> R<i32> {
@@ -629,10 +630,52 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
             Ok(None)
         });
     }
-    // The billboard's shader inputs are not produced (assets are not drawn).
-    on(vm, e, BA, &["MakeMaterialProperties"], 2, false, |_, _, _| {
-        Err(host("BillboardAsset.MakeMaterialProperties: billboard rendering is not implemented"))
-    });
+    if e.unity_version.starts_with("5.") {
+        for (method,n) in [("MakePreviewMesh",1),("MakeRenderMesh",1),("MakeRenderMesh",4)] {
+            on(vm,e,BA,&[method],n,false,move |e,_,a|{
+                let id=me(e,a)?;
+                let mesh=e.world()?.id(&a[1])?;
+                let vertices=read_list(e,id,"vertices",2)?;
+                let indices=read_list(e,id,"indices",1)?;
+                let dimensions=props::with_fields(e,id,|f,_| ["width","height","bottom"].map(|k|props::num(props::field(f,k)).unwrap_or(0.) as f32))?;
+                let params = if n==4 {
+                    Some(Vec4::new(a[2].as_f32()?,a[3].as_f32()?,a[4].as_f32()?,0.))
+                }else{None};
+                let geometry=billboard5::make(&vertices,&indices,dimensions,method=="MakePreviewMesh",params)?;
+                e.gfx()?.store_mesh(mesh,geometry);
+                Ok(None)
+            });
+        }
+    }
+    if e.unity_version.starts_with("5.") {
+        let instance = e.unity_version.starts_with("5.0.") || e.unity_version.starts_with("5.1.");
+        let legacy = instance || e.unity_version.starts_with("5.2.");
+        on(vm, e, BA, &["MakeMaterialProperties"], if instance { 5 } else { 2 }, false, move |e, vm, a| {
+            let id = me(e, a)?;
+            let ptr = super::renderer::block(e, vm, &a[1])?.0;
+            let camera = e.world()?.id(&a[2])?;
+            let camera_to_world = super::camera::view(e, camera)?.world_to_camera.inverse();
+            let images = read_list(e, id, "imageTexCoords", 4)?;
+            let (dimensions, rotated) = props::with_fields(e, id, |f, _| {
+                let rotated = match f.get("rotated") {
+                    Some(managed::Value::Array(items)) => items.iter().map(|v| props::num(Some(v)).unwrap_or(0.) != 0.).collect(),
+                    Some(managed::Value::Bytes(items)) => items.iter().map(|&v| v != 0).collect(),
+                    _ => Vec::new(),
+                };
+                (["width", "height", "bottom"].map(|k| props::num(f.get(k)).unwrap_or(0.) as f32), rotated)
+            })?;
+            let scale = if instance {
+                Some(Vec4::new(a[3].as_f32()?, a[4].as_f32()?, a[5].as_f32()?, 0.))
+            } else { None };
+            let block = billboard5::properties(camera_to_world, dimensions, &images, &rotated, legacy, scale)?;
+            e.native_set(ptr, super::values::NativeValue::Block(block))?;
+            Ok(None)
+        });
+    } else {
+        on(vm, e, BA, &["MakeMaterialProperties"], 2, false, |_, _, _| {
+            Err(host("BillboardAsset.MakeMaterialProperties: unsupported shader property layout"))
+        });
+    }
     super::substance::install(vm, e);
     let _ = Vec4::ZERO;
 }

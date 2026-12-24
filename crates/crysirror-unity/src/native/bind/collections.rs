@@ -7,6 +7,7 @@ use crysirror_dotnet::clr::{Runtime, Value};
 use std::collections::{HashMap, HashSet};
 
 mod tracked;
+mod safety56;
 pub(super) use tracked::read_mesh_source;
 
 const TEMP: i32 = 2;
@@ -17,6 +18,7 @@ const PERSISTENT: i32 = 4;
 pub(crate) struct Allocations {
     labels: HashMap<usize, i32>,
     temporary: HashSet<usize>,
+    safety56: safety56::Pool,
     tracked_persistent: HashSet<usize>,
 }
 
@@ -179,21 +181,25 @@ pub(crate) fn install(vm: &mut Runtime, engine: &Shared) {
         let ty = vm.type_of_object(&a[0])?.ok_or_else(|| host("SizeOfStruct requires a type"))?;
         Ok(Some(Value::I32(vm.unmanaged_size(&ty)?.unwrap_or(0) as i32)))
     });
-    // AtomicSafetyHandle is the editor's container safety system; the
-    // player has no checks: handles are created valid and checks pass.
-    const ASH: &str = "UnityEngine.AtomicSafetyHandle";
-    on(vm, engine, ASH, &["Create_Injected"], 1, true, |e, vm, a| {
-        static NEXT: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0x4153_0000);
-        let node = NEXT.fetch_add(16, std::sync::atomic::Ordering::Relaxed);
-        let v = super::text::make_struct(e, vm, ASH, &[("versionNode", Value::NativeInt(node)), ("version", Value::I32(1))])?;
-        crate::native::math::put(vm, &a[0], v)?;
-        Ok(None)
-    });
-    on(vm, engine, ASH, &[
-        "Release_Injected", "CheckDeallocateAndThrow_Injected", "CheckGetSecondaryDataPointerAndThrow_Injected",
-        "CheckReadAndThrowNoEarlyOut_Injected", "CheckWriteAndBumpSecondaryVersion_Injected", "CheckWriteAndThrowNoEarlyOut_Injected",
-        "EnforceAllBufferJobsHaveCompletedAndRelease_Injected", "PrepareUndisposable", "UseSecondaryVersion",
-    ], 1, true, |_, _, _| Ok(None));
+    if engine.unity_version.starts_with("5.6.") {
+        safety56::install(vm, engine);
+    } else {
+        // AtomicSafetyHandle is the editor's container safety system; the
+        // player has no checks: handles are created valid and checks pass.
+        const ASH: &str = "UnityEngine.AtomicSafetyHandle";
+        on(vm, engine, ASH, &["Create_Injected"], 1, true, |e, vm, a| {
+            static NEXT: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0x4153_0000);
+            let node = NEXT.fetch_add(16, std::sync::atomic::Ordering::Relaxed);
+            let v = super::text::make_struct(e, vm, ASH, &[("versionNode", Value::NativeInt(node)), ("version", Value::I32(1))])?;
+            crate::native::math::put(vm, &a[0], v)?;
+            Ok(None)
+        });
+        on(vm, engine, ASH, &[
+            "Release_Injected", "CheckDeallocateAndThrow_Injected", "CheckGetSecondaryDataPointerAndThrow_Injected",
+            "CheckReadAndThrowNoEarlyOut_Injected", "CheckWriteAndBumpSecondaryVersion_Injected", "CheckWriteAndThrowNoEarlyOut_Injected",
+            "EnforceAllBufferJobsHaveCompletedAndRelease_Injected", "PrepareUndisposable", "UseSecondaryVersion",
+        ], 1, true, |_, _, _| Ok(None));
+    }
     on(vm, engine, TY, &["MemCmp"], 3, true, |_, vm, a| {
         let (left, right, length) = (
             a[0].as_native_int()? as usize,

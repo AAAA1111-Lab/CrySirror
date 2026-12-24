@@ -168,6 +168,16 @@ pub(crate) fn renderer_mesh(e: &Engine, vm: &mut Runtime, renderer: i32) -> R<Op
         let o = w.obj(renderer)?;
         (o.class, w.owner(renderer)?)
     };
+    if class == 161 {
+        let cloth = {
+            let w = e.world()?;
+            w.go(go)?.components.iter().copied().find(|&id| w.obj(id).is_ok_and(|o| o.class == 160))
+        };
+        return match cloth {
+            Some(id) => props::object_id(e, vm, id, "m_Mesh"),
+            None => Ok(None),
+        };
+    }
     if class == CLASS_SKINNED_MESH_RENDERER {
         return props::object_id(e, vm, renderer, "m_Mesh");
     }
@@ -633,7 +643,7 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     }
     on(vm, e, PB, &["get_isEmpty"], 0, false, move |e, vm, a| {
         let (_, b) = block(e, vm, &a[0])?;
-        Ok(Some(Value::I32(i32::from(b.floats.is_empty() && b.colors.is_empty() && b.textures.is_empty() && b.matrices.is_empty()
+        Ok(Some(Value::I32(i32::from(b.compute_buffers.is_empty() && b.floats.is_empty() && b.colors.is_empty() && b.textures.is_empty() && b.matrices.is_empty()
             && (!typed_old_arrays || b.legacy_block_arrays.is_empty())))))
     });
     let float_set: &[&str] = if legacy_block { &["SetFloat"] } else { &["SetFloatImpl"] };
@@ -756,7 +766,15 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         install_arrays(vm, e, PB, ArrayOwner::Block);
     }
     install_arrays(vm, e, "UnityEngine.Material", ArrayOwner::Material);
-    on(vm, e, PB, &["SetBufferImpl"], 2, false, |_, _, _| Ok(None));
+    // In 5.4.6f3 (37bca0) a null/disposed buffer writes an explicit
+    // zero buffer ID to the property sheet, overriding inherited values.
+    let buffer_set: &[&str] = if legacy_block { &["SetBuffer"] } else { &["SetBufferImpl"] };
+    on(vm, e, PB, buffer_set, 2, false, |e, vm, a| {
+        let (p, mut data) = block(e, vm, &a[0])?;
+        data.compute_buffers.insert(a[1].as_i32()?, super::compute::binding_id(e, vm, &a[2])?);
+        e.native_set(p, NativeValue::Block(data))?;
+        Ok(None)
+    });
     on(vm, e, PB, &["SetConstantBufferImpl"], 4, false, |_, _, _| Ok(None));
     // (block, source array, source start, destination start, count): the
     // per-instance probe arrays instanced shaders read.

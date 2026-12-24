@@ -227,6 +227,7 @@ fn reset_draw_state(e: &Engine, depth: i32) -> R<()> {
     g.depth = depth;
     g.matrix = Mat4::IDENTITY;
     g.clips.clear();
+    g.transforms.clear();
     g.scissor = None;
     g.gui_material = false;
     Ok(())
@@ -255,13 +256,24 @@ fn run_script(e: &Engine, vm: &mut Runtime, id: i32) -> R<bool> {
 
 /// GUI point (top-left origin, current clip space) to bottom-left screen pixels.
 fn to_screen(g: &Gui, h: f32, p: Vec2) -> Vec2 {
-    let offset = g.clips.last().map_or(Vec2::ZERO, |c| Vec2::new(c[0], c[1]));
-    let q = g.matrix.transform_point3((p + offset).extend(0.0));
+    let q = if g.transforms.is_empty() {
+        let offset = g.clips.last().map_or(Vec2::ZERO, |c| Vec2::new(c[0], c[1]));
+        g.matrix.transform_point3((p + offset).extend(0.0))
+    } else {
+        g.object_matrix().transform_point3(p.extend(0.0))
+    };
     Vec2::new(q.x, h - q.y)
 }
 
 /// The innermost GUIClip rect in bottom-left screen pixels.
 fn clip_rect(g: &Gui, h: f32) -> Option<Clip> {
+    if let Some(t) = g.transforms.last() {
+        if t.depth == g.clips.len() { return None; }
+        let c = g.clips.last()?;
+        let lo = to_screen(g, h, Vec2::ZERO);
+        let hi = to_screen(g, h, Vec2::new(c[2],c[3]));
+        return Some([lo.x.min(hi.x),lo.y.min(hi.y),lo.x.max(hi.x),lo.y.max(hi.y)]);
+    }
     let c = g.scissor.as_ref().or(g.clips.last())?;
     let a = g.matrix.transform_point3(Vec3::new(c[0], c[1], 0.0));
     let b = g.matrix.transform_point3(Vec3::new(c[0] + c[2], c[1] + c[3], 0.0));
@@ -309,6 +321,41 @@ pub(crate) fn nine_slice(g: &Gui, h: f32, r: [f32; 4], uv: [f32; 4], border: [i3
     out
 }
 
+// Clip in each mask's own coordinates, including rotated and sheared
+// masks. Transforming a screen-space bounding box leaks pixels at corners.
+fn transformed_clip(g: &Gui, h: f32, mut p: Vec<Corner>) -> Vec<Corner> {
+    for t in &g.transforms {
+        let [x, y, w, d] = t.rect;
+        if !(w > 0. && d > 0.) || t.clip.determinant() == 0. {
+            return Vec::new();
+        }
+        let inverse = t.clip.inverse();
+        for v in &mut p {
+            v.p = inverse
+                .transform_point3(Vec3::new(v.p.x, h - v.p.y, 0.))
+                .truncate();
+        }
+        p = clip_polygon(p, [x, y, x + w, y + d]);
+        for v in &mut p {
+            let q = t.clip.transform_point3(v.p.extend(0.));
+            v.p = Vec2::new(q.x, h - q.y);
+        }
+    }
+    p
+}
+
+pub(super) fn hit(g: &Gui, h: f32, mouse: Vec2, rect: [f32; 4]) -> bool {
+    let p = Vec3::new(mouse.x, h - mouse.y, 0.);
+    let inside =
+        |p: Vec3, [x, y, w, d]: [f32; 4]| p.x >= x && p.y >= y && p.x < x + w && p.y < y + d;
+    let m = g.object_matrix();
+    m.determinant() != 0.
+        && inside(m.inverse().transform_point3(p), rect)
+        && g.transforms.iter().all(|t| {
+            t.clip.determinant() != 0. && inside(t.clip.inverse().transform_point3(p), t.rect)
+        })
+}
+
 fn record(g: &mut Gui, h: f32, texture: Option<i32>, polys: Vec<Vec<Corner>>) {
     let clip = clip_rect(g, h);
     let polys: Vec<Vec<Corner>> = polys
@@ -317,6 +364,7 @@ fn record(g: &mut Gui, h: f32, texture: Option<i32>, polys: Vec<Vec<Corner>>) {
             Some(c) => clip_polygon(p, c),
             None => p,
         })
+        .map(|p| transformed_clip(g,h,p))
         .filter(|p| p.len() >= 3)
         .collect();
     if !polys.is_empty() {
@@ -730,9 +778,7 @@ pub(super) fn control_flags(e: &Engine, rect: [f32; 4], id: i32) -> R<(bool, boo
     let h = screen_height(e);
     let mouse = e.input()?.mouse;
     let g = gui(e)?;
-    let offset = g.clips.last().map_or(Vec2::ZERO, |c| Vec2::new(c[0], c[1]));
-    let local = g.matrix.inverse().transform_point3(Vec3::new(mouse.x, h - mouse.y, 0.0)).truncate() - offset;
-    let inside = local.x >= rect[0] && local.y >= rect[1] && local.x < rect[0] + rect[2] && local.y < rect[1] + rect[3];
+    let inside = hit(&g, h, mouse, rect);
     Ok((inside && (g.hot == 0 || g.hot == id), g.hot == id, g.keyboard == id))
 }
 
@@ -956,6 +1002,12 @@ pub(crate) fn parts(draws: &[Draw], screen: Vec2, label: &str) -> Vec<crate::nat
 #[cfg(test)]
 pub(crate) mod test_hooks {
     use super::*;
+
+    pub(crate) fn clipped_quad(e:&Engine,rect:[f32;4],point:Vec2)->R<(Vec<Vec2>,bool)> {
+        let g=gui(e)?;
+        let q=quad(&g,100.,rect,[0.,0.,1.,1.],Vec4::ONE);
+        Ok((transformed_clip(&g,100.,q).into_iter().map(|v|v.p).collect(),hit(&g,100.,point,rect)))
+    }
 
     /// Run `f` as the OnGUI body of a script with instance id 0 through a
     /// Layout and a Repaint pass.

@@ -120,7 +120,11 @@ pub(crate) fn name(id: i32) -> Option<&'static str> {
         157 => "LightmapSettings",
         158 => "WebCamTexture",
         159 => "EditorSettings",
+        // Unity 3.4.2 standalone GetClassID RVAs 9ced0, fb090, be060.
+        160 => "InteractiveCloth",
+        161 => "ClothRenderer",
         162 => "EditorUserSettings",
+        163 => "SkinnedCloth",
         164 => "AudioReverbFilter",
         165 => "AudioHighPassFilter",
         166 => "AudioChorusFilter",
@@ -255,8 +259,38 @@ pub(crate) fn is_component(id: i32) -> bool {
         id,
         2 | 4 | 8 | 12 | 15 | 20 | 23 | 25 | 26 | 33 | 45 | 50 | 53..=61 | 64..=70 | 75 | 76 | 81 | 82 | 87 | 88 | 92 | 95
             | 96 | 102 | 108 | 111 | 114 | 119..=125 | 131 | 132 | 135..=138 | 143..=146 | 148 | 154
-            | 164..=170 | 180..=183 | 191..=193 | 195 | 198 | 199 | 205 | 208 | 210 | 212
+            | 160 | 161 | 163..=170 | 180..=183 | 191..=193 | 195 | 198 | 199 | 205 | 208 | 210 | 212
             | 215 | 218 | 220 | 222..=225 | 227 | 229..=235 | 246..=257 | 259 | 320 | 328
             | 330 | 331 | 1971053207 | 2083052967
     )
+}
+
+// Format-5 sharedassets.assets type tree: class 150 has m_GameObject,
+// m_Enabled, m_Verts, lattice dimensions and spring parameters. Later
+// releases reuse the number for the non-component PreloadData.
+pub(crate) const LATTICE: &str = "UnityEngine.GooLattice";
+// 68 and 77 come from the 1.6.1 format-5 component trees. The
+// EulerRotationMotor class registration at 0x6ec2f uses id 0x8b.
+pub(crate) const EARLY_COMPONENTS: &[(i32, &str)] = &[
+    (68, "UnityEngine.ShaderLayer"),
+    (77, "UnityEngine.GooballCollider"),
+    (139, "UnityEngine.EulerRotationMotor"),
+    (150, LATTICE),
+];
+
+pub(crate) fn early_component(version: &str, id: i32) -> Option<&'static str> {
+    // DirectorPlayer::RegisterClass 5.2 bb790, 5.3 142920, 5.4 158d30,
+    // 5.5 d2c90. Later PlayableDirector reuses this class ID.
+    if id == 320 && ["5.2.", "5.3.", "5.4.", "5.5."].iter().any(|v| version.starts_with(v)) {
+        return Some("UnityEngine.Experimental.Director.DirectorPlayer");
+    }
+    if version.starts_with("2019.1.") || version.starts_with("2019.2.") {
+        return match id {
+            2058629509 => Some("UnityEngine.Experimental.VFX.VisualEffectAsset"),
+            2083052967 => Some("UnityEngine.Experimental.VFX.VisualEffect"),
+            _ => None,
+        };
+    }
+    if !version.starts_with("1.") { return None; }
+    EARLY_COMPONENTS.iter().find(|row| row.0 == id).map(|row| row.1)
 }

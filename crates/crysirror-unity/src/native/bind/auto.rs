@@ -40,8 +40,10 @@ pub(crate) const BUILD_SETTINGS: &str = "crysirror:BuildSettings";
 /// Serialized settings object behind a static class.
 fn settings_class(ty: &str) -> Option<i32> {
     Some(match ty {
-        "UnityEngine.Rendering.SplashScreen" => 129,
+        "UnityEngine.Rendering.SplashScreen" | "UnityEngine.PlayerSettings" => 129,
         super::framework18::CONNECT => 310,
+        "UnityEngine.Advertisements.UnityAdsManager" => 292,
+        "UnityEngine.Analytics.UnityAnalyticsManager" => 303,
         "UnityEngine.RenderSettings" => 104,
         "UnityEngine.QualitySettings" => 47,
         "UnityEngine.Physics" => 55,
@@ -117,6 +119,15 @@ impl Engine {
     }
 }
 
+// In Mono 3.0/3.1 inventory runs the matching core library can be
+// absent. Resolve direct base TypeRefs from the actual Unity TypeDef
+// without constructing a System.Enum or System.ValueType type handle.
+fn direct_base(vm: &Runtime, ty: &TypeHandle, expected: &str) -> bool {
+    let Ok(a) = vm.assembly(ty.assembly) else { return false };
+    a.type_def(ty.token).ok().and_then(|d| d.extends)
+        .and_then(|parent| a.type_name(parent).ok()).is_some_and(|n| n == expected)
+}
+
 fn kind_of(e: &Engine, vm: &mut Runtime, ty: &TypeHandle) -> Option<Kind> {
     let name = vm.type_name(ty).ok()?;
     Some(match name.as_str() {
@@ -138,11 +149,11 @@ fn kind_of(e: &Engine, vm: &mut Runtime, ty: &TypeHandle) -> Option<Kind> {
         "UnityEngine.Vector2Int" => Kind::Struct("UnityEngine.Vector2Int"),
         "UnityEngine.Vector3Int" => Kind::Struct("UnityEngine.Vector3Int"),
         _ => {
-            if vm.enum_underlying(ty).ok().flatten().is_some() {
+            if vm.enum_underlying(ty).ok().flatten().is_some() || direct_base(vm, ty, "System.Enum") {
                 Kind::Int
             } else if e.derives(vm, ty, "UnityEngine.Object").unwrap_or(false) {
                 Kind::Object
-            } else if name.starts_with("UnityEngine.") && vm.value_type_handle(ty).unwrap_or(false) && composite_fields(e, vm, &name).is_some() {
+            } else if name.starts_with("UnityEngine.") && (vm.value_type_handle(ty).unwrap_or(false) || direct_base(vm, ty, "System.ValueType")) && composite_fields(e, vm, &name).is_some() {
                 Kind::Composite(Box::leak(name.into_boxed_str()))
             } else {
                 return None;
@@ -243,7 +254,7 @@ fn composite_fields(e: &Engine, vm: &mut Runtime, name: &str) -> Option<Vec<(cry
             "System.Single" => Kind::Float,
             "System.Double" => Kind::Double,
             "System.Int32" | "System.UInt32" | "System.Int16" | "System.UInt16" | "System.Byte" => Kind::Int,
-            _ if vm.enum_underlying(&ty).ok().flatten().is_some() => Kind::Int,
+            _ if vm.enum_underlying(&ty).ok().flatten().is_some() || direct_base(vm, &ty, "System.Enum") => Kind::Int,
             _ => return None,
         };
         out.push((f.clone(), plain(&def.name), kind));
@@ -253,12 +264,17 @@ fn composite_fields(e: &Engine, vm: &mut Runtime, name: &str) -> Option<Vec<(cry
 
 fn composite_get(e: &Engine, vm: &mut Runtime, name: &str, raw: Option<&managed::Value>) -> R<Value> {
     let layout = e.layouts.get(vm, name)?;
-    let Value::Struct(mut s) = vm.default_value(&layout.ty)? else { return Err(host(format!("{name} layout"))) };
+    let mut s = match vm.default_value(&layout.ty) {
+        Ok(Value::Struct(s)) => s,
+        _ if direct_base(vm, &layout.ty, "System.ValueType") => Box::new(crysirror_dotnet::clr::value::StructValue::new(layout.ty)),
+        _ => return Err(host(format!("{name} layout"))),
+    };
     let fields = composite_fields(e, vm, name).ok_or_else(|| host(format!("{name} fields")))?;
-    let Some(managed::Value::Struct(src)) = raw else { return Ok(Value::Struct(s)) };
+    let empty = Fields::default();
+    let src = match raw { Some(managed::Value::Struct(src)) => src, _ => &empty };
     for (handle, key, kind) in fields {
-        let Some(v) = src.0.iter().find(|(n, _)| plain(n) == key).map(|(_, v)| v) else { continue };
-        let n = props::num(Some(v)).unwrap_or(0.0);
+        let v = src.0.iter().find(|(n, _)| plain(n) == key).map(|(_, v)| v);
+        let n = props::num(v).unwrap_or(0.0);
         s.fields.insert(handle, match kind {
             Kind::Bool => Value::I32(i32::from(n != 0.0)),
             Kind::Float => Value::F32(n as f32),
@@ -289,7 +305,7 @@ fn composite_set(e: &Engine, vm: &mut Runtime, name: &str, old: Option<&managed:
     Ok(managed::Value::Struct(out))
 }
 
-fn path_for(ty: &str, prop: &str, f: &Fields) -> String {
+pub(super) fn path_for(ty: &str, prop: &str, f: &Fields) -> String {
     if let Some(a) = alias(ty, prop) {
         return a.to_owned();
     }

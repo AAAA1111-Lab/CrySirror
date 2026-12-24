@@ -167,6 +167,38 @@ fn prepare(e: &Engine, vm: &mut Runtime, id: i32) -> R<bool> {
     Ok(true)
 }
 
+pub(super) fn emit_single(e: &Engine, vm: &mut Runtime, id: i32, item: &Value) -> R<()> {
+    let scripted = prepare(e, vm, id)?;
+    let frame = particle_io_frame(e, vm, id)?.ok_or_else(||host("particle system has no frame"))?;
+    let v = crate::native::math::deref(vm, item)?;
+    let spin = field(vm, &v, "m_AngularVelocity").and_then(f32_arg).unwrap_or_default();
+    let Some(mut p) = from_unity_in_frame(e, vm, &frame, &v, 0)? else {return Ok(())};
+    if scripted {
+        let now = elapsed(e, id)?;
+        let mut state = e.particles()?;
+        let sim = state.scripted.get_mut(&id).ok_or_else(||host("particle system removed"))?;
+        sim.step(now)?;
+        if sim.particles.len() < sim.emitter.spec.capacity as usize {
+            p.id = sim.next;
+            sim.next = sim.next.wrapping_add(1);
+            sim.particles.push(Entry {size:p.size, color:p.color, particle:p, spin:-spin});
+        }
+    } else {
+        let mut list = live(e, id)?;
+        let max = props::get_num(e, id, "InitialModule.maxNumParticles", 1000.)? as usize;
+        if list.len() < max {
+            p.id = list.iter().map(|p| p.id).max().map_or(0, |n| n.wrapping_add(1));
+            list.push(p);
+            let restarts = playback(e, id)?.restarts;
+            let mut s = e.particles()?;
+            s.explicit_revision += 1;
+            let rev = s.explicit_revision;
+            s.explicit.insert(id, (restarts, rev, list));
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn emit(e: &Engine, vm: &mut Runtime, id: i32, params: &Value, count: i32) -> R<bool> {
     if count <= 0 {
         return Ok(true);

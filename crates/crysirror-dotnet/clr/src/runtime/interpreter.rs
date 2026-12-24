@@ -18,6 +18,14 @@ pub(super) enum Step {
     },
 }
 
+fn pointer_local(body: &MethodBody, index: usize) -> bool {
+    let Some(mut ty) = body.locals.get(index) else { return false };
+    while let TypeSig::Pinned(inner) | TypeSig::Modified { ty: inner, .. } = ty {
+        ty = inner;
+    }
+    matches!(ty, TypeSig::Ptr(_))
+}
+
 /// Decode instruction boundaries before execution, including branch operands.
 /// A decoded instruction may still be unsupported; execution reports it explicitly.
 pub(super) fn validate_code(body: &MethodBody) -> Result<HashSet<usize>> {
@@ -202,6 +210,20 @@ impl Runtime {
     }
     fn u32(&mut self, id: u64) -> Result<u32> {
         Ok(u32::from_le_bytes(self.read(id)?))
+    }
+    // Old mcs emits stloc T* straight from a pinned byte&. Roslyn emits
+    // conv.u first. In either case ldobj/stobj must address the whole T
+    // through the frame-owned pin, not the first byte of the fixed buffer.
+    fn store_local(&mut self, id: u64, index: usize) -> Result<()> {
+        let mut value = self.pop(id)?;
+        if let Value::ByRef(address) = &value
+            && pointer_local(&self.frame(id)?.body, index)
+        {
+            value = Value::NativeInt(self.byref_to_native(address)? as isize);
+        }
+        *self.frame_mut(id)?.locals.get_mut(index)
+            .ok_or_else(|| invalid("invalid local store"))? = value;
+        Ok(())
     }
     fn pop(&mut self, id: u64) -> Result<Value> {
         self.frame_mut(id)?
@@ -862,15 +884,7 @@ impl Runtime {
                     .ok_or_else(|| invalid("invalid local index"))?;
                 self.push(id, v)?;
             }
-            0x0a..=0x0d => {
-                let v = self.pop(id)?;
-                let slot = self
-                    .frame_mut(id)?
-                    .locals
-                    .get_mut((op - 0xa) as usize)
-                    .ok_or_else(|| invalid("invalid local index"))?;
-                *slot = v;
-            }
+            0x0a..=0x0d => self.store_local(id, (op - 0x0a) as usize)?,
             0x0e..=0x13 | 0xfe09..=0xfe0e => {
                 let index = if op >= 0xfe00 {
                     usize::from(operand!(u16, u16))
@@ -920,14 +934,7 @@ impl Runtime {
                         }
                         self.push(id, Value::ByRef(ManagedByRef::Local { frame: id, index }))?;
                     }
-                    5 => {
-                        let v = self.pop(id)?;
-                        *self
-                            .frame_mut(id)?
-                            .locals
-                            .get_mut(index)
-                            .ok_or_else(|| invalid("invalid local store"))? = v;
-                    }
+                    5 => self.store_local(id, index)?,
                     _ => unreachable!(),
                 }
             }

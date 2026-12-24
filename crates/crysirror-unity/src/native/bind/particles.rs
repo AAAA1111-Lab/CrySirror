@@ -635,6 +635,11 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         emit(e, id, a[1].as_i32()?)?;
         Ok(None)
     });
+    on(vm, e, PS, &["Internal_Emit"], 1, false, |e, vm, a| {
+        let id = e.world()?.id(&a[0])?;
+        script::emit_single(e, vm, id, &a[1])?;
+        Ok(None)
+    });
     on(vm, e, PS, &["Internal_EmitOld"], 1, false, |e, _, a| {
         let id = e.world()?.id(&a[0])?;
         report_params(e)?;
@@ -657,6 +662,12 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
             vm.list_assign(*list, Vec::new())?;
         }
         Ok(Some(Value::I32(0)))
+    });
+    on(vm, e, "UnityEngine.ParticleCollisionEvent", &["InstanceIDToCollider"], 1, true, |e, _, a| {
+        let id = a[0].as_i32()?;
+        let w = e.world()?;
+        let collider = w.objects.get(&id).filter(|o| super::physics::geometry::collider_class(o.class));
+        Ok(Some(w.wrapper_opt(collider.map(|_| id))))
     });
     on(vm, e, "UnityEngine.ParticleCollisionEvent", &["InstanceIDToColliderComponent"], 1, true, |e, _, a| {
         let id = a[0].as_i32()?;
@@ -969,10 +980,12 @@ fn to_unity_in_frame(e: &Engine, vm: &mut Runtime, layout: &crate::native::math:
         let v = match name.as_str() {
             "m_Position" => e.layouts.new_vec3(vm, position)?,
             "m_Velocity" => e.layouts.new_vec3(vm, velocity)?,
+            "m_Size" => Value::F32(p.size[0]),
+            "m_Rotation" if e.unity_version.starts_with("4.") => Value::F32(-p.rotation),
             "m_StartSize" => e.layouts.new_vec3(vm, glam::Vec3::new(p.size[0], p.size[1], p.size[0]))?,
             "m_Rotation" => e.layouts.new_vec3(vm, glam::Vec3::new(0., 0., -p.rotation))?,
             "m_AxisOfRotation" => e.layouts.new_vec3(vm, glam::Vec3::Z)?,
-            "m_StartColor" => e.layouts.make(vm, "UnityEngine.Color32", &[gamma(p.color[0]), gamma(p.color[1]), gamma(p.color[2]), (p.color[3].clamp(0., 1.) * 255.).round()])?,
+            "m_Color" | "m_StartColor" => e.layouts.make(vm, "UnityEngine.Color32", &[gamma(p.color[0]), gamma(p.color[1]), gamma(p.color[2]), (p.color[3].clamp(0., 1.) * 255.).round()])?,
             "m_RandomSeed" => Value::I32(p.id as u32 as i32),
             "m_Lifetime" => Value::F32((p.lifetime - p.age).max(0.)),
             "m_StartLifetime" => Value::F32(p.lifetime),
@@ -1003,9 +1016,11 @@ fn from_unity_in_frame(e: &Engine, vm: &mut Runtime, published: &Published, item
     let vec = |vm: &mut Runtime, n: &str| fields.get(n).map(|v| e.layouts.vec3(vm, v)).transpose().map(|v| v.unwrap_or(glam::Vec3::ZERO));
     let position = engine_point(published, vec(vm, "m_Position")?, true);
     let velocity = engine_point(published, vec(vm, "m_Velocity")?, false);
-    let size = vec(vm, "m_StartSize")?;
-    let rotation = vec(vm, "m_Rotation")?;
-    let color = match fields.get("m_StartColor") { Some(v) => e.layouts.read(vm, "UnityEngine.Color32", v)?, None => vec![255.; 4] };
+    let size = if fields.contains_key("m_Size") {glam::Vec3::splat(num("m_Size"))} else {vec(vm, "m_StartSize")?};
+    let rotation = if matches!(fields.get("m_Rotation"), Some(Value::F32(_))) {
+        glam::Vec3::Z * num("m_Rotation")
+    } else {vec(vm, "m_Rotation")?};
+    let color = match fields.get("m_StartColor").or_else(|| fields.get("m_Color")) { Some(v) => e.layouts.read(vm, "UnityEngine.Color32", v)?, None => vec![255.; 4] };
     let to_linear = |c: f32| {
         let c = c / 255.;
         if linear { if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) } } else { c }

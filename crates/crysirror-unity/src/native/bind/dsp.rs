@@ -653,7 +653,9 @@ pub(crate) fn mix(e: &Engine, vm: &mut Runtime) -> R<()> {
 }
 
 pub(super) fn install(vm: &mut Runtime, e: &Shared) {
-    if e.unity_version != "2019.4.9f1" {
+    // From 2019.2 the Handle and execution node are the same 64-bit
+    // layouts. 2019.1 used Unity.Experimental.Audio with a different ABI.
+    if !matches!(e.unity_version.rsplit_once('.').map(|v| v.0), Some("2019.2" | "2019.3" | "2019.4")) {
         return;
     }
     const MEM: &str = "Unity.Audio.AudioMemoryManager";
@@ -848,6 +850,9 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
         Ok(None)
     });
     on(vm, e, GRAPH, &["Internal_ScheduleGraph_Injected"], 5, true, |e, vm, a| {
+        // 2019.2's injected wrapper passes int32*& here, later versions
+        // pass int32*. Resolve the actual pointer before scheduling.
+        let _children = math::deref(vm, &a[3])?.as_native_int()?;
         let (nodes, count, dependencies) = (a[1].as_native_int()? as usize, a[2].as_i32()?.max(0) as usize, a[4].as_native_int()? as usize);
         for k in 0..count {
             let n = vm.read_native(nodes + 48 * k, 48)?;
@@ -1115,4 +1120,46 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
         }
         Ok(None)
     });
+}
+
+#[test]
+#[ignore = "UNITY_MODULES_2019 and UNITY_TEST_VERSION for 2019.2–4"]
+fn managed_2019_dsp_graph_clock_and_buffer() -> anyhow::Result<()> {
+    use crysirror_dotnet::clr::value::ManagedByRef;
+    let dir = std::path::PathBuf::from(std::env::var("UNITY_MODULES_2019")?);
+    let mut vm = Runtime::with_game_config(Default::default());
+    for name in ["mscorlib", "UnityEngine.CoreModule"] {
+        vm.load_assembly(&std::fs::read(dir.join(format!("{name}.dll")))?)?;
+    }
+    let module = vm.load_assembly(&std::fs::read(dir.join("UnityEngine.DSPGraphModule.dll"))?)?;
+    let e = crate::native::session::empty_engine(&std::env::var("UNITY_TEST_VERSION")?, [64, 64]);
+    crate::native::bind::install(&mut vm, &e);
+    let ty = vm.find_type(module, "Unity.Audio.Handle")?;
+    let initial = vm.default_value(&ty)?;
+    let handle = vm.box_value(initial, &ty)?.as_object()?;
+    let _root = vm.root(handle)?;
+    let call = |vm: &mut Runtime, method: &str, args: &[Value]| {
+        let mut a = vec![Value::ByRef(ManagedByRef::Boxed(handle))];
+        a.extend_from_slice(args);
+        vm.invoke_static(module, "Unity.Audio.DSPGraphInternal", method, &a)
+    };
+    call(&mut vm, "Internal_CreateDSPGraph", &[Value::I32(2), Value::I32(2), Value::I32(32), Value::I32(48000)])?;
+    let clock = |vm: &mut Runtime| call(vm, "Internal_GetDSPClock", &[]);
+    assert_eq!(clock(&mut vm)?, Some(Value::I64(0)));
+    assert!(call(&mut vm, "Internal_BeginMix", &[Value::I32(8), Value::I32(3)]).is_err());
+    assert_eq!(clock(&mut vm)?, Some(Value::I64(0)));
+    call(&mut vm, "Internal_BeginMix", &[Value::I32(8), Value::I32(2)])?;
+    assert_eq!(clock(&mut vm)?, Some(Value::I64(8)));
+    let dst = vm.allocate_domain_storage(80, 16)?;
+    vm.write_native(dst, &[0xA5; 80])?;
+    let read = |vm: &mut Runtime, n| call(vm, "Internal_ReadMix", &[Value::NativeInt(dst as isize), Value::I32(n)]);
+    assert!(read(&mut vm, 9).is_err());
+    assert_eq!(vm.read_native(dst, 80)?, [0xA5; 80]);
+    read(&mut vm, 8)?;
+    assert_eq!(vm.read_native(dst, 64)?, [0; 64]);
+    assert_eq!(vm.read_native(dst + 64, 16)?, [0xA5; 16]);
+    vm.release_domain_storage(dst)?;
+    call(&mut vm, "Internal_DisposeDSPGraph", &[])?;
+    assert!(clock(&mut vm).is_err());
+    Ok(())
 }

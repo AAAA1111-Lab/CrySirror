@@ -216,6 +216,10 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
         legacy17::install(vm, e);
         return;
     }
+    if matches!(e.unity_version.as_str(), "5.2.5f1" | "5.3.8f2" | "5.4.6f3" | "5.5.6f1") {
+        legacy17::install_queue(vm, e);
+        return;
+    }
     if legacy19::enabled(e) {
         legacy19::install(vm, e);
         return;

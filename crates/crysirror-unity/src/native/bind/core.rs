@@ -213,6 +213,20 @@ fn create_attached_component(e: &Engine, vm: &mut Runtime, go: i32, ty: &TypeHan
     let class = if is_script {
         lifecycle::register_script_order(e, vm, ty, 0)?;
         world::CLASS_MONO_BEHAVIOUR
+    } else if classes::early_component(&e.unity_version, 320) == Some(name.as_str()) {
+        320
+    } else if name == "UnityEngine.Experimental.VFX.VisualEffect"
+        && classes::early_component(&e.unity_version, 2083052967) == Some(name.as_str())
+    {
+        2083052967
+    } else if e.unity_version.starts_with("1.") && name == "UnityEngine.LodMeshFilter" {
+        // 1.6.1 0xc0232 registers MeshFilter with class 0x21 and
+        // redirects the old LodMesh property and pointer type.
+        33
+    } else if e.unity_version.starts_with("1.")
+        && let Some(&(id, _)) = classes::EARLY_COMPONENTS.iter().find(|row| row.1 == name)
+    {
+        id
     } else {
         class_by_managed(&name).ok_or_else(|| host(format!("AddComponent: {name} is not a component class")))?
     };
@@ -336,7 +350,7 @@ fn component_array(e: &Engine, vm: &mut Runtime, ids: &[i32], element: TypeHandl
     Ok(Value::Object(vm.new_array(element, values)?))
 }
 
-fn set_behaviour_enabled(
+pub(super) fn set_behaviour_enabled(
     e: &Engine,
     vm: &mut Runtime,
     cid: i32,
@@ -757,6 +771,13 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared, binding_spans: Option<&super
             Ok(boolean(e.at(&a[0])?.go()?.tag == tag))
         });
     }
+    if e.unity_version.starts_with("5.") {
+        on(vm, e, "UnityEngine.Component", &["CompareTag"], 1, false, |e, vm, a| {
+            let tag = text(vm, &a[1])?;
+            let w = e.world()?;
+            Ok(boolean(w.go(w.owner(w.id(&a[0])?)?)?.tag == tag))
+        });
+    }
     if !modern_tags::install_original_tag_set(vm, e) {
         on(vm, e, GO, &["set_tag"], 1, false, |e, vm, a| {
             let tag = text(vm, &a[1])?;
@@ -998,7 +1019,21 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared, binding_spans: Option<&super
     modern_behaviour::install(vm, e);
 
     const MB: &str = "UnityEngine.MonoBehaviour";
-    let start = start_routine;
+    if e.unity_version.starts_with("1.") {
+        // Releasing the managed reference does not cancel the enumerator.
+        // The scheduler owns its own root until completion or StopCoroutine.
+        on(vm, e, "UnityEngine.Coroutine", &["Internal_ReleaseCoroutine"], 1, true, |e, vm, a| {
+            let wrapper = a[0].as_object()?;
+            vm.set_field(wrapper, "ptr", Value::NativeInt(0))?;
+            for c in &mut e.schedule()?.coroutines {
+                if c.handle.as_ref().is_some_and(|h| h.object() == wrapper) {
+                    c.handle = None;
+                }
+            }
+            Ok(None)
+        });
+    }
+    let start = |e: &Engine, vm: &mut Runtime, a: &[Value]| start_routine(e, vm, a, None);
 
     on(vm, e, MB, &["StartCoroutine_Auto_Internal", "StartCoroutine_Auto", "StartCoroutineManaged2"], 1, false, start);
     on(vm, e, MB, &["StartCoroutine", "StartCoroutineManaged"], 2, false, |e, vm, a| {
@@ -1036,7 +1071,7 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared, binding_spans: Option<&super
         let args = if n == 1 { vec![Value::Object(wrapper), a[2].clone()] } else { vec![Value::Object(wrapper)] };
         let routine = vm.invoke(h, &args)?;
         match routine {
-            Some(r @ Value::Object(_)) => start_routine(e, vm, &[a[0].clone(), r]),
+            Some(r @ Value::Object(_)) => start_routine(e, vm, &[a[0].clone(), r], Some(name)),
             _ => Ok(Some(Value::Null)),
         }
     });
@@ -1049,9 +1084,12 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared, binding_spans: Option<&super
     });
     on(vm, e, MB, &["StopCoroutine"], 1, false, |e, vm, a| {
         let owner = id(e, &a[0])?;
-        let _ = text(vm, &a[1]);
-        e.warn("StopCoroutine(string) stops all coroutines of the behaviour started by name");
-        lifecycle::stop_coroutines(e, owner, None)?;
+        let name = text(vm, &a[1])?;
+        for routine in &mut e.schedule()?.coroutines {
+            if routine.owner == owner && routine.method.as_deref() == Some(name.as_str()) {
+                routine.done = true;
+            }
+        }
         Ok(None)
     });
     on(vm, e, MB, &["StopAllCoroutines"], 0, false, |e, _, a| {
@@ -1246,7 +1284,7 @@ fn generic_components(vm: &mut Runtime, e: &Shared) {
     }
 }
 
-fn start_routine(e: &Engine, vm: &mut Runtime, a: &[Value]) -> R<Option<Value>> {
+fn start_routine(e: &Engine, vm: &mut Runtime, a: &[Value], method: Option<String>) -> R<Option<Value>> {
         let owner = id(e, &a[0])?;
         if a[1].is_null() {
             return Err(host("StartCoroutine with a null routine"));
@@ -1255,7 +1293,11 @@ fn start_routine(e: &Engine, vm: &mut Runtime, a: &[Value]) -> R<Option<Value>> 
         let ty = e.managed_type(vm, "UnityEngine.Coroutine")?;
         let handle = vm.new_object(&ty)?;
         let rooted = vm.root(handle)?;
-        let id = lifecycle::start_coroutine(e, vm, owner, routine)?;
+        let id = lifecycle::start_named_coroutine(e, vm, owner, routine, method)?;
+        if e.unity_version.starts_with("1.") {
+            let token = isize::try_from(id).ok().and_then(|v| v.checked_add(1)).ok_or_else(|| host("coroutine token overflow"))?;
+            vm.set_field(handle, "ptr", Value::NativeInt(token))?;
+        }
         let mut s = e.schedule()?;
         if let Some(c) = s.coroutines.iter_mut().find(|c| c.id == id) {
             c.handle = Some(rooted);

@@ -39,6 +39,12 @@ pub(crate) mod particles;
 pub(crate) mod nav_settings;
 pub(crate) mod capture;
 pub(crate) mod splash;
+/// 2019 moved the SRP context into Rendering and split the video
+/// playback ABI from MovieTexture. The minor still decides the overloads.
+fn is_2019(version: &str) -> bool {
+    matches!(version.rsplit_once('.').map(|pair| pair.0), Some("2019.1" | "2019.2" | "2019.3" | "2019.4"))
+}
+
 pub(crate) mod srp;
 pub(crate) mod physics;
 pub(crate) mod playerloop;

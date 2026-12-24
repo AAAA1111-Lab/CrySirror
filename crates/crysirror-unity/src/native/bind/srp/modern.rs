@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Unity 2019.4 scriptable pipeline ABI over the CPU cull model of the
+//! Unity 2019 scriptable pipeline ABI over the CPU cull model of the
 //! 2018 experimental pipeline (`gather`, the shared draw/shadow paths).
 //!
 //! - `Camera.GetCullingParameters_Internal` fills the 0x620-byte native
@@ -175,12 +175,16 @@ fn culling_parameters(e: &Engine, vm: &mut Runtime, a: &[Value]) -> R<Option<Val
             ("m_StereoProjectionMatrix", matrix(e, vm, proj)?),
             ("m_maximumVisibleLights", Value::I32(-1)),
         ];
-        named(e, vm, PARAMS, &fields)
+        // Win64 2019.1/2 omit the trailing maximumVisibleLights field.
+        let count = if pulls_cameras(&e.unity_version) { fields.len() } else { fields.len() - 1 };
+        named(e, vm, PARAMS, &fields[..count])
     }?;
     let mut image = vm.native_value_image(&ty, &value)?;
     let at = offset(vm, &ty, "m_CullingPlanes")?;
     let planes = plane_bytes(&frustum_planes(vp));
-    image[at..at + planes.len()].copy_from_slice(&planes);
+    image.get_mut(at..at + planes.len())
+        .ok_or_else(|| host("SRP plane array exceeds managed struct"))?
+        .copy_from_slice(&planes);
     let value = vm.native_value_from_image(&ty, &image)?;
     put(vm, &a[2], value)?;
     Ok(boolean(true))
@@ -305,12 +309,15 @@ fn write_split(e: &Engine, vm: &mut Runtime, out: &Value, view: Mat4, proj: Mat4
             ("m_CullingSphere", vector(e, vm, sphere)?),
             ("m_ShadowCascadeBlendCullingFactor", Value::F32(1.)),
         ];
-        named(e, vm, SPLIT, &fields)
+        let count = if e.unity_version.starts_with("2019.1.") { 2 } else { 3 };
+        named(e, vm, SPLIT, &fields[..count])
     }?;
     let mut image = vm.native_value_image(&ty, &value)?;
     let at = offset(vm, &ty, "m_CullingPlanes")?;
     let planes = plane_bytes(&frustum_planes(proj * view));
-    image[at..at + planes.len()].copy_from_slice(&planes);
+    image.get_mut(at..at + planes.len())
+        .ok_or_else(|| host("SRP plane array exceeds managed struct"))?
+        .copy_from_slice(&planes);
     let value = vm.native_value_from_image(&ty, &image)?;
     put(vm, out, value)
 }
@@ -401,7 +408,7 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
         |e, vm, a| {
             const SHORT: &str = "FillLightAndReflectionProbeIndices Compute buffer size must be big enough to hold the full light and reflection probe index count.";
             let indices = with_cull(e, a, |c| [c.indices(), c.probe_indices()].concat())?;
-            if a[1].is_null() || compute::fill_indices(vm, &a[1], &indices).is_err() {
+            if a[1].is_null() || compute::fill_indices(e, vm, &a[1], &indices).is_err() {
                 e.warn(format!("Debug.Error: {SHORT}"));
             }
             Ok(None)
@@ -532,10 +539,11 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
     on(vm, e, CTX, &["EndRenderPass_Internal"], 1, true, |e, _, a| {
         queue_raw(e, &a[0], Queued2019::EndPass)
     });
+    let first = e.unity_version.starts_with("2019.1.");
     for (name, arity, op) in [
-        ("StartMultiEye_Internal_Injected", 3, "StartMultiEye_Internal"),
+        ("StartMultiEye_Internal_Injected", if first { 2 } else { 3 }, "StartMultiEye_Internal"),
         ("StopMultiEye_Internal_Injected", 2, "StopMultiEye_Internal"),
-        ("StereoEndRender_Internal_Injected", 4, "StereoEndRender_Internal"),
+        ("StereoEndRender_Internal_Injected", if first { 2 } else { 4 }, "StereoEndRender_Internal"),
     ] {
         on(vm, e, CTX, &[name], arity, true, move |e, vm, a| {
             let cam = context::camera_id(e, &a[1])?;
@@ -562,7 +570,8 @@ fn installed_kks_2019_cull_writes_native_rows_through_original_wrappers() -> any
     let mut vm = Runtime::with_game_config(Default::default());
     vm.load_assembly(&std::fs::read(dir.join("mscorlib.dll"))?)?;
     let core = vm.load_assembly(&std::fs::read(dir.join("UnityEngine.CoreModule.dll"))?)?;
-    let e = session::empty_engine("2019.4.9f1", [640, 480]);
+    let version = std::env::var("SRP_TEST_VERSION").unwrap_or_else(|_| "2019.4.9f1".into());
+    let e = session::empty_engine(&version, [640, 480]);
     bind::install(&mut vm, &e);
     let scene = e.world()?.new_scene("Cull2019", "Cull2019.unity", 0);
     e.world()?.active_scene = scene;
@@ -592,10 +601,21 @@ fn installed_kks_2019_cull_writes_native_rows_through_original_wrappers() -> any
     assert_eq!(member(&vm, &filled, "m_MaximumPortalCullingJobs")?, Value::I32(6));
     assert_eq!(member(&vm, &filled, "m_AccurateOcclusionThreshold")?, Value::F32(-1.));
     let read_plane = vm.find_method(core, PARAMS, "GetCullingPlane", 1)?;
-    let near = vm.invoke(read_plane, &[Value::ByRef(ManagedByRef::Boxed(params)), Value::I32(0)])?.unwrap();
+    let near = vm.invoke(read_plane.clone(), &[Value::ByRef(ManagedByRef::Boxed(params)), Value::I32(0)])?.unwrap();
     let normal = member(&vm, &near, "m_Normal")?;
     let normal = e.layouts.vec3(&mut vm, &normal)?;
     assert!((normal.length() - 1.).abs() < 1e-4, "planes are normalized: {normal:?}");
+
+    // Exercise both the mcs pinned-byte& and Roslyn conv.u paths with
+    // a nonzero byte offset. Restore the frustum before the actual cull.
+    let write_plane = vm.find_method(core, PARAMS, "SetCullingPlane", 2)?;
+    let ptr = Value::ByRef(ManagedByRef::Boxed(params));
+    let last = vm.invoke(read_plane.clone(), &[ptr.clone(), Value::I32(5)])?.unwrap();
+    assert_ne!(last, near);
+    vm.invoke(write_plane.clone(), &[ptr.clone(), Value::I32(5), near.clone()])?;
+    assert_eq!(vm.invoke(read_plane.clone(), &[ptr.clone(), Value::I32(5)])?, Some(near.clone()));
+    vm.invoke(write_plane, &[ptr.clone(), Value::I32(5), last])?;
+    assert_eq!(vm.invoke(read_plane, &[ptr, Value::I32(0)])?, Some(near));
 
     // Original managed context wrapper -> Internal_Cull_Injected.
     let epoch = {

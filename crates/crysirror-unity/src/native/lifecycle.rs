@@ -22,6 +22,7 @@ pub(crate) struct Coroutine {
     pub id: u64,
     pub owner: i32,
     pub enumerator: RootedObject,
+    pub method: Option<String>,
     pub handle: Option<RootedObject>,
     pub wait: Wait,
     pub done: bool,
@@ -452,6 +453,10 @@ fn step(engine: &Engine, vm: &mut Runtime, e: ObjectRef) -> R<Option<Option<Valu
 }
 
 pub(crate) fn start_coroutine(engine: &Engine, vm: &mut Runtime, owner: i32, e: ObjectRef) -> R<u64> {
+    start_named_coroutine(engine, vm, owner, e, None)
+}
+
+pub(crate) fn start_named_coroutine(engine: &Engine, vm: &mut Runtime, owner: i32, e: ObjectRef, method: Option<String>) -> R<u64> {
     let id = {
         let mut s = engine.schedule()?;
         let id = s.next_coroutine;
@@ -463,6 +468,7 @@ pub(crate) fn start_coroutine(engine: &Engine, vm: &mut Runtime, owner: i32, e: 
         id,
         owner,
         enumerator: rooted,
+        method,
         handle: None,
         wait: Wait::Frame,
         done: false,
@@ -885,7 +891,7 @@ pub(crate) fn frame(engine: &Engine, vm: &mut Runtime) -> R<()> {
     run_coroutines(engine, vm, CoroutinePhase::Update)?;
     run_starts(engine, vm)?;
     super::bind::nav_settings::agent_frame(engine, engine.clock()?.delta)?;
-    super::bind::playables::frame(engine)?;
+    super::bind::playables::frame(engine, vm)?;
     super::bind::indirect::frame(engine)?;
     super::bind::video::frame(engine, vm)?;
     super::bind::vfx::spawner::frame(engine, vm)?;

@@ -76,6 +76,19 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
     else {
         return;
     };
+    if e.unity_version.starts_with("1.") {
+        // Standalone builds have no web download queue. The level is ready
+        // only when its build index and the corresponding player file exist.
+        for (method, progress) in [("Internal_GetProgressForLevelCustom", true), ("Internal_CanLevelBeLoadedCustom", false)] {
+            on(vm, e, "UnityEngine.UnityWebStream", &[method], 1, true, move |e, _, a| {
+                let ready = match super::SceneSource::index(e, a[0].as_i32()?) {
+                    None => false,
+                    Some(source) => source.file(e).is_ok(),
+                };
+                Ok(Some(if progress { Value::F32(if ready {1.} else {0.}) } else { Value::I32(i32::from(ready)) }))
+            });
+        }
+    }
     if historical_level_messages(e, vm)
         && let Ok(h) = vm.find_method(module, APP, "LoadLevelAsync", 4)
         && let Ok(a) = vm.assembly(module)

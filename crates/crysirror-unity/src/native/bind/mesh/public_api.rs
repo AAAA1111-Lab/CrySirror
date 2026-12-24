@@ -19,8 +19,39 @@ fn strip_triangles(strip: &[u32]) -> Vec<u32> {
     out
 }
 
+// Connect disjoint triangles with zero-area stitches. Parity must also
+// match when a new face shares the last edge of the previous face.
+fn triangles_to_strip(list: &[u32]) -> Vec<u32> {
+    let mut out = Vec::new();
+    for t in list.chunks_exact(3) {
+        if let Some(&last) = out.last() {
+            let prev = out[out.len()-2];
+            let odd = out.len() % 2 != 0;
+            if (if odd { [last, prev] } else { [prev, last] }) == t[..2] {
+                out.push(t[2]);
+                continue;
+            }
+            out.extend([last, t[0]]);
+            if odd { out.push(t[0]); }
+        }
+        out.extend_from_slice(t);
+    }
+    out
+}
+
+#[test]
+fn strip_readback_preserves_winding_at_shared_edges_and_stitches() {
+    for list in [vec![], vec![0,1,2], vec![0,1,2,2,1,3,2,3,4], vec![3,5,7,9,11,2,2,11,4,4,5,6]] {
+        assert_eq!(strip_triangles(&triangles_to_strip(&list)),list);
+    }
+}
+
 /// `submesh` -1 replaces the whole index buffer with one submesh.
 fn store(e: &Engine, id: i32, submesh: i32, topology: i32, indices: Vec<u32>, bounds: bool) -> R<()> {
+    store_indices(e, id, submesh, topology, indices, bounds, None)
+}
+
+fn store_indices(e: &Engine, id: i32, submesh: i32, topology: i32, indices: Vec<u32>, bounds: bool, strip: Option<Vec<u32>>) -> R<()> {
     let current = mesh(e, id)?;
     if current.script_access_disabled {
         e.warn("Cannot write triangles: mesh is not readable");
@@ -34,6 +65,14 @@ fn store(e: &Engine, id: i32, submesh: i32, topology: i32, indices: Vec<u32>, bo
         return Ok(());
     }
     update(e, id, |m| {
+        if submesh == -1 {
+            m.legacy_strips.clear();
+        }
+        if let Some(strip) = strip {
+            m.legacy_strips.insert(slot, strip.into());
+        } else {
+            m.legacy_strips.remove(&slot);
+        }
         m.submeshes.resize(if submesh == -1 { 1 } else { count }, SubMesh::default());
         m.submeshes[slot] = SubMesh { topology, indices, base_vertex: 0 };
         m.index_starts.clear();
@@ -162,10 +201,34 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
             Ok(None)
         });
     }
+    bind("GetTriangleStrip", 1, |e, vm, a| {
+        let id = e.world()?.id(&a[0])?;
+        let slot = a[1].as_i32()?;
+        let m = mesh(e, id)?;
+        if m.script_access_disabled {
+            e.warn("Cannot read triangles: mesh is not readable");
+            return int_array(vm, vec![]);
+        }
+        let Ok(i) = usize::try_from(slot) else {
+            e.warn(BAD_SUBMESH);
+            return int_array(vm, vec![]);
+        };
+        let Some(sub) = m.submeshes.get(i) else {
+            if i != 0 { e.warn(BAD_SUBMESH); }
+            return int_array(vm, vec![]);
+        };
+        let strip = match m.legacy_strips.get(&i) {
+            Some(raw) if sub.topology == 0 && strip_triangles(raw) == sub.indices => raw.to_vec(),
+            _ if sub.topology == 1 => sub.indices.clone(),
+            _ if sub.topology == 0 => triangles_to_strip(&sub.indices),
+            _ => vec![],
+        };
+        int_array(vm, strip.into_iter().map(|v| v + sub.base_vertex).collect())
+    });
     bind("SetTriangleStrip", 2, |e, vm, a| {
         let id = e.world()?.id(&a[0])?;
         let strip = read_ints(vm, &a[1], None)?;
-        store(e, id, a[2].as_i32()?.max(0), 0, strip_triangles(&strip), true)?;
+        store_indices(e, id, a[2].as_i32()?.max(0), 0, strip_triangles(&strip), true, Some(strip))?;
         Ok(None)
     });
     bind("SetTrianglesDontRebuildCollisionTriangles", 3, |e, vm, a| {

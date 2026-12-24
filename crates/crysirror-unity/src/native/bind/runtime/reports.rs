@@ -195,6 +195,14 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
     on(vm, e, REPORT, &["GetReports"], 0, true, |e, vm, _| {
         strings(vm, reports(e)?)
     });
+    on(vm, e, REPORT, &["GetReportData"], 3, true, |e, vm, a| {
+        let p = path(&text(vm, &a[0])?)?;
+        let (epoch, detail) = decode(e.storage.read(&p).map_err(|err| host(err.to_string()))?)?;
+        let message = Value::Object(vm.string(&detail)?);
+        put(vm, &a[1], Value::F64(epoch))?;
+        put(vm, &a[2], message)?;
+        Ok(None)
+    });
     on(vm, e, REPORT, &["GetReportData"], 2, true, |e, vm, a| {
         let p = path(&text(vm, &a[0])?)?;
         let (epoch, detail) = decode(e.storage.read(&p).map_err(|err| host(err.to_string()))?)?;

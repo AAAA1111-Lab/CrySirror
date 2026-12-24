@@ -1814,6 +1814,9 @@ impl Runtime {
             match op {
                 FastOp::Slow => return Ok(None),
                 FastOp::Binary { op: 0x58 | 0x59, .. } if has_byref_operand(&f.stack) => return Ok(None),
+                FastOp::StLoc { index, .. }
+                    if matches!(f.stack.last(), Some(Value::ByRef(_)))
+                        && pointer_local(&f.body, usize::from(index)) => return Ok(None),
                 // Byref-to-native conversion needs the full address model.
                 FastOp::Conv { op: 0xd3 | 0xe0, .. }
                     if matches!(f.stack.last(), Some(Value::ByRef(_) | Value::Object(_) | Value::Null)) =>

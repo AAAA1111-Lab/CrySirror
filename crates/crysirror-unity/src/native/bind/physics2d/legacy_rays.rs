@@ -106,6 +106,15 @@ mod tests {
     #[test]
     #[ignore = "requires verified official Win64 4.3–5.5 Mono UnityEngine.dll"]
     fn original_early_physics2d_rays_obey_depth_layer_and_array_contracts() -> anyhow::Result<()> {
+        // Platform selection must preserve the old ABI. Exercise the actual
+        // calls under both target settings using the same Win64 assembly.
+        for target in [19, 24] {
+            run_queries(target)?;
+        }
+        Ok(())
+    }
+
+    fn run_queries(target: i32) -> anyhow::Result<()> {
         let version = env::var("UNITY_FRAMEWORK_VERSION")?;
         let dir = PathBuf::from(env::var("UNITY_FRAMEWORK_DIR")?);
         let mut vm = Runtime::with_game_config(Default::default());
@@ -114,11 +123,11 @@ mod tests {
             vm.load_assembly(&fs::read(bcl)?)?;
         }
         let asm = vm.load_assembly(&fs::read(dir.join("UnityEngine.dll"))?)?;
-        let e = session::empty_engine_for_target(&version, [320, 180], Some(19));
+        let e = session::empty_engine_for_target(&version, [320, 180], Some(target));
         assert!(verified(&vm, &e), "{version} required original query ABI");
         assert!(!verified(
             &vm,
-            &session::empty_engine_for_target(&version, [320, 180], Some(24))
+            &session::empty_engine_for_target("5.6.7f1", [320, 180], Some(target))
         ));
         bind::install(&mut vm, &e);
         let scene = e.world()?.new_scene("Legacy Ray", "Legacy Ray.unity", 0);

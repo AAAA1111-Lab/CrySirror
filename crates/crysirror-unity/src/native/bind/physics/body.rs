@@ -305,6 +305,19 @@ fn constant_forces(e: &Engine, sim: &mut Dynamics) -> R<()> {
     Ok(())
 }
 
+pub(in crate::native::bind) fn cloth_reaction(e: &Engine, vm: &mut Runtime, collider: i32, vector: Vec3, point: Vec3) -> R<()> {
+    let Some(id) = body_of(e, collider)? else {return Ok(())};
+    if vector == Vec3::ZERO || !vector.is_finite() || !point.is_finite() {return Ok(())}
+    access(e, vm, id, |w, b, pending| {
+        if b.desc.kind == BodyKind::Dynamic && b.desc.enabled {
+            if pending.len() >= crate::MAX_OBJECTS {return Err(host("pending Unity rigidbody force limit"));}
+            pending.push((id, Effort {vector, mode: 1, torque: false, position: Some(point)}));
+            w.wake(b.handle).map_err(anyhow_err)?;
+        }
+        Ok(())
+    })
+}
+
 fn access<T>(
     e: &Engine,
     vm: &mut Runtime,

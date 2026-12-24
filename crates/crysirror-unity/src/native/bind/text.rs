@@ -777,6 +777,7 @@ fn vertex_values(e: &Engine, vm: &mut Runtime, g: &Generated) -> R<Vec<Value>> {
             ("normal", normal.clone()),
             ("tangent", tangent.clone()),
             ("color", col),
+            ("uv", uv0.clone()),
             ("uv0", uv0),
             ("uv1", zero.clone()),
             ("uv2", zero.clone()),
@@ -1437,11 +1438,36 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         }
         Ok(None)
     });
-    on(vm, e, TG, &["Dispose_cpp"], 0, false, |e, vm, a| {
+    on(vm, e, TG, &["Dispose_cpp", "Dispose"], 0, false, |e, vm, a| {
         if let Ok(p) = gen_ptr(vm, &a[0]) {
             e.fonts()?.generators.remove(&p);
+            vm.set_field(a[0].as_object()?, "m_Ptr", Value::NativeInt(0))?;
         }
         Ok(None)
+    });
+    // Unity 4.5 passed a single TextWrapMode instead of separate overflow
+    // and best-fit options. The reference point is still the pivot.
+    on(vm, e, TG, &["INTERNAL_CALL_Populate_Internal"], 11, true, |e, vm, a| {
+        let p = gen_ptr(vm, &a[0])?;
+        if a[2].is_null() {return Ok(boolean(false));}
+        let s = if a[1].is_null() { String::new() } else { text(vm, &a[1])? };
+        let font = font_id(e, vm, &a[2])?;
+        let size = a[4].as_i32()?.max(1);
+        let mode = a[7].as_i32()?;
+        let settings = Settings {
+            size: size as f32, scale: 1., spacing: 1.,
+            color: e.layouts.color(vm, &a[3])?.map(|x| (x.clamp(0., 1.) * 255.).round() as u8),
+            style: a[5].as_i32()? as u8, rich: a[6].as_i32()? != 0,
+            best_fit: matches!(mode, 2..=4),
+            min: if mode == 3 {size} else {1},
+            max: if mode == 2 {size} else {size.max(300)},
+            vertical_overflow: mode == 1, horizontal_overflow: mode == 1,
+            anchor: a[8].as_i32()?, extents: e.layouts.vec2(vm, &a[9])?,
+            pivot: e.layouts.vec2(vm, &a[10])?, legacy: true,
+        };
+        let g = generate(e, font, &s, &settings)?;
+        e.fonts()?.generators.insert(p, g);
+        Ok(boolean(true))
     });
     // Arguments after `this`: str, font, color, fontSize, scaleFactor,
     // lineSpacing, style, richText, bestFit, min, max, verticalOverflow,
@@ -1497,6 +1523,21 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         ("GetCharactersInternal", "GetCharactersArray", char_values as Rows, "UnityEngine.UICharInfo"),
         ("GetLinesInternal", "GetLinesArray", line_values as Rows, "UnityEngine.UILineInfo"),
     ] {
+        let copy = match list {
+            "GetVerticesInternal" => "GetVerts",
+            "GetLinesInternal" => "GetLines",
+            _ => "GetCharacters",
+        };
+        on(vm, e, TG, &[copy], 1, false, move |e, vm, a| {
+            let g = generated(e, vm, &a[0])?;
+            let values = rows(e, vm, &g)?;
+            let array = a[1].as_object()?;
+            let count = vm.array_values(&a[1])?.len().min(values.len());
+            for (index, v) in values.into_iter().take(count).enumerate() {
+                vm.write_byref(&crysirror_dotnet::clr::value::ManagedByRef::ArrayElement { array, index }, v)?;
+            }
+            Ok(Some(Value::I32(count as i32)))
+        });
         on(vm, e, TG, &[list], 1, false, move |e, vm, a| {
             let g = generated(e, vm, &a[0])?;
             let values = rows(e, vm, &g)?;

@@ -61,6 +61,7 @@ struct Texture {
     bias: f32,
     srgb: bool,
     bottom_up: bool,
+    border: Option<[f32; 4]>,
 }
 
 fn sampling(e: &Engine, id: i32) -> R<([Wrap; 2], Filter, f32, bool)> {
@@ -105,6 +106,7 @@ fn texture(e: &Engine, id: Option<i32>) -> R<Texture> {
             bias: 0.,
             srgb: false,
             bottom_up: false,
+            border: None,
         });
     };
     let (f, file) = props::component_fields(e, id)?;
@@ -220,6 +222,7 @@ fn texture(e: &Engine, id: Option<i32>) -> R<Texture> {
         bias,
         srgb,
         bottom_up,
+        border: e.gfx()?.texture_borders.get(&id).copied(),
     })
 }
 
@@ -285,6 +288,7 @@ pub(super) fn resample(e: &Engine, src: i32, dst: i32, w: u32, h: u32,
     }
     let mut sampler = Sampler::new(&levels).map_err(anyhow_err)?;
     sampler.wrap = wrap;
+    sampler.border = e.gfx()?.texture_borders.get(&src).copied();
     sampler.filter = filter;
     sampler.bias = lod.fract();
     sampler.srgb = srgb;
@@ -356,6 +360,7 @@ impl Draw {
     ) -> R<()> {
         let mut sampler = Sampler::new(&tex.levels).map_err(anyhow_err)?;
         sampler.wrap = tex.wrap;
+        sampler.border = tex.border;
         sampler.filter = tex.filter;
         sampler.bias = tex.bias;
         sampler.srgb = tex.srgb;
@@ -754,6 +759,7 @@ fn mirrored_target_tracks_motion_culling_cutout_and_depth() -> R<()> {
         bias: 0.,
         srgb: false,
         bottom_up: false,
+        border: None,
     };
     let mesh = MeshData {
         positions: vec![

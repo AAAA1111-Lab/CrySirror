@@ -632,7 +632,8 @@ pub(super) fn install_2019_frontend(vm: &mut Runtime, e: &Shared) {
         |e, vm, a| buffer_2019(e, vm, a, false));
     on(vm, e, CTX_2019, &["ExecuteCommandBufferAsync_Internal_Injected"], 3, true,
         |e, vm, a| buffer_2019(e, vm, a, true));
-    on(vm, e, CTX_2019, &["SetupCameraProperties_Internal_Injected"], 4, true,
+    let setup_args = if e.unity_version.starts_with("2019.1.") { 3 } else { 4 };
+    on(vm, e, CTX_2019, &["SetupCameraProperties_Internal_Injected"], setup_args, true,
         |e, vm, a| {
             valid_2019(e, vm, &a[0])?;
             let cam = camera_id(e, &a[1])?;
@@ -855,7 +856,8 @@ fn installed_kks_2019_srp_submits_camera_sky_and_command_snapshots() -> anyhow::
     let mut vm = Runtime::with_game_config(Default::default());
     vm.load_assembly(&std::fs::read(dir.join("mscorlib.dll"))?)?;
     let core = vm.load_assembly(&std::fs::read(dir.join("UnityEngine.CoreModule.dll"))?)?;
-    let e = session::empty_engine("2019.4.9f1", [640, 480]);
+    let version = std::env::var("SRP_TEST_VERSION").unwrap_or_else(|_| "2019.4.9f1".into());
+    let e = session::empty_engine(&version, [640, 480]);
     bind::install(&mut vm, &e);
     let scene = e.world()?.new_scene("SRPCameraProbe", "SRPCameraProbe.unity", 0);
     e.world()?.active_scene = scene;
@@ -907,8 +909,10 @@ fn installed_kks_2019_srp_submits_camera_sky_and_command_snapshots() -> anyhow::
     ctx(&mut vm, "ExecuteCommandBuffer", std::slice::from_ref(&buf))?;
     cb(&mut vm, "Clear", &[])?;
     cb(&mut vm, "SetGlobalFloat", &[Value::I32(property), Value::F32(5.25)])?;
-    let setup = vm.find_method(core, ctx_name, "SetupCameraProperties", 3)?;
-    vm.invoke(setup, &[byref.clone(), camera_object.clone(), Value::I32(0), Value::I32(2)])?;
+    let argc = if version.starts_with("2019.1.") { 2 } else { 3 };
+    let setup = vm.find_method(core, ctx_name, "SetupCameraProperties", argc)?;
+    let args = [byref.clone(), camera_object.clone(), Value::I32(0), Value::I32(2)];
+    vm.invoke(setup, &args[..=argc])?;
     ctx(&mut vm, "DrawSkybox", std::slice::from_ref(&camera_object))?;
     {
         let g = e.gfx()?;

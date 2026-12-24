@@ -44,7 +44,7 @@ fn do_window(e: &Engine, vm: &mut Runtime, a: &[Value]) -> R<Option<Value>> {
     if let Value::Object(f) = &a[3] {
         gui(e)?.clips.push(rect);
         let result = super::state::invoke(e, vm, &Value::Object(*f), Value::I32(id));
-        gui(e)?.clips.pop();
+        gui(e)?.pop_clip();
         result?;
     }
     e.layouts.put_rect(vm, &a[a.len() - 1], rect)?;
@@ -94,6 +94,10 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
     });
 
     const S: &str = "UnityEngine.GUIStyle";
+    on(vm, e, S, &["INTERNAL_CALL_SetMouseTooltip"], 3, true, |_, vm, a| {
+        services()?.tooltip = string_arg(vm, &a[1])?;
+        Ok(None)
+    });
     on(vm, e, S, &["INTERNAL_CALL_SetMouseTooltip"], 2, true, |_, vm, a| {
         services()?.tooltip = string_arg(vm, &a[0])?;
         Ok(None)
@@ -168,6 +172,21 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
         e.layouts.put_mat4(vm, &a[0], m)?;
         Ok(None)
     });
+    if e.unity_version.starts_with("5.6.") {
+        on(vm, e, C, &["INTERNAL_CALL_SetTransform"], 3, true, |e, vm, a| {
+            let clip = e.layouts.mat4(vm, &a[0])?;
+            let object = e.layouts.mat4(vm, &a[1])?;
+            let rect = e.layouts.rect(vm, &a[2])?;
+            let mut g = gui(e)?;
+            let depth = g.clips.len();
+            if let Some(c) = g.clips.last() {
+                let offset = Vec2::new(c[0], c[1]);
+                g.transforms.retain(|t| t.depth < depth);
+                g.transforms.push(super::state::ClipTransform { depth, clip, object, rect, offset });
+            }
+            Ok(None)
+        });
+    }
     on(vm, e, C, &["INTERNAL_CALL_SetTransform"], 2, true, |e, vm, a| {
         let m = e.layouts.mat4(vm, &a[0])?;
         gui(e)?.matrix = m;
@@ -205,7 +224,7 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
         let mut g = gui(e)?;
         if let Some(m) = services()?.parents.pop() {
             g.matrix = m;
-            g.clips.pop();
+            g.pop_clip();
         }
         Ok(None)
     });

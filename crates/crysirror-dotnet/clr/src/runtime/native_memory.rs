@@ -28,7 +28,7 @@ pub(super) enum AllocationKind {
 
 /// A non-owning address in one live engine-owned native allocation. It neither
 /// keeps the allocation alive nor permits a reused address to satisfy a read.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct NativeBufferBorrow {
     heap: u64,
     generation: u64,

@@ -30,6 +30,12 @@ use std::collections::HashMap;
 
 #[derive(Default)]
 pub(crate) struct Devices {
+    gyro_requests: std::collections::HashSet<i32>,
+    gyro_interval: HashMap<i32, f32>,
+    compass_requested: bool,
+    location_requested: bool,
+    pub(super) granted: i32,
+    pub(super) pending: Option<(i32, isize)>,
     axes: HashMap<String, f32>,
     buttons: HashMap<String, bool>,
     trackers: HashMap<String, (Vec3, Quat)>,
@@ -38,7 +44,7 @@ pub(crate) struct Devices {
     node: i32,
 }
 
-fn state(e: &Engine) -> R<std::sync::MutexGuard<'_, Devices>> {
+pub(super) fn state(e: &Engine) -> R<std::sync::MutexGuard<'_, Devices>> {
     e.devices.lock().map_err(|_| host("devices lock"))
 }
 
@@ -46,8 +52,44 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     // ---- Gyroscope / compass / location ----
     const G: &str = "UnityEngine.Gyroscope";
     on(vm, e, G, &["getEnabled_Internal"], 1, true, |_, _, _| Ok(boolean(false)));
-    on(vm, e, G, &["setEnabled_Internal"], 2, true, |_, _, _| Ok(None));
-    on(vm, e, G, &["getUpdateInterval_Internal"], 1, true, |_, _, _| Ok(Some(Value::F32(0.0))));
+    on(vm, e, G, &["setEnabled_Internal"], 2, true, |e, _, a| {
+        let index = a[0].as_i32()?;
+        if !(0..16).contains(&index) {return Err(host("invalid gyroscope index"));}
+        let enabled = a[1].as_i32()? != 0;
+        let mut devices = state(e)?;
+        if enabled {
+            if devices.gyro_requests.insert(index) {
+                drop(devices);
+                e.warn("Gyroscope.enabled: no host gyroscope available");
+            }
+        } else {
+            devices.gyro_requests.remove(&index);
+        }
+        Ok(None)
+    });
+    on(vm, e, G, &["getUpdateInterval_Internal"], 1, true, |e, _, a| {
+        Ok(Some(Value::F32(*state(e)?.gyro_interval.get(&a[0].as_i32()?).unwrap_or(&0.))))
+    });
+    on(vm, e, G, &["setUpdateInterval_Internal"], 2, true, |e, _, a| {
+        let (index, interval) = (a[0].as_i32()?, crate::native::math::f32_arg(&a[1])?);
+        if !(0..16).contains(&index) || !interval.is_finite() || interval <= 0. {
+            return Err(host("invalid gyroscope index or sample interval"));
+        }
+        state(e)?.gyro_interval.insert(index, interval);
+        Ok(None)
+    });
+    // Standalone Input deviceID names a tracker; no pose is synthesized
+    // from mouse movement when a device has not published a pose.
+    on(vm, e, "UnityEngine.Input", &["GetPosition"], 1, true, |e, vm, a| {
+        let id = a[0].as_i32()?.to_string();
+        let p = state(e)?.trackers.get(&id).map_or(Vec3::ZERO, |t| t.0);
+        e.layouts.new_vec3(vm, p).map(Some)
+    });
+    on(vm, e, "UnityEngine.Input", &["GetRotation"], 1, true, |e, vm, a| {
+        let id = a[0].as_i32()?.to_string();
+        let q = state(e)?.trackers.get(&id).map_or(Quat::IDENTITY, |t| t.1);
+        e.layouts.new_quat(vm, q).map(Some)
+    });
     on(vm, e, G, &["attitude_Internal_Injected", "INTERNAL_CALL_attitude_Internal"], 2, true, |e, vm, a| {
         e.layouts.put_quat(vm, &a[1], Quat::IDENTITY)?;
         Ok(None)
@@ -59,6 +101,15 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         });
     }
     const C: &str = "UnityEngine.Compass";
+    on(vm, e, C, &["set_enabled"], 1, false, |e, _, a| {
+        let requested = a[1].as_i32()? != 0;
+        let mut devices = state(e)?;
+        if requested && !devices.compass_requested {
+            e.warn("compass requested without a heading source");
+        }
+        devices.compass_requested = requested;
+        Ok(None)
+    });
     on(vm, e, C, &["get_enabled"], 0, false, |_, _, _| Ok(boolean(false)));
     on(vm, e, C, &["get_magneticHeading", "get_trueHeading", "get_headingAccuracy"], 0, false, |_, _, _| Ok(Some(Value::F32(0.0))));
     on(vm, e, C, &["get_timestamp"], 0, false, |_, _, _| Ok(Some(Value::F64(0.0))));
@@ -68,8 +119,18 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     });
     const L: &str = "UnityEngine.LocationService";
     on(vm, e, L, &["get_isEnabledByUser"], 0, false, |_, _, _| Ok(boolean(false)));
-    on(vm, e, L, &["Start"], 2, false, |_, _, _| Ok(None));
-    on(vm, e, L, &["Stop"], 0, false, |_, _, _| Ok(None));
+    on(vm, e, L, &["Start"], 2, false, |e, _, _| {
+        state(e)?.location_requested = true;
+        Ok(None)
+    });
+    on(vm, e, L, &["Stop"], 0, false, |e, _, _| {
+        state(e)?.location_requested = false;
+        Ok(None)
+    });
+    on(vm, e, L, &["get_status"], 0, false, |e, _, _| {
+        // No desktop location provider: Stopped -> Failed -> Stopped.
+        Ok(Some(Value::I32(if state(e)?.location_requested {3} else {0})))
+    });
     on(vm, e, L, &["SetHeadingUpdatesEnabled"], 1, true, |_, _, _| Ok(None));
     for (name, ty) in [("GetLastLocation_Injected", "UnityEngine.LocationInfo"), ("GetLastHeading_Injected", "UnityEngine.LocationService+HeadingInfo")] {
         on(vm, e, L, &[name], 1, true, move |e, vm, a| {

@@ -145,7 +145,11 @@ fn create_bundle_wrapper(e:&Engine,vm:&mut Runtime,path:&VfsPath,index:usize)->R
     }
     let streamed = fields.bool("m_IsStreamedSceneAssetBundle").unwrap_or(false);
     let scenes = if streamed { entries.iter().map(|e| e.name.clone()).collect() } else { Vec::new() };
-    let ty = e.managed_type(vm, "UnityEngine.AssetBundle")?;
+    let ty = if e.unity_version.starts_with("2.0.") {
+        e.managed_type(vm, "UnityEngine.ResourceFile")?
+    } else {
+        e.managed_type(vm, "UnityEngine.AssetBundle")?
+    };
     let obj = vm.new_object(&ty)?;
     let wrapper = vm.root(obj)?;
     crate::native::world::reference::store_bundle(vm, obj, Some(index))?;

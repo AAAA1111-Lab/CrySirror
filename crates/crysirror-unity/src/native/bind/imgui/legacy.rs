@@ -79,6 +79,7 @@ pub(crate) struct State {
     current_script: i32,
     mouse_used: bool,
     text_input: bool,
+    text_cursor: Vec2,
     /// The clip rect awaiting its 2.x pixel matrix.
     rect: [f32; 4],
 }
@@ -673,7 +674,33 @@ fn install_styles(vm: &mut Runtime, e: &Shared) {
 // ---- control ids and keyboard ----
 
 fn install_ids(vm: &mut Runtime, e: &Shared) {
+    on(vm, e, UTILITY, &["INTERNAL_set_textFieldCursorPos"], 1, true, |e, vm, a| {
+        let p = e.layouts.vec2(vm, &a[0])?;
+        gui(e)?.legacy.text_cursor = p;
+        Ok(None)
+    });
+    on(vm, e, UTILITY, &["INTERNAL_get_textFieldCursorPos"], 1, true, |e, vm, a| {
+        let p = gui(e)?.legacy.text_cursor;
+        e.layouts.put_vec2(vm, &a[0], p)?;
+        Ok(None)
+    });
+    on(vm, e, CLIP, &["INTERNAL_CALL_SetAbsoluteGUIScroll"], 1, true, |e, vm, a| {
+        let scroll = e.layouts.vec2(vm, &a[0])?;
+        let mut g = gui(e)?;
+        let top = g.legacy.clips.last_mut().ok_or_else(|| host("GUI scroll outside GUI pass"))?;
+        top.global = scroll;
+        Ok(None)
+    });
     for list in ["UnityEngine.IDList", "UnityEngine.GUIUtility+IDList"] {
+        on(vm, e, list, &["GetContentsSize"], 1, true, |e, _, a| {
+            let owner = list_owner(&a[0])?;
+            Ok(Some(Value::I32(gui(e)?.containers56.contents_size(owner) as i32)))
+        });
+        on(vm, e, list, &["Internal_SkipToControlID"], 2, true, |e, _, a| {
+            let owner = list_owner(&a[0])?;
+            gui(e)?.containers56.skip_to(owner, a[1].as_i32()?);
+            Ok(None)
+        });
         on(vm, e, list, &["ResetIdx"], 1, true, |e, _, a| {
             let owner = list_owner(&a[0])?;
             gui(e)?.containers56.rewind(owner);

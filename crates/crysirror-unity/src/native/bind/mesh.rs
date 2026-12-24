@@ -2,6 +2,7 @@
 //! Runtime Mesh data (`new Mesh()`, `SetVertices`, `SetTriangles`, …) and
 //! `NoAllocHelpers`, which exposes `List<T>` storage to engine calls.
 mod buffers;
+pub(crate) use buffers::release_stale_views;
 mod managed_buffer;
 mod modern_array;
 mod modern_channel_readback;
