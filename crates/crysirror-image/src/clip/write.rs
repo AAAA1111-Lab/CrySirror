@@ -641,7 +641,7 @@ impl Writer<'_> {
         Ok(())
     }
 
-    fn finish(self, doc: &Document) -> Result<Document> {
+    fn finish(mut self, doc: &Document) -> Result<Document> {
         let head_len = wide(&doc.source, 32)?;
         ensure!(
             slice(&doc.source, 24, 8)? == b"CHNKHead" && head_len >= 16,
@@ -881,7 +881,7 @@ mod tests {
     use super::*;
 
     fn fixture() -> Result<Document> {
-        let c = Connection::open_in_memory()?;
+        let mut c = Connection::open_in_memory()?;
         c.execute_batch("
         CREATE TABLE Canvas(CanvasWidth,CanvasHeight,CanvasRootFolder,CanvasCurrentLayer,CanvasUnit,CanvasResolution);
         INSERT INTO Canvas VALUES(4,3,1,2,0,300);

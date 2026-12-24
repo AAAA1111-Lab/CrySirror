@@ -702,7 +702,7 @@ pub fn drive(rt: &mut Rt, host: &mut dyn HostServices, client: ClientId) -> anyh
 
 /// Once per frame: playback that ended or failed becomes `"stop"`, and
 /// overlay geometry/visibility follows the script's members.
-pub fn observe(rt: &mut Rt, host: &dyn HostServices, client: ClientId) -> anyhow::Result<()> {
+pub fn observe(rt: &mut Rt, host: &mut dyn HostServices, client: ClientId) -> anyhow::Result<()> {
     let playing: Vec<(usize, u32)> = rt
         .host()
         .videos

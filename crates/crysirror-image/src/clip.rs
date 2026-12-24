@@ -581,7 +581,7 @@ impl Document {
         updates: &[(i64, String, String)],
         preview: Option<(&[u8], u32, u32)>,
     ) -> Result<Vec<u8>> {
-        let c = self.editable()?;
+        let mut c = self.editable()?;
         for (id, k, v) in updates {
             let col = match k.as_str() {
                 "name" => "LayerName",
@@ -629,7 +629,7 @@ mod tests {
     use super::*;
 
     fn document(next: i64) -> Result<Arc<[u8]>> {
-        let c = Connection::open_in_memory()?;
+        let mut c = Connection::open_in_memory()?;
         c.execute_batch(
             "CREATE TABLE Canvas(CanvasWidth, CanvasHeight, CanvasRootFolder, CanvasResolution);
              INSERT INTO Canvas VALUES(4, 3, 1, 300);
