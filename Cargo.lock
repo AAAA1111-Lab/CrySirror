@@ -3594,6 +3594,7 @@ name = "crysirror-shaders"
 version = "0.2.0"
 dependencies = [
  "anyhow",
+ "glslang",
  "naga",
 ]
 
@@ -5752,6 +5753,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "glslang"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e8fccba569493100739248dd04ec4b320967a5703237496b66bacfd4dff610ee"
+dependencies = [
+ "bitflags 2.13.2",
+ "glslang-sys",
+ "rustc-hash 2.1.4",
+ "thiserror 2.0.18",
+]
+
+[[package]]
+name = "glslang-sys"
+version = "0.9.2+e1b562a"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f8ac997482faa54527938d8cc23eeef882d9a68cbce4a9d10bb3d6dbf0d2fbf0"
+dependencies = [
+ "cc",
+ "glob",
+]
+
+[[package]]
 name = "gltf"
 version = "1.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7278,6 +7301,7 @@ dependencies = [
  "naga-types",
  "num-traits",
  "once_cell",
+ "petgraph",
  "pp-rs",
  "rustc-hash 1.1.0",
  "spirv",

@@ -9,4 +9,9 @@ rust-version.workspace = true
 anyhow.workspace = true
 # GLSL ES filter programs from web engines are translated to WGSL here.
 # naga 30.0.1 compiles glsl-in only together with wgsl-in or spv-in.
-naga = { version = "=30.0.1", features = ["glsl-in", "wgsl-in", "wgsl-out"] }
+naga = { version = "=30.0.1", features = ["glsl-in", "spv-in", "wgsl-in", "wgsl-out"] }
+
+# GLSL is compiled to SPIR-V by glslang (docs/third-party/glslang.txt) and
+# read back by naga. Console and wasm builds use naga's GLSL frontend.
+[target.'cfg(not(any(target_arch = "wasm32", target_os = "vita", target_os = "horizon", target_os = "uefi")))'.dependencies]
+glslang = "=0.9.1"

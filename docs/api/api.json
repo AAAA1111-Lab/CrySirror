@@ -28264,6 +28264,12 @@
         },
         {
           "default": null,
+          "doc": "Change the AVI audio ordinal without moving the presentation clock.",
+          "name": "SelectAudioStream",
+          "rust_type": "id: u32, stream: u32"
+        },
+        {
+          "default": null,
           "doc": "Scale the presentation clock from the current position on: `rate` stream milliseconds per clock millisecond, finite 0..=16 (0 holds the picture and silences audio). Audio follows at the same rate, keeping its pitch (time-stretched) when `preserve_pitch`, else resampled.",
           "name": "SetRate",
           "rust_type": "id: u32, rate: f32, preserve_pitch: bool"
@@ -31924,7 +31930,7 @@
       "used_by": "UiEvent.widget client/local identity"
     }
   ],
-  "fingerprint": "2bd100b1c8baf788",
+  "fingerprint": "1d8963fc89ed6403",
   "generated_by": "crysirror-engine api_doc (tests/api_docs.rs)",
   "globals": [
     {
