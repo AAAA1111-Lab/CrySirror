@@ -242,13 +242,16 @@ impl PlainFixture {
 /// a hair controller writing `hairSwing`.
 fn timeline_model() -> Vec<u8> {
     let geom = |t, x| json!({"time":t,"type":3,"content":{"src":"tileAtlas","icon":"tileIcon","coord":[x,0,0],"opa":255}});
+    let mut tagged=geom(30,60);
+    tagged["content"]["act"]=json!("middle");
+    tagged["content"]["mask"]=json!(0x40000);
     let control = |t, value| json!({"time":t,"type":1,"content":{"value":value}});
     let track = |name, end, on| {
         json!({"label":name,"lastTime":60,"loopBegin":if on {0}else{-1},"loopEnd":if on {60}else{-1},"diff":on,
         "variableList":[{"label":"handmadeSlide","frameList":[control(0,0),control(1,end),control(60,end)]}]} )
     };
     PlainFixture::default().pack(json!({
-        "object":{"handmadeActor":{"motion":{"rest":{"lastTime":60,"layer":[{"label":"tile","type":0,"parameterize":0,"frameList":[geom(0,0),geom(60,120)]}]}}}},
+        "object":{"handmadeActor":{"motion":{"rest":{"lastTime":60,"layer":[{"label":"tile","type":0,"parameterize":0,"frameList":[geom(0,0),tagged,geom(60,120)]}]}}}},
         "source":{"tileAtlas":{"texture":{"pixel":0,"width":32,"height":32,"type":"BERGBA8"},"icon":{"tileIcon":{"left":0,"top":0,"width":32,"height":32}}}},
         "parameter":[{"id":"handmadeSlide","rangeBegin":0,"rangeEnd":100,"division":60}],
         "metadata":{
@@ -293,6 +296,8 @@ check(p.getMainTimelineLabelList().count==1&&p.getMainTimelineLabelList()[0]=='h
 check(p.getDiffTimelineLabelList().count==1&&p.getDiffTimelineLabelList()[0]=='handmade-overlay','diff labels');
 check(!p.getLoopTimeline('handmade-motion')&&p.getLoopTimeline('handmade-overlay'),'loop flags');
 check(p.getTimelineTotalFrameCount('handmade-motion')==60,'total frames');
+var actions=0;
+p.onAction=function(action,layer){check(action=="middle" && layer=="tile","action arguments"); actions++;};
 var E=Motion.EmotePlayer;
 p.playTimeline('handmade-motion');
 p.playTimeline('handmade-overlay',E.TimelinePlayFlagParallel|E.TimelinePlayFlagDifference);
@@ -302,6 +307,7 @@ check(p.allplaying,'allplaying');
 check(p.getPlayingTimelineFlagsAt(0)+p.getPlayingTimelineFlagsAt(1)==3,'playing flags');
 // Each frame is a command: frame 1 moves toward its value until frame 60.
 for(var i=0;i<30;i++)p.progress(1000/60);
+check(actions==1,'layer action fired exactly once');
 var mid=p.getVariable('handmadeSlide');
 Debug.message('mid='+mid);
 check(mid>25&&mid<50,'main plus difference at 30 frames: '+mid);
@@ -317,6 +323,10 @@ check(copy.outline=="edge" && copy.motion=="rest","motion state");
 check(copy.countPlayingTimelines()==2 && copy.getTimelineBlendRatio("handmade-overlay")==ratio,"saved fade");
 copy.progress(1000);
 check(!copy.getTimelinePlaying("handmade-overlay"),"restored fade stops");
+copy.playTimeline("handmade-motion");
+copy.playTimeline("handmade-overlay",3);
+copy.skipToSync();
+check(!copy.getTimelinePlaying("handmade-motion") && copy.getTimelinePlaying("handmade-overlay"),"sync seek");
 saved.motion="missing";
 var failed=false;try{copy.unserialize(saved);}catch(e){failed=true;}
 check(failed && copy.motion=="rest","atomic reload");

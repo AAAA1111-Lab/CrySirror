@@ -34,6 +34,30 @@ impl ElunaPlayer {
         self.modified = true;
     }
 
+    /// Skip all active tracks to the shared sync boundary (PlayerTimeline.cpp).
+    /// Seeking never posts intermediate action callbacks.
+    pub fn seek_sync(&mut self, duration: f32) -> Result<(), String> {
+        let time = self.timelines.values().fold(duration, |end, t| {
+            let last = end.max(t.last_time_ticks);
+            if t.loop_end_ticks >= t.loop_begin_ticks {
+                last.max(t.loop_end_ticks)
+            } else {
+                last
+            }
+        });
+        for (label, _) in self.playing_timeline_info() {
+            let done = !self.is_loop_timeline(&label)
+                && self
+                    .timeline_total_frame_count(&label)
+                    .is_some_and(|n| n > 0. && n <= time);
+            self.set_timeline_time(&label, time)?;
+            if done {
+                self.stop_timeline(&label)
+            }
+        }
+        Ok(())
+    }
+
     /// Portable dictionaries for control values, variable tweens and timelines.
     pub fn save_controls(&self) -> Vec<(String, PsbValue)> {
         let mut values = Vec::new();

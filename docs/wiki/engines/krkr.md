@@ -12,7 +12,7 @@
 
 Known gaps: full libwebp tuning controls; SWF playback on hosts without the Flash feature; scroll and zoom-fade subtree
 transitions on the Vita and Switch shader packages; cross-motion Join, outline rendering, queued fades,
-physics integrator snapshots and per-layer action tags in motionplayer.dll; layerExDraw metafile recording. Intersecting asymmetric pen bands
+physics integrator snapshots and independently timed child-clip actions in motionplayer.dll; layerExDraw metafile recording. Intersecting asymmetric pen bands
 and custom caps can differ at cusps. Decorative hatch tiles, synthetic font
 styles and line breaks can differ from the native rasterizer.
 

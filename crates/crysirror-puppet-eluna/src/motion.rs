@@ -15,6 +15,9 @@ use std::{
     sync::Arc,
 };
 
+mod events;
+pub use events::MotionEvent;
+
 const MAX_BYTES: usize = 256 * 1024 * 1024;
 #[derive(Clone, Debug)]
 pub struct MotionTexture {
@@ -35,6 +38,7 @@ pub struct MotionModel {
     bytes: Arc<[u8]>,
     schema: EmoteModelSchema,
     textures: Vec<MotionTexture>,
+    events: Arc<events::Events>,
 }
 impl MotionModel {
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
@@ -56,9 +60,7 @@ impl MotionModel {
         ensure!(plain.len() <= MAX_BYTES, "normalized motion exceeds limit");
         let mut budget = 2_000_000usize;
         check_tree(&psb.root, 0, &mut budget)?;
-        // The first profile does not dispatch authored per-layer action tags.
-        // Reject such archives instead of silently losing script events.
-        reject_action_tags(&psb.root)?;
+        let events=Arc::new(events::Events::index(&psb.root)?);
         let (textures, consumed) = texture_resources(&psb, &plain)?;
         let plain = retain_resources(&mut psb, plain, &consumed)?;
         normalize(&mut psb.root)?;
@@ -68,6 +70,7 @@ impl MotionModel {
             "motion has no decoded texture resources"
         );
         Ok(Self {
+            events,
             psb: Arc::new(psb),
             bytes: plain.into(),
             schema,
@@ -336,31 +339,6 @@ impl MotionClock {
             Ok(true)
         }
     }
-}
-fn reject_action_tags(value: &PsbValue) -> Result<()> {
-    match value {
-        PsbValue::Object(fields) => {
-            if let Some(action) = value.field_str("act") {
-                let enabled = value
-                    .field_i64("mask")
-                    .is_none_or(|mask| mask & 0x40000 != 0);
-                ensure!(
-                    !enabled || action.is_empty(),
-                    "motion action tags require shared event sampling ({action:?})"
-                );
-            }
-            for (_, child) in fields {
-                reject_action_tags(child)?;
-            }
-        }
-        PsbValue::List(values) => {
-            for child in values {
-                reject_action_tags(child)?;
-            }
-        }
-        _ => {}
-    }
-    Ok(())
 }
 fn check_tree(value: &PsbValue, depth: usize, budget: &mut usize) -> Result<()> {
     ensure!(

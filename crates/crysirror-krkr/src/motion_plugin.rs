@@ -16,7 +16,7 @@ use crate::natives::{methods, string, this_of, unsupported, Rt};
 use crysirror_core::{service::HostServices, state::ClientId};
 use crysirror_puppet::PuppetFrame;
 use crysirror_puppet_eluna::motion::{
-    MotionClock, MotionControl, MotionJob, MotionModel, MotionSample, MotionStep, MotionTiming,
+    MotionClock, MotionControl, MotionEvent, MotionJob, MotionModel, MotionSample, MotionStep, MotionTiming,
     MotionWorkers,
 };
 use eluna::{EmotePlayerControl, EmoteStaticScene, TimelinePlayMode};
@@ -773,7 +773,10 @@ fn install_player(rt: &mut Rt, c: ObjectHandle, emote: bool) {
             ("skipToSync", |rt, t, _| {
                 let h = this_of(rt, t, "skipToSync")?;
                 let p = player_mut(rt, h)?;
+                if p.resource.is_none(){return Ok(Variant::Void)}
                 p.clock.tick = p.clock.timing.duration;
+                p.control.player_mut().seek_sync(p.clock.timing.duration as f32).map_err(err)?;
+                p.step=None;
                 Ok(Variant::Void)
             }),
             ("getVariable", |rt, t, a| {
@@ -847,18 +850,27 @@ fn progress(rt: &mut Rt, t: Option<ObjectHandle>, a: Vec<Variant>) -> Result<Var
     let ms = real(&a, 0, 0.)?;
     let p = player_mut(rt, h)?;
     let ms=match p.speed_ratio {
-        Some(ratio) if ratio>0. => ms*state::DEFAULT_RATIO/ratio,
+        Some(ratio) if ratio==state::DEFAULT_RATIO => ms,
+        Some(ratio) if ratio>0. => ms*(state::DEFAULT_RATIO/ratio),
         Some(_) => 0.,
         None => ms,
     };
-    let finished = p.clock.advance_ms(ms).map_err(err)?;
-    // Timelines, variable transitions and controllers run on the player's
-    // speed whether or not the main motion still plays.
-    p.control.progress((ms * 0.06 * p.clock.speed) as f32).map_err(err)?;
-    if finished {
-        let callback = rt.object_member(h, "onSync");
-        if !matches!(callback, Variant::Void | Variant::Null) {
-            rt.call_function(callback, vec![])?;
+    let ticks=(ms*0.06*p.clock.speed) as f32;
+    if !ticks.is_finite()||ticks<0.{return Err(err("invalid motion delta"))}
+    let (finished,mut events)=if let Some(resource)=&p.resource{
+        resource.model.advance_with_events(&p.object,&p.animation,&mut p.clock,ms).map_err(err)?
+    }else{(p.clock.advance_ms(ms).map_err(err)?,Vec::new())};
+    // Progress first. A script handler may re-enter the player or release it.
+    p.control.progress(ticks).map_err(err)?;
+    if finished{events.push(MotionEvent::Sync)}
+    for event in events{
+        if !rt.object_valid(h)||!rt.host().motion.players.contains_key(&h.0){break}
+        let (key,args)=match event{
+            MotionEvent::Action{action,layer}=>("onAction",vec![Variant::String(action.to_string()),Variant::String(layer.to_string())]),
+            MotionEvent::Sync=>("onSync",Vec::new()),
+        };
+        if !matches!(rt.object_member(h,key),Variant::Void|Variant::Null){
+            rt.call_object_method(h,key,args)?;
         }
     }
     Ok(Variant::Void)
