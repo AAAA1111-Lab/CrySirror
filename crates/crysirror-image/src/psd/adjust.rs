@@ -3,6 +3,7 @@
 //! records are the 8BIM additional layer data used by libpsd (a2b1f666).
 use super::*;
 mod color;
+pub(super) mod style;
 
 #[derive(Clone, Debug)]
 pub(super) enum Adjustment {
@@ -333,7 +334,7 @@ impl Document {
                 mode != BlendMode::Invalid && (!pass || l.layer_type == LayerType::Folder),
                 "unsupported PSD blend"
             );
-            let opacity = (u32::from(l.opacity) * u32::from(l.fill_opacity) + 127) / 255;
+            let mut opacity = (u32::from(l.opacity) * u32::from(l.fill_opacity) + 127) / 255;
             let mask_enabled = l.mask.present && !l.mask.disabled() && l.has_mask_channel();
             if pass && opacity == 255 && !mask_enabled && l.clipping == 0 && !capture {
                 self.render_stack(children, index, area, dst, budget, depth + 1)?;
@@ -359,7 +360,7 @@ impl Document {
             } else {
                 None
             };
-            let (rect, source) = match l.layer_type {
+            let (rect, mut source) = match l.layer_type {
                 LayerType::Normal => self.layer_rgba(index, ImageMode::MaskedImage)?,
                 LayerType::Folder | LayerType::Adjust | LayerType::Fill => {
                     let mut data = vec![];
@@ -388,6 +389,19 @@ impl Document {
                 }
                 _ => bail!("unsupported PSD fallback layer type"),
             };
+            if l.layer_type == LayerType::Normal && l.styles.enabled() {
+                l.styles.paint(
+                    &rect,
+                    &mut source,
+                    area,
+                    dst,
+                    l,
+                    &base,
+                    self.global_angle,
+                    budget,
+                )?;
+                opacity = u32::from(l.opacity);
+            }
             if capture {
                 *budget = budget.checked_sub(pixels).context("PSD clipping budget")?;
                 base.resize(pixels as usize, 0);

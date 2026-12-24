@@ -23,7 +23,7 @@ pub(super) fn exposure(c: &mut Cursor<'_>) -> Result<Option<Adjustment>> {
     Ok(Some(Adjustment::Levels(Box::new([table; 3]))))
 }
 
-fn rgb_field(d: &Descriptor, name: &str) -> Option<[u8; 3]> {
+pub(super) fn rgb_field(d: &Descriptor, name: &str) -> Option<[u8; 3]> {
     let Item::Object(color) = d.get(name)? else {
         return None;
     };
@@ -163,7 +163,7 @@ pub(super) fn correct(rgb: [u8; 3], absolute: bool, plates: &[[i16; 4]; 9]) -> [
     [c, m, y].map(|v| ((65535 - v * (255 - k) - (k << 8)) >> 8) as u8)
 }
 
-fn space_color(c: &mut Cursor<'_>) -> Result<Option<[u8; 3]>> {
+pub(super) fn space_color(c: &mut Cursor<'_>) -> Result<Option<[u8; 3]>> {
     let space = c.u16()?;
     let [r, g, b, _] = [c.u16()?, c.u16()?, c.u16()?, c.u16()?];
     Ok(match space {

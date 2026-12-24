@@ -192,6 +192,7 @@ pub struct Layer {
     pub unicode_name: Option<String>,
     pub layer_type: LayerType,
     adjustment: Option<adjust::Adjustment>,
+    styles: adjust::style::Styles,
     pub layer_id: i32,
     /// Index of the enclosing folder layer.
     pub parent: Option<usize>,
@@ -279,6 +280,7 @@ pub struct Document {
     pub color_mode: u16,
     pub palette: Vec<[u8; 3]>,
     pub resolution: [f64; 2],
+    global_angle: i32,
     pub grid_guides: Option<GridGuides>,
     pub slices: Option<Slices>,
     pub layer_comps: Vec<LayerComp>,
@@ -391,6 +393,7 @@ impl Document {
             color_mode,
             palette,
             resolution: [72.; 2],
+            global_angle: 120,
             grid_guides: None,
             slices: None,
             layer_comps: Vec::new(),
@@ -462,6 +465,7 @@ impl Document {
                 }
                 self.grid_guides = Some(GridGuides { horizontal_grid, vertical_grid, guides });
             }
+            1037 => self.global_angle = c.i32()?,
             1050 => self.slices = Some(parse_slices(&mut c)?),
             1065 => {
                 ensure!(c.u32()? == 16, "layer comp descriptor version");
@@ -599,6 +603,7 @@ impl Document {
             unicode_name: None,
             layer_type: LayerType::Normal,
             adjustment: None,
+            styles: Default::default(),
             layer_id: -1,
             parent: None,
             comps: BTreeMap::new(),
@@ -976,6 +981,7 @@ fn unpredict(raw: &mut [u8], w: u32, h: u32, depth: u16) {
 fn layer_info(layer: &mut Layer, key: &[u8; 4], body: &[u8]) -> Result<()> {
     let mut c = Cursor::new(body, 0);
     match key {
+        b"lrFX" | b"lfx2" | b"lfxs" | b"lmfx" => layer.styles.read(key, body),
         b"luni" => layer.unicode_name = Some(c.unicode()?),
         b"lyid" => layer.layer_id = c.i32()?,
         b"iOpa" => layer.fill_opacity = c.u8()?,
