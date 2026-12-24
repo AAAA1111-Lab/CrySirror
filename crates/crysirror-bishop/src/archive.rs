@@ -241,19 +241,53 @@ pub fn link_target(link_bytes: &[u8]) -> Result<String> {
     Ok(name.to_owned())
 }
 
+/// Deepest `BSS-Composition` nesting accepted; a guard against hostile input,
+/// not an engine limit.
+const COMPOSITION_DEPTH_LIMIT: usize = 8;
+
 /// Layer byte ranges of a `BSS-Composition` container. Each range starts at a
 /// `BSS-Graphics` header and is decoded independently by [`crate::image::decode_bsg`].
+///
+/// A layer may itself be a composition: the engine's picture loader calls
+/// itself for every layer (`snskdl.exe` 0x492640, recursion at 0x49279B) and
+/// places the child at the parent's origin, so its layers are listed in place.
 pub fn composition_parts(bytes: &[u8]) -> Result<Vec<std::ops::Range<usize>>> {
+    let mut parts = Vec::new();
+    let end = collect_composition(bytes, 0, 0, &mut parts)?;
     ensure!(
-        bytes.starts_with(crate::image::BSS_COMPOSITION_SIGNATURE),
+        end == bytes.len(),
+        "BSS-Composition carries {} trailing bytes after its last layer",
+        bytes.len() - end
+    );
+    Ok(parts)
+}
+
+/// Appends the layers of the composition at `base` and returns its end.
+fn collect_composition(
+    bytes: &[u8],
+    base: usize,
+    depth: usize,
+    parts: &mut Vec<std::ops::Range<usize>>,
+) -> Result<usize> {
+    ensure!(
+        depth < COMPOSITION_DEPTH_LIMIT,
+        "BSS-Composition nests deeper than {COMPOSITION_DEPTH_LIMIT} levels"
+    );
+    let container = &bytes[base..];
+    ensure!(
+        container.starts_with(crate::image::BSS_COMPOSITION_SIGNATURE),
         "BSS-Composition signature mismatch"
     );
-    ensure!(bytes.len() >= 0x20, "BSS-Composition header is truncated");
-    let count = bytes[0x11];
+    ensure!(container.len() >= 0x20, "BSS-Composition header is truncated");
+    let count = container[0x11];
     ensure!(count > 0, "BSS-Composition layer count is zero");
-    let mut parts = Vec::with_capacity(usize::from(count));
-    let mut at = 0x20usize;
+    let mut at = base + 0x20;
     for layer in 0..usize::from(count) {
+        if bytes[at..].starts_with(crate::image::BSS_COMPOSITION_SIGNATURE) {
+            at = collect_composition(bytes, at, depth + 1, parts)
+                .with_context(|| format!("BSS-Composition layer {layer}"))?;
+            continue;
+        }
         ensure!(
             at.checked_add(0x40).is_some_and(|end| end <= bytes.len()),
             "BSS-Composition layer {layer} header is truncated"
@@ -282,12 +316,7 @@ pub fn composition_parts(bytes: &[u8]) -> Result<Vec<std::ops::Range<usize>>> {
         parts.push(at..end);
         at = end;
     }
-    ensure!(
-        at == bytes.len(),
-        "BSS-Composition carries {} trailing bytes after its last layer",
-        bytes.len() - at
-    );
-    Ok(parts)
+    Ok(at)
 }
 
 /// An opened BSA archive. Entries are exposed through the shared `Archive`

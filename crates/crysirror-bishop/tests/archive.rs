@@ -432,3 +432,45 @@ fn bishop_composition_rejects_zero_layer_count() {
         "{error:#}"
     );
 }
+
+fn composition_header(count: u8) -> Vec<u8> {
+    let mut header = vec![0u8; 0x20];
+    header[..16].copy_from_slice(b"BSS-Composition\0");
+    header[0x11] = count;
+    header
+}
+
+fn graphics_layer(data: &[u8]) -> Vec<u8> {
+    let mut layer = vec![0u8; 0x40];
+    layer[..13].copy_from_slice(b"BSS-Graphics\0");
+    layer[0x36..0x3A].copy_from_slice(&(data.len() as u32).to_le_bytes());
+    layer.extend_from_slice(data);
+    layer
+}
+
+#[test]
+fn bishop_composition_lists_nested_layers_in_place() {
+    let mut bytes = composition_header(2);
+    bytes.extend(graphics_layer(&[1; 4]));
+    bytes.extend(composition_header(2));
+    bytes.extend(graphics_layer(&[2; 8]));
+    bytes.extend(graphics_layer(&[3; 4]));
+    assert_eq!(
+        composition_parts(&bytes).unwrap(),
+        [0x20..0x64, 0x84..0xCC, 0xCC..0x110]
+    );
+    bytes.push(0);
+    let error = composition_parts(&bytes).unwrap_err();
+    assert!(format!("{error:#}").contains("1 trailing bytes"), "{error:#}");
+}
+
+#[test]
+fn bishop_composition_bounds_nesting_and_rejects_missing_layers() {
+    let deep: Vec<u8> = (0..64).flat_map(|_| composition_header(1)).collect();
+    let error = composition_parts(&deep).unwrap_err();
+    assert!(format!("{error:#}").contains("nests deeper"), "{error:#}");
+    // The engine's loader also fails a layer without a graphics signature
+    // (snskdl.exe 0x4927EB), so a header without its layer stays an error.
+    let error = composition_parts(&composition_header(1)).unwrap_err();
+    assert!(format!("{error:#}").contains("header is truncated"), "{error:#}");
+}
