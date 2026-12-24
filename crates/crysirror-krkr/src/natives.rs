@@ -3688,9 +3688,11 @@ fn layer_draw_text(rt: &mut Rt, t: Option<ObjectHandle>, a: Vec<Variant>) -> Res
     };
     let runs = crate::font_resources::text_runs(rt, font, size, &text)?;
     let styled = ["bold", "underline", "strikeout"].map(|name| font_property(rt, font, name).is_truthy());
+    // Only a following run's pen position or positioned glyphs need the
+    // measurement service; a single plain run draws without it.
     let host = rt.host();
-    let measurement = host.text_measurement.as_ref()
-        .ok_or_else(|| TjsError::runtime("engine text measurement handle absent"))?;
+    let measurement = || host.text_measurement.as_ref()
+        .ok_or_else(|| TjsError::runtime("engine text measurement handle absent"));
     let mut shadows = Vec::new();
     let mut foreground = Vec::new();
     let mut pen = 0.0f32;
@@ -3702,7 +3704,7 @@ fn layer_draw_text(rt: &mut Rt, t: Option<ObjectHandle>, a: Vec<Variant>) -> Res
         let y = y.checked_add(i64::from(run.raster.offset_y)).ok_or_else(|| TjsError::runtime("text y overflow"))?;
         let [bold, underline, strikeout] = if run.mapped { [false; 3] } else { styled };
         if i + 1 < run_count {
-            pen += measurement.measure_simple(&alias, f32::from(size), run.text)
+            pen += measurement()?.measure_simple(&alias, f32::from(size), run.text)
                 .map_err(|e| TjsError::runtime(e.to_string()))?.advance;
         }
         if !bold && shadow_level == 0 && !underline && !strikeout {
@@ -3712,7 +3714,7 @@ fn layer_draw_text(rt: &mut Rt, t: Option<ObjectHandle>, a: Vec<Variant>) -> Res
         if text.len() > 4096 {
             return Err(TjsError::runtime("native positioned text exceeds 4096 bytes"));
         }
-        let glyphs = measurement.position_simple(&alias, size, run.text)
+        let glyphs = measurement()?.position_simple(&alias, size, run.text)
             .map_err(|e| TjsError::runtime(e.to_string()))?
             .into_iter()
             .map(|g| json!({"character":g.character.to_string(),"baseline":g.baseline,"style":{"bold":bold,"underline":underline,"strikeout":strikeout}}))

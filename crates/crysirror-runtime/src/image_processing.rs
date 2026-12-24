@@ -1413,12 +1413,15 @@ mod budget_tests {
 
     #[test]
     fn only_pointwise_color_effects_admit_full_size_sprite_inputs() {
-        let size = [1451, 3198];
+        // Above the general MAX_EFFECT_PIXELS budget, within the decoded-image
+        // budget pointwise colour effects admit.
+        let size = [4000, 3200];
+        assert!(u64::from(size[0]) * u64::from(size[1]) > crysirror_image::effects::MAX_EFFECT_PIXELS);
         let effects = [ImageEffect::Grayscale, ImageEffect::Gamma {
             gamma: [2.1, 1.0, 1.0], floor: [0; 3], ceiling: [255; 3],
         }];
         assert_eq!(effect_output_size(size, &effects).unwrap(), size);
-        assert!(effect_scratch_bytes(size, &effects).unwrap() >= 4 * 1451 * 3198);
+        assert!(effect_scratch_bytes(size, &effects).unwrap() >= 4 * 4000 * 3200);
         assert!(effect_output_size([4097, 4096], &effects).is_err());
         assert!(effect_output_size(size, &[ImageEffect::Flip {
             horizontal: true, vertical: false,
