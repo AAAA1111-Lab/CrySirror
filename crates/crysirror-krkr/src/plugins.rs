@@ -149,6 +149,7 @@ const FACADES: &[Facade] = &[
     facade!("sigcheck.dll", "Window signature checks on engine workers over the shared RSA-PSS/SHA-256 verifier", |rt, _| { crate::sigcheck_plugin::install(rt); Ok(()) }),
     facade!("systemex.dll", "System environment/URL/registry/known-folder members over per-client overlays and the save capability root", |rt, _| { crate::system_ex::install_plugin(rt); Ok(()) }),
     facade!("psd.dll", "PSD class and psd:// layer media over the shared crysirror_image::psd decoder", |rt, _| crate::psd_plugin::install(rt)),
+    facade!("xmlhttprequest.dll", "XMLHttpRequest with explicit callback dispatch over authorized HTTP", |rt, _| { crate::http_plugin::xhr::install(rt); Ok(()) }),
     facade!("httprequest.dll", "HttpRequest over the engine's owner-authorized HTTP service", |rt, _| { crate::http_plugin::install(rt); Ok(()) }),
     facade!("kaichotrans.dll", "shared GPU subtree byte-domain blur and grayscale/blur/negative rule dim transitions"),
 ];

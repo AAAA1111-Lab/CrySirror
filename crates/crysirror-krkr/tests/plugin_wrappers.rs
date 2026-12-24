@@ -271,7 +271,7 @@ fn http_request_reaches_only_authorized_origins() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     std::thread::spawn(move || {
-        for stream in listener.incoming().take(2) {
+        for stream in listener.incoming().take(3) {
             let mut stream = stream.unwrap();
             let mut buf = [0u8; 4096];
             let _ = stream.read(&mut buf);
@@ -288,6 +288,25 @@ fn http_request_reaches_only_authorized_origins() {
             r#"
             var w = new Window();
             Plugins.link("httprequest.dll");
+            Plugins.link("xmlhttprequest.dll");
+            global.xhr = new XMLHttpRequest();
+            var early=false;
+            try {{ var forbidden=xhr.status; }} catch(e) {{ early=true; }}
+            if(!early) throw "premature response";
+            xhr.open("GET","http://127.0.0.1:{port}/sync",false);
+            xhr.send();
+            if(xhr.status!=200||xhr.readyState!=4||xhr.responseText.length!=15)throw "sync xhr";
+            xhr.open("GET","http://127.0.0.1:{port}/async");
+            global.callbackCount=0;
+            xhr.onreadystatechange=function(req){{
+                global.callbackCount++;
+                if(req.readyState==4 && req.status==200 && req.getResponseHeader("X-test")=="yes")
+                    Debug.message("xhr passed");
+            }};
+            xhr.send();
+            System.addContinuousHandler(function(t) {{
+                if(global.xhr.readyState==4 && !global.callbackCount) global.xhr.executeCallback();
+            }});
             global.states = [];
             global.ok = new HttpRequest(w);
             var ok = global.ok;
@@ -326,7 +345,7 @@ fn http_request_reaches_only_authorized_origins() {
     loop {
         rt.tick(1, InputFrame::default()).unwrap();
         let log = rt.inspect()["sessions"][0]["native"]["log_tail"].to_string();
-        if log.contains("http passed 1,2,3,4") {
+        if log.contains("http passed 1,2,3,4") && log.contains("xhr passed") {
             return;
         }
         assert!(std::time::Instant::now() < deadline, "{}", rt.inspect());
