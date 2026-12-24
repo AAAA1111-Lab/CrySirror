@@ -33,7 +33,12 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 pub(super) fn forward_profile(version: &str) -> bool {
-    ["2017.4.", "2018.2.", "2019.4."].iter().any(|v| version.starts_with(v))
+    // Releases whose shader serialization and forward constants are known.
+    let release = {
+        let mut parts = version.split('.').map(|p| p.parse::<u32>().unwrap_or(0));
+        (parts.next().unwrap_or(0), parts.next().unwrap_or(0))
+    };
+    matches!(release, (2017, 4) | (2018, 2) | (2019, 4)) || (2020..7000).contains(&release.0)
 }
 
 pub(super) struct Translated {
@@ -55,9 +60,9 @@ pub(crate) struct Programs {
     wind: wind::Cache,
     // Only cold variant translation needs the decompressed DXBC. Release
     // it at frame completion. Parsed metadata is shared with the script API.
-    blobs: HashMap<i32, Vec<u8>>,
-    translations: HashMap<(i32, Vec<String>, Option<usize>), Option<Arc<Translated>>>,
-    packages: HashMap<(i32, u64, usize, bool, i32, Vec<String>), String>,
+    blobs: HashMap<i32, shader::ProgramBlob>,
+    translations: HashMap<(i32, Vec<String>, PassChoice), Option<Arc<Translated>>>,
+    packages: HashMap<(i32, u64, usize, bool, i32, Vec<String>, PassChoice), String>,
     pub(crate) failures: BTreeSet<String>,
     draws: Draws,
     cubes: HashMap<i32, String>,
@@ -324,6 +329,53 @@ fn state(pass: &PassState, m: &MaterialData) -> sp::ProgramState {
 
 /// The pass drawn for a forward renderer: ForwardBase, else a pass with no
 /// light mode (Always/Vertex/unlit).
+fn light_mode(p: &shader::Pass) -> &str {
+    p.state.tags.get("LIGHTMODE").or_else(|| p.tags.get("LIGHTMODE")).map(String::as_str).unwrap_or("")
+}
+
+/// Which pass of a shader a draw runs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub(crate) enum PassChoice {
+    /// The built-in renderer's forward pass.
+    #[default]
+    Forward,
+    /// A pass of a sky material, drawn on the sky's own geometry.
+    Sky(usize),
+    /// Sub-shader and pass a scriptable pipeline asked for.
+    Pipeline(usize, usize),
+}
+
+/// The passes a pipeline draws for the light modes it lists: of each mode
+/// the first pass, in the first sub-shader made for `pipeline`. `None`: no
+/// sub-shader is for this pipeline.
+fn pipeline_passes(info: &ShaderInfo, pipeline: &str, modes: &[String]) -> Option<Vec<PassChoice>> {
+    let (si, ss) = info.sub_shaders.iter().enumerate().find(|(_, s)| {
+        s.tags.get("RENDERPIPELINE").is_none_or(|t| t.is_empty() || pipeline.split(',').any(|p| p.trim().eq_ignore_ascii_case(t)))
+    })?;
+    let mut out = Vec::new();
+    for mode in modes {
+        let found = ss.passes.iter().position(|p| {
+            let tag = light_mode(p);
+            p.kind == 0 && !p.extra_stages && (tag.eq_ignore_ascii_case(mode) || (tag.is_empty() && mode.eq_ignore_ascii_case("SRPDefaultUnlit")))
+        });
+        if let Some(pi) = found && !out.contains(&PassChoice::Pipeline(si, pi)) {
+            out.push(PassChoice::Pipeline(si, pi));
+        }
+    }
+    Some(out)
+}
+
+/// The passes drawn for a material: those of the running pipeline's light
+/// modes, else the forward pass.
+pub(crate) fn material_passes(e: &Engine, vm: &mut crysirror_dotnet::clr::Runtime, material_id: i32, modes: &[String]) -> Result<Vec<PassChoice>> {
+    if modes.is_empty() {
+        return Ok(vec![PassChoice::Forward]);
+    }
+    let Some(shader) = material::material(e, vm, material_id)?.shader else { return Ok(vec![PassChoice::Forward]) };
+    let info = material::shader_info(e, shader)?;
+    Ok(pipeline_passes(&info, &material::render_pipeline_tag()?, modes).unwrap_or_else(|| vec![PassChoice::Forward]))
+}
+
 fn select_pass(info: &ShaderInfo) -> Option<(usize, usize)> {
     for want in ["ForwardBase", ""] {
         for (si, ss) in info.sub_shaders.iter().enumerate() {
@@ -331,7 +383,7 @@ fn select_pass(info: &ShaderInfo) -> Option<(usize, usize)> {
                 if p.kind != 0 || p.extra_stages {
                     continue;
                 }
-                let mode = p.state.tags.get("LIGHTMODE").or_else(|| p.tags.get("LIGHTMODE")).map(String::as_str).unwrap_or("");
+                let mode = light_mode(p);
                 let mode = if mode.eq_ignore_ascii_case("Always") { "" } else { mode };
                 if mode.eq_ignore_ascii_case(want) {
                     return Some((si, pi));
@@ -343,16 +395,17 @@ fn select_pass(info: &ShaderInfo) -> Option<(usize, usize)> {
 }
 
 impl Programs {
-    fn translate(&mut self, e: &Engine, shader_id: i32, keywords: &BTreeSet<String>, sky_pass: Option<usize>) -> Option<Arc<Translated>> {
-        let key = (shader_id, keywords.iter().cloned().collect::<Vec<_>>(), sky_pass);
+    fn translate(&mut self, e: &Engine, shader_id: i32, keywords: &BTreeSet<String>, choice: PassChoice) -> Option<Arc<Translated>> {
+        let key = (shader_id, keywords.iter().cloned().collect::<Vec<_>>(), choice);
         if let Some(t) = self.translations.get(&key) {
             return t.clone();
         }
         let result = (|| -> Result<Translated> {
             let info = material::shader_info(e,shader_id)?;
-            let (si, pi) = match sky_pass {
-                Some(index) => (0, index),
-                None => select_pass(&info).with_context(|| format!("{}: no forward or unlit pass", info.name))?,
+            let (si, pi) = match choice {
+                PassChoice::Sky(index) => (0, index),
+                PassChoice::Pipeline(si, pi) => (si, pi),
+                PassChoice::Forward => select_pass(&info).with_context(|| format!("{}: no forward or unlit pass", info.name))?,
             };
             let pass = info.sub_shaders.get(si).and_then(|s| s.passes.get(pi)).context("missing shader pass")?;
             let vs = shader::select(&pass.vertex, keywords).context("no vertex variant")?.clone();
@@ -364,6 +417,7 @@ impl Programs {
                 self.blobs.insert(shader_id,bytes);
             }
             let blob = &self.blobs[&shader_id];
+            let (vs, ps) = (vs.resolved(blob)?, ps.resolved(blob)?);
             let v = Shader::parse(shader::program(blob, vs.blob_index)?)?;
             let f = Shader::parse(shader::program(blob, ps.blob_index)?)?;
             let unlinked = Linkage::unlinked(&v.outputs, &f.inputs);
@@ -394,9 +448,9 @@ impl Programs {
         let value = match result {
             Ok(t) => Some(Arc::new(t)),
             Err(err) => {
-                let msg = match sky_pass {
-                    Some(i) => format!("sky pass {i} shader {shader_id}: {err:#}"),
-                    None => format!("shader {shader_id} [{}]: {err:#}; drawn by the PBR approximation", key.1.join(" ")),
+                let msg = match choice {
+                    PassChoice::Sky(i) => format!("sky pass {i} shader {shader_id}: {err:#}"),
+                    _ => format!("shader {shader_id} [{}]: {err:#}; drawn by the PBR approximation", key.1.join(" ")),
                 };
                 if self.failures.insert(msg.clone()) {
                     e.warn(msg);
@@ -435,6 +489,9 @@ pub(crate) struct Frame {
     radiance: Option<[f32;27]>,
     pub fog_color: Vec4,
     pub fog_params: Vec4,
+    /// The fog variant pipeline shaders compile (built-in ones read the
+    /// parameters unconditionally).
+    pub fog_keyword: Option<&'static str>,
     pub linear: bool,
     /// Hash of the global keywords and the shadow keyword.
     pub keywords: u64,
@@ -511,6 +568,11 @@ impl Frame {
         let density = rs.float("m_FogDensity").unwrap_or(0.01) as f32;
         let (start, end) = (rs.float("m_LinearFogStart").unwrap_or(0.) as f32, rs.float("m_LinearFogEnd").unwrap_or(300.) as f32);
         let fog_params = Vec4::new(density / std::f32::consts::LN_2.sqrt(), density / std::f32::consts::LN_2, -1. / (end - start).max(1e-4), end / (end - start).max(1e-4));
+        let fog_keyword = rs.bool("m_Fog").unwrap_or(false).then(|| match rs.int("m_FogMode").unwrap_or(3) {
+            1 => "FOG_LINEAR",
+            2 => "FOG_EXP",
+            _ => "FOG_EXP2",
+        });
         let projection = d3d_projection(view.projection);
         let quality = super::super::super::bind::auto::static_fields(e, "UnityEngine.QualitySettings")?.0;
         let anisotropic = quality.int("anisotropicTextures").unwrap_or(1);
@@ -533,6 +595,7 @@ impl Frame {
             radiance: super::volumes::ambient_coefficients(&rs, linear).or_else(|| crate::native::bind::extras::radiance(&rs)),
             fog_color,
             fog_params,
+            fog_keyword,
             linear,
             keywords: {
                 use std::hash::{BuildHasher, BuildHasherDefault};
@@ -563,7 +626,7 @@ fn frame_texture(name: &str, grabs: &[String]) -> Option<sp::SceneTexture> {
     match name {
         "_CameraDepthTexture" => Some(sp::SceneTexture::ReversedDepth),
         "_GrabTexture" | "_CameraOpaqueTexture" => Some(sp::SceneTexture::Color),
-        "_ShadowMapTexture" => Some(sp::SceneTexture::ShadowMask),
+        "_ShadowMapTexture" | "_ScreenSpaceShadowmapTexture" => Some(sp::SceneTexture::ShadowMask),
         n if grabs.iter().any(|g| g == n) => Some(sp::SceneTexture::Color),
         _ => None,
     }
@@ -598,6 +661,13 @@ fn builtin(name: &str, f: &Frame, light: Option<super::DirectionalLight>, object
         "unity_MatrixVP" => Value::M(vp),
         "unity_MatrixV" => Value::M(f.view),
         "unity_MatrixInvV" => Value::M(f.view.inverse()),
+        "unity_MatrixInvP" => Value::M(f.camera_projection.inverse()),
+        "unity_MatrixInvVP" => Value::M((f.camera_projection * f.view).inverse()),
+        // Index list start and length of additional lights, then whether the
+        // main light reaches the object.
+        "unity_LightData" => Value::V(Vec4::new(0., 0., 1., 0.)),
+        "unity_ProbesOcclusion" => Value::V(Vec4::ONE),
+        "_MainLightShadowParams" => Value::V(Vec4::new(light.and_then(|l| l.shadow).unwrap_or(0.), 0., 0., 0.)),
         "glstate_matrix_projection" => Value::M(f.projection),
         "unity_CameraProjection" => Value::M(f.camera_projection),
         "unity_CameraInvProjection" => Value::M(f.camera_projection.inverse()),
@@ -818,9 +888,9 @@ struct Resolved {
     queue: u16,
 }
 
-/// Resolved draws by (mesh, submesh, deformed, material).
+/// Resolved draws by (mesh, submesh, deformed, material, pass).
 #[derive(Default)]
-pub(crate) struct Draws(HashMap<(i32, usize, bool, i32), Resolved>);
+pub(crate) struct Draws(HashMap<(i32, usize, bool, i32, PassChoice), Resolved>);
 
 /// The deformation of a SkinnedMeshRenderer draw: its bone palette into
 /// the draw's object space and active blend shape (channel, frame, weight).
@@ -856,6 +926,7 @@ pub(crate) fn draw(
     layer: i32,
     reflections: &Reflections,
     usage: i64,
+    choice: PassChoice,
 ) -> Result<Option<ProgramSpec>> {
     let base = material::material(e, vm, material_id)?;
     if base.shader.is_none() {
@@ -887,12 +958,12 @@ pub(crate) fn draw(
     let deformed = deformation.is_some();
     let light = frame.directionals.for_layer(layer);
     let receive_shadows = receive_shadows && light.is_some_and(|l| l.shadow.is_some());
-    let key = (mesh_id, submesh, deformed, material_id);
+    let key = (mesh_id, submesh, deformed, material_id, choice);
     let fresh = programs.draws.0.get(&key).is_some_and(|r| {
         Arc::ptr_eq(&r.material, &base) && r.block.as_ref().map(Arc::as_ptr) == block.as_ref().map(Arc::as_ptr) && r.mesh_revision == data.revision && r.keywords == frame.keywords && r.receive_shadows == receive_shadows && r.texture_ids.iter().all(|(n, id)| texture_id(e, &m, n, reflection) == *id)
     });
     if !fresh {
-        match resolve(programs, e, host, client, frame, &m, &data, mesh_id, submesh, deformed, receive_shadows, None, reflection)? {
+        match resolve(programs, e, host, client, frame, &m, &data, mesh_id, submesh, deformed, receive_shadows, choice, reflection)? {
             Some(mut r) => {
                 r.material = base.clone();
                 r.block = block.clone();
@@ -991,13 +1062,21 @@ fn resolve(
     submesh: usize,
     deformed: bool,
     receive_shadows: bool,
-    sky_pass: Option<usize>,
+    choice: PassChoice,
     reflection: reflections::Blend,
 ) -> Result<Option<Resolved>> {
     let Some(shader_id) = m.shader else { return Ok(None) };
     let mut keywords: BTreeSet<String> = m.keywords.iter().cloned().collect();
     keywords.extend(e.gfx()?.global_keywords.iter().cloned());
-    if sky_pass.is_none() {
+    let sky = matches!(choice, PassChoice::Sky(_));
+    let pipeline = matches!(choice, PassChoice::Pipeline(..));
+    if pipeline {
+        // The sun's shadows come from the engine's screen-space mask.
+        if ["_MAIN_LIGHT_SHADOWS", "_MAIN_LIGHT_SHADOWS_CASCADE"].iter().filter(|k| keywords.remove(**k)).count() != 0 && receive_shadows {
+            keywords.insert("_MAIN_LIGHT_SHADOWS_SCREEN".into());
+        }
+        keywords.extend(frame.fog_keyword.map(str::to_owned));
+    } else if !sky {
         keywords.insert("DIRECTIONAL".into());
         keywords.insert("LIGHTPROBE_SH".into());
         if !frame.points.is_empty() { keywords.insert("VERTEXLIGHT_ON".into()); }
@@ -1005,14 +1084,14 @@ fn resolve(
     if !frame.linear {
         keywords.insert("UNITY_COLORSPACE_GAMMA".into());
     }
-    if frame.shadows.is_some() && receive_shadows {
+    if !pipeline && frame.shadows.is_some() && receive_shadows {
         keywords.insert("SHADOWS_SCREEN".into());
     }
-    let Some(t) = programs.translate(e, shader_id, &keywords, sky_pass) else { return Ok(None) };
-    let Some(sub) = data.submeshes.get(if sky_pass.is_some() { 0 } else { submesh }) else { return Ok(None) };
+    let Some(t) = programs.translate(e, shader_id, &keywords, choice) else { return Ok(None) };
+    let Some(sub) = data.submeshes.get(if sky { 0 } else { submesh }) else { return Ok(None) };
     ensure!(sub.topology == 0, "program draws need triangle submeshes");
     // Package: one tight stream per vertex input, the submesh indices.
-    let pkey = (mesh_id, data.revision, submesh, deformed, shader_id, keywords.iter().cloned().collect::<Vec<_>>());
+    let pkey = (mesh_id, data.revision, submesh, deformed, shader_id, keywords.iter().cloned().collect::<Vec<_>>(), choice);
     let package = match programs.packages.get(&pkey).cloned() {
         Some(p) => p,
         // Positions etc. as 16-byte streams plus 4-byte indices.
@@ -1104,7 +1183,7 @@ fn resolve(
             let bindings = layouts(&t.vertex, 0).chain(layouts(&t.fragment, 1)).collect();
             let package = ProgramPackage { vertex: t.vertex.wgsl.clone(), fragment: t.fragment.wgsl.clone(), streams, indices, vertex_count: n as u32, bindings, skin };
             let glb = sp::encode_package(&package, &bin)?;
-            let id = if mesh_id == i32::MIN { 0x6400_0000 + programs.packages.len() as u32 } else if mesh_id == i32::MIN + 1 { 0x6300_0100 } else if let Some(pass) = sky_pass { 0x6300_0000 + pass as u32 } else { 0x6100_0000u32 ^ ((mesh_id as u32).wrapping_mul(31).wrapping_add(submesh as u32) & 0x007f_ffff) ^ (u32::from(deformed) << 23) };
+            let id = if mesh_id == i32::MIN { 0x6400_0000 + programs.packages.len() as u32 } else if mesh_id == i32::MIN + 1 { 0x6300_0100 } else if let PassChoice::Sky(pass) = choice { 0x6300_0000 + pass as u32 } else { 0x6100_0000u32 ^ ((mesh_id as u32).wrapping_mul(31).wrapping_add(submesh as u32) & 0x007f_ffff) ^ (u32::from(deformed) << 23) };
             let path = match host.upload_model(client, id, &glb) {
                 Ok(p) => p.relative().to_owned(),
                 // The host's per-frame upload budget: retry next frame.
@@ -1155,8 +1234,10 @@ fn resolve(
             // falls back to its default texture; other (global) textures
             // are gray, ShaderLab's default for an unnamed texture (not
             // confirmed against the player for globals that are never set).
-            let fallback = if param.name.starts_with("unity_SpecCube") {
+            let fallback = if param.name.starts_with("unity_SpecCube") || param.name == "_GlossyEnvironmentCubeMap" {
                 [frame.ambient[0].w, frame.ambient[1].w, frame.ambient[2].w, 1.]
+            } else if param.name == "_ScreenSpaceOcclusionTexture" {
+                [1.; 4]
             } else {
                 shader::default_texture_value(t.texture_defaults.get(&param.name).map_or("gray", String::as_str))
             };
@@ -1216,8 +1297,9 @@ fn desktop_forward_profiles_and_frame_storage() {
         assert_eq!(has("m_KeywordIndices"),!v.starts_with("2019."));
     }
     assert!(!forward_profile("2019.40.0"));
+    assert!(forward_profile("6000.3.2f1"));
     let mut programs=Programs::default();
-    programs.blobs.insert(42,vec![0;4096]);
+    programs.blobs.insert(42,Default::default());
     programs.finish_translation();
     assert!(programs.blobs.is_empty());
 }

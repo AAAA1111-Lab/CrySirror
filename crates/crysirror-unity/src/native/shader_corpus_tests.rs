@@ -97,6 +97,8 @@ fn outline(v: &crate::managed::Value, depth: usize, max: usize, out: &mut String
                 if depth < max {
                     match x {
                         Value::Struct(_) => outline(x, depth + 1, max, out),
+                        Value::Array(a) if !a.is_empty() && k.contains("lobIndices") => { let _ = writeln!(out, "{a:?}"); }
+                        Value::Array(a) if k == "m_PlayerSubPrograms" => { let _ = writeln!(out, "{a:?}"); }
                         Value::Array(a) if !a.is_empty() => outline(&a[0], depth + 1, max, out),
                         _ => {}
                     }
@@ -135,6 +137,12 @@ fn installed_shader_outline() -> Result<()> {
             let mut out = String::new();
             outline(&crate::managed::Value::Struct(fields.clone()), 0, 9, &mut out);
             eprintln!("{out}");
+            if let Some(index) = std::env::var("UNITY_BLOB_ENTRY").ok().and_then(|v| v.parse().ok()) {
+                let blob = crate::shader::d3d11_blob(&fields)?;
+                eprintln!("{:?}", String::from_utf8_lossy(blob.entry(index)?));
+                eprintln!("{:x?}", blob.entry(index)?.chunks_exact(4).map(|c| u32::from_le_bytes(c.try_into().unwrap())).collect::<Vec<_>>());
+                return Ok(());
+            }
             let blob = d3d11_blob(&fields).context("d3d11 blob")?;
             let words: Vec<u32> = blob[..64.min(blob.len())].chunks_exact(4).map(|c| u32::from_le_bytes(c.try_into().unwrap())).collect();
             eprintln!("blob {} bytes, head {words:?}", blob.len());
@@ -180,15 +188,42 @@ fn installed_shader_passes_translate() -> Result<()> {
         naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all()).validate(&m).map_err(|e| anyhow::anyhow!("{}", e.emit_to_string(wgsl)))?;
         Ok(())
     };
+    // UNITY_VARIANT_STEP: check every n-th variant of a large corpus.
+    let step = std::env::var("UNITY_VARIANT_STEP").ok().and_then(|v| v.parse().ok()).unwrap_or(1usize).max(1);
+    let mut sources = Vec::new();
+    // UNITY_BUNDLES: comma-separated asset paths, instead of the player files.
+    if let Ok(bundles) = std::env::var("UNITY_BUNDLES") {
+        for name in bundles.split(',') {
+            let path = crysirror_core::path::VfsPath::new(crysirror_core::path::Mount::Asset, name)?;
+            let bundle = crate::bundle::Bundle::open(storage.open_asset(&path)?)?;
+            match files.open_bundle(&path, bundle) {
+                Ok(index) => sources.extend(files.bundles[index].files.iter().map(|&f| (name.to_owned(), f))),
+                Err(e) => eprintln!("{name}: {e:#}"),
+            }
+        }
+        names.clear();
+    }
     for name in names {
-        let Ok(file) = files.player_file(&name) else { continue };
+        match files.player_file(&name) {
+            Ok(file) => sources.push((name, file)),
+            Err(e) => eprintln!("{name}: {e:#}"),
+        }
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for (name, file) in sources {
         let ids: Vec<i64> = files.files[file].file.objects.iter().filter(|o| o.class_id == 48).map(|o| o.path_id).collect();
         for path_id in ids {
-            let Ok(fields) = files.decode(Source { file, path_id }) else { continue };
-            let Ok(blob) = blob_of(&fields) else { continue };
+            let read = files.decode(Source { file, path_id }).and_then(|fields| Ok((blob_of(&fields)?, fields)));
+            let (blob, fields) = match read {
+                Ok(read) => read,
+                Err(e) => { eprintln!("{name} {path_id}: {e:#}"); continue }
+            };
             let info = ShaderInfo::decode(&fields)?;
             // Editor-only frame debugger display.
             if info.name.starts_with("Hidden/FrameDebugger") {
+                continue;
+            }
+            if !seen.insert(info.name.clone()) {
                 continue;
             }
             for (si, ss) in info.sub_shaders.iter().enumerate() {
@@ -196,10 +231,11 @@ fn installed_shader_passes_translate() -> Result<()> {
                     if pass.kind != 0 {
                         continue;
                     }
-                    for vs in &pass.vertex {
+                    for vs in pass.vertex.iter().step_by(step) {
                         let Some(ps) = pass.fragment.iter().find(|f| f.keywords == vs.keywords && f.tier == vs.tier) else { continue };
                         let label = format!("{} sub{si} pass{pi} [{}]", info.name, vs.keywords.iter().cloned().collect::<Vec<_>>().join(" "));
                         let r = (|| -> Result<()> {
+                            let (vs, ps) = (&vs.resolved(&blob)?, &ps.resolved(&blob)?);
                             ensure!(!pass.extra_stages, "unsupported: pass with geometry/tessellation programs");
                             let v = Shader::parse(program(&blob, vs.blob_index)?)?;
                             let f = Shader::parse(program(&blob, ps.blob_index)?)?;
@@ -237,6 +273,7 @@ fn installed_shader_passes_translate() -> Result<()> {
             }
         }
     }
+    eprintln!("{seen:?}");
     let failed: usize = failures.values().map(|f| f.0).sum();
     eprintln!("pass variants: {ok} translated, {failed} failed, {unsupported} need features WebGPU lacks");
     for (k, (n, ex)) in failures.iter().take(30) {

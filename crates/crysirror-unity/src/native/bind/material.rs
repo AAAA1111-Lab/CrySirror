@@ -10,7 +10,7 @@ mod legacy_texture_uv55;
 mod legacy_texture55;
 mod legacy_globals55;
 mod legacy_global_texture55;
-pub(crate) use introspection::tag_id;
+pub(crate) use introspection::{render_pipeline_tag, tag_id};
 pub(crate) use introspection::{info as shader_info, render_type_tag, shader_tag};
 mod sprite_data;
 mod sprite_shapes;
@@ -214,7 +214,10 @@ pub(crate) fn find_shader(e: &Engine, vm: &mut Runtime, name: &str) -> R<Option<
     }
     // The panel renderer implements the UI Toolkit shaders itself and only
     // needs the objects its materials name.
-    if name.starts_with("Hidden/Internal-UIR") || name.starts_with("Hidden/UIE-") || name.starts_with("Hidden/Internal-UIE") {
+    let sub_shaders = Vec::new();
+    #[cfg(test)]
+    let sub_shaders = if name.starts_with("Probe/") { vec![crate::shader::SubShader::blank(48)] } else { sub_shaders };
+    if !sub_shaders.is_empty() || name.starts_with("Hidden/Internal-UIR") || name.starts_with("Hidden/UIE-") || name.starts_with("Hidden/Internal-UIE") {
         let ty = e.managed_type(vm, "UnityEngine.Shader")?;
         let shader = vm.new_object(&ty)?;
         let _root = vm.root(shader)?;
@@ -222,7 +225,7 @@ pub(crate) fn find_shader(e: &Engine, vm: &mut Runtime, name: &str) -> R<Option<
         let info = crate::shader::ShaderInfo {
             name: name.to_owned(),
             fallback: String::new(),
-            sub_shaders: Vec::new(),
+            sub_shaders,
             texture_defaults: Default::default(),
             properties: Vec::new(),
             dependencies: Vec::new(),

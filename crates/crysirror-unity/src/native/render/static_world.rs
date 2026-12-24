@@ -1177,16 +1177,31 @@ impl Presentation {
                             Some((first, n)) => (first..first + n).collect(),
                             None => (0..count).collect(),
                         };
+                        let modes = {
+                            let gfx = e.gfx()?;
+                            if gfx.srp.active { gfx.srp.submitted.modes_of(view.camera, id) } else { Vec::new() }
+                        };
                         let mut specs = Vec::new();
-                        for (k, &s) in subs.iter().enumerate() {
-                            let Some(mat) = ids.get(k).or(ids.last()).copied().flatten() else { break };
-                            match programs::draw(&mut self.programs, e, vm, host, client, frame, mid, s, mat, object, deformation.as_ref().map(|(d, _)| d), fields.bool("m_ReceiveShadows").unwrap_or(true), (id, k), local_probe, layer, &reflections, fields.int("m_ReflectionProbeUsage").unwrap_or(1)) {
-                                Ok(Some(spec)) => specs.push((k, spec)),
-                                Ok(None) => break,
+                        // Draws wanted: a pipeline may run several passes of
+                        // a material, or none.
+                        let mut wanted = 0;
+                        'submeshes: for (k, &s) in subs.iter().enumerate() {
+                            let mat = ids.get(k).or(ids.last()).copied().flatten();
+                            let passes = match mat {
+                                Some(mat) => programs::material_passes(e, vm, mat, &modes)?,
+                                None => vec![programs::PassChoice::Forward],
+                            };
+                            wanted += passes.len();
+                            let Some(mat) = mat else { break };
+                            for choice in passes {
+                            match programs::draw(&mut self.programs, e, vm, host, client, frame, mid, s, mat, object, deformation.as_ref().map(|(d, _)| d), fields.bool("m_ReceiveShadows").unwrap_or(true), (id, k), local_probe, layer, &reflections, fields.int("m_ReflectionProbeUsage").unwrap_or(1), choice) {
+                                Ok(Some(spec)) => specs.push((specs.len(), spec)),
+                                Ok(None) => break 'submeshes,
                                 Err(err) => {
                                     self.warn_once(e, format!("renderer {id} {name}: program draw: {err:#}"));
-                                    break;
+                                    break 'submeshes;
                                 }
+                            }
                             }
                         }
                         if skinned && report && self.lighting_report.len() < 16384 {
@@ -1194,7 +1209,7 @@ impl Presentation {
                             let _ = writeln!(self.lighting_report, "Skin id={id} name={name:?} layer={layer} mesh={mid} programs={}/{} materials={ids:?} probe={:?}",
                                 specs.len(), subs.len(), local_probe.map(|sh| [sh[0], sh[9], sh[18]]));
                         }
-                        if !specs.is_empty() && specs.len() == subs.len() {
+                        if specs.len() == wanted && !subs.is_empty() && program_ready {
                             for (k, spec) in specs {
                                 let eid = 0x4000_0000u32 | ((id as u32 & 0x00ff_ffff) << 5) | (k as u32 & 31);
                                 match self.program_entities.get(&eid) {
@@ -1424,9 +1439,13 @@ impl Presentation {
                                 None => { g.property_blocks.remove(&(key, -1)); }
                             }
                         }
-                        match programs::draw(&mut self.programs, e, vm, host, client, frame, mesh_id, sub.max(0) as usize, mat, matrix, None, receive, (key, 0), None, layer, &reflections, 1) {
+                        let modes: Vec<String> = if e.gfx()?.srp.active {
+                            ["SRPDefaultUnlit", "UniversalForward", "UniversalForwardOnly", "LightweightForward"].map(String::from).into()
+                        } else { Vec::new() };
+                        for (pass, choice) in programs::material_passes(e, vm, mat, &modes)?.into_iter().enumerate() {
+                        match programs::draw(&mut self.programs, e, vm, host, client, frame, mesh_id, sub.max(0) as usize, mat, matrix, None, receive, (key, 0), None, layer, &reflections, 1, choice) {
                             Ok(Some(spec)) => {
-                                let eid = 0x7000_0000 | (n as u32 & 0x0fff_ffff);
+                                let eid = 0x7000_0000 | (pass as u32 & 7) << 25 | (n as u32 & 0x01ff_ffff);
                                 match self.program_entities.get(&eid) {
                                     None => ops.push(json!({"op":"spawn","entity":{"id":eid,"name":format!("draw#{n}"),"geometry":crysirror_scene::model::Geometry::Program(spec.clone())}})),
                                     Some(prev) if *prev != spec => ops.revise(eid, prev, &spec),
@@ -1437,6 +1456,7 @@ impl Presentation {
                             }
                             Ok(None) => {}
                             Err(err) => self.warn_once(e, format!("script mesh draw {mesh_id}: {err:#}")),
+                        }
                         }
                         e.gfx()?.property_blocks.remove(&(key,-1));
                     }

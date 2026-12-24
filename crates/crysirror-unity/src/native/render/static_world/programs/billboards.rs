@@ -99,7 +99,7 @@ pub(crate) fn draw_particles(
         0,
         false,
         false,
-        None,
+        PassChoice::Forward,
         Default::default(),
     )?
     else {

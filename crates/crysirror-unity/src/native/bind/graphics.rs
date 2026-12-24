@@ -374,6 +374,11 @@ fn queue(e: &Engine, vm: &mut Runtime, mesh: &Value, submesh: i32, matrix: Mat4,
     Ok(())
 }
 
+/// Draw a mesh for every camera of this frame.
+pub(super) fn queue_mesh(e: &Engine, vm: &mut Runtime, mesh: &Value, submesh: i32, matrix: Mat4, material: &Value) -> R<()> {
+    queue(e, vm, mesh, submesh, matrix, material, 0, &Value::Null)
+}
+
 /// Draw with the material whose pass was last set.
 pub(super) fn queue_now(e: &Engine, mesh: &Value, submesh: i32, matrix: Mat4) -> R<()> {
     let Some(mesh) = id_of(e, mesh)? else { return Ok(()) };

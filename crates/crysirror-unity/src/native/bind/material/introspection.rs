@@ -32,6 +32,12 @@ fn state() -> R<std::sync::MutexGuard<'static, State>> {
     STATE.get_or_init(Default::default).lock().map_err(|_| host("shader state lock"))
 }
 
+/// `Shader.globalRenderPipeline`: the names sub-shaders of the running
+/// pipeline carry, comma-separated.
+pub(crate) fn render_pipeline_tag() -> R<String> {
+    Ok(state()?.render_pipeline.clone())
+}
+
 pub(crate) fn tag_id(name: &str) -> R<i32> {
     let mut s = state()?;
     if s.tags.is_empty() {

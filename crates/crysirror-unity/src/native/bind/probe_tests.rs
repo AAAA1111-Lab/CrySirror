@@ -11,7 +11,7 @@ fn load(version: &str, dir: &Path) -> anyhow::Result<(Runtime, Shared, Vec<PathB
     // A player ships its core library; `UNITY_CORLIB_DIR` names one's folder.
     if let Some(corlib) = env::var_os("UNITY_CORLIB_DIR").map(PathBuf::from) {
         let mut core = None;
-        for name in ["mscorlib.dll", "System.dll", "System.Core.dll", "System.Xml.dll"] {
+        for name in ["mscorlib.dll", "System.dll", "System.Core.dll", "System.Xml.dll", "System.Configuration.dll", "System.Security.dll", "System.Numerics.dll", "Mono.Security.dll"] {
             let id = vm.load_assembly(&fs::read(corlib.join(name)).with_context(|| name.to_owned())?)?;
             core.get_or_insert(id);
             if crate::managed_runtime::MANAGED_FACADES.contains(&name) {
@@ -28,6 +28,16 @@ fn load(version: &str, dir: &Path) -> anyhow::Result<(Runtime, Shared, Vec<PathB
     modules.sort();
     for path in &modules {
         vm.load_assembly(&fs::read(path)?).with_context(|| path.display().to_string())?;
+    }
+    // Package assemblies a probe needs, built for this release.
+    if let Some(packages) = env::var_os("UNITY_PROBE_PACKAGES").map(PathBuf::from) {
+        let mut files: Vec<PathBuf> = fs::read_dir(packages)?.map(|f| Ok(f?.path())).collect::<std::io::Result<_>>()?;
+        files.retain(|p| p.extension().is_some_and(|x| x == "dll"));
+        files.sort();
+        for path in &files {
+            vm.load_assembly(&fs::read(path)?).with_context(|| path.display().to_string())?;
+        }
+        modules.append(&mut files);
     }
     let engine = session::empty_engine_for_target(version, [640, 480], Some(19));
     engine.files()?.without_player();
@@ -110,6 +120,7 @@ fn original_release_probe() -> anyhow::Result<()> {
         if vm.find_method(probe, "Probe", "Pipeline", 0).is_ok() {
             let asset = vm.invoke_static(probe, "Probe", "Pipeline", &[])?.context("pipeline asset")?;
             bind::srp::render_once(&engine, &mut vm, asset).with_context(|| format!("{name} on {version}"))?;
+            eprintln!("{}", engine.log.lock().map(|log| log.join("\n")).unwrap_or_default());
             let result = vm.invoke_static(probe, "Probe", "Finish", &[]).with_context(|| format!("{name} on {version}"))?;
             ensure!(result.context("probe result")?.as_i32()? == 1, "{name} on {version}");
         }

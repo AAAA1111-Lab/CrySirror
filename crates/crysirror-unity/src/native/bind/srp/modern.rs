@@ -396,6 +396,15 @@ fn draw_request(e: &Engine, vm: &mut Runtime, a: &[Value]) -> R<DrawRequest> {
     if has_field(vm, &ty, "m_OverrideShaderID")? && crate::native::bind::entity_ids::field(vm, &drawing, &["m_OverrideShaderID"])? != 0 {
         return Err(host("SRP override shaders are not supported"));
     }
+    // ShaderTagId values; unused entries are -1.
+    let at = offset(vm, &ty, "shaderPassNames")?;
+    let image = vm.native_value_image(&ty, &drawing)?;
+    let modes = image.get(at..at + 64).ok_or_else(|| host("DrawingSettings pass names"))?
+        .chunks_exact(4)
+        .map(|c| i32::from_ne_bytes(c.try_into().unwrap()))
+        .filter(|&id| id > 0)
+        .map(material::render_type_tag)
+        .collect::<R<Vec<_>>>()?;
     let request = DrawRequest {
         handle: a[1].as_native_int()?,
         flags: member(vm, &sort, "m_Criteria")?.as_i32()?,
@@ -409,6 +418,7 @@ fn draw_request(e: &Engine, vm: &mut Runtime, a: &[Value]) -> R<DrawRequest> {
         override_id: crate::native::bind::entity_ids::field(vm, &drawing, &["m_OverrideMaterialInstanceId", "m_OverrideMaterialEntityId"])?,
         states,
         keyed,
+        modes,
     };
     e.gfx()?.srp.get(request.handle)?;
     Ok(request)

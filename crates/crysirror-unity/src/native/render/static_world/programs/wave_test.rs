@@ -93,6 +93,7 @@ fn animated_array_drives_vertex_displacement() -> Result<()> {
             radiance: None,
             fog_color: Vec4::ZERO,
             fog_params: Vec4::ZERO,
+            fog_keyword: None,
             linear: true,
             keywords: 0,
         };

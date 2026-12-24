@@ -27,6 +27,13 @@ pub(crate) struct Temporary {
     released: Option<i32>,
 }
 
+impl Temporary {
+    /// Unity keeps a released texture for reuse during the next frames.
+    pub(super) fn release(&mut self, frame: i32) {
+        self.released.get_or_insert(frame);
+    }
+}
+
 /// Gameplay may acquire several targets with identical descriptors at once.
 /// Only a returned lease can be reused. Drop cold wrappers and their storage
 /// after a few frames, or sooner when inactive buffers fill the cache.
@@ -169,7 +176,7 @@ fn register(e: &Engine, vm: &mut Runtime, this: &Value) -> R<i32> {
     super::material::new_asset(e, vm, this.as_object()?, CLASS_RENDER_TEXTURE, "", defaults(256, 256))
 }
 
-fn read_descriptor(e: &Engine, vm: &mut Runtime, desc: &Value) -> R<Vec<(&'static str, i64)>> {
+pub(super) fn read_descriptor(e: &Engine, vm: &mut Runtime, desc: &Value) -> R<Vec<(&'static str, i64)>> {
     let v = crate::native::math::deref(vm, desc)?;
     let Value::Struct(s) = v else { return Err(host("RenderTextureDescriptor")) };
     let mut out = Vec::new();
@@ -287,7 +294,7 @@ pub(super) fn generate_mips(e: &Engine, id: i32) -> R<()> {
     Ok(())
 }
 
-fn temporary(e: &Engine, vm: &mut Runtime, values: Vec<(&'static str, i64)>) -> R<Option<Value>> {
+pub(super) fn temporary(e: &Engine, vm: &mut Runtime, values: Vec<(&'static str, i64)>) -> R<Option<Value>> {
     let reusable = e.gfx()?.temporary_textures.iter().filter_map(|(&id,t)| {
         (t.descriptor == values && t.released.is_some()).then_some(id)
     }).min();

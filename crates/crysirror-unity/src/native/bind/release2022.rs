@@ -318,6 +318,9 @@ fn recorders(vm: &mut Runtime, e: &Shared) {
             Ok(None)
         });
     }
+    // A marker without flags: the caller's description is already zero.
+    on(vm, e, HANDLE, &["GetDescriptionInternal_Injected"], 2, true, |_, _, _| Ok(None));
+    on(vm, e, RECORDER, &["GetSampleInternal_Injected"], 3, true, |_, _, _| Ok(None));
     on(vm, e, RECORDER, &["Create_Injected"], 4, true, |_, vm, a| {
         // Zero is "never created", whose accessors throw.
         put_fields(vm, &a[3], &[("handle", Value::I64(1))])?;

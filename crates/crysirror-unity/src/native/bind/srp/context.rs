@@ -6,6 +6,20 @@ use glam::Vec2;
 pub(crate) struct Commands {
     pub(crate) sky: BTreeSet<i32>,
     pub(crate) order: BTreeMap<i32, Vec<i32>>,
+    /// Light modes each renderer of a camera was drawn with.
+    pub(crate) modes: BTreeMap<i32, std::collections::HashMap<i32, Vec<std::sync::Arc<Vec<String>>>>>,
+}
+impl Commands {
+    /// The modes of one renderer, in draw order without repeats.
+    pub(crate) fn modes_of(&self, camera: i32, renderer: i32) -> Vec<String> {
+        let mut out = Vec::<String>::new();
+        for mode in self.modes.get(&camera).and_then(|m| m.get(&renderer)).into_iter().flatten().flat_map(|m| m.iter()) {
+            if !targets::auxiliary(mode) && !out.contains(mode) {
+                out.push(mode.clone());
+            }
+        }
+        out
+    }
 }
 pub(super) struct Pass {
     pub(super) previous: Option<i32>,
@@ -13,7 +27,7 @@ pub(super) struct Pass {
     resolves: Vec<(i32, i32)>,
     read_only: bool,
 }
-#[derive(Copy, Clone)]
+#[derive(Copy, Clone, PartialEq)]
 pub(super) struct State {
     cull: Winding,
     depth: i32,
@@ -378,6 +392,8 @@ pub(super) struct DrawRequest {
     pub(super) override_id: i32,
     pub(super) states: BTreeMap<i32, State>,
     pub(super) keyed: RenderTypeKey,
+    /// Light modes drawn, in order; empty where the caller cannot tell.
+    pub(super) modes: Vec<String>,
 }
 impl DrawRequest {
     pub(super) fn selects(&self, o: &Item) -> bool {
@@ -418,11 +434,17 @@ fn draws(e: &Engine, vm: &mut Runtime, a: &[Value]) -> R<Option<Value>> {
     execute_draw(e, vm, DrawRequest {
         handle, flags, origin, queues: (lo, hi), layers, render_mask, override_id, states,
         keyed: RenderTypeKey::Property,
+        modes: Vec::new(),
     })?;
     Ok(None)
 }
 pub(super) fn execute_draw(e: &Engine, vm: &mut Runtime, r: DrawRequest) -> R<()> {
     let g = e.gfx()?;
+    let output = g.srp.output;
+    let auxiliary = !r.modes.is_empty() && r.modes.iter().all(|m| targets::auxiliary(m));
+    if output == targets::Output::Internal || (output != targets::Output::Unset && auxiliary) {
+        return Ok(());
+    }
     let p = &g.srp;
     let c = p.get(r.handle)?;
     let mut selected = c
@@ -448,10 +470,15 @@ pub(super) fn execute_draw(e: &Engine, vm: &mut Runtime, r: DrawRequest) -> R<()
         })
     });
     let ids = selected.iter().map(|o| o.id).collect::<Vec<_>>();
-    let (cam, vp, target) = (c.camera, c.vp, g.active_render_texture);
+    let target = match output {
+        targets::Output::Unset => g.active_render_texture,
+        targets::Output::Texture(id) => Some(id),
+        _ => None,
+    };
+    let (cam, vp) = (c.camera, c.vp);
     let read_only = p.pass.as_ref().is_some_and(|p| p.read_only);
     drop(g);
-    let DrawRequest { override_id, states, keyed, .. } = r;
+    let DrawRequest { override_id, states, keyed, modes: r_modes, .. } = r;
     if let Some(target) = target {
         let mut draws = vec![];
         for id in ids {
@@ -483,12 +510,22 @@ pub(super) fn execute_draw(e: &Engine, vm: &mut Runtime, r: DrawRequest) -> R<()
         }
         draw_mesh(e, vm, target, vp, &draws, override_id, false)?;
     } else {
-        if override_id != 0 || !states.is_empty() {
-            return Err(host(
-                "SRP backbuffer state override requires a render target",
-            ));
+        if override_id != 0 {
+            e.warn("A pipeline draws scene objects again with an override material, which is not shown");
+            return Ok(());
         }
-        e.gfx()?.srp.draws.order.entry(cam).or_default().extend(ids);
+        if states.values().any(|s| *s != State::default()) {
+            e.warn("A pipeline overrides the depth or cull state of scene objects, which keep their shader's state");
+        }
+        let mut g = e.gfx()?;
+        if !r_modes.is_empty() {
+            let modes = std::sync::Arc::new(r_modes);
+            let drawn = g.srp.draws.modes.entry(cam).or_default();
+            for id in &ids {
+                drawn.entry(*id).or_default().push(modes.clone());
+            }
+        }
+        g.srp.draws.order.entry(cam).or_default().extend(ids);
     }
     Ok(())
 }
@@ -509,6 +546,12 @@ pub(super) fn call(e: &Engine, vm: &mut Runtime, a: &[Value], name: &str) -> R<O
             }
             let commands = std::mem::take(&mut p.draws);
             p.submitted.sky.extend(commands.sky);
+            for (cam, drawn) in commands.modes {
+                let all = p.submitted.modes.entry(cam).or_default();
+                for (id, modes) in drawn {
+                    all.entry(id).or_default().extend(modes);
+                }
+            }
             for (cam, items) in commands.order {
                 p.submitted.order.entry(cam).or_default().extend(items);
             }
@@ -528,6 +571,9 @@ pub(super) fn call(e: &Engine, vm: &mut Runtime, a: &[Value], name: &str) -> R<O
 /// Draw the shadow casters of light `ix` with the matrices last selected
 /// for it into the bound shadow map.
 pub(super) fn draw_shadows(e: &Engine, vm: &mut Runtime, key: isize, ix: usize) -> R<()> {
+    if e.gfx()?.srp.output != targets::Output::Unset {
+        return Ok(());
+    }
     {
             let g = e.gfx()?;
             let c = g.srp.get(key)?;
@@ -727,6 +773,9 @@ pub(super) fn replay(e: &Engine, vm: &mut Runtime, command: Queued2019) -> R<()>
             g.gl.projection = v.projection;
             g.gl.viewport = v.pixel;
             g.srp.camera = Some(cam);
+            if g.srp.output != targets::Output::Unset {
+                g.srp.output = targets::Output::Scene;
+            }
         }
         Queued2019::Skybox(cam) => {
             if e.world()?.objects.contains_key(&cam) {

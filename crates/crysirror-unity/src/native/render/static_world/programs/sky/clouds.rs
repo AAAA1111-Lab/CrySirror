@@ -114,7 +114,7 @@ pub(super) fn draw(
         0,
         false,
         false,
-        Some(0),
+        PassChoice::Sky(0),
         Default::default(),
     )?
     else {

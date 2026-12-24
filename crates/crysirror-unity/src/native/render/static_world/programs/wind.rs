@@ -405,7 +405,7 @@ mod tests {
         ]);
         keywords.insert("VERTEXLIGHT_ON".to_string());
         let translated = programs
-            .translate(&e, 1, &keywords, None)
+            .translate(&e, 1, &keywords, super::super::PassChoice::Forward)
             .context("SpeedTree ForwardBase translation")?;
         let names: Vec<_> = translated
             .vs
@@ -523,6 +523,7 @@ mod tests {
             radiance: None,
             fog_color: Vec4::ZERO,
             fog_params: Vec4::ZERO,
+            fog_keyword: None,
             linear: true,
             keywords: 0,
         };
@@ -541,7 +542,7 @@ mod tests {
             0,
             false,
             false,
-            None,
+            super::super::PassChoice::Forward,
             Default::default(),
         )?
         .context("wind test package")?;

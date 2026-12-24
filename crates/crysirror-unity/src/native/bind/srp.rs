@@ -4,6 +4,7 @@
 mod context;
 mod modern;
 mod shadows;
+pub(super) mod targets;
 pub(crate) mod legacy2017;
 use super::{
     auto, camera, commandbuffer, compute,
@@ -37,6 +38,8 @@ pub(crate) struct Pipeline {
     draws: context::Commands,
     pub(crate) submitted: context::Commands,
     pass: Option<context::Pass>,
+    output: targets::Output,
+    temporaries: std::collections::HashMap<String, targets::Temporary>,
     stereo: Option<i32>,
     camera: Option<i32>,
     cameras_2019: Vec<i32>,
@@ -148,15 +151,33 @@ fn pulls_cameras(version: &str) -> bool {
     release == (2018, 4) || release >= (2019, 3)
 }
 
+/// The pipeline asset in force: the quality level's own, else the default.
+fn configured(e: &Engine) -> R<Option<(crate::PPtr, Option<usize>)>> {
+    for (owner, name) in [("UnityEngine.QualitySettings", "customRenderPipeline"), ("UnityEngine.Rendering.GraphicsSettings", "m_CustomRenderPipeline")] {
+        let (f, file) = auto::static_fields(e, owner)?;
+        if let Some(p) = f.pptr(name).filter(|p| !p.is_null()) {
+            return Ok(Some((p, file)));
+        }
+    }
+    Ok(None)
+}
+
+fn install_settings(vm: &mut Runtime, e: &Shared) {
+    on(vm, e, "UnityEngine.Rendering.GraphicsSettings", &["get_INTERNAL_currentRenderPipeline"], 0, true, |e, vm, _| {
+        Ok(Some(match configured(e)? {
+            Some((p, file)) => props::resolve_pointer(e, vm, file, Some(p))?,
+            None => Value::Null,
+        }))
+    });
+}
+
 pub(crate) fn run(e: &Engine, vm: &mut Runtime) -> R<()> {
     let modern = modern(&e.unity_version);
     let legacy56 = camera::sorting_2017::active(e) && e.unity_version.starts_with("5.6.");
     if !modern && !legacy56 && !experimental(&e.unity_version) {
         return Ok(());
     }
-    let (f, file) = auto::static_fields(e, "UnityEngine.Rendering.GraphicsSettings")?;
-    let ptr = f.pptr("m_CustomRenderPipeline").filter(|p| !p.is_null());
-    if ptr.is_none() {
+    let Some((ptr, file)) = configured(e)? else {
         let mut g = e.gfx()?;
         if g.srp.active {
             g.srp.active = false;
@@ -169,8 +190,8 @@ pub(crate) fn run(e: &Engine, vm: &mut Runtime) -> R<()> {
             }
         }
         return Ok(());
-    }
-    let pipe = props::resolve_pointer(e, vm, file, ptr)?;
+    };
+    let pipe = props::resolve_pointer(e, vm, file, Some(ptr))?;
     if pipe.is_null() {
         return Err(host("unresolved custom render pipeline"));
     }
@@ -215,6 +236,7 @@ fn invoke_pipeline(e: &Engine, vm: &mut Runtime, pipe: Value, cameras: Vec<i32>,
         p.running = true;
         p.active = true;
         p.camera = None;
+        p.output = Default::default();
         p.cameras_2019 = if pull { cameras } else { Vec::new() };
         p.pending_2019.clear();
         p.lists.clear();
@@ -655,6 +677,7 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
         legacy2017::install(vm, e);
     }
     if modern(&e.unity_version) {
+        install_settings(vm, e);
         context::install_2019_frontend(vm, e);
         modern::install(vm, e);
     }
