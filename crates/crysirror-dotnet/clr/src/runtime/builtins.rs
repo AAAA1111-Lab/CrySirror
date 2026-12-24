@@ -2246,6 +2246,7 @@ impl Runtime {
                 {
                     Ok(Some(self.native_field(object, 0xff00_0025).unwrap_or(Value::Null)))
                 }
+                ("get_Data", 1) => self.exception_data(object).map(Some).map_err(Into::into),
                 ("get_InnerException", 1) => {
                     Ok(Some(inner.map(Value::Object).unwrap_or(Value::Null)))
                 }
@@ -2826,10 +2827,23 @@ impl Runtime {
                     current = self.reflection_base_type(&owner)?;
                     continue;
                 }
-                if !matches!(
-                    self.base_type_name(&owner)?.as_str(),
-                    "System.Object" | "System.ValueType" | "System.Enum" | "System.Attribute"
-                ) {
+                let name = self.base_type_name(&owner)?;
+                if !matches!(name.as_str(), "System.Object" | "System.ValueType" | "System.Enum" | "System.Attribute") {
+                    // The player's own core library declares the fields. Only
+                    // those with a mapped store can be read.
+                    if let Some(corlib) = self.corlib_il
+                        && let Ok(mut declared) = self.find_type(corlib, &name)
+                    {
+                        declared.generic_args = owner.generic_args.clone();
+                        for token in self.assembly(corlib)?.type_def(declared.token)?.fields.clone() {
+                            if flags.includes(self.assembly(corlib)?.field(token)?.flags, &owner != ty) {
+                                result.push(FieldHandle::new(corlib, token, declared.clone()));
+                            }
+                        }
+                        if flags.declared_only() { break; }
+                        current = self.reflection_base_type(&owner)?;
+                        continue;
+                    }
                     return Err(Error::Unsupported(format!(
                         "field reflection for intrinsic {}",
                         self.type_name(&owner)?
@@ -2879,6 +2893,12 @@ impl Runtime {
             }
             _ => return Err(argument("instance field target must be an object").into()),
         };
+        let mapped = self.overlaid_list_field(target, field)?;
+        // Collections create their `SyncRoot` on demand.
+        if mapped.is_none() && self.corlib_il == Some(field.assembly) && definition.name == "_syncRoot" {
+            return Ok(Value::Null);
+        }
+        let field = mapped.as_ref().unwrap_or(field);
         match self.heap.get(object)? {
             ObjectData::Instance { fields, .. } => fields.get(field).cloned().ok_or_else(|| {
                 Trap::from(managed(
