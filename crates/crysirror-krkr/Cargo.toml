@@ -8,6 +8,8 @@ publish = false
 description = "KiriKiri TJS2/KAG semantic adapter onto CrySirror engine APIs"
 
 [dependencies]
+boa_engine = "=0.21.1"
+crysirror-squirrel.workspace = true
 crysirror-core.workspace = true
 crysirror-runtime.workspace = true
 crysirror-resource.workspace = true
@@ -31,6 +33,9 @@ crc32fast = "1.5"
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 adler2 = "2"
 web-time = "1"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+rusqlite = { version = "=0.41.1", features = ["bundled", "hooks", "limits", "serialize"] }
 
 [dev-dependencies]
 lz4_flex = { version = "=0.11.6", default-features = false, features = ["safe-encode", "safe-decode", "frame"] }

@@ -19,6 +19,8 @@
 #![forbid(unsafe_code)]
 // TjsError is the vendored VM's error type; its size is not ours to change.
 #![allow(clippy::result_large_err)]
+#[cfg(not(target_arch = "wasm32"))]
+mod sqlite_plugin;
 mod province;
 mod native_pad;
 mod fftgraph;

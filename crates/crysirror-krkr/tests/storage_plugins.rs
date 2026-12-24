@@ -300,3 +300,33 @@ fn layer_avi_rejects_sparse_overflow_and_publishes_bottom_up_bgra() {
     assert_eq!(&bytes[pos+8..pos+12], &[0x33,0x22,0x11,255]);
     assert_eq!(&bytes[pos+16..pos+20], b"idx1");
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn sqlite_statements_callbacks_transactions_and_scoped_files() {
+    let (_dir, mut rt) = fixture(r#"
+        Plugins.link("sqlite3.dll");
+        var db=new Sqlite("savedata/story.db");
+        if(!db.begin() || !db.exec("create table lines(id integer primary key, text, extra)"))
+            throw new Exception("create "+db.errorMessage);
+        if(!db.exec("insert into lines(text) values(?)",["日本語"])||db.lastInsertRowId!=1)throw "insert";
+        if(!db.commit())throw new Exception("commit "+db.errorMessage);
+        db.begin();db.exec("delete from lines");db.rollback();
+        if(db.execValue("select count(*) from lines")!=1)throw "rollback";
+        var stmt=new SqliteStatement(db,"select * from lines where id=:id");
+        if(stmt.bindAt(1,":id")!=0||stmt.columnCount!=3||!stmt.step())throw "step";
+        if(stmt.get("TEXT")!="日本語"||stmt.get(2,42)!=42||stmt.count!=3||stmt.getType(1)!=SqliteStatement.SQLITE_TEXT||stmt.step())throw "columns";
+        var read=new Sqlite("savedata/story.db",true);
+        if(read.exec("delete from lines")||read.errorCode!=Sqlite.SQLITE_READONLY)throw "readonly";
+        global.answer="";
+        if(!read.exec("select id,text from lines",void,function(i,s){global.answer=i+s;}))throw "exec";
+        if(global.answer!="1日本語")throw "callback";
+        if(db.exec("attach database ':memory:' as other")||!db.errorCode)throw "attach";
+        if(db.exec("pragma temp_store=FILE"))throw "pragma";
+        Debug.message("sqlite-ok");
+    "#);
+    finish(&mut rt, "sqlite-ok");
+    let storage = rt.host.storage(ClientId(1)).unwrap();
+    let bytes = storage.read(&VfsPath::new(Mount::Save,"story.db").unwrap()).unwrap();
+    assert_eq!(&bytes[..16], b"SQLite format 3\0");
+}

@@ -201,6 +201,8 @@ pub struct KrkrHost {
     pub(crate) get_sample: crate::get_sample::GetSample,
     pub(crate) wave_data: crate::wv_decoder::State,
     pub(crate) multitrack: crate::multitrack::Registry,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) sql: crate::sqlite_plugin::State,
     pub(crate) http: crate::http_plugin::Http,
     pub(crate) system_ex: crate::system_ex::State,
     pub(crate) binary_stream: crate::binary_stream::State,
@@ -370,6 +372,8 @@ impl KrkrHost {
             get_sample: Default::default(),
             wave_data: Default::default(),
             multitrack: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            sql: Default::default(),
             http: Default::default(),
             system_ex: Default::default(),
             binary_stream: Default::default(),
@@ -1184,6 +1188,8 @@ impl TjsHost for KrkrHost {
         self.alpha_movies.retire(handle.0, &mut self.retired_images);
         self.psbfile.invalidate(handle.0);
         self.psd.invalidate(handle.0, self.storage.as_ref());
+        #[cfg(not(target_arch = "wasm32"))]
+        self.sql.invalidate(handle.0);
         self.csv.invalidate(handle.0);
         self.line_parser.invalidate(handle.0);
         self.binary_stream.invalidate(handle.0);
