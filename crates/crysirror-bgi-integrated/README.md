@@ -28,7 +28,7 @@ selectors. No game data, game-specific key or font is bundled.
 
 ## Standalone Flash movies
 
-Mode: `integrated`. [`flash.rs`](src/flash.rs) registers a second adapter,
+Mode: `integrated`. [`crysirror-flash`](../crysirror-flash/src/lib.rs) registers a second adapter,
 `flash`, over the Ruffle player this runtime embeds for its ActiveX Flash
 controls (`native_app/graph_flash.rs`; Ruffle pin `f64085ef`). `crysirror play
 movie.swf` (or a folder that no engine claims and that holds an SWF, the

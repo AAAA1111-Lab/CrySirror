@@ -52,6 +52,8 @@ const FACADES: &[Facade] = &[
     facade!("layerexraster.dll", "shared ImageEffect sine row copy (full clip/source-resource profile)", |rt, _| { crate::image_api::install_raster(rt); Ok(()) }),
     facade!("clipboardex.dll", "Clipboard formats with per-client TJS and layer snapshots", |rt,_|crate::clipboard::extend(rt)),
     facade!("clipboardexfixastext.dll", "Clipboard.asText over Unicode presenter text"),
+    #[cfg(all(feature="flash",not(any(target_arch="wasm32",target_os="vita",target_os="horizon"))))]
+    facade!("flashplayer.dll", "FlashPlayer through a scoped Ruffle worker", |rt,_|{crate::flash_player::install(rt);Ok(())}),
     facade!("json.dll", "shared structured_text (bounded Japanese JSON profile)", |rt, _| { crate::json_plugin::install(rt); Ok(()) }),
     facade!("layerexdraw.dll", "GDI+ paths, pens, brushes, text and images over the shared vector scene", |rt, _| { crate::draw_plugin::install(rt); Ok(()) }),
     facade!("layerexvector.dll", "ThorVG-style GdiPlus classes over the shared vector scene", |rt, _| { crate::draw_plugin::install_vector(rt); Ok(()) }),

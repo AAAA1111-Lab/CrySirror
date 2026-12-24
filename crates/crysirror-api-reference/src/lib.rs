@@ -1567,7 +1567,7 @@ pub fn generate() -> api_doc::ApiDocs {
         adapters: vec![
             ("avg32".into(), config("crates/crysirror-avg32/src/lib.rs")),
             ("bgi", config("crates/crysirror-bgi-integrated/src/adapter.rs")),
-            ("flash", config("crates/crysirror-bgi-integrated/src/flash.rs")),
+            ("flash", config("crates/crysirror-flash/src/lib.rs")),
             ("cocos2d", config("crates/crysirror-cocos2d/src/adapter.rs")),
             ("tyrano", config("crates/crysirror-tyrano/src/adapter.rs")),
             ("softpal", config("crates/crysirror-softpal/src/adapter.rs")),

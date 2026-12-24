@@ -1,5 +1,4 @@
-//! Standalone SWF playback through the Ruffle player that the BGI runtime
-//! embeds for its ActiveX Flash controls (`native_app::graph_flash`).
+//! Shared standalone and embedded SWF playback through Ruffle.
 //!
 //! Mode: `integrated`. Ruffle is a complete runtime; it runs on a session
 //! worker with a private offscreen wgpu device. CrySirror owns the window,
@@ -8,7 +7,8 @@
 //! Ruffle's software mixer. The movie is read through the client's scoped
 //! asset storage. Embedded loading denies external resources except an explicit,
 //! same-name FLV companion in the same asset directory.
-use crate::native_app::graph_flash::{capture_player_frame, new_descriptors, panic_message};
+pub mod capture;
+use capture::{capture_player_frame, new_descriptors, panic_message};
 use anyhow::{Context, Result, bail, ensure};
 use crysirror_core::{
     Error,
@@ -107,7 +107,7 @@ impl ruffle_core::backend::log::LogBackend for TraceLog {
 }
 
 enum Request {
-    Tick { elapsed_ms: u64, events: Vec<PlayerEvent> },
+    Tick { elapsed_ms: u64, events: Vec<PlayerEvent>, control: Option<(Option<u16>,bool)> },
     Stop,
 }
 
@@ -288,7 +288,7 @@ fn run_worker(storage: Arc<dyn ClientStorage>, path: VfsPath, scope: PlaybackSco
     let mut fraction = 0u64;
     let mut first = true;
     while let Ok(request) = requests.recv() {
-        let Request::Tick { elapsed_ms, events } = request else { break };
+        let Request::Tick { elapsed_ms, events, control } = request else { break };
         let result = catch_unwind(AssertUnwindSafe(|| -> Result<Reply> {
             if let Some(futures) = &futures {
                 // NetStream loader takes the player lock. Poll only outside it.
@@ -296,6 +296,20 @@ fn run_worker(storage: Arc<dyn ClientStorage>, path: VfsPath, scope: PlaybackSco
             }
             let position = {
                 let mut p = player.lock().map_err(|_| anyhow::anyhow!("Ruffle player mutex was poisoned"))?;
+                if let Some((seek, playing)) = control {
+                    p.set_is_playing(playing);
+                    p.mutate_with_update_context(|context| {
+                        if let Some(clip) = context.stage.root_clip().and_then(|root| root.as_movie_clip()) {
+                            if let Some(frame) = seek {
+                                clip.goto_frame(context, frame, !playing);
+                            } else if playing {
+                                clip.play();
+                            } else {
+                                clip.stop(context);
+                            }
+                        }
+                    });
+                }
                 for event in events {
                     p.handle_event(event);
                 }
@@ -358,8 +372,11 @@ impl Worker {
     }
 }
 
-/// CrySirror buttons and the Ruffle keys they press.
+/// Single-owner embedded playback with at most one outstanding frame.
 pub struct InlineSwf {
+    control: Option<(Option<u16>,bool)>,
+    input: InputFrame,
+    events: Vec<PlayerEvent>,
     worker: Worker,
     in_flight: bool,
     total: Option<u16>,
@@ -380,6 +397,7 @@ impl InlineSwf {
             "inline Flash needs an owner asset SWF");
         Ok(Self {
             worker: Worker::spawn(storage, path, PlaybackScope::Embedded { autoplay })?,
+            control: None, input: InputFrame::default(), events: Vec::new(),
             in_flight: false,
             total: None,
             position: TimelinePosition { frame: 0, playing: autoplay },
@@ -404,12 +422,27 @@ impl InlineSwf {
         }
     }
 
+    /// Queue a one-based root timeline seek or a transport change.
+    pub fn control(&mut self, frame: Option<u16>, playing: bool) {
+        let seek = frame.or_else(|| self.control.and_then(|v| v.0));
+        self.control = Some((seek, playing));
+    }
+
+    /// Preserve edges even if the worker has not consumed its last tick.
+    pub fn input(&mut self, next: InputFrame) -> Result<()> {
+        let events = input_events(&self.input, &next);
+        ensure!(self.events.len()+events.len()<=4096,"Flash pending input budget");
+        self.events.extend(events);
+        self.input = next;
+        Ok(())
+    }
+
     pub fn tick(&mut self, elapsed_ms: u64) -> Result<bool> {
         if self.total.is_none() || self.in_flight {
             return Ok(false);
         }
         self.worker.requests.try_send(Request::Tick {
-            elapsed_ms: elapsed_ms.min(MAX_STEP_MS), events: Vec::new()
+            elapsed_ms: elapsed_ms.min(MAX_STEP_MS), events: std::mem::take(&mut self.events), control: self.control.take()
         }).map_err(|e| anyhow::anyhow!("Flash worker admission: {e}"))?;
         self.in_flight = true;
         Ok(true)
@@ -572,7 +605,7 @@ impl VmAdapter for FlashVm {
                 if !self.in_flight {
                     let elapsed_ms = self.last_ms.map_or(0, |last| now.saturating_sub(last).min(MAX_STEP_MS));
                     self.last_ms = Some(now);
-                    let request = Request::Tick { elapsed_ms, events: std::mem::take(&mut self.events) };
+                    let request = Request::Tick { elapsed_ms, events: std::mem::take(&mut self.events), control: None };
                     self.worker.as_ref().context("Flash worker")?.requests.try_send(request)
                         .map_err(|e| anyhow::anyhow!("Flash worker admission: {e}"))?;
                     self.in_flight = true;
@@ -612,7 +645,7 @@ mod tests {
 
     #[test]
     fn embedded_navigation_returns_denial_for_every_external_scheme() {
-        let closed = ClosedNavigator::default();
+        let closed = ClosedNavigator { null: NullNavigatorBackend::default(), base: "file:///flash/authored.swf".into(), companion: None };
         for url in ["peer.flv", "file:///nonexistent-test-resource", "https://example.invalid/x"] {
             let reply = pollster::block_on(closed.fetch(NavRequest::get(url.into())));
             assert!(reply.is_err());

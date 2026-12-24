@@ -23,6 +23,8 @@
 mod sqlite_plugin;
 mod script_plugins;
 mod clipboard;
+#[cfg(all(feature="flash",not(any(target_arch="wasm32",target_os="vita",target_os="horizon"))))]
+mod flash_player;
 mod province;
 mod native_pad;
 mod fftgraph;

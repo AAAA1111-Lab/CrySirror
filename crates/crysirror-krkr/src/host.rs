@@ -205,6 +205,8 @@ pub struct KrkrHost {
     pub(crate) sql: crate::sqlite_plugin::State,
     pub(crate) scripts: crate::script_plugins::State,
     pub(crate) clipboard: crate::clipboard::State,
+    #[cfg(all(feature="flash",not(any(target_arch="wasm32",target_os="vita",target_os="horizon"))))]
+    pub(crate) flash: crate::flash_player::State,
     pub(crate) http: crate::http_plugin::Http,
     pub(crate) system_ex: crate::system_ex::State,
     pub(crate) binary_stream: crate::binary_stream::State,
@@ -378,6 +380,8 @@ impl KrkrHost {
             sql: Default::default(),
             scripts: Default::default(),
             clipboard: Default::default(),
+            #[cfg(all(feature="flash",not(any(target_arch="wasm32",target_os="vita",target_os="horizon"))))]
+            flash: Default::default(),
             http: Default::default(),
             system_ex: Default::default(),
             binary_stream: Default::default(),
@@ -1142,6 +1146,8 @@ impl TjsHost for KrkrHost {
         self.wave_data.roots(out);
         self.pads.roots(out);
         self.fftgraph.roots(out);
+        #[cfg(all(feature="flash",not(any(target_arch="wasm32",target_os="vita",target_os="horizon"))))]
+        self.flash.roots(out);
         self.http.roots(out);
         self.record.roots(out);
         if let Some(pending)=&self.province_load {out.push(crate::province::target(pending));}
@@ -1196,6 +1202,8 @@ impl TjsHost for KrkrHost {
         #[cfg(not(target_arch = "wasm32"))]
         self.sql.invalidate(handle.0);
         self.scripts.invalidate(handle.0);
+        #[cfg(all(feature="flash",not(any(target_arch="wasm32",target_os="vita",target_os="horizon"))))]
+        self.flash.invalidate(handle, &mut self.retired_images);
         self.csv.invalidate(handle.0);
         self.line_parser.invalidate(handle.0);
         self.binary_stream.invalidate(handle.0);

@@ -904,7 +904,7 @@ const FLASH_LAYER: u32 = 0xf1a5_0000;
 
 #[cfg(not(any(target_os = "vita", target_os = "horizon", target_arch = "wasm32")))]
 struct FlashMovie {
-    player: crysirror_bgi_integrated::flash::InlineSwf,
+    player: crysirror_flash::InlineSwf,
     rect: [i32; 4],
     last_tick: Option<u64>,
     shown: bool,
@@ -970,7 +970,7 @@ impl Runtime {
                     "missing YST SWF: {asset}"
                 );
                 let player =
-                    crysirror_bgi_integrated::flash::InlineSwf::start(storage, path, autoplay)?;
+                    crysirror_flash::InlineSwf::start(storage, path, autoplay)?;
                 self.flash = Some(FlashMovie {
                     player,
                     rect: [x, y, w, h],
@@ -1065,7 +1065,7 @@ impl Runtime {
                 if self.config.sound && !frame.pcm.is_empty() {
                     host.submit_pcm(
                         self.id,
-                        crysirror_bgi_integrated::flash::InlineSwf::SAMPLE_RATE,
+                        crysirror_flash::InlineSwf::SAMPLE_RATE,
                         &frame.pcm,
                     )?;
                 }

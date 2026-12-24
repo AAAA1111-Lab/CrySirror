@@ -2107,7 +2107,6 @@ version = "0.2.0"
 dependencies = [
  "ab_glyph",
  "anyhow",
- "async-channel",
  "bytemuck",
  "byteorder",
  "core-foundation 0.10.1",
@@ -2115,14 +2114,13 @@ dependencies = [
  "crysirror-capfs",
  "crysirror-codec-mpeg",
  "crysirror-core",
+ "crysirror-flash",
  "crysirror-network",
  "crysirror-runtime",
- "crysirror-video",
  "encoding_rs",
  "flate2",
  "getrandom 0.3.4",
  "image 0.25.10",
- "indexmap",
  "kira 0.8.7",
  "libc",
  "objc2-core-graphics",
@@ -2134,22 +2132,18 @@ dependencies = [
  "rff-format",
  "rff-format-mp4",
  "ruffle_core",
- "ruffle_render",
  "ruffle_render_wgpu",
- "ruffle_video",
  "rust_h264",
  "rusty_av1d",
  "rusty_vp9",
  "serde",
  "serde_json",
- "slotmap",
  "symphonia",
  "thiserror 1.0.69",
  "toml_edit",
  "tracing",
  "tracing-subscriber",
  "ttf-parser",
- "url",
  "vitasdk-sys",
  "wgpu",
  "winit 0.31.0-beta.3",
@@ -2604,6 +2598,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "crysirror-flash"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "async-channel",
+ "crysirror-core",
+ "crysirror-image",
+ "crysirror-runtime",
+ "crysirror-video",
+ "encoding_rs",
+ "flate2",
+ "indexmap",
+ "pollster",
+ "ruffle_core",
+ "ruffle_render",
+ "ruffle_render_wgpu",
+ "ruffle_video",
+ "serde",
+ "serde_json",
+ "slotmap",
+ "tracing",
+ "url",
+]
+
+[[package]]
 name = "crysirror-flex"
 version = "0.2.0"
 
@@ -2761,6 +2780,7 @@ dependencies = [
  "crc32fast",
  "crysirror-codec-emote",
  "crysirror-core",
+ "crysirror-flash",
  "crysirror-formats-arc",
  "crysirror-image",
  "crysirror-kag",
@@ -2809,6 +2829,7 @@ dependencies = [
  "crysirror-core",
  "crysirror-engine",
  "crysirror-exhibit",
+ "crysirror-flash",
  "crysirror-formats-arc",
  "crysirror-kid",
  "crysirror-krkr",
@@ -4175,8 +4196,8 @@ name = "crysirror-yuris"
 version = "0.2.0"
 dependencies = [
  "anyhow",
- "crysirror-bgi-integrated",
  "crysirror-core",
+ "crysirror-flash",
  "crysirror-formats-arc",
  "crysirror-image",
  "crysirror-puppet",

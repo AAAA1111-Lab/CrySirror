@@ -724,6 +724,8 @@ impl KrkrVm {
             crate::get_sample::poll(self.rt.as_mut().unwrap(),h,self.client)?;
             if !crate::wv_decoder::poll(self.rt.as_mut().unwrap(),h,self.client)? {return Ok(false);}
             if !crate::clipboard::poll(self.rt.as_mut().unwrap(), h, self.client)? {return Ok(false);}
+            #[cfg(all(feature="flash",not(any(target_arch="wasm32",target_os="vita",target_os="horizon"))))]
+            if !crate::flash_player::poll(self.rt.as_mut().unwrap(), h, self.client)? {return Ok(false);}
             crate::http_plugin::poll(self.rt.as_mut().unwrap(),h,self.client)?;
             crate::native_pad::poll(self.rt.as_mut().unwrap(),h,self.client)?;
             if !crate::image_api::poll(self.rt.as_mut().unwrap(), h, self.client)? {
@@ -829,6 +831,10 @@ impl KrkrVm {
             crate::layer_ex_save::poll(self.rt.as_mut().unwrap())?;
             for target in crate::clipboard::watchers(self.rt.as_mut().unwrap()) {
                 self.call(target, "onDrawClipboard", vec![])?;
+            }
+            #[cfg(all(feature="flash",not(any(target_arch="wasm32",target_os="vita",target_os="horizon"))))]
+            for target in self.rt.as_mut().unwrap().host_mut().flash.updates() {
+                self.call(target, "onFrameUpdate", vec![])?;
             }
             while let Some((target, method, args)) = self.rt.as_mut().unwrap().host_mut().http.events.pop_front() {
                 self.call(target, method, args)?;

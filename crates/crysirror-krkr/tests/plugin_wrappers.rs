@@ -950,3 +950,24 @@ fn clipboard_snapshots_structured_values_and_layer_pixels_without_a_presenter() 
         Debug.message("clipboard-ok");
     "#.to_vec())],json!({}),"clipboard-ok");
 }
+
+#[cfg(all(feature="flash",not(any(target_arch="wasm32",target_os="vita",target_os="horizon"))))]
+#[test]
+#[ignore = "needs a wgpu offscreen adapter"]
+fn flash_player_draws_authored_swf_and_releases_the_session() {
+    // FWS v7, 16x16 stage, 24 fps, one frame with an opaque red background.
+    let swf = vec![70,87,83,7,27,0,0,0,80,0,160,0,10,0,0,24,1,0,67,2,255,0,0,64,0,0,0];
+    run(&[("startup.tjs",br#"
+        Plugins.link("flashPlayer.dll");
+        var p=new FlashPlayer(16,16);
+        var w=new Window(),l=new Layer(w,null);
+        l.setImageSize(16,16);
+        if(p.initMovie("missing.swf"))throw "missing";
+        if(!p.initMovie("test.swf") || p.readyState!=4 || p.totalFrames!=1)throw "init";
+        p.stop();p.draw(l);
+        if(p.isPlaying()||l.getMainPixel(2,2)!=0xff0000)throw "frame";
+        p.clearMovie();
+        if(p.readyState!=0||p.totalFrames!=0)throw "retirement";
+        Debug.message("flash-ok");
+    "#.to_vec()),("test.swf",swf)],json!({}),"flash-ok");
+}

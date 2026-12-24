@@ -37,7 +37,7 @@ crysirror-reallive.workspace = true
 crysirror-avg32.workspace = true
 crysirror-aoi.workspace = true
 crysirror-livemaker.workspace = true
-crysirror-krkr.workspace = true
+crysirror-krkr = { workspace = true, features = ["flash"] }
 crysirror-rfvp.workspace = true
 crysirror-rfvp-integrated = {path="../crysirror-rfvp-integrated"}
 crysirror-rfvp-vm.workspace = true
@@ -100,3 +100,6 @@ sha2 = "0.10"
 tempfile = "3.12"
 wgpu.workspace = true
 pollster.workspace = true
+
+[target.'cfg(not(any(target_os="vita",target_os="horizon")))'.dependencies.crysirror-flash]
+workspace = true

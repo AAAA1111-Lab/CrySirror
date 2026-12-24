@@ -1,0 +1,401 @@
+// SPDX-License-Identifier: MPL-2.0
+//! FlashPlayer (krkr2_extra_plugin a2b1f666, flashPlayer/main.cpp).
+//! The TJS owner drives one shared embedded Ruffle worker per movie.
+use crate::natives::{Rt, object_arg, this_of};
+use crysirror_core::{
+    image_processing::{ImageInput, ImageResource, RgbaImage},
+    path::{Mount, VfsPath},
+    service::{HostServices, InputFrame, buttons},
+    state::ClientId,
+};
+use crysirror_flash::InlineSwf;
+use crysirror_tjs2::{
+    Result, TjsError,
+    runtime::{ObjectHandle as H, Variant as V},
+};
+use serde_json::json;
+use std::{collections::BTreeMap, sync::Arc};
+
+#[derive(Default)]
+pub(crate) struct State {
+    players: BTreeMap<usize, Player>,
+}
+struct Player {
+    size: [u32; 2],
+    source: String,
+    path: Option<VfsPath>,
+    session: Option<InlineSwf>,
+    frame: Option<(String, Arc<RgbaImage>)>,
+    last: Option<u64>,
+    playing: bool,
+    input: InputFrame,
+    notify: bool,
+    dirty: bool,
+    refresh: bool,
+    looping: bool,
+}
+impl Player {
+    fn new(size: [u32; 2]) -> Self {
+        Self {
+            size,
+            source: String::new(),
+            path: None,
+            session: None,
+            frame: None,
+            last: None,
+            playing: true,
+            input: InputFrame::default(),
+            notify: false,
+            dirty: false,
+            refresh: false,
+            looping: true,
+        }
+    }
+    fn control(&mut self, frame: Option<u16>, play: bool) {
+        self.playing = play;
+        self.refresh = true;
+        if let Some(session) = &mut self.session {
+            session.control(frame, play);
+        }
+    }
+}
+impl State {
+    pub(crate) fn roots(&self, out: &mut Vec<H>) {
+        out.extend(
+            self.players
+                .iter()
+                .filter(|(_, p)| p.path.is_some() && p.frame.is_none())
+                .map(|(&id, _)| H(id)),
+        );
+    }
+    pub(crate) fn invalidate(&mut self, h: H, retired: &mut Vec<String>) {
+        if let Some((name, _)) = self.players.remove(&h.0).and_then(|p| p.frame) {
+            retired.push(name);
+        }
+    }
+    pub(crate) fn updates(&mut self) -> Vec<H> {
+        self.players
+            .iter_mut()
+            .filter_map(|(&id, p)| std::mem::take(&mut p.notify).then_some(H(id)))
+            .collect()
+    }
+}
+fn err(e: impl std::fmt::Display) -> TjsError {
+    TjsError::runtime(e.to_string())
+}
+fn player(rt: &mut Rt, t: Option<H>) -> Result<&mut Player> {
+    let h = this_of(rt, t, "FlashPlayer")?;
+    rt.host_mut()
+        .flash
+        .players
+        .get_mut(&h.0)
+        .ok_or_else(|| err("FlashPlayer invalidated"))
+}
+fn size(a: &[V]) -> Result<[u32; 2]> {
+    let [w, h, ..] = a else {
+        return Err(TjsError::bad_param_count());
+    };
+    let size = [
+        u32::try_from(w.to_integer()?).map_err(err)?,
+        u32::try_from(h.to_integer()?).map_err(err)?,
+    ];
+    crysirror_image::rgba_len(size[0], size[1]).map_err(err)?;
+    Ok(size)
+}
+fn open(rt: &mut Rt, t: Option<H>, source: String) -> Result<V> {
+    let target = player(rt, t)?.size;
+    if source.is_empty() {
+        if let Some((old, _)) = player(rt, t)?.frame.take() {
+            rt.host_mut().retired_images.push(old);
+        }
+        *player(rt, t)? = Player::new(target);
+        return Ok(V::Integer(1));
+    }
+    if !rt.host().can_suspend {
+        return Err(err("FlashPlayer.initMovie needs a resumable script"));
+    }
+    let Some(name) = rt.host().storage()?.resolve(&source) else {
+        return Ok(V::Integer(0));
+    };
+    let path = VfsPath::new(Mount::Asset, &name).map_err(err)?;
+    if !name.to_ascii_lowercase().ends_with(".swf") {
+        return Ok(V::Integer(0));
+    }
+    if let Some((old, _)) = player(rt, t)?.frame.take() {
+        rt.host_mut().retired_images.push(old);
+    }
+    *player(rt, t)? = Player {
+        path: Some(path),
+        source,
+        ..Player::new(target)
+    };
+    rt.request_suspend();
+    Ok(V::Integer(1))
+}
+pub(crate) fn poll(rt: &mut Rt, host: &mut dyn HostServices, id: ClientId) -> anyhow::Result<bool> {
+    let mut ready = true;
+    let now = host.now_ms();
+    let state = rt.host_mut();
+    for p in state.flash.players.values_mut() {
+        let Some(path) = &p.path else { continue };
+        if p.session.is_none() {
+            p.session = Some(InlineSwf::start(
+                host.storage(id)?,
+                path.clone(),
+                p.playing,
+            )?);
+        }
+        let session = p.session.as_mut().unwrap();
+        if let Some(f) = session.poll()? {
+            if !f.pcm.is_empty() {
+                host.submit_pcm(id, InlineSwf::SAMPLE_RATE, &f.pcm)?;
+            }
+            let rgba = if f.size == p.size {
+                f.rgba
+            } else {
+                crysirror_image::overlap_resample::stepped_nearest(
+                    &crysirror_image::ImageSurface {
+                        width: f.size[0],
+                        height: f.size[1],
+                        rgba: f.rgba,
+                    },
+                    p.size,
+                )?
+                .rgba
+            };
+            let image = Arc::new(RgbaImage::new(id, p.size, rgba.into())?);
+            let asset = host.publish_image_resource(
+                id,
+                0x7f00_0000u32.wrapping_add(state.client),
+                image.clone(),
+            )?;
+            let name = asset.path.relative().to_owned();
+            if let Some((previous, _)) = p.frame.replace((name, image)) {
+                state.retired_images.push(previous);
+            }
+            p.notify = true;
+            p.dirty = true;
+            if !p.refresh {
+                p.playing = session.position.playing;
+                if !p.looping && session.total_frames() == Some(session.position.frame) {
+                    p.playing = false;
+                    session.control(None, false);
+                }
+            }
+        }
+        let dt = p.last.map_or(0, |ms| now.saturating_sub(ms));
+        if (p.frame.is_none() || p.refresh || (p.playing && dt > 0)) && session.tick(dt)? {
+            p.last = Some(now);
+            p.refresh = false;
+        }
+        ready &= p.frame.is_some();
+    }
+    Ok(ready)
+}
+fn draw(rt: &mut Rt, t: Option<H>, a: Vec<V>) -> Result<V> {
+    let h = a
+        .first()
+        .and_then(object_arg)
+        .ok_or_else(TjsError::bad_param_count)?;
+    let p = player(rt, t)?;
+    if a.get(1).is_some_and(V::is_truthy) && !p.dirty {
+        return Ok(V::Void);
+    }
+    let (asset, image) = p
+        .frame
+        .clone()
+        .ok_or_else(|| err("FlashPlayer has no frame"))?;
+    p.dirty = false;
+    let [w, height] = image.size();
+    let l = rt.host_mut().layer_mut(h)?;
+    let slot = l.slot;
+    l.blank = false;
+    l.full_alpha = None;
+    l.image_modified = true;
+    l.dirty = true;
+    rt.host_mut().canvas_op(json!({"op":"set","id":slot,"layer":{"id":0,"rect":[0,0,w,height],"paint":{"kind":"image","asset":asset}}}));
+    // Canvas mutations invalidate the cached source. Restore the exact frame after enqueueing.
+    let l = rt.host_mut().layer_mut(h)?;
+    l.image_source = ([l.image_width, l.image_height] == [i64::from(w), i64::from(height)])
+        .then_some(ImageInput::Resource(image));
+    Ok(V::Void)
+}
+fn frame(p: &Player) -> i64 {
+    p.session
+        .as_ref()
+        .map_or(0, |s| i64::from(s.position.frame.saturating_sub(1)))
+}
+fn total(p: &Player) -> i64 {
+    i64::from(
+        p.session
+            .as_ref()
+            .and_then(InlineSwf::total_frames)
+            .unwrap_or(0),
+    )
+}
+fn seek(p: &mut Player, n: i64) -> Result<()> {
+    if n < 0 || n >= total(p) {
+        return Err(err("Flash frame out of range"));
+    }
+    p.control(Some(n as u16 + 1), false);
+    Ok(())
+}
+fn members(rt: &mut Rt, h: H) {
+    rt.register_object_native(h, "draw", draw);
+    for name in [
+        "clearMovie",
+        "initMovie",
+        "setSize",
+        "hitTest",
+        "play",
+        "stop",
+        "stopPlay",
+        "isPlaying",
+        "rewind",
+        "back",
+        "forward",
+        "gotoFrame",
+        "getFrameLoaded",
+        "doMouseMove",
+        "doMouseDown",
+        "doMouseUp",
+        "doKeyDown",
+        "doKeyUp",
+    ] {
+        rt.register_object_native(h, name, move |rt: &mut Rt, t, a: Vec<V>| {
+            let arg = |n: usize| a.get(n).ok_or_else(TjsError::bad_param_count)?.to_integer();
+            if name == "initMovie" {
+                return open(
+                    rt,
+                    t,
+                    a.first()
+                        .ok_or_else(TjsError::bad_param_count)?
+                        .to_tjs_string()?,
+                );
+            }
+            if name == "clearMovie" {
+                return open(rt, t, String::new());
+            }
+            let p = player(rt, t)?;
+            match name {
+                "setSize" => {
+                    p.size = size(&a)?;
+                    p.refresh = true;
+                }
+                "isPlaying" => return Ok(V::Integer((p.playing && p.frame.is_some()).into())),
+                "play" | "stop" | "stopPlay" => p.control(None, name == "play"),
+                "rewind" => seek(p, 0)?,
+                "gotoFrame" => seek(p, arg(0)?)?,
+                "back" => seek(p, (frame(p) - 1).max(0))?,
+                "forward" => seek(p, (frame(p) + 1).min(total(p) - 1))?,
+                "getFrameLoaded" => return Ok(V::Integer((0..total(p)).contains(&arg(0)?).into())),
+                "hitTest" => {
+                    let (x, y) = (arg(0)?, arg(1)?);
+                    let hit = p.frame.as_ref().is_some_and(|(_, im)| {
+                        let [w, h] = im.size();
+                        (0..i64::from(w)).contains(&x)
+                            && (0..i64::from(h)).contains(&y)
+                            && im.rgba()[((y * i64::from(w) + x) * 4 + 3) as usize] != 0
+                    });
+                    return Ok(V::Integer(hit.into()));
+                }
+                _ => {
+                    let mask = if name.starts_with("doMouse") {
+                        p.input.pointer_x = arg(0)? as i32;
+                        p.input.pointer_y = arg(1)? as i32;
+                        if name == "doMouseMove" {
+                            0
+                        } else {
+                            match arg(2)? {
+                                0 => buttons::MOUSE_LEFT,
+                                1 => buttons::MOUSE_RIGHT,
+                                2 => buttons::MOUSE_MIDDLE,
+                                _ => return Err(err("unknown mouse button")),
+                            }
+                        }
+                    } else {
+                        let vk = arg(0)?;
+                        crate::pointer::KEYS
+                            .iter()
+                            .find(|(_, k)| *k == vk)
+                            .ok_or_else(|| err("unsupported Flash key"))?
+                            .0
+                    };
+                    if name.ends_with("Down") {
+                        p.input.buttons_down |= mask;
+                    } else {
+                        p.input.buttons_down &= !mask;
+                    }
+                    if let Some(s) = &mut p.session {
+                        s.input(p.input).map_err(err)?;
+                        p.refresh = true;
+                    }
+                }
+            }
+            Ok(V::Void)
+        });
+    }
+    for name in [
+        "readyState",
+        "playing",
+        "loop",
+        "movie",
+        "totalFrames",
+        "frameNum",
+        "currentFrame",
+        "percentLoaded",
+    ] {
+        rt.register_object_native_property(
+            h,
+            name,
+            move |rt, t| {
+                let p = player(rt, t)?;
+                Ok(match name {
+                    "movie" => V::String(p.source.clone()),
+                    "playing" => V::Integer((p.playing && p.frame.is_some()).into()),
+                    "loop" => V::Integer(p.looping.into()),
+                    "totalFrames" => V::Integer(total(p)),
+                    "frameNum" | "currentFrame" => V::Integer(frame(p)),
+                    "percentLoaded" => V::Integer(if p.frame.is_some() { 100 } else { 0 }),
+                    _ => V::Integer(if p.frame.is_some() {
+                        4
+                    } else if p.path.is_some() {
+                        1
+                    } else {
+                        0
+                    }),
+                })
+            },
+            move |rt, t, v| {
+                match name {
+                    "movie" => {
+                        open(rt, t, v.to_tjs_string()?)?;
+                    }
+                    "playing" => player(rt, t)?.control(None, v.is_truthy()),
+                    "loop" => player(rt, t)?.looping = v.is_truthy(),
+                    "frameNum" => seek(player(rt, t)?, v.to_integer()?)?,
+                    _ => return Err(err(format!("FlashPlayer.{name} read-only"))),
+                }
+                Ok(())
+            },
+        );
+    }
+}
+pub(crate) fn install(rt: &mut Rt) {
+    let class = rt.alloc_native_constructor(|rt: &mut Rt, t: Option<H>, a: Vec<V>| {
+        if rt.host().flash.players.len() >= 8 {
+            return Err(err("Flash player budget"));
+        }
+        let size = size(&a)?;
+        let h = t
+            .map(|x| rt.bound_this(x).unwrap_or(x))
+            .filter(|x| *x != rt.global_handle())
+            .unwrap_or_else(|| rt.alloc_ordinary_object());
+        rt.add_object_class_info(h, "FlashPlayer");
+        rt.host_mut().flash.players.insert(h.0, Player::new(size));
+        members(rt, h);
+        Ok(V::Object(h))
+    });
+    rt.add_object_class_info(class, "FlashPlayer");
+    rt.set_global_member("FlashPlayer", V::Object(class));
+}

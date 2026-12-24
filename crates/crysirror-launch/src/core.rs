@@ -42,7 +42,7 @@ pub fn adapter_registry() -> Result<AdapterRegistry> {
     crysirror_yuris::register(&mut registry)?;
     crysirror_bgi_integrated::register(&mut registry)?;
     #[cfg(not(any(target_os = "vita", target_os = "horizon")))]
-    crysirror_bgi_integrated::flash::register(&mut registry)?;
+    crysirror_flash::register(&mut registry)?;
     crysirror_softpal::register(&mut registry)?;
     crysirror_circus::register(&mut registry)?;
     crysirror_cmvs_integrated::register(&mut registry)?;

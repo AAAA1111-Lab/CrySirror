@@ -7,6 +7,12 @@ rust-version.workspace = true
 publish = false
 description = "KiriKiri TJS2/KAG semantic adapter onto CrySirror engine APIs"
 
+[features]
+flash = ["dep:crysirror-flash"]
+
+[target.'cfg(not(any(target_arch="wasm32",target_os="vita",target_os="horizon")))'.dependencies]
+crysirror-flash = { workspace = true, optional = true }
+
 [dependencies]
 boa_engine = "=0.21.1"
 crysirror-squirrel.workspace = true
