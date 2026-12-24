@@ -85,6 +85,12 @@ fn intrinsic_preferred(name: &str) -> bool {
         || name.starts_with("System.Text.RegularExpressions.")
 }
 
+/// Types without an intrinsic implementation that the player's `System.Core`
+/// defines in plain IL; games derive from them.
+fn facade_il(name: &str) -> bool {
+    matches!(name, "System.Runtime.CompilerServices.StrongBox`1" | "System.Runtime.CompilerServices.IStrongBox")
+}
+
 pub fn intrinsic_assembly_profile(identity: &AssemblyIdentity) -> Option<IntrinsicAssemblyProfile> {
     if (!identity.culture.is_empty() && !identity.culture.eq_ignore_ascii_case("neutral"))
         || identity.content_type != 0
@@ -602,6 +608,12 @@ impl Runtime {
                 let _ = effective;
                 let corlib = self.corlib_il.expect("checked");
                 self.resolve_named_type_inner(corlib, name, active, depth)
+            }
+            // `netstandard` and `System.Core` references mean the same type.
+            AssemblyBinding::Intrinsic { .. } if self.game_host && facade_il(name)
+                && let Some(core) = self.assembly_identities.iter().filter(|(id, _)| id.name == "system.core").map(|(_, &a)| a).min() =>
+            {
+                self.resolve_named_type_inner(core, name, active, depth)
             }
             AssemblyBinding::Intrinsic { effective, .. } => {
                 if name.starts_with("System.") || name.starts_with("Microsoft.") {

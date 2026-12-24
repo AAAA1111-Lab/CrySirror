@@ -147,8 +147,8 @@ impl Runtime {
         parameters: &[TypeHandle],
     ) -> Result<MethodHandle> {
         let mark = self.transient_roots.len();
-        self.transient_roots.push(Value::Token(RuntimeToken::Type(ty.clone())));
-        self.transient_roots.extend(parameters.iter().cloned().map(|ty| Value::Token(RuntimeToken::Type(ty))));
+        self.transient_roots.push(Value::Token(RuntimeToken::Type(ty.clone().into())));
+        self.transient_roots.extend(parameters.iter().cloned().map(|ty| Value::Token(RuntimeToken::Type(ty.into()))));
         let result = self.find_method_by_signature_rooted(ty, name, parameters);
         self.transient_roots.truncate(mark);
         result
@@ -525,6 +525,9 @@ impl Runtime {
                             break;
                         }
                         let def = self.assembly(t.assembly)?.type_def(t.token)?.clone();
+                        // Conversion operators may differ in nothing but the
+                        // return type.
+                        let mut other_result = None;
                         for mt in def.methods {
                             let candidate = self.assembly(t.assembly)?.method(mt)?.clone();
                             if candidate.name == member.name
@@ -544,13 +547,22 @@ impl Runtime {
                                     },
                                 )?
                             {
-                                return Ok(CallTarget::Managed(MethodHandle {
+                                let target = CallTarget::Managed(MethodHandle {
                                     assembly: t.assembly,
                                     token: mt,
-                                    type_args: (t.generic_args).into(),
+                                    type_args: t.generic_args.clone().into(),
                                     method_args: (vec![]).into(),
-                                }));
+                                });
+                                if !member.name.starts_with("op_")
+                                    || self.return_types_match(a, &sig.return_type, &reference_type_context, t.assembly, &candidate.signature.return_type, &declaration_type_context)
+                                {
+                                    return Ok(target);
+                                }
+                                other_result.get_or_insert(target);
                             }
+                        }
+                        if let Some(target) = other_result {
+                            return Ok(target);
                         }
                         current = match def.extends {
                             Some(b) => {
@@ -579,6 +591,12 @@ impl Runtime {
                 })))
             }
             _ => Err(invalid(format!("invalid method token {token:08x}"))),
+        }
+    }
+    fn return_types_match(&mut self, a: usize, left: &TypeSig, lt: &[TypeHandle], b: usize, right: &TypeSig, rt: &[TypeHandle]) -> bool {
+        match (self.resolve_sig(a, left, lt, &[]), self.resolve_sig(b, right, rt, &[])) {
+            (Ok(x), Ok(y)) => x == y,
+            _ => false,
         }
     }
     fn declaration_signatures_match(
@@ -640,11 +658,11 @@ impl Runtime {
     }
     pub(crate) fn site_field(&mut self, serial: u64, method: &MethodHandle, token: u32) -> Result<FieldHandle> {
         if let Some(SiteEntry::Field(field)) = self.site_cache.get(&(serial, token)) {
-            return Ok(field.clone());
+            return Ok(field.as_ref().clone());
         }
         let field = self.resolve_field(method.assembly, token, &method.type_args, &method.method_args)?;
         if self.binding_frozen {
-            self.site_cache.insert((serial, token), SiteEntry::Field(field.clone()));
+            self.site_cache.insert((serial, token), SiteEntry::Field(field.clone().into()));
         }
         Ok(field)
     }
@@ -2159,7 +2177,7 @@ impl Runtime {
     }
     fn default_value_uncached(&mut self, ty: &TypeHandle) -> Result<Value> {
         let mark = self.transient_roots.len();
-        self.transient_roots.push(Value::Token(RuntimeToken::Type(ty.clone())));
+        self.transient_roots.push(Value::Token(RuntimeToken::Type(ty.clone().into())));
         let result = (|| {
             self.validate_runtime_instantiation(ty)?;
             // Even an unboxed struct returned to the host retains its policy.
@@ -2346,7 +2364,7 @@ impl Runtime {
     }
     pub fn new_object(&mut self, ty: &TypeHandle) -> Result<ObjectRef> {
         let mark = self.transient_roots.len();
-        self.transient_roots.push(Value::Token(RuntimeToken::Type(ty.clone())));
+        self.transient_roots.push(Value::Token(RuntimeToken::Type(ty.clone().into())));
         let result = self.new_object_rooted(ty);
         self.transient_roots.truncate(mark);
         result
@@ -2534,7 +2552,7 @@ impl Runtime {
     pub(crate) fn static_field_address(&mut self, field: &FieldHandle) -> VmResult<ManagedByRef> {
         self.ensure_initialized(&field.owner)?;
         if !self.field_is_thread_static(field)? {
-            return Ok(ManagedByRef::Static(field.clone()));
+            return Ok(ManagedByRef::Static(field.clone().into()));
         }
         let thread_id = self.thread_id;
         if !self
@@ -2554,7 +2572,7 @@ impl Runtime {
         }
         Ok(ManagedByRef::ThreadStatic {
             thread_id,
-            field: field.clone(),
+            field: field.clone().into(),
         })
     }
 
@@ -2585,11 +2603,11 @@ impl Runtime {
 
     pub fn get_field(&mut self, object: ObjectRef, name: &str) -> Result<Value> {
         let field = self.instance_field_handle(object, name)?;
-        self.read_byref(&ManagedByRef::Field { object, field })
+        self.read_byref(&ManagedByRef::Field { object, field: field.into() })
     }
     pub fn set_field(&mut self, object: ObjectRef, name: &str, value: Value) -> Result<()> {
         let field = self.instance_field_handle(object, name)?;
-        self.write_byref(&ManagedByRef::Field { object, field }, value)
+        self.write_byref(&ManagedByRef::Field { object, field: field.into() }, value)
     }
     pub(crate) fn object_type_data(&self, data: &ObjectData) -> TypeHandle {
         match data {

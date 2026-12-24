@@ -41,8 +41,8 @@ impl Runtime {
             return Err(invalid("output reference is readonly"));
         }
         match address {
-            ManagedByRef::Native { element, .. } | ManagedByRef::Reinterpreted { target_element: element, .. } => {
-                if expected.is_some_and(|expected| expected != element) {
+            ManagedByRef::Native { .. } | ManagedByRef::Reinterpreted(_) => {
+                if expected.is_some_and(|expected| Some(expected) != address.view_element()) {
                     return Err(invalid("output byte reference has a different declared type"));
                 }
                 self.read_byref(address)?;
@@ -54,11 +54,13 @@ impl Runtime {
         while let ManagedByRef::StructField { parent, .. } = root {
             root = parent;
         }
-        if let ManagedByRef::MemoryView { read_only, .. } = root {
+        if let ManagedByRef::MemoryView(view) = root {
+        let MemoryView { read_only, .. } = &**view;
             if *read_only {
                 return Err(invalid("output reference is a readonly byte view"));
             }
-            if let ManagedByRef::MemoryView { target_element, .. } = address {
+            if let ManagedByRef::MemoryView(view) = address {
+        let MemoryView { target_element, .. } = &**view;
                 if expected.is_some_and(|expected| expected != target_element) {
                     return Err(invalid(
                         "output byte view has a different declared element type",
@@ -101,7 +103,10 @@ impl Runtime {
         self.memory_view_layouts
             .get(element)
             .map(AsRef::as_ref)
-            .ok_or_else(|| invalid("byte view has no validated value layout"))
+            .ok_or_else(|| {
+                let name = self.type_name(element).unwrap_or_default();
+                invalid(&format!("byte view has no validated value layout for {name}"))
+            })
     }
 
     fn memory_view_storage_bytes(&self, owner: ObjectRef, source: &TypeHandle) -> Result<usize> {
@@ -248,16 +253,11 @@ impl Runtime {
     }
 
     pub(crate) fn memory_view_read(&self, address: &ManagedByRef) -> Result<Value> {
-        let ManagedByRef::MemoryView {
-            owner,
-            source_element,
-            target_element,
-            byte_offset,
-            ..
-        } = address
+        let ManagedByRef::MemoryView(view) = address
         else {
             return Err(invalid("expected a typed byte address"));
         };
+        let MemoryView { owner, source_element, target_element, byte_offset, .. } = &**view;
         let target = self.cached_memory_view_layout(target_element)?;
         let input =
             self.memory_view_read_bytes(*owner, source_element, *byte_offset, target.layout.size)?;
@@ -267,16 +267,11 @@ impl Runtime {
     }
 
     pub(crate) fn memory_view_write(&mut self, address: &ManagedByRef, value: Value) -> Result<()> {
-        let ManagedByRef::MemoryView {
-            owner,
-            source_element,
-            target_element,
-            byte_offset,
-            read_only,
-        } = address
+        let ManagedByRef::MemoryView(view) = address
         else {
             return Err(invalid("expected a typed byte address"));
         };
+        let MemoryView { owner, source_element, target_element, byte_offset, read_only, } = &**view;
         if *read_only {
             return Err(invalid("byte view is readonly"));
         }
@@ -332,13 +327,7 @@ impl Runtime {
                 }
                 _ => Err(invalid("span owner or bounds are invalid")),
             },
-            Value::ByRef(ManagedByRef::MemoryView {
-                owner,
-                source_element,
-                target_element,
-                byte_offset,
-                read_only,
-            }) => {
+            Value::ByRef(ManagedByRef::MemoryView(view)) => { let MemoryView { owner, source_element, target_element, byte_offset, read_only, } = *view;
                 if &target_element != element {
                     return Err(invalid("byte span target element identity"));
                 }
@@ -358,7 +347,7 @@ impl Runtime {
             Value::ByRef(address @ (ManagedByRef::Native { .. } | ManagedByRef::Reinterpreted { .. })) => {
                 let actual = match &address {
                     ManagedByRef::Native { element, .. } => element,
-                    ManagedByRef::Reinterpreted { target_element, .. } => target_element,
+                    ManagedByRef::Reinterpreted(view) => { let Reinterpreted { target_element, .. } = &**view; target_element },
                     _ => unreachable!(),
                 };
                 if actual != element { return Err(invalid("span byte address type mismatch")); }
@@ -380,9 +369,8 @@ impl Runtime {
         let (_, owner, _, _) = self.span_parts(span)?;
         match owner {
             Value::Null => Ok(None),
-            Value::Object(owner) | Value::ByRef(ManagedByRef::MemoryView { owner, .. }) => {
-                self.heap.root(owner).map(Some)
-            }
+            Value::Object(owner) => self.heap.root(owner).map(Some),
+            Value::ByRef(ManagedByRef::MemoryView(view)) => self.heap.root(view.owner).map(Some),
             Value::ByRef(address) => {
                 let mut object = None;
                 Value::ByRef(address).visit_object_refs(|value| object = Some(value));
@@ -418,25 +406,19 @@ impl Runtime {
                     })
                 }
             }
-            Value::ByRef(ManagedByRef::MemoryView {
-                owner,
-                source_element,
-                target_element,
-                byte_offset,
-                read_only,
-            }) => {
+            Value::ByRef(ManagedByRef::MemoryView(view)) => { let MemoryView { owner, source_element, target_element, byte_offset, read_only, } = *view;
                 let width = self.cached_memory_view_layout(&target_element)?.layout.size;
                 let byte_offset = index
                     .checked_mul(width)
                     .and_then(|n| byte_offset.checked_add(n))
                     .ok_or_else(|| invalid("byte view index overflow"))?;
-                Ok(ManagedByRef::MemoryView {
+                Ok(ManagedByRef::from(MemoryView {
                     owner,
                     source_element,
                     target_element,
                     byte_offset,
                     read_only: read_only || self.base_type_name(&ty)? == "System.ReadOnlySpan`1",
-                })
+                }))
             }
             Value::ByRef(address) => {
                 let element = &ty.generic_args[0];
@@ -484,13 +466,7 @@ impl Runtime {
                 elements.write_range(begin, values)?;
                 Ok(())
             }
-            Value::ByRef(ManagedByRef::MemoryView {
-                owner,
-                source_element,
-                target_element,
-                byte_offset,
-                read_only,
-            }) => {
+            Value::ByRef(ManagedByRef::MemoryView(view)) => { let MemoryView { owner, source_element, target_element, byte_offset, read_only, } = *view;
                 if read_only {
                     return Err(invalid("byte view destination is readonly"));
                 }
@@ -552,14 +528,12 @@ impl Runtime {
             match owner {
                 Value::Null => Ok((None, delta)),
                 Value::Object(owner) => Ok((Some(owner), delta)),
-                Value::ByRef(ManagedByRef::MemoryView {
-                    owner, byte_offset, ..
-                }) => Ok((
+                Value::ByRef(ManagedByRef::MemoryView(view)) => { let MemoryView { owner, byte_offset, .. } = *view; Ok((
                     Some(owner),
                     byte_offset
                         .checked_add(delta)
                         .ok_or_else(|| invalid("span identity offset overflow"))?,
-                )),
+                )) },
                 _ => Err(invalid("span identity owner")),
             }
         };
@@ -618,20 +592,14 @@ impl Runtime {
                 self.memory_view_range(owner, from, delta, byte_count)?;
                 (owner, from.clone(), delta, readonly)
             }
-            Value::ByRef(ManagedByRef::MemoryView {
-                owner,
-                source_element,
-                byte_offset,
-                read_only,
-                ..
-            }) => (
+            Value::ByRef(ManagedByRef::MemoryView(view)) => { let MemoryView { owner, source_element, byte_offset, read_only, .. } = *view; (
                 owner,
                 source_element,
                 byte_offset
                     .checked_add(delta)
                     .ok_or_else(|| invalid("MemoryMarshal nested offset overflow"))?,
                 readonly || read_only,
-            ),
+            ) },
             _ => return Err(invalid("MemoryMarshal cast source owner")),
         };
         if readonly && self.base_type_name(span_type)? == "System.Span`1" {
@@ -648,13 +616,44 @@ impl Runtime {
                 .map_err(|_| invalid("span start overflow"))?;
             return Ok(self.span_view(span_type, Value::Object(owner), start, count));
         }
-        let owner = Value::ByRef(ManagedByRef::MemoryView {
+        let owner = Value::ByRef(ManagedByRef::from(MemoryView {
             owner,
             source_element: source,
             target_element: to.clone(),
             byte_offset,
             read_only: readonly,
-        });
+        }));
         Ok(self.span_view(span_type, owner, 0, count))
+    }
+}
+
+impl Runtime {
+    /// Native bytes of a span's elements, which must be blittable.
+    pub fn span_image(&mut self, span: &Value) -> Result<Vec<u8>> {
+        let Some((address, length)) = self.span_bytes(span, true)? else { return Ok(Vec::new()) };
+        self.address_read_bytes(&address, length)
+    }
+
+    /// Overwrite the leading elements of a writable span from native bytes.
+    pub fn span_assign_image(&mut self, span: &Value, image: &[u8]) -> Result<()> {
+        let Some((address, length)) = self.span_bytes(span, false)? else {
+            return if image.is_empty() { Ok(()) } else { Err(invalid("span image exceeds destination")) };
+        };
+        if image.len() > length {
+            return Err(invalid("span image exceeds destination"));
+        }
+        self.address_write_bytes(&address, image)
+    }
+
+    fn span_bytes(&mut self, span: &Value, read_only: bool) -> Result<Option<(ManagedByRef, usize)>> {
+        let (ty, _, _, length) = self.span_parts(span)?;
+        if length == 0 {
+            return Ok(None);
+        }
+        let element = ty.generic_args.first().cloned().ok_or_else(|| invalid("span has no element type"))?;
+        let width = self.memory_view_layout(&element)?.layout.size;
+        let first = self.span_element_address(span, 0)?;
+        let bytes = usize::try_from(length).ok().and_then(|n| n.checked_mul(width)).ok_or_else(|| invalid("span byte length overflow"))?;
+        Ok(Some((self.address_view(first, &element, &element, 0, read_only)?, bytes)))
     }
 }

@@ -46,7 +46,7 @@ impl Runtime {
     pub fn field_of_object(&self, value: &Value) -> Result<Option<FieldHandle>> {
         let Value::Object(object) = value else { return Ok(None) };
         Ok(match self.heap.get(*object)? {
-            ObjectData::Reflection { target: RuntimeToken::Field(f), .. } => Some(f.clone()),
+            ObjectData::Reflection { target: RuntimeToken::Field(f), .. } => Some(f.as_ref().clone()),
             _ => None,
         })
     }
@@ -56,7 +56,7 @@ impl Runtime {
     pub fn method_of_object(&self, value: &Value) -> Result<Option<MethodHandle>> {
         let Value::Object(object) = value else { return Ok(None) };
         Ok(match self.heap.get(*object)? {
-            ObjectData::Reflection { target: RuntimeToken::Method(m), .. } => Some(m.clone()),
+            ObjectData::Reflection { target: RuntimeToken::Method(m), .. } => Some(m.as_ref().clone()),
             _ => None,
         })
     }
@@ -163,14 +163,14 @@ impl Runtime {
 
     /// The `System.Type` object of a constructed type.
     pub fn type_object(&mut self, ty: &TypeHandle) -> Result<ObjectRef> {
-        self.reflection_object(RuntimeToken::Type(ty.clone()))
+        self.reflection_object(RuntimeToken::Type(ty.clone().into()))
     }
 
     /// The type a `System.Type` object designates.
     pub fn type_of_object(&self, value: &Value) -> Result<Option<TypeHandle>> {
         let Value::Object(object) = value else { return Ok(None) };
         Ok(match self.heap.get(*object)? {
-            ObjectData::Reflection { target: RuntimeToken::Type(ty), .. } => Some(ty.clone()),
+            ObjectData::Reflection { target: RuntimeToken::Type(ty), .. } => Some(ty.as_ref().clone()),
             _ => None,
         })
     }
@@ -441,6 +441,13 @@ impl Runtime {
         self.invoke_preserving_exception(ctor, &[Value::Object(instance), Value::Object(text)])?;
         let (name, message, trace) = self.exception_summary(instance)?;
         Ok(Error::rooted_managed(root, name, message, trace))
+    }
+
+    /// A new `OperationCanceledException` without a cancellation token.
+    pub fn operation_canceled(&mut self) -> Result<ObjectRef> {
+        let token = self.builtin_type("System.Threading.CancellationToken");
+        let token = self.default_value(&token)?;
+        self.semaphore_cancellation_error(token)
     }
 
     /// Type, message and managed stack of an exception object.

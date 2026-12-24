@@ -559,7 +559,7 @@ impl Runtime {
         for nested in self.type_nested(ty, 0)? {
             let public = matches!(self.type_attributes(&nested)? & 7, 1 | 2);
             if flags & if public { 16 } else { 32 } != 0 {
-                values.push(Value::Object(self.reflection_object(RuntimeToken::Type(nested))?));
+                values.push(Value::Object(self.reflection_object(RuntimeToken::Type(nested.into()))?));
             }
         }
         Ok(values)
@@ -577,7 +577,7 @@ impl Runtime {
                 .try_reserve_exact(types.len())
                 .map_err(|e| Error::ResourceLimit(e.to_string()))?;
             for ty in types {
-                let value = Value::Object(self.reflection_object(RuntimeToken::Type(ty))?);
+                let value = Value::Object(self.reflection_object(RuntimeToken::Type(ty.into()))?);
                 self.transient_roots.push(value.clone());
                 values.push(value);
             }
@@ -643,7 +643,7 @@ impl Runtime {
             }
         }
         Ok(Some(match found {
-            Some(ty) => Value::Object(self.reflection_object(RuntimeToken::Type(ty))?),
+            Some(ty) => Value::Object(self.reflection_object(RuntimeToken::Type(ty.into()))?),
             None => Value::Null,
         }))
     }
@@ -823,7 +823,7 @@ impl Runtime {
                     };
                     Ok(Some(match other {
                         Some(other) => {
-                            Value::Object(self.reflection_object(RuntimeToken::Type(other))?)
+                            Value::Object(self.reflection_object(RuntimeToken::Type(other.into()))?)
                         }
                         None => Value::Null,
                     }))

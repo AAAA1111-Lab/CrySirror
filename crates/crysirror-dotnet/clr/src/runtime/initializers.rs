@@ -34,7 +34,7 @@ fn field(vm: &Runtime, method: &PreparedMethod, token: u32) -> Option<FieldHandl
         return None;
     };
     let d = vm.assembly(f.assembly).ok()?.field(f.token).ok()?;
-    (f.owner == method.owner && d.flags & 0x10 == 0).then(|| f.clone())
+    (f.owner == method.owner && d.flags & 0x10 == 0).then(|| f.as_ref().clone())
 }
 
 // A value-type newobj may use a strictly verified scalar store sequence.

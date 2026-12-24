@@ -1050,7 +1050,7 @@ impl Runtime {
                             // p[0].ToString()). It is not the receiver value.
                             self.memory_view_layout(&owner)?;
                             args[0] = Value::ByRef(ManagedByRef::Native {
-                                address:pointer as usize,element:owner.clone(),read_only:false,
+                                address:pointer as usize,element:owner.clone().into(),read_only:false,
                             });
                         }
                         if let Value::Object(o) = args[0] {
@@ -1128,6 +1128,7 @@ impl Runtime {
                     _ => {
                         let b = self.pop(id)?;
                         let x = self.pop(id)?;
+                        let (x, b) = self.comparable(x, b, kind == 3 || kind == 8)?;
                         match kind {
                             3 => numeric::compare(0xfe01, &x, &b)?,
                             4 => {
@@ -1249,6 +1250,14 @@ impl Runtime {
                     | (0x58, Value::I32(n), Value::ByRef(address)) => {
                         self.offset_managed_pointer(address, n as isize, op == 0x59)?
                     }
+                    // The right operand is a pointer when it lies in (or just
+                    // past) guest memory; offsets never reach that range.
+                    (0x59, Value::ByRef(address), Value::NativeInt(n))
+                        if self.native_memory_validate(n as usize, 1).is_ok()
+                            || self.native_memory_validate((n as usize).wrapping_sub(1), 1).is_ok() =>
+                    {
+                        Value::NativeInt((self.byref_to_native(&address)? as isize).wrapping_sub(n))
+                    }
                     (0x58 | 0x59, Value::ByRef(address), Value::NativeInt(n))
                     | (0x58, Value::NativeInt(n), Value::ByRef(address)) => {
                         self.offset_managed_pointer(address, n, op == 0x59)?
@@ -1258,6 +1267,9 @@ impl Runtime {
                         let (b_base, b_offset) = self.address_identity(&b)?;
                         if a_base != b_base { return Err(invalid("managed pointer subtraction across owners").into()); }
                         Value::NativeInt(a_offset.wrapping_sub(b_offset))
+                    }
+                    (0x59, Value::NativeInt(a), Value::ByRef(b)) => {
+                        Value::NativeInt(a.wrapping_sub(self.byref_to_native(&b)? as isize))
                     }
                     (op, a, b) => numeric::binary(op, a, b)?,
                 };
@@ -1343,7 +1355,7 @@ impl Runtime {
                     let definition = self.assembly(constructor.assembly)?.method(constructor.token)?.clone();
                     let mark = self.transient_roots.len();
                     self.transient_roots.extend(args.iter().cloned());
-                    self.transient_roots.push(Value::MethodPtr(constructor.clone()));
+                    self.transient_roots.push(Value::MethodPtr(constructor.clone().into()));
                     let initialized = self.ensure_method_initialized(&owner, &definition);
                     self.transient_roots.truncate(mark);
                     initialized?;
@@ -1672,20 +1684,20 @@ impl Runtime {
                         token,
                         &method.type_args,
                         &method.method_args,
-                    )?),
+                    )?.into()),
                     4 => RuntimeToken::Field(self.resolve_field(
                         a,
                         token,
                         &method.type_args,
                         &method.method_args,
-                    )?),
+                    )?.into()),
                     6 | 43 => match self.resolve_method(
                         a,
                         token,
                         &method.type_args,
                         &method.method_args,
                     )? {
-                        CallTarget::Managed(m) => RuntimeToken::Method(m),
+                        CallTarget::Managed(m) => RuntimeToken::Method(m.into()),
                         _ => return Err(Error::Unsupported("external method token".into()).into()),
                     },
                     10 => match self.assembly(a)?.member_ref(token)?.signature {
@@ -1694,14 +1706,14 @@ impl Runtime {
                             token,
                             &method.type_args,
                             &method.method_args,
-                        )?),
+                        )?.into()),
                         _ => match self.resolve_method(
                             a,
                             token,
                             &method.type_args,
                             &method.method_args,
                         )? {
-                            CallTarget::Managed(m) => RuntimeToken::Method(m),
+                            CallTarget::Managed(m) => RuntimeToken::Method(m.into()),
                             _ => {
                                 return Err(
                                     Error::Unsupported("external method handle".into()).into()
@@ -1731,6 +1743,7 @@ impl Runtime {
             0xfe01..=0xfe05 => {
                 let b = self.pop(id)?;
                 let x = self.pop(id)?;
+                let (x, b) = self.comparable(x, b, op == 0xfe01)?;
                 self.push(id, Value::I32(i32::from(numeric::compare(op, &x, &b)?)))?;
             }
             0xfe06 | 0xfe07 => {
@@ -1755,7 +1768,7 @@ impl Runtime {
                         method_args: method.method_args.clone(),
                     },
                 };
-                self.push(id, Value::MethodPtr(m))?;
+                self.push(id, Value::MethodPtr(m.into()))?;
             }
             0xfe0f => {
                 let length = match self.pop(id)? {
@@ -1830,7 +1843,7 @@ impl Runtime {
             0xfe1d => {
                 let value=self.pop(id)?;
                 let (_,ty)=self.typed_reference_parts(&value)?;
-                self.push(id,Value::Token(RuntimeToken::Type(ty)))?;
+                self.push(id,Value::Token(RuntimeToken::Type(ty.into())))?;
             }
             _ => {
                 return Err(Error::Unsupported(format!("IL opcode {op:04x} at IL_{pc:04x}")).into())
@@ -1882,6 +1895,9 @@ impl Runtime {
             let value = self.native_typed_read(*address as usize, &field.owner)?;
             return self.read_instance_field(&value, field);
         }
+        if let Some(slot) = self.overlaid_list_field(receiver, field)? {
+            return self.read_instance_field(receiver, &slot);
+        }
         self.read_instance_field(receiver, field)
     }
     pub(crate) fn field_address_value(&mut self, receiver: &Value, field: FieldHandle) -> Result<ManagedByRef> {
@@ -1911,7 +1927,10 @@ impl Runtime {
             if self.memory_view_size(&element)? != shape.size {
                 return Err(invalid("native field type does not match its declared storage"));
             }
-            return Ok(ManagedByRef::Native { address, element, read_only: false });
+            return Ok(ManagedByRef::Native { address, element: element.into(), read_only: false });
+        }
+        if let Some(slot) = self.overlaid_list_field(receiver, &field)? {
+            return self.field_address(receiver, slot);
         }
         self.field_address(receiver, field)
     }
@@ -1951,16 +1970,16 @@ impl Runtime {
         match receiver {
             Value::Object(o) => {
                 self.heap.get(*o)?;
-                Ok(ManagedByRef::Field { object: *o, field })
+                Ok(ManagedByRef::Field { object: *o, field: field.into() })
             }
             Value::ByRef(r) if matches!(self.byref_slot(r)?, Some(Value::Struct(_))) => {
-                Ok(ManagedByRef::StructField { parent: Box::new(r.clone()), field })
+                Ok(ManagedByRef::StructField { parent: Box::new(r.clone()), field: field.into() })
             }
             Value::ByRef(r) => match self.read_byref(r)? {
-                Value::Object(o) => Ok(ManagedByRef::Field { object: o, field }),
+                Value::Object(o) => Ok(ManagedByRef::Field { object: o, field: field.into() }),
                 Value::Struct(_) => Ok(ManagedByRef::StructField {
                     parent: Box::new(r.clone()),
-                    field,
+                    field: field.into(),
                 }),
                 Value::Null => Err(managed(
                     "System.NullReferenceException",

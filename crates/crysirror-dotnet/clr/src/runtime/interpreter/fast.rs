@@ -115,8 +115,8 @@ pub(crate) enum Site {
     Empty,
     /// The slow path always handles this site.
     Never,
-    Field { field: FieldHandle, index: u32, store: Store, in_place: bool },
-    Static { field: FieldHandle, store: Store },
+    Field { field: Arc<FieldHandle>, index: u32, store: Store, in_place: bool },
+    Static { field: Arc<FieldHandle>, store: Store },
     Element(TypeHandle),
     Cast { ty: TypeHandle, seen: Option<(TypeHandle, bool)> },
     Call(Arc<Callee>),
@@ -545,7 +545,7 @@ impl RuntimeDomain {
         })
     }
 
-    fn cached_field(&self, frames: &[Frame], site: u32) -> Option<(usize, FieldHandle)> {
+    fn cached_field(&self, frames: &[Frame], site: u32) -> Option<(usize, Arc<FieldHandle>)> {
         let code = &frames.last()?.code;
         match self.site_cache.get(&(code.serial, *code.site_tokens.get(site as usize)?))? {
             SiteEntry::Field(field) if !field.owner.is_builtin() && field.assembly != scalar_il::ASSEMBLY => {
@@ -890,7 +890,7 @@ impl Runtime {
         // Host code may re-enter managed execution and collect; the popped
         // arguments stay rooted for the whole call.
         let mark = self.transient_roots.len();
-        self.transient_roots.push(Value::MethodPtr(method.clone()));
+        self.transient_roots.push(Value::MethodPtr(method.clone().into()));
         self.transient_roots.extend(args.iter().cloned());
         let result = self.call_host_binding(callback, &args);
         self.transient_roots.truncate(mark);
@@ -1364,11 +1364,11 @@ impl Runtime {
                 Some(Trivial::Const(v)) => Action::Const(v.clone()),
                 Some(Trivial::Get(token)) => {
                     let (field, at, _) = linked_field(*token)?;
-                    Action::Get(field, at)
+                    Action::Get(std::sync::Arc::unwrap_or_clone(field), at)
                 }
                 Some(Trivial::Set(token)) => {
                     let (field, at, store) = linked_field(*token)?;
-                    Action::Set(field, at, store)
+                    Action::Set(std::sync::Arc::unwrap_or_clone(field), at, store)
                 }
                 _ => Action::Frame(method.clone()),
             };
@@ -1919,9 +1919,15 @@ impl Runtime {
                 FastOp::BrTrue { to, next } => if truthy(&pop!())? { to } else { next },
                 FastOp::BrFalse { to, next } => if truthy(&pop!())? { next } else { to },
                 FastOp::BrCmp { kind, to, next } => {
-                    let b = pop!();
-                    let x = pop!();
-                    if branch_taken(kind, &x, &b)? { to } else { next }
+                    let [.., x, b] = &f.stack[..] else { return Err(invalid("evaluation stack underflow").into()) };
+                    let taken = match branch_taken(kind, x, b) {
+                        Ok(taken) => taken,
+                        // Pointer comparisons need the full address model.
+                        Err(_) if has_byref_operand(&f.stack) => return Ok(None),
+                        Err(e) => return Err(e.into()),
+                    };
+                    f.stack.truncate(f.stack.len() - 2);
+                    if taken { to } else { next }
                 }
                 FastOp::Binary { op, next } => {
                     let b = pop!();
@@ -1943,9 +1949,14 @@ impl Runtime {
                     next
                 }
                 FastOp::Cmp { op, next } => {
-                    let b = pop!();
-                    let x = pop!();
-                    push!(Value::I32(i32::from(numeric::compare(op, &x, &b)?)));
+                    let [.., x, b] = &f.stack[..] else { return Err(invalid("evaluation stack underflow").into()) };
+                    let result = match numeric::compare(op, x, b) {
+                        Ok(result) => result,
+                        Err(_) if has_byref_operand(&f.stack) => return Ok(None),
+                        Err(e) => return Err(e.into()),
+                    };
+                    f.stack.truncate(f.stack.len() - 2);
+                    push!(Value::I32(i32::from(result)));
                     next
                 }
                 _ => unreachable!("object-model instruction"),

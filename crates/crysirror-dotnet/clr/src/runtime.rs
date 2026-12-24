@@ -77,6 +77,7 @@ mod linq;
 mod list;
 mod loader;
 mod managed_loading;
+mod lazy;
 mod legacy_policy;
 mod modern;
 mod reference_tuple;
@@ -367,7 +368,7 @@ pub(crate) enum Source {
 #[derive(Clone)]
 pub(crate) enum SiteEntry {
     Method(CallTarget),
-    Field(FieldHandle),
+    Field(Arc<FieldHandle>),
     Type(TypeHandle),
 }
 /// Admitted method whose invocation does not push an IL frame: a host
@@ -477,6 +478,8 @@ pub struct RuntimeDomain {
     binding_frozen: bool,
     pub(crate) builtins: HashMap<String, u32>,
     builtin_names: builtin_names::BuiltinNames,
+    /// `RuntimeTypeHandle.Value` of the types asked for.
+    type_handle_addresses: HashMap<TypeHandle, isize>,
     next_builtin: u32,
     pub(crate) statics: HashMap<FieldHandle, Value>,
     pub(crate) type_init: HashMap<TypeHandle, TypeInit>,
@@ -663,6 +666,7 @@ impl Runtime {
                 binding_frozen: false,
                 builtins: HashMap::default(),
                 builtin_names: Default::default(),
+                type_handle_addresses: HashMap::default(),
                 next_builtin: 0x100,
                 statics: HashMap::default(),
                 type_init: HashMap::default(),
@@ -877,6 +881,15 @@ impl Runtime {
         self.closed_method_bindings.insert((method.assembly, method.token), Arc::new(callback));
         self.reset_prepared();
         Ok(())
+    }
+    fn has_plain_overload(&self, assembly: usize, generic: &crate::metadata::MethodDef) -> Result<bool> {
+        let asm = self.assembly(assembly)?;
+        Ok(asm.type_def(generic.owner)?.methods.iter().filter_map(|t| asm.method(*t).ok()).any(|m| {
+            m.name == generic.name
+                && m.signature.generic_arity == 0
+                && m.signature.has_this == generic.signature.has_this
+                && m.signature.params == generic.signature.params
+        }))
     }
     /// Host bindings changed: forget prepared bodies and the inline caches
     /// that hold them. Slots keep their positions; live frames refer to them.
@@ -1435,7 +1448,7 @@ impl Runtime {
             // Host code may re-enter managed execution and collect; the
             // popped arguments stay rooted for the whole call.
             let mark = self.transient_roots.len();
-            self.transient_roots.push(Value::MethodPtr(method.clone()));
+            self.transient_roots.push(Value::MethodPtr(method.clone().into()));
             self.transient_roots.extend(args.iter().cloned());
             let result = if self.method_init_satisfied(&prepared.owner) {
                 Ok(())
@@ -1448,7 +1461,7 @@ impl Runtime {
             return result;
         }
         let mark = self.transient_roots.len();
-        self.transient_roots.push(Value::MethodPtr(method.clone()));
+        self.transient_roots.push(Value::MethodPtr(method.clone().into()));
         self.transient_roots.extend(args.iter().cloned());
         let result = (|| {
         let image = self.assembly_arc(method.assembly)?;
@@ -1541,7 +1554,12 @@ impl Runtime {
             let binding = if definition.body.is_none() {
                 self.host_binding(&key)
             } else {
-                self.bindings.get(&key).cloned()
+                // Keys do not tell a generic method from its plain overload,
+                // which is the one an exact key names.
+                match self.bindings.get(&key).cloned() {
+                    Some(_) if definition.signature.generic_arity != 0 && self.has_plain_overload(method.assembly, definition)? => None,
+                    binding => binding,
+                }
             };
             if let Some(callback) = binding {
                 let call = prepare(self, PreparedAction::Host(callback));

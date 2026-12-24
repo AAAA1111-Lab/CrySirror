@@ -37,6 +37,14 @@ pub struct NativeBufferBorrow {
     length: usize,
 }
 
+impl NativeBufferBorrow {
+    /// Borrowed bytes; a borrow is never empty.
+    #[allow(clippy::len_without_is_empty)]
+    pub fn len(&self) -> usize {
+        self.length
+    }
+}
+
 struct Allocation {
     pointer: NonNull<u8>,
     generation: u64,
@@ -97,7 +105,8 @@ unsafe impl Sync for Allocation {}
 
 #[derive(Default)]
 pub(super) struct NativeMemoryState {
-    allocations: HashMap<usize, Allocation>,
+    /// By base address, so an interior pointer finds its block directly.
+    allocations: std::collections::BTreeMap<usize, Allocation>,
     live_bytes: usize,
     stack_bytes: usize,
     marshaling_bytes: usize,
@@ -155,11 +164,8 @@ impl NativeMemoryState {
     }
 
     fn locate(&self, address: usize, count: usize) -> Option<(usize, usize)> {
-        self.allocations.iter().find_map(|(&base, allocation)| {
-            allocation
-                .offset(address, count)
-                .map(|offset| (base, offset))
-        })
+        let (&base, allocation) = self.allocations.range(..=address).next_back()?;
+        allocation.offset(address, count).map(|offset| (base, offset))
     }
 }
 
@@ -289,6 +295,12 @@ impl Runtime {
         self.allocate_native_memory(length, alignment, AllocationKind::DomainStorage)
     }
 
+    /// The length of the live block which starts at `base`.
+    pub fn domain_storage_length(&self, base: usize) -> Option<usize> {
+        let allocation = self.native_memory.allocations.get(&base)?;
+        (allocation.kind == AllocationKind::DomainStorage).then_some(allocation.length)
+    }
+
     /// Release adapter-owned storage at its allocation base. Guest-side
     /// Marshal and NativeMemory allocations have separate ownership.
     pub fn release_domain_storage(&mut self, base: usize) -> Result<()> {
@@ -393,10 +405,6 @@ impl Runtime {
                 checked_add(self.native_memory.stack_bytes, charged, "stack allocation")?,
             )?;
         }
-        self.native_memory
-            .allocations
-            .try_reserve(1)
-            .map_err(|e| Error::ResourceLimit(e.to_string()))?;
         let generation = self.native_memory.next_allocation_generation.checked_add(1)
             .ok_or_else(|| invalid("native allocation generation exhausted"))?;
         let allocation = Allocation::new(length, layout, kind, generation)?;
@@ -506,7 +514,6 @@ impl Runtime {
         if count == 0 {
             return Ok(Vec::new());
         }
-        self.native_memory_validate(address, count)?;
         if let Some((base, offset)) = self.native_memory.locate(address, count) {
             if let Some(mirror) = self.native_mirror_snapshot(base)? {
                 return Ok(mirror[offset..offset + count].to_vec());
@@ -517,6 +524,7 @@ impl Runtime {
             );
             return Ok(result);
         }
+        self.native_memory_validate(address, count)?;
         if self.heap.validate_native_range(address, count).is_ok() {
             return self.heap.read_native_bytes(address, count);
         }
@@ -527,7 +535,6 @@ impl Runtime {
         if count == 0 {
             return Ok(Vec::new());
         }
-        self.native_memory_validate(address, count)?;
         if let Some((base, offset)) = self.native_memory.locate(address, count) {
             if let Some(mirror) = self.native_mirror_snapshot(base)? {
                 return Ok(mirror[offset..offset + count].to_vec());
@@ -538,6 +545,7 @@ impl Runtime {
             );
             return Ok(result);
         }
+        self.native_memory_validate(address, count)?;
         if self.heap.validate_native_range(address, count).is_ok() {
             return self.heap.snapshot_native_bytes(address, count);
         }
@@ -577,7 +585,6 @@ impl Runtime {
         if bytes.is_empty() {
             return Ok(());
         }
-        self.native_memory_validate(address, bytes.len())?;
         if let Some((base, offset)) = self.native_memory.locate(address, bytes.len()) {
             if self.native_mirror_write(base, offset, bytes)? {
                 return Ok(());
@@ -590,6 +597,7 @@ impl Runtime {
                 .copy_from_slice(bytes);
             return Ok(());
         }
+        self.native_memory_validate(address, bytes.len())?;
         if self
             .heap
             .validate_native_range(address, bytes.len())

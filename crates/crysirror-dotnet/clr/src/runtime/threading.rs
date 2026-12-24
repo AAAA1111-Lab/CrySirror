@@ -426,7 +426,7 @@ impl Runtime {
         for frame in &self.frames {
             // A frame with no managed arguments still owns executable metadata.
             // Parking publishes this token together with the ordinary roots.
-            roots.push(Value::MethodPtr((*frame.method).clone()));
+            roots.push(Value::MethodPtr(((*frame.method).clone()).into()));
             roots.extend(frame.args.iter().cloned());
             roots.extend(frame.locals.iter().cloned());
             roots.extend(frame.stack.iter().cloned());

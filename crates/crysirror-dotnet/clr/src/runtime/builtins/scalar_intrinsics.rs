@@ -100,6 +100,7 @@ pub(super) fn call(
                     isize::try_from(args[1].as_i64()?).map_err(|_| overflow())?
                 }
                 (true, "System.UInt32") => args[1].as_i32()? as u32 as usize as isize,
+                (_, "System.Void*") => native(&args[1])?,
                 (true, "System.UInt64") => {
                     usize::try_from(args[1].as_i64()? as u64).map_err(|_| overflow())? as isize
                 }
