@@ -20,7 +20,7 @@ styles and line breaks can differ from the native rasterizer.
 
 The [plug-in contract](../../KIRIKIRI.md#plug-in-compatibility) lists the
 supported members. AVI playback uses the [shared video reader](../../../crates/crysirror-video/README.md#riffavi).
-OpenDML index seeking and scalable MPEG-4 layers are unavailable.
+OpenDML two-field indexes use sequential playback. Scalable MPEG-4 layers are unavailable.
 [Recording](../../../crates/crysirror-video/README.md#recording) uses built-in DIB, MJPEG and
 WMV3 codecs. Remaining gaps include motion search, capture beyond one WAV interval,
 ASF audio and system codec configuration. Other limitations include

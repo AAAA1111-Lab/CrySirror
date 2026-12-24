@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Bounded RIFF movie reads for the shared Media workers.
+mod odml;
 use super::{
     CinepakRgba, audio,
     bitmap::{Bitmap, Encoding},
@@ -112,6 +113,7 @@ fn avix(
 }
 
 struct Track {
+    index: Option<(u64, u64)>,
     handler: [u8; 4],
     kind: [u8; 4],
     scale: u32,
@@ -607,12 +609,14 @@ impl<R: Read + Seek> Movie<R> {
         let mut pos = list.start + 4;
         let mut head = Vec::new();
         let mut format = Vec::new();
+        let mut index = None;
         while pos < list.end {
             *header_chunks += 1;
             ensure!(*header_chunks <= 4096, "AVI header chunk budget");
             let c = Chunk::read(r, pos, list.end)?;
             pos = c.next;
             match &c.kind {
+                b"indx" => index = Some((c.start, c.end - c.start)),
                 b"strh" => head = c.data(r, 4096)?,
                 b"strf" => format = c.data(r, 65536)?,
                 _ => {}
@@ -620,6 +624,7 @@ impl<R: Read + Seek> Movie<R> {
         }
         ensure!(head.len() >= 36, "AVI stream header");
         Ok(Track {
+            index,
             kind: head[..4].try_into()?,
             handler: head[4..8].try_into()?,
             scale: u32_at(&head, 20),
@@ -696,6 +701,21 @@ impl<R: Read + Seek> Movie<R> {
             (self.video / 10) as u8 + b'0',
             (self.video % 10) as u8 + b'0',
         ];
+        if matches!(self.codec, Codec::Dib | Codec::Video1)
+            && u16::from_le_bytes(t.format[14..16].try_into()?) <= 8
+        {
+            return Ok(false);
+        }
+        if let Some(index) = t.index {
+            if cancelled() {
+                return Ok(false);
+            }
+            // Index errors do not invalidate the underlying media. Both
+            // fallback paths issue absolute reads at their logical cursor.
+            if self.seek_odml(index, target, stream, &mut cancelled).unwrap_or(false) {
+                return Ok(true);
+            }
+        }
         for _ in 0..256 {
             if pos >= limit || cancelled() {
                 return Ok(false);

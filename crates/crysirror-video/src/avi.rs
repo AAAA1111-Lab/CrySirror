@@ -553,6 +553,56 @@ mod tests {
     }
 
     #[test]
+    fn open_dml_seek_checks_avix_offsets_before_changing_cursor() -> Result<()> {
+        let mut stream_list = strl(b"vids", format(1, 1, 24, [0; 4]));
+        let mut index = vec![0; 56];
+        index[..12].copy_from_slice(b"\x04\0\0\0\x02\0\0\x0000db");
+        stream_list.extend(chunk(b"indx", index));
+        let size = (stream_list.len() - 8) as u32;
+        stream_list[4..8].copy_from_slice(&size.to_le_bytes());
+        let header = list(b"hdrl", stream_list);
+        let mut file = Vec::new();
+        let mut offsets = Vec::new();
+        for i in 0..2u8 {
+            let mut riff = if i == 0 {
+                [b"AVI ".to_vec(), header.clone()].concat()
+            } else {
+                b"AVIX".to_vec()
+            };
+            let base = file.len() + 8 + riff.len() + 12;
+            riff.extend(list(b"movi", chunk(b"00db", vec![i, 0, 0, 0])));
+            let mut table = vec![0; 32];
+            table[..12].copy_from_slice(b"\x02\0\0\x01\x01\0\0\x0000db");
+            table[12..20].copy_from_slice(&(base as u64).to_le_bytes());
+            table[24..28].copy_from_slice(&8u32.to_le_bytes());
+            table[28..32].copy_from_slice(&4u32.to_le_bytes());
+            offsets.push(file.len() + 8 + riff.len());
+            riff.extend(chunk(b"ix00", table));
+            file.extend(chunk(b"RIFF", riff));
+        }
+        let at = file.windows(4).position(|b| b == b"indx").unwrap() + 32;
+        for (i, &offset) in offsets.iter().enumerate() {
+            let slot = at + i * 16;
+            file[slot..slot + 8].copy_from_slice(&(offset as u64).to_le_bytes());
+            file[slot + 8..slot + 12].copy_from_slice(&40u32.to_le_bytes());
+            file[slot + 12..slot + 16].copy_from_slice(&1u32.to_le_bytes());
+        }
+        for valid in [true, false] {
+            if !valid {
+                file[offsets[1] + 32] = 7;
+            }
+            let mut m = stream::Movie::open(std::io::Cursor::new(&file))?;
+            assert_eq!(m.next_picture(|| false)?.unwrap().pts_ms, 0);
+            assert_eq!(m.skip_to_keyframe(70, || false)?, valid);
+            let picture = m.next_picture(|| false)?.unwrap();
+            assert_eq!(picture.pts_ms, 67);
+            assert_eq!(picture.rgba, [0, 0, 1, 255]);
+            assert!(m.next_picture(|| false)?.is_none());
+        }
+        Ok(())
+    }
+
+    #[test]
     fn indexed_seek_and_audio_ordinals() -> Result<()> {
         use std::io::Cursor;
         let mut writer = crate::avi_writer::AviWriter::new(2, 2, 25, None)?;

@@ -60,7 +60,7 @@ without advancing the clock. Rewind resets reference pictures and palettes.
 
 The reader follows the first `movi` list and [OpenDML](https://www.loc.gov/preservation/digital/formats/fdd/fdd000442.shtml)
 `AVIX` continuations in order, including nested `rec ` lists. For a seek the first picture
-anchors the clock. A checked AVI 1.0 index can then skip to an earlier keyframe.
+anchors the clock. AVI 1.0 and OpenDML standard or super indexes can then locate a keyframe, including across segments. The reader checks stream, offset and chunk size before jumping.
 Reordered VOPs, palette changes, missing or invalid indexes and codecs requiring
 reference history keep sequential decoding. Scalable MPEG-4 layers are unsupported.
 
