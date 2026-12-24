@@ -207,6 +207,7 @@ pub struct KrkrHost {
     pub(crate) clipboard: crate::clipboard::State,
     #[cfg(all(feature="flash",not(any(target_arch="wasm32",target_os="vita",target_os="horizon"))))]
     pub(crate) flash: crate::flash_player::State,
+    pub(crate) ole_text: std::collections::BTreeMap<usize, crate::ole::TextFile>,
     pub(crate) ole_streams: std::collections::BTreeMap<usize, crate::ole::Stream>,
     pub(crate) progress: crate::progress::State,
     pub(crate) visuals: crate::visual_plugins::State,
@@ -391,6 +392,7 @@ impl KrkrHost {
             clipboard: Default::default(),
             #[cfg(all(feature="flash",not(any(target_arch="wasm32",target_os="vita",target_os="horizon"))))]
             flash: Default::default(),
+            ole_text: Default::default(),
             ole_streams: Default::default(),
             progress: Default::default(),
             visuals: Default::default(),
@@ -1242,6 +1244,21 @@ impl TjsHost for KrkrHost {
         self.csv.invalidate(handle.0);
         self.line_parser.invalidate(handle.0);
         self.binary_stream.invalidate(handle.0);
+        self.ole_streams.remove(&handle.0);
+        if let Some(file) = self.ole_text.remove(&handle.0) {
+            let flush = file.pending().and_then(|pending| {
+                if let Some((name, bytes)) = pending {
+                    let previous = std::mem::replace(&mut self.io_barrier, true);
+                    let result = self.begin_native_write(name, bytes);
+                    self.io_barrier = previous;
+                    result?;
+                }
+                Ok(())
+            });
+            if let Err(e) = flush {
+                self.push_log(format!("TextStream finalization failed: {e}"));
+            }
+        }
         self.minizip.invalidate(handle.0);
         self.exposures.remove(&handle.0);
         self.sigcheck.invalidate(handle.0);
@@ -1262,7 +1279,6 @@ impl TjsHost for KrkrHost {
         self.get_sample.invalidate(handle.0);
         self.wave_data.invalidate(handle.0);
         self.multitrack.retire(handle.0);
-        self.ole_streams.remove(&handle.0);
         crate::progress::remove(self,handle);
         self.messenger.invalidate(handle);
         self.httpserv.invalidate(handle);

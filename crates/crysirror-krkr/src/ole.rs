@@ -2,11 +2,14 @@
 //! WIN32OLE dispatch (krkr2 dec49af9, win32ole/main.cpp) and the class
 //! factories described in krkr2_extra_plugin a2b1f666 oleclass/manual.tjs.
 //! No registry, native automation objects, process launch or arbitrary paths.
+mod ado;
+mod text;
 use crate::natives::{Rt, this_of};
 use crysirror_tjs2::{
     Result, TjsError,
     runtime::{ObjectHandle as H, Variant as V},
 };
+pub(crate) use text::TextFile;
 
 #[derive(Clone, Copy)]
 enum Kind {
@@ -71,6 +74,8 @@ pub(crate) fn bind(rt: &mut Rt, h: H, prog: &str) -> Result<bool> {
                 "GetExtensionName",
                 "GetParentFolderName",
                 "FileExists",
+                "CreateTextFile",
+                "OpenTextFile",
                 "CopyFile",
                 "MoveFile",
                 "DeleteFile",
@@ -110,6 +115,7 @@ pub(crate) fn bind(rt: &mut Rt, h: H, prog: &str) -> Result<bool> {
                     open: false,
                     ty: 2,
                     charset: "Unicode".into(),
+                    separator: -1,
                 },
             );
             (
@@ -119,12 +125,22 @@ pub(crate) fn bind(rt: &mut Rt, h: H, prog: &str) -> Result<bool> {
                     "Read",
                     "Write",
                     "ReadText",
+                    "SkipLine",
+                    "CopyTo",
                     "WriteText",
                     "SetEOS",
                     "LoadFromFile",
                     "SaveToFile",
                 ],
-                &["Type", "Position", "State", "EOS", "Size", "Charset"],
+                &[
+                    "Type",
+                    "Position",
+                    "State",
+                    "EOS",
+                    "Size",
+                    "Charset",
+                    "LineSeparator",
+                ],
             )
         }
         Kind::Http => {
@@ -302,6 +318,7 @@ pub(crate) struct Stream {
     open: bool,
     ty: i64,
     charset: String,
+    separator: i64,
 }
 const LIMIT: usize = 32 << 20;
 fn encoding(s: &str) -> Result<&'static encoding_rs::Encoding> {
@@ -311,6 +328,9 @@ fn encoding(s: &str) -> Result<&'static encoding_rs::Encoding> {
     encoding_rs::Encoding::for_label(s.as_bytes()).ok_or_else(|| error("unknown charset"))
 }
 fn stream(rt: &mut Rt, h: H, n: &str, set: bool, a: &[V]) -> Result<V> {
+    if n == "copyto" && !set {
+        return ado::copy(rt, h, a);
+    }
     let s = rt
         .host_mut()
         .ole_streams
@@ -325,6 +345,14 @@ fn stream(rt: &mut Rt, h: H, n: &str, set: bool, a: &[V]) -> Result<V> {
                 return Err(error("invalid type"));
             }
             s.ty = v;
+        }
+        ("lineseparator", false) => return Ok(V::Integer(s.separator)),
+        ("lineseparator", true) => {
+            let v = arg(a, 0)?.to_integer()?;
+            if !matches!(v, -1 | 10 | 13) {
+                return Err(error("invalid line separator"));
+            }
+            s.separator = v;
         }
         ("charset", false) => return Ok(V::String(s.charset.clone())),
         ("charset", true) if s.pos == 0 => {
@@ -395,57 +423,36 @@ fn stream(rt: &mut Rt, h: H, n: &str, set: bool, a: &[V]) -> Result<V> {
             };
             return Ok(V::Octet(s.data[start..s.pos].to_vec()));
         }
-        ("readtext", false) if s.ty == 2 => {
-            if a.first().map(V::to_integer).transpose()?.unwrap_or(-1) != -1 {
-                return Err(error("only adReadAll supported"));
+        ("readtext" | "skipline", false) if s.ty == 2 => {
+            let count = if n == "skipline" {
+                -2
+            } else {
+                a.first().map(V::to_integer).transpose()?.unwrap_or(-1)
+            };
+            let (text, next) = s.text(count)?;
+            s.pos = next;
+            if n == "readtext" {
+                return Ok(text.map_or(V::Null, V::String));
             }
-            let text = encoding(&s.charset)?
-                .decode(&s.data[s.pos..])
-                .0
-                .into_owned();
-            s.pos = s.data.len();
-            return Ok(V::String(text));
         }
         ("write" | "writetext", false) => {
             let data = match (n, s.ty, arg(a, 0)?) {
                 ("write", 1, V::Octet(bytes)) => bytes.clone(),
                 ("writetext", 2, V::String(text)) => {
+                    if text.len() > LIMIT {
+                        return Err(error("stream limit"));
+                    }
                     let mut text = text.clone();
                     match a.get(1).map(V::to_integer).transpose()?.unwrap_or(0) {
-                        1 => text.push_str("\r\n"),
+                        1 => text.push_str(s.newline()),
                         0 => (),
                         _ => return Err(error("invalid write mode")),
                     }
-                    let enc = encoding(&s.charset)?;
-                    let mut data = vec![];
-                    if enc == encoding_rs::UTF_16LE || enc == encoding_rs::UTF_16BE {
-                        let le = enc == encoding_rs::UTF_16LE;
-                        if s.pos == 0 {
-                            data.extend(if le { [255, 254] } else { [254, 255] })
-                        }
-                        data.extend(
-                            text.encode_utf16()
-                                .flat_map(|u| if le { u.to_le_bytes() } else { u.to_be_bytes() }),
-                        );
-                    } else {
-                        if s.pos == 0 && enc == encoding_rs::UTF_8 {
-                            data.extend([239, 187, 191]);
-                        }
-                        data.extend_from_slice(&enc.encode(&text).0);
-                    }
-                    data
+                    ado::encode(&s.charset, &text, s.pos == 0)?
                 }
                 _ => return Err(error("stream type mismatch")),
             };
-            let end = s.pos.saturating_add(data.len());
-            if end > LIMIT {
-                return Err(error("stream limit"));
-            }
-            if s.data.len() < end {
-                s.data.resize(end, 0);
-            }
-            s.data[s.pos..end].copy_from_slice(&data);
-            s.pos = end;
+            s.write(&data)?;
         }
         _ => return Err(error("invalid Stream operation")),
     }
@@ -454,6 +461,9 @@ fn stream(rt: &mut Rt, h: H, n: &str, set: bool, a: &[V]) -> Result<V> {
 
 fn filesystem(rt: &mut Rt, n: &str, a: &[V]) -> Result<V> {
     let path = arg(a, 0)?.to_tjs_string()?.replace('/', "\\");
+    if matches!(n, "createtextfile" | "opentextfile") {
+        return text::open(rt, path, n == "createtextfile", a);
+    }
     let leaf = path.rsplit('\\').next().unwrap_or_default();
     let parts = leaf.rsplit_once('.');
     let s = rt.host().storage()?;
