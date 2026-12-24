@@ -1420,3 +1420,24 @@ fn clip_media_exposes_named_readers_and_masked_layer_pixels() -> anyhow::Result<
     ], json!({}), "clip-media-ok");
     Ok(())
 }
+
+#[test]
+fn resource_rw_icon_and_version_helpers_roundtrip() {
+    run(&[("startup.tjs",br#"
+        Plugins.link("resourceRW.dll");
+        var i=new ResourceIconImage(<% 00 00 01 00 01 00 10 10 00 00 01 00 20 00 01 00 00 00 16 00 00 00 44 %>);
+        if(i.count!=1||i.isCursor||i.getImage(0)!=<% 44 %>)throw "image";
+        i.setID(0,12);i.setHotSpot(0,4,5);
+        var group=new ResourceIconGroup(i);
+        var j=(new ResourceIconGroup(group.toOctet())).toIcon();
+        if(!j.isCursor||j.getID(0)!=12||j.getHotSpot(0)[1]!=5)throw "group";
+        j.setImage(0,i.getImage(0));
+        if(j.toOctet()!=i.toOctet())throw "cursor";
+        var a=new ResourceVersionInfo(0x041104b0);
+        if(!a.changeString("Title","Test",0x041104b0)||!a.copyLang(0x041104b0,0x040904b0))throw "translation";
+        var b=new ResourceVersionInfo();
+        if(!b.fromOctet(a.toOctet())||b.getLangList()[1]!=0x040904b0)throw "version";
+        if(!b.removeLang(0x041104b0)||!b.addLang(0x041104b0))throw "language";
+        Debug.message("resources-ok");
+    "#.to_vec())],json!({}),"resources-ok");
+}

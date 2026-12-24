@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! wamsoft/resourceRW 4a2c872acc32a207362e490a67785f3751f63ca2.
-//! ResourceReader and ResourceWriter own data snapshots. Icon and version
-//! helper classes require separate structure codecs.
+//! ResourceReader and ResourceWriter own data snapshots. Metadata uses shared PE codecs.
+mod metadata;
 use crate::natives::{Rt, this_of};
 use crysirror_resource::pe::{PeData, PeRawResource as Row, PeResourceName as Key};
 use crysirror_tjs2::{
@@ -12,6 +12,8 @@ use crysirror_tjs2::{
 #[derive(Default)]
 pub(crate) struct File {
     lang: u16,
+    icon: Option<crysirror_resource::pe_metadata::IconDirectory>,
+    version: Option<crysirror_resource::pe_metadata::VersionInfo>,
     open: Option<Document>,
 }
 struct Document {
@@ -324,6 +326,7 @@ fn method(rt: &mut Rt, t: Option<H>, a: Vec<V>, op: &str, writer: bool) -> Resul
     }
 }
 pub(crate) fn install(rt: &mut Rt) {
+    metadata::install(rt);
     for (name, id) in [
         ("Cursor", 1),
         ("Bitmap", 2),

@@ -22,6 +22,7 @@ pub mod npf;
 pub mod sniff;
 pub mod snappy;
 pub mod pe;
+pub mod pe_metadata;
 pub mod checksum;
 pub mod pe_menu;
 pub mod private_profile;
