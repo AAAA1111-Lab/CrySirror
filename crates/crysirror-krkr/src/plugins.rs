@@ -134,7 +134,7 @@ const FACADES: &[Facade] = &[
     facade!("wfbasiceffect.dll", "WaveSoundBuffer.DelayEffect/StkFreeVerb/GraphicEqualizer as shared crysirror_audio::wave_filters stages", |rt, _| crate::wf_plugins::install_basic(rt)),
     facade!("wftypicaldsp.dll", "WaveSoundBuffer.WaveDSPFilter as shared crysirror_audio::iir_design cascades", |rt, _| crate::wf_plugins::install_dsp(rt)),
     facade!("layerstwcopy.dll", "Layer.stitchWrappedCopy over the shared StitchWrappedCopy image pair", |rt, _| { crate::layer_ex::install_stw_copy(rt); Ok(()) }),
-    facade!("gamepad.dll", "GamepadPort with no controller devices (the engine exposes none)", |rt, _| { crate::offline_plugins::install_gamepad(rt); Ok(()) }),
+    facade!("gamepad.dll", "GamepadPort enumeration and snapshots through client-scoped controller observations", |rt, _| { crate::offline_plugins::install_gamepad(rt); Ok(()) }),
     facade!("wumultitrack.dll", ".mtrk/.mchx multi-track music over the shared multi-track voice; mask, delayed mask, rebind and gain-callback members", |rt, _| crate::multitrack::install(rt)),
     facade!("glitcheffect.dll", "Layer.glitchCopy/doGlitch over the shared GlitchCopy image pair; glitch/fadeglitch/loopglitch transitions", |rt, _| { crate::layer_ex::install_glitch(rt); Ok(()) }),
     facade!("wvdecoder.dll", "WaveSoundData.F32/S16 sample buffers through the shared audio resource and source-sample services", |rt, _| { crate::wv_decoder::install(rt); Ok(()) }),

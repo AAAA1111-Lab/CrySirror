@@ -1158,3 +1158,42 @@ fn psd_adjustments_compose_without_a_stored_preview_and_crop(){
         Debug.message("psd-adjust-ok");
     "#.to_vec())],json!({}),"psd-adjust-ok");
 }
+
+#[test]
+fn gamepad_port_samples_physical_controllers_and_observes_disconnect(){
+    use crysirror_core::service::{ControllerInputSample,InputSourcesFrame};
+    let tmp=tempfile::tempdir().unwrap();
+    let assets=tmp.path().join("game");
+    std::fs::create_dir_all(&assets).unwrap();
+    std::fs::write(assets.join("startup.tjs"),br#"
+        Plugins.link("gamepad.dll");
+        var p=new GamepadPort();p.initialize(0);
+        var pad=p.getController(0);
+        if(p.count!=1||pad.id!=7||pad.buttons[0]!=1||pad.axes[0]!=-0.5||p.getController(1)!==null)throw "snapshot";
+        Debug.message("controller-connected");
+        var timer=new Timer(function(){
+            global.p.update();
+            if(!global.p.count && global.p.getController(0)===null){
+                global.timer.enabled=false;
+                Debug.message("controller-disconnected");
+            }
+        },"");
+        timer.interval=10;timer.enabled=true;
+    "#).unwrap();
+    let project=serde_json::from_value(json!({"schema":2,"name":"pad","content_revision":"1","assets":"game","canvas":[64,64],
+        "clients":[{"name":"game","game":"authored","adapter":"krkr","config":{"canvas":[64,64]}}]})).unwrap();
+    let mut registry=AdapterRegistry::default();
+    crysirror_krkr::register(&mut registry).unwrap();
+    let mut rt=Runtime::with_asset_root(project,&assets,&tmp.path().join("state"),registry).unwrap();
+    let mut sample=ControllerInputSample{id:7,..Default::default()};
+    sample.buttons[0]=1.;sample.axes[0]=-0.5;
+    let mut controllers=vec![sample];
+    for _ in 0..100{
+        rt.host.publish_input_sources(InputSourcesFrame{controller_backend:true,controllers:controllers.clone(),..Default::default()}).unwrap();
+        rt.tick(16,InputFrame::default()).unwrap();
+        let log=rt.inspect()["sessions"][0]["native"]["log_tail"].to_string();
+        if log.contains("controller-connected"){controllers.clear();}
+        if log.contains("controller-disconnected"){return;}
+    }
+    panic!("no disconnect callback");
+}

@@ -234,6 +234,7 @@ impl KrkrVm {
             if h.audio_codec_supported(self.client,codec).map_err(err)? { host.audio_codecs.insert(codec.into()); }
         }
         host.input = input;
+        host.controllers = h.input_sources(self.client).map(|o| o.sources.controllers).unwrap_or_default();
         host.held_buttons = input.buttons_down;
         host.pressed_since_query = input.buttons_down | input.buttons_pressed;
         host.locale = self.config.locale.clone();
@@ -802,6 +803,7 @@ impl KrkrVm {
         let input=self.modal_input(h,input)?;
         let mut input=crate::native_pad::filter_input(self.rt.as_ref().unwrap(),input);
         let host = self.rt.as_mut().unwrap().host_mut();
+        if !booting { host.controllers = h.input_sources(self.client).map(|o| o.sources.controllers).unwrap_or_default(); }
         host.bitmap_work = Some(crate::host::BitmapWorkSlice::default());
         // Startup scripts already observed the first input before boot returned.
         host.prompt_release_mask &= input.buttons_down & !input.buttons_pressed;

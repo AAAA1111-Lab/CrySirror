@@ -133,3 +133,32 @@ Debug.message("prepare after close returned");
     assert!(log.contains("VideoOverlay.prepare supported.wmv"), "{log}");
     assert!(log.contains("prepare after close returned"), "{log}");
 }
+
+#[test]
+fn krdstheora_publishes_the_ogg_picture_through_video_overlay() {
+    use crysirror_core::{service::HostServices, state::ClientId};
+    let d = tempfile::tempdir().unwrap();
+    let assets = d.path().join("assets");
+    std::fs::create_dir(&assets).unwrap();
+    std::fs::write(assets.join("movie.ogv"), include_bytes!("../../crysirror-video/tests/fixtures/colour-grid.ogv")).unwrap();
+    std::fs::write(assets.join("startup.tjs"), r#"
+        Plugins.link("krdstheora.dll");
+        var w=new Window(), v=new VideoOverlay(w);
+        v.open("movie.ogv");v.prepare();v.loop=true;v.play();
+    "#).unwrap();
+    let p=serde_json::from_value(json!({"schema":2,"name":"theora","content_revision":"1","assets":"assets","canvas":[32,32],
+        "clients":[{"name":"native","game":"synthetic-video","adapter":"krkr","config":{"canvas":[32,32]}}]})).unwrap();
+    let mut registry=AdapterRegistry::default();
+    crysirror_krkr::register(&mut registry).unwrap();
+    let mut rt=Runtime::with_asset_root(p,&assets,&d.path().join("state"),registry).unwrap();
+    let deadline=std::time::Instant::now()+std::time::Duration::from_secs(10);
+    loop {
+        rt.tick(1,InputFrame::default()).unwrap();
+        if let Ok(info)=rt.host.media_info(ClientId(1),512) && info.published_frames>0 {
+            assert_eq!(info.size,Some([32,32]));
+            break;
+        }
+        assert!(std::time::Instant::now()<deadline,"{}",rt.inspect()["sessions"][0]["native"]["log_tail"]);
+        std::thread::yield_now();
+    }
+}
