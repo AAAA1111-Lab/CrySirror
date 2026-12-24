@@ -11,6 +11,7 @@ crysirror-image.workspace = true
 log = "0.4"
 crysirror-tasks.workspace = true
 crysirror-puppet.workspace = true
+crysirror-puppet-physics.workspace = true
 eluna = { package = "crysirror-codec-emote", path = "../crysirror-codec-emote" }
 anyhow.workspace = true
 

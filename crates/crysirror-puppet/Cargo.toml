@@ -8,6 +8,7 @@ description = "Engine-owned 2D deformable puppets (Live2D/E-mote class): rig for
 
 [dependencies]
 crysirror-image.workspace = true
+crysirror-puppet-physics.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 anyhow.workspace = true

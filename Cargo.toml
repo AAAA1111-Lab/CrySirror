@@ -53,6 +53,7 @@ members = [
     "crates/crysirror-puppet",
     "crates/crysirror-puppet-eluna",
     "crates/crysirror-puppet-live2d",
+    "crates/crysirror-puppet-physics",
     "crates/crysirror-siglus-vm",
     "crates/crysirror-siglus-integrated",
     "crates/crysirror-asset",
@@ -200,6 +201,7 @@ crysirror-vita-io = { path = "crates/crysirror-vita-io" }
 crysirror-puppet = { path = "crates/crysirror-puppet" }
 crysirror-puppet-eluna = { path = "crates/crysirror-puppet-eluna" }
 crysirror-puppet-live2d = { path = "crates/crysirror-puppet-live2d" }
+crysirror-puppet-physics = { path = "crates/crysirror-puppet-physics" }
 crysirror-siglus-vm = { path = "crates/crysirror-siglus-vm" }
 crysirror-siglus-integrated = { path = "crates/crysirror-siglus-integrated" }
 crysirror-asset = { path = "crates/crysirror-asset" }

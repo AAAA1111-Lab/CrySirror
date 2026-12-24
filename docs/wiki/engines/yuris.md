@@ -7,7 +7,8 @@ standalone YST demo bundle. Compiled `ysbin` projects (loose or in YPF)
 have been played headless with retail and free titles: the 0.220 trial
 of *Kaketa Tsuki wa Modoranai* and the 0.238 *Inakoi! Fan Disc* to
 dialogue, choices and saves; the 0.480 *Justice* through both endings,
-including its E-mote stand sprite; and the 0.555 *Nekonin Exheart SPIN*
+including its E-mote stand sprite (secondary motion through the shared
+[puppet physics crate](../../../crates/crysirror-puppet-physics/README.md)); and the 0.555 *Nekonin Exheart SPIN*
 titles into their stories with quick save and load.
 The 2003 generation (YPF 118, script version 119) has its own VM and has
 been played headless with one retail title, including saves and the

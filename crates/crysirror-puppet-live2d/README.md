@@ -29,6 +29,10 @@ programs' behaviour; no official specification exists):
 | Cubism 2 runtime | the 2.1 core's `AMotion`, `MotionQueueManager`, `Live2DMotion` (`.mtn`), `PhysicsHair` and `Live2DFramework_21.js` (`L2DExpressionMotion`, `L2DEyeBlink`, `L2DPose`, `L2DPhysics`) | `framework2.rs`, `user_model2.rs` |
 | Drawing | the WebGL renderers of both runtimes (order, opacity, blend, masks, culling, texture orientation) | `frame.rs` |
 
+Physics solvers (Cubism 4 strands, Cubism 2 `PhysicsHair`) live in the shared
+[`crysirror-puppet-physics`](../crysirror-puppet-physics/README.md) crate;
+`physics.rs` and `framework2.rs` adapt them to the models.
+
 Each module's header states the original's rules it keeps, including its
 quirks (listed under Known gaps).
 

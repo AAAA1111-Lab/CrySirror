@@ -3151,6 +3151,7 @@ version = "0.2.0"
 dependencies = [
  "anyhow",
  "crysirror-image",
+ "crysirror-puppet-physics",
  "serde",
  "serde_json",
 ]
@@ -3163,6 +3164,7 @@ dependencies = [
  "crysirror-codec-emote",
  "crysirror-image",
  "crysirror-puppet",
+ "crysirror-puppet-physics",
  "crysirror-tasks",
  "log",
  "serde_json",
@@ -3174,7 +3176,17 @@ version = "0.2.0"
 dependencies = [
  "anyhow",
  "crysirror-puppet",
+ "crysirror-puppet-physics",
  "log",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "crysirror-puppet-physics"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
  "serde",
  "serde_json",
 ]

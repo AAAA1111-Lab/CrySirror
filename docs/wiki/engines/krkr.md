@@ -30,7 +30,8 @@ system menu bitmaps and growth of the PE resource section.
 Wamsoft graphics plug-ins use offscreen captures. `krkrgles` evaluates its
 GL blend, effect, mask and stencil passes on the CPU with the plug-in's shader
 arithmetic; it exposes no GL entry points (`GLGetProcAddress`), and a capture
-callback cannot read a Layer whose image is still being prepared. `krkrlive2d` lacks proprietary driver packages. `krkrlivliv` uses simplified poses without keyform files, full-body
+callback cannot read a Layer whose image is still being prepared. Puppet secondary motion (Live2D, E-mote, LivLiv) runs on the shared
+[puppet physics crate](../../../crates/crysirror-puppet-physics/README.md). `krkrlive2d` lacks proprietary driver packages. `krkrlivliv` uses simplified poses without keyform files, full-body
 rigs or spring chains. `krkreffekseer` lacks custom materials, distortion,
 lighting, scene depth sampling and sound. `krkrthreepp` has primitive meshes
 and direct lighting without VRM, skinning or environment maps.
