@@ -68,7 +68,7 @@ const FACADES: &[Facade] = &[
     facade!("krmovie.dll", "VideoOverlay decoder module (engine video service)"),
     // Format-only plug-in. WebP loading already uses the shared image decoder.
     facade!("krwic.dll", "GIF, ICO and TIFF decoding and single-frame GIF/TIFF saves via crysirror-image"),
-    facade!("krglhwebp.dll", "shared WebP image decoding"),
+    facade!("krglhwebp.dll", "shared WebP decoding and lossless save"),
     facade!("alphamovie.dll", "AlphaMovie (AJPM) through the shared media service", |rt, _| { crate::alpha_movie::install(rt); Ok(()) }),
     facade!("layereximage.dll", "shared ImageEffect CxImage colour/noise/blur profile", |rt, _| { crate::image_api::install_ex_image(rt); Ok(()) }),
     facade!("layerexbtoa.dll", "clipAlphaRect via shared AlphaClipRect and Canvas preparation"),

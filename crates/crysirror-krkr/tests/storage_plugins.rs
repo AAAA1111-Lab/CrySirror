@@ -337,13 +337,15 @@ fn krwic_saves_single_frame_gif_and_tiff_through_the_overlay() {
         var w = new Window(), l = new Layer(w,null);
         l.setImageSize(3,2); l.fillRect(0,0,3,2,0xff113355);
         Plugins.link("krwic.dll");
+        Plugins.link("krglhwebp.dll");
+        l.saveLayerImage("savedata/test.webp",".WebP");
         l.saveLayerImage("savedata/test.gif","gif");
         l.saveLayerImage("savedata/test.tiff",".tiff");
         Debug.message("wic-ok");
     "#);
     finish(&mut rt, "wic-ok");
     let storage = rt.host.storage(ClientId(1)).unwrap();
-    for (name,format) in [("test.gif",image::ImageFormat::Gif),("test.tiff",image::ImageFormat::Tiff)] {
+    for (name,format) in [("test.webp",image::ImageFormat::WebP),("test.gif",image::ImageFormat::Gif),("test.tiff",image::ImageFormat::Tiff)] {
         let bytes=storage.read(&VfsPath::new(Mount::Save,name).unwrap()).unwrap();
         let image=image::load_from_memory_with_format(&bytes,format).unwrap().to_rgba8();
         assert_eq!(image.dimensions(),(3,2));

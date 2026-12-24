@@ -11,8 +11,7 @@
 | [AMBITIOUS MISSION After Episode 2 Yae & Nijimu & Charl](https://vndb.org/v46789) | Story | The second episode also passed the first story click on Windows. |
 
 Known gaps: `KAGParserExb` attribute-name macros and alias saves; native ExtKAGParser
-restore of a scenario replaced after a call and the `returnErrorStorage` path; WebP save
-modes of `krglhwebp.dll`; Flash objects of `krflash.dll`; scroll and zoom-fade subtree
+restore of a scenario replaced after a call and the `returnErrorStorage` path; lossy WebP output; Flash objects of `krflash.dll`; scroll and zoom-fade subtree
 transitions on the Vita and Switch shader packages; `motionplayer.dll` `PlayFlagJoin`,
 the `outline` edge, nested or mixed inside/outside mask chains, stencil wipes,
 `initPhysics` rules, `serialize`/`unserialize` and per-layer action tags; layerExDraw bold/italic/decorated
@@ -22,7 +21,7 @@ layerExVector letter spacing and text wrapping.
 
 The [plug-in contract](../../KIRIKIRI.md#plug-in-compatibility) lists the
 supported members. AVI playback uses the [shared video reader](../../../crates/crysirror-video/README.md#riffavi).
-Indexed AVI seeking, split-field MJPEG and scalable MPEG-4 layers are unavailable.
+OpenDML index seeking and scalable MPEG-4 layers are unavailable.
 [Recording](../../../crates/crysirror-video/README.md#recording) uses built-in DIB, MJPEG and
 WMV3 codecs. It has no inter-frame compression, audio multiplexing or
 system codec configuration. Other limitations include

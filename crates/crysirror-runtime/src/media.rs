@@ -482,6 +482,8 @@ impl Workers {
     fn new(
         source: Arc<MediaInput>,
         audio: bool,
+        audio_stream: u32,
+        seek_ms: u64,
         packed_alpha: bool,
         side_alpha: bool,
         video_budget: Arc<ByteBudget>,
@@ -621,6 +623,11 @@ impl Workers {
                     } else if avi::stream::is_input(&mut video_reader)? {
                         let mut movie = avi::stream::Movie::open(video_reader)?;
                         publish_metadata(movie.metadata())?;
+                        // The first picture sets the common video/PCM time origin.
+                        if seek_ms != 0 && let Some(first) = movie.next_picture(|| stop.load(Ordering::Acquire))? {
+                            if !publish(first)? { return Ok(()); }
+                            movie.skip_to_keyframe(seek_ms, || stop.load(Ordering::Acquire))?;
+                        }
                         while let Some(frame) = movie.next_picture(|| stop.load(Ordering::Acquire))? {
                             if !publish(frame)? { break; }
                         }
@@ -700,6 +707,7 @@ impl Workers {
                             return Ok(());
                         }
                         let mut reader = AssetCursor::new(source.reader()?)?;
+                        ensure!(audio_stream == 0 || avi::stream::is_input(&mut reader)?, "audio stream selection requires AVI");
                         // MP4 and WebM sound tracks go through the shared
                         // container audio decoder (AAC, Vorbis, Opus).
                         let mut container = None;
@@ -772,7 +780,9 @@ impl Workers {
                                 theora::decode_audio(AssetCursor::new(range)?, || stop.load(Ordering::Acquire), |c| accept(c.pts_ms, c.sample_rate, c.channels, DecodedSamples::F32(c.samples)))?;
                             }
                         } else if avi::stream::is_input(&mut reader)? {
-                            avi::stream::Movie::open(reader)?.pcm(|| stop.load(Ordering::Acquire), |pts, rate, ch, pcm| accept(pts, rate, ch, DecodedSamples::I16(pcm)))?;
+                            let mut movie = avi::stream::Movie::open(reader)?;
+                            if audio_stream != 0 { movie.select_audio(audio_stream as usize)?; }
+                            movie.pcm(|| stop.load(Ordering::Acquire), |pts, rate, ch, pcm| accept(pts, rate, ch, DecodedSamples::I16(pcm)))?;
                         } else if asf::is_asf(&mut reader)? {
                             asf::decode_audio(reader, || stop.load(Ordering::Acquire), |c| accept(c.pts_ms,c.sample_rate,c.channels,DecodedSamples::F32(c.samples)))?;
                         } else if theora::is_input(&mut reader)? {
@@ -831,6 +841,7 @@ struct Slot {
     paused_at: Option<u64>,
     /// Stream position the next decode run starts presenting at (`seek`).
     seek_ms: u64,
+    audio_stream: u32,
     /// After a seek, pictures already behind the clock are decoded but not
     /// published, so the target appears without a fast-forward flash.
     catching_up: bool,
@@ -899,6 +910,7 @@ impl Slot {
             current: None,
             paused_at: None,
             seek_ms: 0,
+            audio_stream: 0,
             catching_up: false,
             rate: 1.,
             preserve_pitch: true,
@@ -1022,6 +1034,8 @@ impl MediaManager {
         let workers = Workers::new(
             reader.clone(),
             options.audio,
+            0,
+            0,
             options.packed_alpha,
             options.side_alpha,
             self.video_budget.clone(),
@@ -1168,6 +1182,16 @@ impl MediaManager {
         }
         Ok(())
     }
+    pub(crate) fn select_audio_stream(&mut self, client: ClientId, id: u32, stream: u32, now_ms: u64) -> Result<()> {
+        let slot = self.slots.get_mut(&(client, id)).context("media handle not found in client scope")?;
+        ensure!(slot.options.audio && stream < 100, "invalid media audio stream");
+        if slot.audio_stream == stream { return Ok(()); }
+        let position = slot.start_ms.map_or(slot.seek_ms, |start| slot.position(start, slot.clock_ms(now_ms)));
+        slot.audio_stream = stream;
+        slot.stretched = None;
+        self.seek(client, id, position, now_ms)
+    }
+
     /// Restart decoding from the beginning and present from `position_ms`;
     /// earlier pictures are decoded and dropped. Stopped and ended media
     /// restart; a paused resource stays paused at the new position.
@@ -1191,6 +1215,8 @@ impl MediaManager {
         slot.workers = Some(Workers::new(
             slot.source.clone(),
             slot.options.audio,
+            slot.audio_stream,
+            position_ms,
             slot.options.packed_alpha,
             slot.options.side_alpha,
             self.video_budget.clone(),
@@ -1209,6 +1235,7 @@ impl MediaManager {
         slot.status.frame_pts_ms = None;
         slot.eof = false;
         slot.seek_ms = position_ms;
+        slot.status.position_ms = position_ms;
         slot.catching_up = position_ms > 0;
         if slot.paused_at.is_some() {
             slot.paused_at = Some(now_ms);
@@ -1552,6 +1579,8 @@ impl MediaManager {
                     match Workers::new(
                         slot.source.clone(),
                         slot.options.audio,
+                        slot.audio_stream,
+                        0,
                         slot.options.packed_alpha,
                         slot.options.side_alpha,
                         self.video_budget.clone(),

@@ -54,15 +54,17 @@ without advancing the clock. Rewind resets reference pictures and palettes.
 | [Microsoft Video 1](https://multimedia.cx/video1.txt) | MSVC, CRAM and WHAM with 8-bit indices or RGB555, including skipped blocks. |
 | [MPEG-4 Visual](https://github.com/OxideAV/oxideav-mpeg4video/tree/a45209db6ed403bf24e0ee6d86c20df18f476896) | Xvid, DivX 4–6 and other Part 2 streams. One 8-bit layer, headers in the stream format or video packets, display-order B pictures and up to four packed pictures per chunk. Reserved uncoded VOPs consume time without duplicating pictures. |
 | [Microsoft MPEG-4](https://github.com/OxideAV/oxideav-msmpeg4/tree/3356db1226546f2bd72fa2b34b5d02e0c4c39e7c) | MP41, MP42, MP43 and DivX 3. The preceding I/P picture stays with the video reader until rewind. |
-| Motion JPEG | One JPEG picture per packet. The JPEG reader supplies default Huffman tables for abbreviated AVI frames. |
+| Motion JPEG | Progressive pictures or paired fields in AVI1 order. The JPEG reader supplies default Huffman tables for abbreviated AVI frames. |
 | YUV | YUY2, YUYV, UYVY, I420, IYUV and YV12 with tightly packed planes. |
 | Cinepak, WMV2, WMV3 and WVC1 | The existing packet decoders handle the video payload. |
 
 The reader follows the first `movi` list and [OpenDML](https://www.loc.gov/preservation/digital/formats/fdd/fdd000442.shtml)
-`AVIX` continuations in order, including nested `rec ` lists. Indexed random
-access, split-field MJPEG and scalable MPEG-4 layers are unsupported.
+`AVIX` continuations in order, including nested `rec ` lists. For a seek the first picture
+anchors the clock. A checked AVI 1.0 index can then skip to an earlier keyframe.
+Reordered VOPs, palette changes, missing or invalid indexes and codecs requiring
+reference history keep sequential decoding. Scalable MPEG-4 layers are unsupported.
 
-`Movie::pcm` delivers the first audio track as interleaved signed 16-bit
+`Movie::pcm` delivers the selected audio track (default zero, change with `select_audio`) as interleaved signed 16-bit
 samples. The audio clock starts at the stream offset and advances by decoded
 sample frames. The shared MPEG audio and AC-3 readers and
 [Symphonia](https://github.com/pdeljanov/Symphonia/tree/6d533f26150953a882a6a111ebd13f0abf7129d5)

@@ -532,6 +532,52 @@ mod tests {
     }
 
     #[test]
+    fn interlaced_jpeg_honors_bottom_first_and_embedded_thumbnail() -> Result<()> {
+        let mut data = Vec::new();
+        for (field, color) in [(2, [10, 10, 230, 255]), (1, [230, 10, 10, 255])] {
+            let jpeg = crysirror_image::encode_jpeg(&crysirror_image::ImageSurface {
+                width: 8, height: 4, rgba: color.repeat(32),
+            }, 95)?;
+            data.extend_from_slice(b"\xff\xd8\xff\xe0\0\x07AVI1");
+            data.push(field);
+            data.extend_from_slice(b"\xff\xe1\0\x06\xff\xd8\xff\xd9");
+            data.extend_from_slice(&jpeg[2..]);
+            data.extend([0, 0]);
+        }
+        let mut movie = crate::open(packets(format(8, 8, 24, *b"MJPG"), chunk(b"00dc", data)))?;
+        let f = movie.next_frame()?.unwrap();
+        for (i, row) in f.rgba.chunks_exact(32).enumerate() {
+            assert!(row[(i % 2) * 2] > 200);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn indexed_seek_and_audio_ordinals() -> Result<()> {
+        use std::io::Cursor;
+        let mut writer = crate::avi_writer::AviWriter::new(2, 2, 25, None)?;
+        for i in [0, 1, 3, 7] { writer.push(i, vec![i as u8; 16])?; }
+        let mut m = stream::Movie::open(Cursor::new(writer.finish()))?;
+        m.next_picture(|| false)?;
+        assert!(!m.skip_to_keyframe(200, || true)?);
+        assert!(m.skip_to_keyframe(200, || false)?);
+        assert_eq!(m.next_picture(|| false)?.unwrap().pts_ms, 120);
+        let pcm = vec![1,0,1,0,0x40,0x1f,0,0,0x80,0x3e,0,0,2,0,16,0];
+        let hdrl = list(b"hdrl", [strl(b"auds", pcm.clone()), strl(b"vids", format(2, 2, 32, [0;4])), strl(b"auds", pcm)].concat());
+        let movi = list(b"movi", [chunk(b"00wb", vec![1,0]), chunk(b"02wb", vec![2,0])].concat());
+        let mut m = stream::Movie::open(Cursor::new(chunk(b"RIFF", [b"AVI ".to_vec(), hdrl, movi].concat())))?;
+        assert_eq!(m.audio_streams(), 2);
+        assert!(m.select_audio(2).is_err());
+        for index in [1, 0] {
+            m.select_audio(index)?;
+            let mut samples = vec![];
+            m.pcm(|| false, |_, _, _, s| { samples.extend(s); Ok(true) })?;
+            assert_eq!(samples, [index as i16 + 1]);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn yuv_orders_are_equivalent_and_unknown_codecs_are_rejected() -> Result<()> {
         for (codec, bytes) in [
             (*b"YUY2", vec![81, 90, 81, 240]),

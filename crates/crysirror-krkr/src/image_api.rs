@@ -245,7 +245,7 @@ pub(crate) struct LayerImageSave{
     job:Option<crysirror_core::image_processing::ImageJob>,
 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-enum SaveFormat{Bmp(crysirror_image::bmp_encode::BmpDepth),Png,Jpeg(u8),Gif,Tiff}
+enum SaveFormat{Bmp(crysirror_image::bmp_encode::BmpDepth),Png,Jpeg(u8),Gif,Tiff,WebP}
 enum LayerImageDestination { File(String), Bookmark }
 /// Layer.saveLayerImage handler modes. The PackinOne bookmark encoder selects
 /// its JPEG quality separately from this mode string.
@@ -269,6 +269,10 @@ pub(crate) fn save_layer_image(rt:&mut Rt,t:Option<ObjectHandle>,args:Vec<Varian
     let mode=if matches!(args.get(1),None|Some(Variant::Void)){"bmp".to_owned()}else{crate::natives::string(&args,1,M)?};
     // krwic 0825de44 dllmain.cpp registers two additional save handlers.
     let format=save_format(&mode).or_else(|| {
+        if rt.host().loaded_plugins.contains("krglhwebp.dll")
+            && mode.trim_start_matches('.').eq_ignore_ascii_case("webp") {
+            return Some(SaveFormat::WebP);
+        }
         if !rt.host().loaded_plugins.contains("krwic.dll") { return None; }
         match mode.to_ascii_lowercase().trim_start_matches('.') {
             m if m.starts_with("gif") => Some(SaveFormat::Gif),
@@ -301,7 +305,7 @@ pub(crate) fn load_save_thumbnail(
     name: &str,
     mut bytes: Vec<u8>,
 ) -> Result<Variant> {
-    if crysirror_image::tlg_size(&bytes).is_some() {
+    if crysirror_image::tlg_size(&bytes).is_some() || (bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP")) {
         return crate::psbfile_plugin::load_encoded_image(rt, layer, name, bytes);
     }
     let end = if bytes.starts_with(b"BM") {
@@ -358,6 +362,7 @@ fn poll_save(rt:&mut Rt,host:&mut dyn HostServices,client:ClientId)->anyhow::Res
             let [width,height]=image.size();
             let bytes=match save.format{
                 SaveFormat::Bmp(depth)=>crysirror_image::bmp_encode::encode_bmp(width,height,&image.rgba(),depth)?,
+                SaveFormat::WebP=>crysirror_image::encode_webp_lossless(&crysirror_image::ImageSurface{width,height,rgba:image.rgba().to_vec()})?,
                 SaveFormat::Gif=>crysirror_image::encode_gif(&crysirror_image::ImageSurface{width,height,rgba:image.rgba().to_vec()})?,
                 SaveFormat::Tiff=>crysirror_image::encode_tiff(&crysirror_image::ImageSurface{width,height,rgba:image.rgba().to_vec()})?,
                 SaveFormat::Png=>crysirror_image::encode_png(&crysirror_image::ImageSurface{width,height,rgba:image.rgba().to_vec()})?,

@@ -145,6 +145,7 @@ pub struct Movie<R> {
     continuations: Vec<(u64, u64)>,
     continuation: usize,
     limits: Vec<(u64, u64)>,
+    movi: (u64, u64, u64, u64),
     pos: u64,
     packets: u64,
 }
@@ -362,17 +363,100 @@ impl Pictures {
 
 // AVI MJPEG can omit the standard Huffman tables. The shared JPEG decoder
 // supplies missing tables when it sees an AVI1 APP0 marker. Keep custom DHTs.
-fn mjpeg(mut bytes: Vec<u8>, size: [u32; 2]) -> Result<Vec<u8>> {
-    ensure!(bytes.starts_with(&[0xff, 0xd8]), "missing AVI JPEG SOI");
-    if bytes.get(6..11) != Some(b"AVI1\0") {
+// Walk marker lengths, including APP thumbnails, and respect stuffed scan
+// bytes and restart markers. AVI1 field 1 is top, field 2 is bottom.
+fn jpeg_end(bytes: &[u8]) -> Result<(usize, u8)> {
+    ensure!(bytes.starts_with(&[255, 216]), "missing AVI JPEG SOI");
+    let mut pos = 2;
+    let mut polarity = 0;
+    let mut scan = false;
+    loop {
+        if scan {
+            pos += bytes[pos..]
+                .iter()
+                .position(|&b| b == 255)
+                .context("missing AVI JPEG EOI")?;
+        }
+        ensure!(bytes.get(pos) == Some(&255), "AVI JPEG marker");
+        while bytes.get(pos) == Some(&255) {
+            pos += 1;
+        }
+        let marker = *bytes.get(pos).context("short JPEG marker")?;
+        pos += 1;
+        match marker {
+            0xd9 => return Ok((pos, polarity)),
+            0x00 | 0xd0..=0xd7 if scan => continue,
+            0x01 => continue,
+            0xd8 | 0 => anyhow::bail!("invalid AVI JPEG marker"),
+            _ => {}
+        }
+        let len = u16::from_be_bytes(
+            bytes
+                .get(pos..pos + 2)
+                .context("short JPEG length")?
+                .try_into()?,
+        ) as usize;
+        ensure!(
+            len >= 2 && len <= bytes.len() - pos,
+            "invalid AVI JPEG length"
+        );
+        if marker == 0xe0 && len >= 7 && &bytes[pos + 2..pos + 6] == b"AVI1" {
+            polarity = bytes[pos + 6];
+        }
+        pos += len;
+        scan = marker == 0xda;
+    }
+}
+
+fn decode_field(mut bytes: Vec<u8>) -> Result<crysirror_image::ImageSurface> {
+    // The abbreviated JPEG decoder expects the AVI1 default Huffman tables.
+    if bytes.get(6..10) == Some(b"AVI1") {
+        *bytes.get_mut(10).context("short AVI1")? = 0;
+    } else {
         drop(bytes.splice(2..2, *b"\xff\xe0\x00\x07AVI1\0"));
     }
-    let img = crysirror_image::decode_standard(&bytes)?;
+    crysirror_image::decode_standard(&bytes)
+}
+
+fn mjpeg(mut bytes: Vec<u8>, [w, h]: [u32; 2]) -> Result<Vec<u8>> {
+    let (end, polarity) = jpeg_end(&bytes)?;
+    let tail = bytes.split_off(end);
+    let first = decode_field(bytes)?;
+    if [first.width, first.height] == [w, h] {
+        return Ok(first.rgba);
+    }
+    let bottom = polarity == 2;
+    let rows = if bottom { h / 2 } else { h.div_ceil(2) };
     ensure!(
-        [img.width, img.height] == size,
-        "AVI MJPEG frame dimensions disagree with stream"
+        first.width == w && first.height == rows,
+        "AVI MJPEG first field size"
     );
-    Ok(img.rgba)
+    let start = tail
+        .windows(2)
+        .position(|s| s == [255, 216])
+        .context("AVI MJPEG missing second field")?;
+    let (end, other) = jpeg_end(&tail[start..])?;
+    ensure!(
+        other == 0 || polarity == 0 || other != polarity,
+        "duplicate AVI JPEG field"
+    );
+    let second = decode_field(tail[start..start + end].to_vec())?;
+    ensure!(
+        second.width == w && second.height == h - rows,
+        "AVI MJPEG second field size"
+    );
+    let stride = w as usize * 4;
+    let mut rgba = Vec::with_capacity(crysirror_image::rgba_len(w, h)?);
+    for y in 0..h as usize {
+        let field = if y % 2 == usize::from(bottom) {
+            &first
+        } else {
+            &second
+        };
+        let at = y / 2 * stride;
+        rgba.extend_from_slice(&field.rgba[at..at + stride]);
+    }
+    Ok(rgba)
 }
 
 impl<R: Read + Seek> Movie<R> {
@@ -464,6 +548,7 @@ impl<R: Read + Seek> Movie<R> {
                         continuations,
                         continuation: 0,
                         limits: vec![(c.end, c.next)],
+                        movi: (c.start + 4, c.end, c.next, root.end),
                         pos: c.start + 4,
                         packets: 0,
                     };
@@ -553,6 +638,150 @@ impl<R: Read + Seek> Movie<R> {
                 .then(|| (frame_ms * (f64::from(t.start) + f64::from(t.length))).round() as u64),
             frame_ms: Some(frame_ms),
         }
+    }
+    pub fn audio_streams(&self) -> usize {
+        self.tracks.iter().filter(|t| t.kind == *b"auds").count()
+    }
+
+    /// Audio ordinals count only auds streams, regardless of stream order.
+    pub fn select_audio(&mut self, ordinal: usize) -> Result<()> {
+        let (index, t) = self
+            .tracks
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| t.kind == *b"auds")
+            .nth(ordinal)
+            .context("AVI audio stream index")?;
+        audio::Format::parse(&t.format)?;
+        self.audio = Some(index);
+        self.reset_cursor();
+        Ok(())
+    }
+
+    fn reset_cursor(&mut self) {
+        self.pos = self.movi.0;
+        self.limits.clear();
+        self.limits.push((self.movi.1, self.movi.2));
+        self.continuation = 0;
+        self.decoder = None;
+        self.packets = 0;
+    }
+
+    /// Skip from the first decoded picture to a keyframe at or before the
+    /// requested relative time. Leave the sequential cursor intact for
+    /// missing/broken indexes, palette history and reordered or packed VOPs.
+    pub fn skip_to_keyframe(
+        &mut self,
+        ms: u64,
+        mut cancelled: impl FnMut() -> bool,
+    ) -> Result<bool> {
+        if ms == 0
+            || self.continuation != 0
+            || self.packets != 1
+            || matches!(
+                self.codec,
+                Codec::Mpeg4 | Codec::Cinepak | Codec::Wvc1 | Codec::Rle4 | Codec::Rle8
+            )
+        {
+            return Ok(false);
+        }
+        let t = &self.tracks[self.video];
+        let target = (u128::from(ms) * u128::from(t.rate) / (1000 * u128::from(t.scale)))
+            .min(u128::from(u32::MAX)) as u32;
+        if target == 0 {
+            return Ok(false);
+        }
+        let (first, end, mut pos, limit) = self.movi;
+        let stream = [
+            (self.video / 10) as u8 + b'0',
+            (self.video % 10) as u8 + b'0',
+        ];
+        for _ in 0..256 {
+            if pos >= limit || cancelled() {
+                return Ok(false);
+            }
+            let Ok(c) = Chunk::read(&mut self.reader, pos, limit) else {
+                return Ok(false);
+            };
+            pos = c.next;
+            if c.kind != *b"idx1" {
+                continue;
+            }
+            let length = c.end - c.start;
+            if length % 16 != 0 || length > 64 << 20 {
+                return Ok(false);
+            }
+            let mut selected = None;
+            let mut n = 0;
+            let mut left = length;
+            let mut buf = [0u8; 16384];
+            'pages: while left != 0 {
+                if cancelled() {
+                    return Ok(false);
+                }
+                let page = left.min(buf.len() as u64) as usize;
+                self.reader.read_exact(&mut buf[..page])?;
+                left -= page as u64;
+                for e in buf[..page].chunks_exact(16) {
+                    if &e[..4] == b"rec " {
+                        return Ok(false);
+                    }
+                    if e[..2] != stream {
+                        continue;
+                    }
+                    if &e[2..4] == b"pc" {
+                        return Ok(false);
+                    }
+                    if !matches!(&e[2..4], b"dc" | b"db") {
+                        continue;
+                    }
+                    let size = u32_at(e, 12);
+                    if size != 0
+                        && (u32_at(e, 4) & 16 != 0
+                            || matches!(
+                                self.codec,
+                                Codec::Dib
+                                    | Codec::Mjpeg
+                                    | Codec::Packed(_)
+                                    | Codec::I420
+                                    | Codec::Yv12
+                            ))
+                    {
+                        selected = Some((n, u64::from(u32_at(e, 8)), size, [e[2], e[3]]));
+                    }
+                    if n == target {
+                        break 'pages;
+                    }
+                    n += 1;
+                }
+            }
+            let Some((slot, offset, size, kind)) = selected else {
+                return Ok(false);
+            };
+            if slot == 0 {
+                return Ok(false);
+            }
+            for base in [first - 4, 0, first] {
+                let Some(at) = base
+                    .checked_add(offset)
+                    .filter(|&p| p >= self.pos && p < end)
+                else {
+                    continue;
+                };
+                if let Ok(actual) = Chunk::read(&mut self.reader, at, end)
+                    && actual.kind[..2] == stream
+                    && actual.kind[2..] == kind
+                    && actual.end - actual.start == u64::from(size)
+                {
+                    self.reset_cursor();
+                    self.pos = at;
+                    self.packets = slot.into();
+                    return Ok(true);
+                }
+            }
+            return Ok(false);
+        }
+        Ok(false)
     }
     pub fn has_audio(&self) -> bool {
         self.audio.is_some()

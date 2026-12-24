@@ -1188,6 +1188,8 @@ pub enum MediaRequest {
         id: u32,
         position_ms: u64,
     },
+    /// Change the AVI audio ordinal without moving the presentation clock.
+    SelectAudioStream { id: u32, stream: u32 },
     /// Scale the presentation clock from the current position on: `rate`
     /// stream milliseconds per clock millisecond, finite 0..=16 (0 holds the
     /// picture and silences audio). Audio follows at the same rate, keeping
@@ -1211,6 +1213,7 @@ impl MediaRequest {
             | Self::Pause { id }
             | Self::Resume { id }
             | Self::Seek { id, .. }
+            | Self::SelectAudioStream { id, .. }
             | Self::SetRate { id, .. } => *id,
         }
     }

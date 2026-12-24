@@ -273,3 +273,12 @@ pub(crate) fn begin(
         state: MediaProbeState::Pending,
     }))
 }
+
+pub fn avi_audio_streams(source: Arc<dyn AssetReader>) -> anyhow::Result<usize> {
+    let len = source.len()?;
+    ensure!((12..=crysirror_video::MAX_VIDEO_BYTES as u64).contains(&len), "AVI probe input length");
+    let reader = Arc::new(Reader {
+        source, len, left: AtomicUsize::new(MAX_HEADER_BYTES), cancel: Cancellation::default(),
+    });
+    Ok(avi::stream::Movie::open(super::AssetCursor::new(reader)?)?.audio_streams())
+}

@@ -1532,6 +1532,10 @@ impl HostServices for SharedHost {
                 .media
                 .seek(client, id, position_ms, self.clock_ms)
                 .map_err(|e| Error::Io(e.to_string()))?,
+            MediaRequest::SelectAudioStream { stream, .. } => self
+                .media
+                .select_audio_stream(client, id, stream, self.clock_ms)
+                .map_err(|e| Error::Io(e.to_string()))?,
             MediaRequest::SetRate { rate, preserve_pitch, .. } => self
                 .media
                 .set_rate(client, id, rate, preserve_pitch, self.clock_ms)
