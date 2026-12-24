@@ -311,6 +311,7 @@ impl Renderer {
                 Some((SubtreeTransitionEffect::Dim { .. }, _)) => 24,
                 Some((SubtreeTransitionEffect::Glitch { .. }, _)) => 0,
                 Some((SubtreeTransitionEffect::ZoomFade { .. } | SubtreeTransitionEffect::Scroll { .. }, _)) => 0,
+                Some((SubtreeTransitionEffect::Scanline { .. }, _)) => 0,
                 None => 0,
             })
             .sum();
@@ -519,6 +520,7 @@ impl Renderer {
                 let mut phase = 0.;
                 let mut effect_parameter = None;
                 let mut _glitch_table = None;
+                let mut _scanline_table = None;
                 if let Some((effect, rect)) = &frame.effect {
                     effect.validate()?;
                     progress = effect.progress(frame.timing[0], frame.timing[1]) as f32;
@@ -596,6 +598,22 @@ impl Renderer {
                                 / u128::from(duration.max(1))) as f32;
                             effect_parameter = Some((edge + 4 * fixed) as f32);
                             mode = 6.;
+                        }
+                        SubtreeTransitionEffect::Scanline { .. } => {
+                            // The Vita GXP and Switch DKSH packages lack this composite mode yet.
+                            ensure!(
+                                !cfg!(any(target_os = "vita", target_os = "horizon")),
+                                "scanline transitions require an updated native composite shader"
+                            );
+                            let size = [rect[2].max(1.).round() as u32, rect[3].max(1.).round() as u32];
+                            let table = effect
+                                .scanline_frame(frame.timing[0], frame.timing[1], size)
+                                .context("scanline frame")??;
+                            let texture = self.scanline_table(&table)?;
+                            rule_view = texture.create_view(&Default::default());
+                            _scanline_table = Some(texture);
+                            mode = 7.;
+                            progress = 1.;
                         }
                         SubtreeTransitionEffect::ZoomFade { .. } => {
                             // The Vita GXP and Switch DKSH packages lack this composite mode yet.
@@ -793,6 +811,33 @@ impl Renderer {
                 bytes_per_row: Some(cols * 4),
                 rows_per_image: Some(rows),
             },
+            extent,
+        );
+        Ok(texture)
+    }
+    /// A scanline transition frame as an RGBA8 texture, one word per texel.
+    fn scanline_table(&self, table: &crysirror_scene::layer::ScanlineFrame) -> Result<wgpu::Texture> {
+        let (cols, rows) = (table.width as u32, table.rows as u32);
+        let limit = self.gpu.device.limits().max_texture_dimension_2d;
+        ensure!(
+            cols <= limit && rows <= limit,
+            "scanline table {cols}x{rows} exceeds the device texture limit"
+        );
+        let extent = wgpu::Extent3d { width: cols, height: rows, depth_or_array_layers: 1 };
+        let texture = self.gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("scanline transition table"),
+            size: extent,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        self.gpu.queue.write_texture(
+            texture.as_image_copy(),
+            &table.texels(),
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(cols * 4), rows_per_image: Some(rows) },
             extent,
         );
         Ok(texture)

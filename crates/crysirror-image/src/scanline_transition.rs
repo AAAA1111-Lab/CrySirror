@@ -132,9 +132,9 @@ fn clamp_time(elapsed: u64, time: u64) -> (i64, i64) {
 }
 
 impl Program {
-    /// Option validation done by the native providers' StartTransition.
-    pub fn validate(&self, size: [u32; 2]) -> Result<()> {
-        ensure!(size[0] > 0 && size[1] > 0 && size[0] <= 16384 && size[1] <= 16384, "transition size");
+    /// Option checks of the native providers' StartTransition that do not
+    /// depend on the image size.
+    pub fn validate_options(&self) -> Result<()> {
         match self {
             Self::Wave { max_omega, .. } => ensure!(max_omega.is_finite(), "wave maxomega"),
             Self::Mosaic { max_size } => ensure!(*max_size >= 2 && *max_size <= 4096, "mosaic maxsize must be 2..4096"),
@@ -143,22 +143,31 @@ impl Program {
                 "rotate options must be finite"
             ),
             Self::RotateSwap { twist, .. } => ensure!(twist.is_finite(), "rotateswap twist"),
-            Self::Ripple { center, width, roundness, max_drift, speed } => {
-                ensure!(
-                    center[0] >= 0 && center[1] >= 0 && (center[0] as u32) < size[0] && (center[1] as u32) < size[1],
-                    "centerx and centery cannot be out of the image"
-                );
+            Self::Ripple { width, roundness, max_drift, speed, .. } => {
                 ensure!(matches!(width, 16 | 32 | 64 | 128), "rwidth must be 16, 32, 64 or 128");
                 ensure!(*roundness > 0.0 && roundness.is_finite(), "roundness cannot be nagative or equal to 0");
                 ensure!(speed.is_finite(), "ripple speed");
                 ensure!((0..128).contains(max_drift), "maxdrift cannot be nagative or larger than 127");
-                ensure!(
-                    (*max_drift as u32) < size[0] && (*max_drift as u32) < size[1],
-                    "maxdrift must be lesser than both image width and height"
-                );
             }
             Self::RgbFade { delay } => ensure!(delay.iter().all(|d| (0..=255).contains(d)), "rgbfade delay"),
             Self::Turn { .. } | Self::ScanLine | Self::Spin { .. } => {}
+        }
+        Ok(())
+    }
+
+    /// All StartTransition checks for a `size` image.
+    pub fn validate(&self, size: [u32; 2]) -> Result<()> {
+        ensure!(size[0] > 0 && size[1] > 0 && size[0] <= 16384 && size[1] <= 16384, "transition size");
+        self.validate_options()?;
+        if let Self::Ripple { center, max_drift, .. } = self {
+            ensure!(
+                center[0] >= 0 && center[1] >= 0 && (center[0] as u32) < size[0] && (center[1] as u32) < size[1],
+                "centerx and centery cannot be out of the image"
+            );
+            ensure!(
+                (*max_drift as u32) < size[0] && (*max_drift as u32) < size[1],
+                "maxdrift must be lesser than both image width and height"
+            );
         }
         Ok(())
     }
