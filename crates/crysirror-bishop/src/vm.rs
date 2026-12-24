@@ -458,8 +458,9 @@ const FLAG_OF: u32 = 0x800;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
-    /// BSA volumes in mount order, asset-root relative. The boot volume
-    /// `data/embed.bsa` must be listed: it carries `boot.lua`.
+    /// BSA volumes in mount order, asset-root relative. When the boot volume
+    /// `data/embed.bsa` is listed its `boot.lua` runs first; the programs of
+    /// 2014 to 2020 have no Lua and ship no such volume.
     pub archives: Vec<String>,
     /// Native canvas extent.
     pub canvas: [u32; 2],
@@ -475,10 +476,6 @@ impl Config {
                 "Bishop archive path `{archive}` is not canonical"
             );
         }
-        ensure!(
-            self.archives.iter().any(|archive| archive == BOOT_ARCHIVE),
-            "Bishop archive list must carry the boot volume `{BOOT_ARCHIVE}`"
-        );
         ensure!(
             self.canvas.iter().all(|axis| (1..=8192).contains(axis)),
             "Bishop canvas dimensions {:?} are out of range",
@@ -4351,6 +4348,22 @@ impl Machine {
     /// `boot` label) or the pre-installed Enigma record program. `Some` reports
     /// a yield raised while booting.
     fn boot(&mut self, host: &mut dyn HostServices, budget: u64) -> Result<Option<VmYield>> {
+        if self.config.archives.iter().any(|name| name == BOOT_ARCHIVE) {
+            if let Some(yielded) = self.run_boot_script(host, budget)? {
+                return Ok(Some(yielded));
+            }
+        }
+        self.open_program(host)?;
+        self.booted = true;
+        Ok(None)
+    }
+
+    /// Runs `boot.lua` from the boot volume. `Some` reports budget exhaustion.
+    fn run_boot_script(
+        &mut self,
+        host: &mut dyn HostServices,
+        budget: u64,
+    ) -> Result<Option<VmYield>> {
         let volume = self.read_asset(host, BOOT_ARCHIVE)?;
         let script = open_boot_script(self.client, volume)?;
         let name = format!("{BOOT_ARCHIVE}:{BOOT_SCRIPT}");
@@ -4386,6 +4399,11 @@ impl Machine {
             }
             return Err(error.context(format!("Bishop boot script `{name}`")));
         }
+        Ok(None)
+    }
+
+    /// Mounts the audio volumes and opens the post-boot stream.
+    fn open_program(&mut self, host: &mut dyn HostServices) -> Result<()> {
         // The audio volumes are declared beside the boot volume. Mounting is
         // the boot tick's job because the script audio commands resolve
         // against the mounted entries (07.1).
@@ -4413,8 +4431,7 @@ impl Machine {
             };
             self.program = Some(Arc::new(program));
         }
-        self.booted = true;
-        Ok(None)
+        Ok(())
     }
 
     fn read_asset(&self, host: &mut dyn HostServices, name: &str) -> Result<Vec<u8>> {

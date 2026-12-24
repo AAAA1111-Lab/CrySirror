@@ -31,8 +31,8 @@ Launch detection reads the folder only, and never the executable name:
 
 | Gate | Value |
 | --- | --- |
-| Layout | `bsxx.ini` ∧ `data/*.bsa` ∧ `data/embed.bsa` opens as `bishop/bsa` with a `boot.lua` entry |
-| Container | `data/bsxx.dat` begins with `BSXScript 3.3\0` (`bootstrap::SCRIPT_SIGNATURE`) |
+| Layout | `bsxx.ini` ∧ `data/*.bsa`; `data/embed.bsa`, when present, opens as `bishop/bsa` with a `boot.lua` entry (the 2014 to 2020 programs have no Lua and ship none) |
+| Container | `data/bsxx.dat` begins with `BSXScript 3.1\0`, `3.2\0` or `3.3\0` (`script::SUPPORTED_PROFILES`) |
 | Names | `bootstrap::BISHOP_SIGNATURES` = `bsxx.ini`, `data/embed.bsa`, `data/bsxx.dat` |
 
 Boot order, as the engine performs it (`docs/native-api/bishop.md`
