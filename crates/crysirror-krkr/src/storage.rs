@@ -1082,6 +1082,74 @@ impl Storage {
     }
 }
 
+pub(crate) struct TemporaryEntry {
+    files: Arc<dyn ClientStorage>,
+    path: VfsPath,
+    pub(crate) folder: bool,
+    created: Option<i64>,
+}
+impl TemporaryEntry {
+    pub(crate) fn depth(&self) -> usize {
+        self.path.relative().matches('/').count()
+    }
+    pub(crate) fn release(self) {
+        // Avoid unlinking a replacement when the provider reports file identity changes.
+        if let Ok(Some(meta)) = self.files.metadata(Mount::Save, self.path.relative())
+            && meta.is_directory == self.folder
+            && meta.created_ms == self.created
+        {
+            let _ = if self.folder {
+                self.files.remove_directory(&self.path)
+            } else {
+                self.files.remove(&self.path)
+            };
+        }
+    }
+}
+impl Storage {
+    pub(crate) fn temporary_entry(
+        &self,
+        name: &str,
+        folder: bool,
+    ) -> Result<Option<TemporaryEntry>> {
+        let Some(path) = overlay_path(name)? else {
+            return Ok(None);
+        };
+        let Some(meta) = self
+            .files
+            .metadata(Mount::Save, path.relative())
+            .map_err(err)?
+        else {
+            return Ok(None);
+        };
+        if meta.is_directory != folder {
+            return Ok(None);
+        }
+        Ok(Some(TemporaryEntry {
+            files: self.files.clone(),
+            path,
+            folder,
+            created: meta.created_ms,
+        }))
+    }
+    pub(crate) fn save_directory(&self, name: &str, remove: bool) -> Result<bool> {
+        let Some(path) = overlay_path(name)? else {
+            return Ok(false);
+        };
+        if remove {
+            return Ok(self.files.remove_directory(&path).is_ok());
+        }
+        if let Some(meta) = self
+            .files
+            .metadata(Mount::Save, path.relative())
+            .map_err(err)?
+        {
+            return Ok(meta.is_directory);
+        }
+        Ok(self.files.create_directory(&path).is_ok())
+    }
+}
+
 /// The explicit `savedata/` alias inside the sandboxed write overlay; it never
 /// denotes an OS path.
 pub fn save_path(name: &str) -> Result<Option<VfsPath>> {

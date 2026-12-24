@@ -211,6 +211,7 @@ pub struct KrkrHost {
     pub(crate) progress: crate::progress::State,
     pub(crate) visuals: crate::visual_plugins::State,
     pub(crate) gles: crate::gles::State,
+    pub(crate) temporary_files: BTreeMap<usize, crate::storage_plugins::TemporaryFiles>,
     pub(crate) resource_files: BTreeMap<usize, crate::resource_rw::File>,
     pub(crate) messenger: crate::messenger::State,
     pub(crate) httpserv: crate::httpserv::State,
@@ -394,6 +395,7 @@ impl KrkrHost {
             progress: Default::default(),
             visuals: Default::default(),
             gles: Default::default(),
+            temporary_files: Default::default(),
             resource_files: Default::default(),
             messenger: Default::default(),
             httpserv: Default::default(),
@@ -1214,6 +1216,7 @@ impl TjsHost for KrkrHost {
         if let Some(widget)=self.pads.remove(handle){self.ui_op(json!({"op":"remove","id":widget}));}
         self.visuals.invalidate(handle);
         self.gles.invalidate(handle);
+        self.temporary_files.remove(&handle.0);
         self.resource_files.remove(&handle.0);
         self.layer_instances.remove(&handle.0);
         // Registries that do not root their instances (see gc_roots).

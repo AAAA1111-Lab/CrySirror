@@ -173,31 +173,19 @@ pub fn install_fstat(rt: &mut Rt) {
                     storage.copy_to_save(&from, &to).map_err(error)? as i64,
                 ))
             }),
-            // Save-mount directories exist implicitly (writes create parents).
-            ("createDirectory", |_, _, a| {
-                let name = string(&a, 0, "Storages.createDirectory")?;
-                Ok(Variant::Integer(
-                    crate::storage::overlay_path(name.trim_end_matches('/'))
-                        .map_err(error)?
-                        .is_some() as i64,
-                ))
-            }),
         ],
     );
     rt.register_object_native(storages, "clearStorageCaches", |rt: &mut Rt, _, _| {
         rt.host_mut().storage_mut()?.clear_archive_names();
         Ok(Variant::Void)
     });
+    install_temporaries(rt, storages);
     for method in [
         "getTime",
         "setTime",
         "getLastModifiedFileTime",
         "setLastModifiedFileTime",
-        "exportFile",
-        "truncateFile",
         "dirlistEx",
-        "removeDirectory",
-        "createDirectoryNoNormalize",
         "changeDirectory",
         "setFileAttributes",
         "resetFileAttributes",
@@ -207,7 +195,6 @@ pub fn install_fstat(rt: &mut Rt) {
         "getDisplayName",
         "getMD5HashString",
         "searchPath",
-        "getTemporaryName",
     ] {
         rt.register_object_native(storages, method, move |_: &mut Rt, _, _: Vec<Variant>| {
             Err(unsupported(
@@ -252,4 +239,136 @@ pub fn install_dirlist(rt: &mut Rt) {
             entries.into_iter().map(Variant::String).collect(),
         )))
     });
+}
+
+// krkr2 dec49af97e174d31059c3ccd7efc700ba3c6b788, fstat/Main.cpp.
+// Hold only the save capability, never the runtime or an OS pathname.
+#[derive(Default)]
+pub(crate) struct TemporaryFiles(Vec<crate::storage::TemporaryEntry>);
+impl Drop for TemporaryFiles {
+    fn drop(&mut self) {
+        self.0
+            .sort_by_key(|e| (e.folder, std::cmp::Reverse(e.depth())));
+        for entry in self.0.drain(..) {
+            entry.release();
+        }
+    }
+}
+
+fn install_temporaries(rt: &mut Rt, storages: crysirror_tjs2::runtime::ObjectHandle) {
+    use crysirror_tjs2::runtime::ObjectHandle;
+    rt.register_object_native(storages, "getTemporaryName", |rt: &mut Rt, _, _| {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let storage = rt.host().storage()?;
+        for _ in 0..4096 {
+            let name = format!(
+                "savedata/krkr-{:016x}.tmp",
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            );
+            if storage.metadata(&name).map_err(error)?.is_none() && !storage.asset_collision(&name)
+            {
+                return Ok(Variant::String(name));
+            }
+        }
+        Err(error("temporary name budget"))
+    });
+    let ctor =
+        rt.alloc_native_constructor(|rt: &mut Rt, t: Option<ObjectHandle>, _: Vec<Variant>| {
+            let h = t
+                .map(|h| rt.bound_this(h).unwrap_or(h))
+                .filter(|h| *h != rt.global_handle())
+                .unwrap_or_else(|| rt.alloc_ordinary_object());
+            if rt.host().temporary_files.len() >= 128 {
+                return Err(error("TemporaryFiles instance limit"));
+            }
+            rt.host_mut()
+                .temporary_files
+                .insert(h.0, TemporaryFiles::default());
+            rt.add_object_class_info(h, "TemporaryFiles");
+            for (op, folder) in [("entry", false), ("entryFolder", true)] {
+                rt.register_object_native(h, op, move |rt: &mut Rt, t, a: Vec<Variant>| {
+                    let id = this_of(rt, t, op)?;
+                    let name = string(&a, 0, op)?;
+                    let Some(entry) = rt
+                        .host()
+                        .storage()?
+                        .temporary_entry(&name, folder)
+                        .map_err(error)?
+                    else {
+                        return Ok(Variant::Integer(0));
+                    };
+                    let list = rt
+                        .host_mut()
+                        .temporary_files
+                        .get_mut(&id.0)
+                        .ok_or_else(|| error("invalid TemporaryFiles receiver"))?;
+                    if list.0.len() >= 1024 {
+                        return Err(error("TemporaryFiles entry limit"));
+                    }
+                    list.0.push(entry);
+                    Ok(Variant::Integer(1))
+                });
+            }
+            Ok(Variant::Object(h))
+        });
+    rt.add_object_class_info(ctor, "TemporaryFiles");
+    rt.set_global_member("TemporaryFiles", Variant::Object(ctor));
+    for op in [
+        "createDirectory",
+        "createDirectoryNoNormalize",
+        "removeDirectory",
+    ] {
+        rt.register_object_native(storages, op, move |rt: &mut Rt, _, a: Vec<Variant>| {
+            let name = string(&a, 0, op)?;
+            if !name.ends_with('/') {
+                return Err(error("Missing slash at end of directory name."));
+            }
+            Ok(Variant::Integer(
+                rt.host()
+                    .storage()?
+                    .save_directory(&name, op == "removeDirectory")
+                    .map_err(error)? as i64,
+            ))
+        });
+    }
+    rt.register_object_native(storages, "exportFile", |rt: &mut Rt, _, a: Vec<Variant>| {
+        let from = string(&a, 0, "exportFile")?;
+        let to = string(&a, 1, "exportFile")?;
+        if !rt
+            .host()
+            .storage()?
+            .copy_to_save(&from, &to)
+            .map_err(error)?
+        {
+            return Err(error("cannot export storage"));
+        }
+        Ok(Variant::Void)
+    });
+    rt.register_object_native(
+        storages,
+        "truncateFile",
+        |rt: &mut Rt, _, a: Vec<Variant>| {
+            let name = string(&a, 0, "truncateFile")?;
+            if a.len() < 2 {
+                return Err(TjsError::bad_param_count());
+            }
+            let n = a[1].to_integer()?;
+            let storage = rt.host().storage()?;
+            const MAX: usize = 64 << 20;
+            if !(0..=MAX as i64).contains(&n) || !storage.save_exists(&name) {
+                return Ok(Variant::Integer(0));
+            }
+            let Some(path) = crate::storage::overlay_path(&name).map_err(error)? else {
+                return Ok(Variant::Integer(0));
+            };
+            let mut data = storage
+                .read_limited(&format!("savedata/{}", path.relative()), MAX)
+                .map_err(error)?;
+            data.resize(n as usize, 0);
+            Ok(Variant::Integer(
+                storage.write_save_atomic(&name, &data).is_ok() as i64,
+            ))
+        },
+    );
 }

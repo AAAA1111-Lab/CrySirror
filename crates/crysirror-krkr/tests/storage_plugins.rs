@@ -477,3 +477,21 @@ fn tft_save_sorted_callback_and_metric_edit_preserve_coverage() {
     "#);
     finish(&mut rt,"tft-ok");
 }
+
+#[test]
+fn packinone_temporary_files_follow_the_owner() {
+    let (dir, mut runtime) = fixture(r#"
+        Plugins.link("PackinOne.dll");
+        var t=new TemporaryFiles(), a=Storages.getTemporaryName(), b=Storages.getTemporaryName();
+        if(a==b || t.entry(a) || t.entry("asset.bin"))throw "scope";
+        if(!Storages.createDirectory(b+"/"))throw "mkdir";
+        Storages.exportFile("asset.bin",a);
+        if(!Storages.truncateFile(a,5)||Storages.fstat(a).size!=5)throw "truncate";
+        if(!t.entryFolder(b+"/")||!t.entry(a)||t.entryFolder(a))throw "entry";
+        invalidate t;
+        if(Storages.isExistentStorage(a)||Storages.isExistentDirectory(b+"/"))throw "cleanup";
+        Debug.message("temp-complete");
+    "#);
+    std::fs::write(dir.path().join("assets/asset.bin"), b"abc").unwrap();
+    finish(&mut runtime, "temp-complete");
+}

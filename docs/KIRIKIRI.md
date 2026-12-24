@@ -148,7 +148,7 @@ before startup scripts, in filename order.
 | `dirlist.dll` | Directory listings and file metadata. | Access is limited to the game's resource namespace. |
 | `varfile.dll` | In-memory binary files and image loading from those files. | — |
 | `saveStruct.dll` | Structured data storage. | — |
-| `fstat.dll` | File information queries. | — |
+| `fstat.dll` | File information, scoped directory operations, export, temporary names and truncate up to 64 MiB. | No OS attribute mutation. |
 
 ### Graphics and text
 
@@ -166,7 +166,7 @@ before startup scripts, in filename order.
 | `shrinkCopy.dll` | `shrinkCopy` area-average reduction and `shrinkCopyFast` integer reduction. | — |
 | `layerStwCopy.dll` | `stitchWrappedCopy` wrapped row copies. | — |
 | `GlitchEffect.dll` | `glitchCopy` and `doGlitch` block/line displacement with channel splitting. The `glitch` transition (rows switch to the new image as it progresses), `fadeglitch` (one image glitches while fading to or from `color`; `nofade` keeps colours) and `loopglitch` (finishes at its first update without drawing, as natively). | Without `seed`, and in transitions, the pattern differs from run to run, as natively. `fadeglitch` with `fadein` needs a source layer. Transition sources must match the destination size. |
-| `PackinOne.dll` | The bundled members listed for the plug-ins above, data-pack and octet storage functions including flag 1 keyed digests, `Layer.fetchImageSize`, `System.waitForAppLock` and `System.setDpiAwareness`. `SliceLayer` and its loader. `System.commandExecute` runs nothing and reports `status` `"failed"`. | Temporary-file helpers are unavailable. |
+| `PackinOne.dll` | The bundled members listed for the plug-ins above, data-pack and octet storage functions including flag 1 keyed digests, `Layer.fetchImageSize`, `System.waitForAppLock` and `System.setDpiAwareness`. `SliceLayer` and its loader. `System.commandExecute` runs nothing and reports `status` `"failed"`. | TemporaryFiles releases registered save files and empty directories on invalidation or teardown. Cleanup uses names and provider creation times, without OS handles. |
 | `textrender.dll` | `TextRenderBase`, styled text layout, ruby, width measurement and rendering callbacks. | — |
 | `addFont.dll` | Registering fonts supplied with the game. | — |
 | `msdfrender.dll` | `makeGlyphSDF`, `makeGlyphMSDF`, `makeBitmapFromProvince`, `operateGlyphToProvince`, `getAscentHeight`, `copyGlyphByColorTable` and `Scripts.makeColorTable`. | None known. |
