@@ -22,7 +22,15 @@ pub enum Compression {
     PackBits,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Palette {
+    Mono,
+    Windows16,
+    Dither252,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Format {
+    IndexedPng(Palette),
+    IndexedTiff(Palette, Compression),
     Bmp(BmpDepth),
     Png {
         alpha: bool,
@@ -65,6 +73,8 @@ pub fn encode(surface: ImageSurface, format: Format, transform: Transform) -> Re
         };
     }
     match format {
+        Format::IndexedPng(palette) => indexed_png(&s, palette),
+        Format::IndexedTiff(palette, compression) => indexed_tiff(&s, palette, compression),
         Format::FaxTiff { group4 } => write_fax(s, group4),
         Format::Bmp(depth) => bmp_encode::encode_bmp(s.width, s.height, &s.rgba, depth),
         Format::Png { alpha } => crate::encode_png_channels(
@@ -97,6 +107,93 @@ pub fn encode(surface: ImageSurface, format: Format, transform: Transform) -> Re
         Format::Gif { gif87, interlaced } => write_gif(s, gif87, interlaced),
         Format::Tiff { alpha, compression } => write_tiff(s, alpha, compression),
     }
+}
+
+impl Palette {
+    fn rgb(self) -> Vec<u8> {
+        match self {
+            Self::Mono => vec![0, 0, 0, 255, 255, 255],
+            Self::Windows16 => bmp_encode::COLORS
+                .into_iter()
+                .flat_map(|c| {
+                    let [b, g, r, _] = c.to_le_bytes();
+                    [r, g, b]
+                })
+                .collect(),
+            Self::Dither252 => bmp_encode::dither252_palette()
+                .into_iter()
+                .flat_map(|[b, g, r, _]| [r, g, b])
+                .collect(),
+        }
+    }
+
+    fn indexed(self, s: &ImageSurface) -> Result<(usize, Vec<u8>)> {
+        let bits = match self {
+            Self::Mono => 1,
+            Self::Windows16 => 4,
+            Self::Dither252 => 8,
+        };
+        let stride = (bits * s.width as usize).div_ceil(8);
+        let mut indices = vec![0; stride * s.height as usize];
+        for (y, (src, line)) in s
+            .rgba
+            .chunks_exact(s.width as usize * 4)
+            .zip(indices.chunks_exact_mut(stride))
+            .enumerate()
+        {
+            match self {
+                Self::Mono => bmp_encode::pack_row(src, BmpDepth::Mono, line),
+                Self::Windows16 => bmp_encode::pack_row(src, BmpDepth::Indexed16, line),
+                Self::Dither252 => bmp_encode::dither252_row(src, y as u32, line)?,
+            }
+        }
+        Ok((bits, indices))
+    }
+}
+
+fn indexed_png(s: &ImageSurface, palette: Palette) -> Result<Vec<u8>> {
+    let (bits, pixels) = palette.indexed(s)?;
+    let mut out = Vec::new();
+    let mut encoder = png::Encoder::new(&mut out, s.width, s.height);
+    encoder.set_color(png::ColorType::Indexed);
+    encoder.set_depth(match bits {
+        1 => png::BitDepth::One,
+        4 => png::BitDepth::Four,
+        _ => png::BitDepth::Eight,
+    });
+    encoder.set_palette(palette.rgb());
+    let mut writer = encoder.write_header()?;
+    writer.write_image_data(&pixels)?;
+    writer.finish()?;
+    Ok(out)
+}
+
+fn indexed_tiff(s: &ImageSurface, palette: Palette, compression: Compression) -> Result<Vec<u8>> {
+    use tiff::encoder::compression::{CompressionAlgorithm, Lzw, Packbits};
+    let (bits, pixels) = palette.indexed(s)?;
+    let mut stream = Vec::new();
+    let code = match compression {
+        Compression::None => {
+            stream = pixels;
+            1
+        }
+        Compression::Lzw => {
+            Lzw.write_to(&mut stream, &pixels)?;
+            5
+        }
+        Compression::PackBits => {
+            for row in pixels.chunks_exact((bits * s.width as usize).div_ceil(8)) {
+                Packbits.write_to(&mut stream, row)?;
+            }
+            32773
+        }
+    };
+    let rgb = palette.rgb();
+    let mut map = Vec::with_capacity(rgb.len());
+    for channel in 0..3 {
+        map.extend(rgb.chunks_exact(3).map(|p| u16::from(p[channel]) * 257));
+    }
+    single_strip(s, &stream, code, bits as u16, Some(&map))
 }
 
 fn write_gif(mut s: ImageSurface, gif87: bool, interlaced: bool) -> Result<Vec<u8>> {
@@ -189,7 +286,7 @@ fn write_fax(s: ImageSurface, group4: bool) -> Result<Vec<u8>> {
         BitWriter, Color, VecWriter,
         maps::{EDFB_HALF, black, white},
     };
-    use tiff::{encoder::TiffEncoder, tags::Tag};
+
     fn run(out: &mut VecWriter, color: Color, mut n: usize) {
         let table = if color == Color::White {
             &white::ENTRIES
@@ -240,18 +337,35 @@ fn write_fax(s: ImageSurface, group4: bool) -> Result<Vec<u8>> {
         }
         out.finish()
     };
+    single_strip(&s, &stream, if group4 { 4 } else { 3 }, 1, None)
+}
+
+fn single_strip(
+    s: &ImageSurface,
+    stream: &[u8],
+    compression: u16,
+    bits: u16,
+    map: Option<&[u16]>,
+) -> Result<Vec<u8>> {
+    use tiff::{encoder::TiffEncoder, tags::Tag};
     let mut output = std::io::Cursor::new(Vec::new());
     let mut encoder = TiffEncoder::new(&mut output)?;
     let mut dir = encoder.new_directory()?;
-    let offset = u32::try_from(dir.write_data(stream.as_slice())?)?;
+    let offset = u32::try_from(dir.write_data(stream)?)?;
     if stream.len() % 2 != 0 {
         dir.write_data(0u8)?;
     }
     dir.write_tag(Tag::ImageWidth, s.width)?;
     dir.write_tag(Tag::ImageLength, s.height)?;
-    dir.write_tag(Tag::BitsPerSample, 1u16)?;
-    dir.write_tag(Tag::Compression, if group4 { 4u16 } else { 3u16 })?;
-    dir.write_tag(Tag::PhotometricInterpretation, 0u16)?;
+    dir.write_tag(Tag::BitsPerSample, bits)?;
+    dir.write_tag(Tag::Compression, compression)?;
+    dir.write_tag(
+        Tag::PhotometricInterpretation,
+        if map.is_some() { 3u16 } else { 0u16 },
+    )?;
+    if let Some(map) = map {
+        dir.write_tag(Tag::ColorMap, map)?;
+    }
     dir.write_tag(Tag::StripOffsets, offset)?;
     dir.write_tag(Tag::SamplesPerPixel, 1u16)?;
     dir.write_tag(Tag::RowsPerStrip, s.height)?;
@@ -293,6 +407,8 @@ mod tests {
             },
             Format::Bmp(BmpDepth::Indexed16),
             Format::Bmp(BmpDepth::Mono),
+            Format::IndexedPng(Palette::Mono),
+            Format::IndexedPng(Palette::Windows16),
             Format::Tiff {
                 alpha: false,
                 compression: Compression::Lzw,

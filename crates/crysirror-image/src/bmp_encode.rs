@@ -109,6 +109,35 @@ pub fn dither252_row(rgba: &[u8], y: u32, out: &mut [u8]) -> Result<()> {
     Ok(())
 }
 
+pub(super) const COLORS: [u32; 16] = [
+    0, 0x800000, 0x008000, 0x808000, 0x000080, 0x800080, 0x008080, 0xc0c0c0, 0x808080, 0xff0000,
+    0x00ff00, 0xffff00, 0x0000ff, 0xff00ff, 0x00ffff, 0xffffff,
+];
+
+pub(super) fn pack_row(src: &[u8], depth: BmpDepth, line: &mut [u8]) {
+    line.fill(0);
+    for (x, p) in src.chunks_exact(4).enumerate() {
+        let [r, g, b] = [i32::from(p[0]), i32::from(p[1]), i32::from(p[2])];
+        if depth == BmpDepth::Mono {
+            let white = 299 * r + 587 * g + 114 * b >= 127500;
+            line[x / 8] |= u8::from(white) << (7 - x % 8);
+        } else {
+            let index = COLORS
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, c)| {
+                    let [cb, cg, cr, _] = c.to_le_bytes();
+                    (r - i32::from(cr)).pow(2)
+                        + (g - i32::from(cg)).pow(2)
+                        + (b - i32::from(cb)).pow(2)
+                })
+                .unwrap()
+                .0 as u8;
+            line[x / 2] |= index << (4 - 4 * (x % 2));
+        }
+    }
+}
+
 /// Encode `rgba` (straight, row-major, top-down) as a bottom-up BI_RGB BMP.
 pub fn encode_bmp(width: u32, height: u32, rgba: &[u8], depth: BmpDepth) -> Result<Vec<u8>> {
     ensure!(width > 0 && height > 0, "BMP dimensions must be nonzero");
@@ -133,10 +162,6 @@ pub fn encode_bmp(width: u32, height: u32, rgba: &[u8], depth: BmpDepth) -> Resu
     let size = offset + pitch * height;
     let mut out = Vec::with_capacity(size as usize);
     out.extend_from_slice(&header([width, height], bits as u16, offset, size, 0));
-    const COLORS: [u32; 16] = [
-        0, 0x800000, 0x008000, 0x808000, 0x000080, 0x800080, 0x008080, 0xc0c0c0, 0x808080,
-        0xff0000, 0x00ff00, 0xffff00, 0x0000ff, 0xff00ff, 0x00ffff, 0xffffff,
-    ];
     if depth == BmpDepth::Mono {
         out.extend_from_slice(&[0, 0, 0, 0, 255, 255, 255, 0]);
     } else if depth == BmpDepth::Indexed16 {
@@ -164,27 +189,7 @@ pub fn encode_bmp(width: u32, height: u32, rgba: &[u8], depth: BmpDepth) -> Resu
                 }
             }
             BmpDepth::Mono | BmpDepth::Indexed16 => {
-                line.fill(0);
-                for (x, p) in src.chunks_exact(4).enumerate() {
-                    let [r, g, b] = [i32::from(p[0]), i32::from(p[1]), i32::from(p[2])];
-                    if depth == BmpDepth::Mono {
-                        let white = 299 * r + 587 * g + 114 * b >= 127500;
-                        line[x / 8] |= u8::from(white) << (7 - x % 8);
-                    } else {
-                        let index = COLORS
-                            .iter()
-                            .enumerate()
-                            .min_by_key(|(_, c)| {
-                                let [cb, cg, cr, _] = c.to_le_bytes();
-                                (r - i32::from(cr)).pow(2)
-                                    + (g - i32::from(cg)).pow(2)
-                                    + (b - i32::from(cb)).pow(2)
-                            })
-                            .unwrap()
-                            .0 as u8;
-                        line[x / 2] |= index << (4 - 4 * (x % 2));
-                    }
-                }
+                pack_row(src, depth, &mut line);
             }
             BmpDepth::Dither252 => dither252_row(src, y, &mut line[..width as usize])?,
         }

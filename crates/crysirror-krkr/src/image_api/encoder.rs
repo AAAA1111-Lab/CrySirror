@@ -5,7 +5,7 @@
 use super::*;
 use crysirror_image::{
     bmp_encode::BmpDepth,
-    raster_save::{Compression, Format, Transform},
+    raster_save::{Compression, Format, Palette, Transform},
 };
 
 pub(super) fn options(rt: &Rt, mime: &str, options: Option<ObjectHandle>) -> Result<SaveFormat> {
@@ -52,6 +52,12 @@ pub(super) fn options(rt: &Rt, mime: &str, options: Option<ObjectHandle>) -> Res
             }
         }
     }
+    let palette = match depth {
+        Some(1) => Some(Palette::Mono),
+        Some(4) => Some(Palette::Windows16),
+        Some(8) => Some(Palette::Dither252),
+        _ => None,
+    };
     let format = match (mime.as_str(), depth) {
         ("image/bmp", _) => Format::Bmp(match depth.unwrap_or(24) {
             1 => BmpDepth::Mono,
@@ -65,6 +71,7 @@ pub(super) fn options(rt: &Rt, mime: &str, options: Option<ObjectHandle>) -> Res
             quality,
             progressive,
         },
+        ("image/png", _) if palette.is_some() => Format::IndexedPng(palette.unwrap()),
         ("image/png", None | Some(24 | 32)) => Format::Png {
             alpha: depth != Some(24),
         },
@@ -74,6 +81,9 @@ pub(super) fn options(rt: &Rt, mime: &str, options: Option<ObjectHandle>) -> Res
                 return Err(unsupported("saveImage", "CCITT requires monochrome TIFF"));
             }
             Format::FaxTiff { group4 }
+        }
+        ("image/tiff", _) if palette.is_some() => {
+            Format::IndexedTiff(palette.unwrap(), compression)
         }
         ("image/tiff", None | Some(24 | 32)) => Format::Tiff {
             alpha: depth != Some(24),

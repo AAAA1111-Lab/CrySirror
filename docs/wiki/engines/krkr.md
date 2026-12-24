@@ -12,8 +12,8 @@
 
 Known gaps: lossy WebP output; SWF playback on hosts without the Flash feature; scroll and zoom-fade subtree
 transitions on the Vita and Switch shader packages; `motionplayer.dll` `PlayFlagJoin`,
-the `outline` edge, `initPhysics` rules, `serialize`/`unserialize` and per-layer action tags; layerExDraw asymmetric compound pens on open paths,
-metafile recording and indexed PNG output. Decorative hatch tiles, synthetic font
+the `outline` edge, `initPhysics` rules, `serialize`/`unserialize` and per-layer action tags; layerExDraw asymmetric compound pens on open paths
+and metafile recording. Decorative hatch tiles, synthetic font
 styles and line breaks can differ from the native rasterizer.
 
 The [plug-in contract](../../KIRIKIRI.md#plug-in-compatibility) lists the
