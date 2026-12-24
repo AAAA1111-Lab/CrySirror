@@ -20,7 +20,7 @@ The [plug-in contract](../../KIRIKIRI.md#plug-in-compatibility) lists the
 supported members. AVI playback uses the [shared video reader](../../../crates/crysirror-video/README.md#riffavi).
 Scalable MPEG-4 layers are unavailable.
 [Recording](../../../crates/crysirror-video/README.md#recording) uses built-in DIB, MJPEG and
-WMV3 codecs. Remaining gaps include motion search and system codec configuration. The original
+WMV3 codecs. WMV3 motion search uses exact even-pixel matches. Subpixel estimation and system codec configuration remain unavailable. The original
 videoEncoder exposes video samples only and layerExAVI queues a single WAV buffer. Other limitations include
 late publication of live DSP ramps, PSD smart objects, effects and some adjustment types,
 JS debugger, Squirrel VM snapshots and live TJS callbacks, additional OLE classes,

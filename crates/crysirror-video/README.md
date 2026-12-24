@@ -95,7 +95,11 @@ offsets and excludes it from payload sizes.
 requested scale/rate time base. `WmvWriter::new` retains WMV2. WMV3 takes
 even dimensions up to 4096 per axis. It uses 4:2:0 chroma, 8×8 integer
 transforms and a picture-wide uniform quantizer. With prediction enabled, repeated
-16×16 regions use skipped P macroblocks, and changed regions are intra coded.
+16×16 regions use a skipped P macroblock when the predictor matches. The
+writer looks for exact matches at the same position and on eight compass
+directions at distances of 2, 4, 8 and 16 pixels per axis. It writes one
+motion vector for a displaced match and intra codes unmatched blocks. It
+does not approximate residuals against the uncompressed reference.
 AVI refreshes at least every five seconds. ASF callers can use `set_compression`
 to choose the maximum keyframe spacing and soft video payload rate. The rate
 controller adjusts the quantizer between pictures. It excludes ASF padding.

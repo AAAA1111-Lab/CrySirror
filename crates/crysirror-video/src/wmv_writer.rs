@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Video-only ASF writer. WMV2 and WMV3 intra pictures use the same VLC tables, scan
-//! order, DC predictors and quantizer scales as the shared decoder. WMV3 also supports zero-motion skipped macroblocks.
+//! order, DC predictors and quantizer scales as the shared decoder. WMV3 also supports single-vector P pictures.
 //! No system codec, file or device access.
+mod motion;
 use anyhow::{Result, ensure};
 use wmv_decoder::{
     asf::{
@@ -107,21 +108,12 @@ impl Prediction {
         {
             return Ok((encoder.encode(rgba, frame)?, true));
         }
-        let mut skip = Vec::with_capacity(w.div_ceil(16) * h.div_ceil(16));
-        for y in (0..h).step_by(16) {
-            for x in (0..w).step_by(16) {
-                skip.push((y..h.min(y + 16)).all(|r| {
-                    let start = (r * w + x) * 4;
-                    let end = start + (w - x).min(16) * 4;
-                    rgba[start..end] == self.previous[start..end]
-                }));
-            }
-        }
-        if !skip.iter().any(|&s| s) {
+        let vectors = motion::search(&self.previous, rgba, w, h);
+        if vectors.iter().all(Option::is_none) {
             return Ok((encoder.encode(rgba, frame)?, true));
         }
         Ok((
-            picture(rgba, w, h, encoder.q, encoder.codec, frame, Some(&skip))?,
+            picture(rgba, w, h, encoder.q, encoder.codec, frame, Some(&vectors))?,
             false,
         ))
     }
@@ -451,14 +443,14 @@ fn picture(
     q: i32,
     codec: Codec,
     frame: u64,
-    skip: Option<&[bool]>,
+    vectors: Option<&[Option<motion::Vector>]>,
 ) -> Result<Vec<u8>> {
     let (mw, mh) = (w.div_ceil(16), h.div_ceil(16));
     let mut dc = Wmv2DcPredBuffer::new(mw, mh);
     let stride = mw * 2 + 1;
     let mut coded = vec![false; stride * (mh * 2 + 1)];
     let mut bits = Bits::default();
-    let mut planes = skip.map(|_| {
+    let mut planes = vectors.map(|_| {
         [
             vec![None; stride * (2 * mh + 1)],
             vec![None; (mw + 1) * (mh + 1)],
@@ -473,7 +465,7 @@ fn picture(
         }
         Codec::Wmv3 => {
             bits.put((frame & 3) as u32, 2); // FRMCNT
-            if skip.is_some() {
+            if vectors.is_some() {
                 bits.put(1, 1);
             } else {
                 bits.put(0, 8);
@@ -482,7 +474,7 @@ fn picture(
             if q < 9 {
                 bits.put(0, 1); // HALFQP
             }
-            if skip.is_some() {
+            if vectors.is_some() {
                 bits.put(1, 1); // MVMODE: one MV
                 bits.put(0, 5); // SKIPMB: not inverted, raw
                 bits.put(0, 4); // MVTAB, CBPTAB
@@ -494,12 +486,10 @@ fn picture(
     }
     for my in 0..mh {
         for mx in 0..mw {
-            if let Some(flags) = skip {
-                let skipped = flags[my * mw + mx];
-                bits.put(u32::from(skipped), 1);
-                if skipped {
-                    continue;
-                }
+            if let Some(mvs) = vectors
+                && motion::write(&mut bits, mvs, mw, mx, my, q)
+            {
+                continue;
             }
             let mut blocks = [[0i32; 64]; 6];
             for y in 0..16 {
@@ -519,7 +509,7 @@ fn picture(
             }
             let mut pattern = 0;
             let mut ends = [0; 6];
-            let scan = &FF_WMV1_SCANTABLE[usize::from(skip.is_none())];
+            let scan = &FF_WMV1_SCANTABLE[usize::from(vectors.is_none())];
             for (j, b) in blocks.iter_mut().enumerate() {
                 if j >= 4 {
                     for x in b.iter_mut() {
@@ -534,7 +524,7 @@ fn picture(
                     }
                     Codec::Wmv3 => {
                         let step = vc1_dc_scale(q);
-                        if skip.is_some() {
+                        if vectors.is_some() {
                             for sample in b.iter_mut() {
                                 *sample -= 128;
                             }
@@ -559,7 +549,7 @@ fn picture(
                 b[0] -= pred;
                 ends[j] = scan.iter().rposition(|&i| b[i] != 0).unwrap_or(0);
                 let mut flag = ends[j] != 0;
-                if j < 4 && skip.is_none() {
+                if j < 4 && vectors.is_none() {
                     let p = (my * 2 + j / 2 + 1) * stride + mx * 2 + j % 2 + 1;
                     coded[p] = flag;
                     flag ^= if coded[p - stride - 1] == coded[p - stride] {
@@ -570,7 +560,7 @@ fn picture(
                 }
                 pattern = pattern * 2 + usize::from(flag);
             }
-            if skip.is_some() {
+            if vectors.is_some() {
                 bits.code(wmv_decoder::vc1_tables::intra_mv_code(pattern != 0));
                 bits.put(0, 1); // ACPRED
                 if pattern != 0 {
@@ -678,6 +668,48 @@ mod tests {
             },
         )?;
         assert_eq!(n, 4);
+        Ok(())
+    }
+
+    #[test]
+    fn wmv3_copies_moving_regions_in_both_vector_precisions() -> Result<()> {
+        for quality in [10, 90] {
+            let mut writer = WmvWriter::new_wmv3([64, 32], 30, 1, quality)?;
+            writer.set_compression(1, 0)?;
+            let make = |order: [u8; 8]| {
+                let mut pixels = Vec::new();
+                for y in 0..32 {
+                    for x in 0..64 {
+                        let level = order[y / 16 * 4 + x / 16];
+                        pixels.extend_from_slice(&[level, level, level, 255]);
+                    }
+                }
+                pixels
+            };
+            let a = [16, 48, 80, 112, 144, 176, 208, 240];
+            let b = [48, 16, 112, 80, 176, 144, 240, 208];
+            let frames = [a, b, b, a];
+            for (i, order) in frames.into_iter().enumerate() {
+                let start = writer.packets.len();
+                writer.push(&make(order))?;
+                assert_eq!(writer.packets[start + 13], if i == 0 { 0x81 } else { 1 });
+            }
+            let mut n = 0;
+            crate::asf::decode_video(
+                std::io::Cursor::new(writer.finish()),
+                || false,
+                |frame| {
+                    for (i, level) in frames[n].iter().enumerate() {
+                        let x = i % 4 * 16 + 8;
+                        let y = i / 4 * 16 + 8;
+                        assert!(frame.rgba[(y * 64 + x) * 4].abs_diff(*level) < 20);
+                    }
+                    n += 1;
+                    Ok(true)
+                },
+            )?;
+            assert_eq!(n, 4);
+        }
         Ok(())
     }
 
