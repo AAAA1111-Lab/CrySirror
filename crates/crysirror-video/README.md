@@ -1,6 +1,6 @@
 # Shared CPU video
 
-`open` dispatches OMV/Theora, MPEG, WMV and MP4 from bytes. `isobmff::Mp4Stream`
+`open` dispatches OMV/Theora, MPEG, AVI, WMV and MP4 from bytes. `isobmff::Mp4Stream`
 also accepts an owned, seekable reader so the runtime can read through an asset
 capability without copying an entire movie. It decodes AVC/H.264, HEVC/H.265 and
 AV1 into engine-owned RGBA8 frames with presentation timestamps. It opens no
@@ -38,6 +38,29 @@ establish exhaustive codec/profile conformance or realtime 4K performance.
 `tests/fixtures/generate_mp4.py` reproduces test data and reference samples;
 FFmpeg is only the offline fixture encoder/reference decoder. Tests themselves
 need no FFmpeg, external assets or device.
+
+## RIFF/AVI
+
+`open` and `avi::stream::Movie<R>` share a single RIFF reader for byte buffers
+and seekable sources. The runtime probes the first video track and uses a
+separate cursor for PCM. Stream scale, rate and start determine timestamps.
+Empty frame chunks advance time. Palette changes apply to later pictures
+without advancing the clock. Rewind resets reference pictures and palettes.
+
+| Video format | Packet handling |
+| --- | --- |
+| DIB | 1, 4 and 8-bit indexed pixels, RGB555, BGR24, BGRX32 and 16/32-bit bitfields. Rows are DWORD aligned. The unused high byte of BI_RGB is opaque on output. |
+| [Microsoft RLE](https://learn.microsoft.com/en-us/windows/win32/gdi/bitmap-compression) | RLE4 and RLE8 literals, runs and delta frames. |
+| [Microsoft Video 1](https://multimedia.cx/video1.txt) | MSVC, CRAM and WHAM with 8-bit indices or RGB555, including skipped blocks. |
+| Motion JPEG | One JPEG picture per packet. The JPEG reader supplies default Huffman tables for abbreviated AVI frames. |
+| YUV | YUY2, YUYV, UYVY, I420, IYUV and YV12 with tightly packed planes. |
+| Cinepak, WMV2, WMV3 and WVC1 | The existing packet decoders handle the video payload. |
+
+The reader follows the first `movi` list and [OpenDML](https://www.loc.gov/preservation/digital/formats/fdd/fdd000442.shtml)
+`AVIX` continuations in order, including nested `rec ` lists. It accepts
+8-bit unsigned and 16-bit signed PCM. Indexed random access, MPEG-4 Part 2
+(DivX/Xvid), split-field MJPEG and compressed audio are outside this path.
+The AVG32 `AviMovie` packet API retains its game-specific Cinepak policy.
 
 ## CMV3, CMV5, CMV6, CMV7, CMV8 and CMV9
 

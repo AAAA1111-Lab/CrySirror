@@ -1,8 +1,13 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Bounded RIFF movie reads for the shared Media workers.
-use super::{CinepakRgba, is_avi};
+use super::{
+    CinepakRgba,
+    bitmap::{Bitmap, Encoding},
+    is_avi,
+};
 use crate::{VideoMetadata, mpeg::VideoFrame};
 use anyhow::{Context, Result, ensure};
+use crysirror_image::packed_yuv::{PackedYuv, packed_yuv_to_rgb};
 use std::io::{Read, Seek, SeekFrom};
 
 pub fn is_input(input: &mut (impl Read + Seek)) -> Result<bool> {
@@ -67,7 +72,46 @@ impl Chunk {
     }
 }
 
+// OpenDML continuation segments contain their own movi lists. Walk only
+// top-level headers here. Do not decompress or index the packets at open.
+// https://www.loc.gov/preservation/digital/formats/fdd/fdd000442.shtml
+fn avix(
+    r: &mut (impl Read + Seek),
+    mut pos: u64,
+    len: u64,
+    budget: &mut usize,
+) -> Result<Vec<(u64, u64)>> {
+    let mut lists = Vec::new();
+    while pos < len {
+        *budget += 1;
+        ensure!(*budget <= 4096, "AVI header chunk budget");
+        let segment = Chunk::read(r, pos, len)?;
+        pos = segment.next;
+        if segment.kind == *b"JUNK" {
+            continue;
+        }
+        ensure!(
+            segment.kind == *b"RIFF" && segment.list_type(r)? == *b"AVIX",
+            "unexpected trailing AVI segment"
+        );
+        let before = lists.len();
+        let mut at = segment.start + 4;
+        while at < segment.end {
+            *budget += 1;
+            ensure!(*budget <= 4096, "AVI header chunk budget");
+            let c = Chunk::read(r, at, segment.end)?;
+            at = c.next;
+            if c.kind == *b"LIST" && c.list_type(r)? == *b"movi" {
+                lists.push((c.start + 4, c.end));
+            }
+        }
+        ensure!(lists.len() > before, "AVIX movie list missing");
+    }
+    Ok(lists)
+}
+
 struct Track {
+    handler: [u8; 4],
     kind: [u8; 4],
     scale: u32,
     rate: u32,
@@ -76,19 +120,25 @@ struct Track {
     format: Vec<u8>,
 }
 
+/// Sequential RIFF/AVI reader. Use independent readers for video and PCM
+/// so that each worker controls its own position and cancellation.
 pub struct Movie<R> {
     reader: R,
     tracks: Vec<Track>,
     video: usize,
     audio: Option<usize>,
+    size: [u32; 2],
+    codec: Codec,
     decoder: Option<Pictures>,
+    continuations: Vec<(u64, u64)>,
+    continuation: usize,
     limits: Vec<(u64, u64)>,
     pos: u64,
     packets: u64,
     samples: u64,
 }
 
-/// Open the same WMV3 packet decoder for in-memory VideoStream callers.
+/// The byte-backed API uses the same demuxer and reference frames as Media.
 pub(crate) struct MemoryMovie {
     movie: Movie<std::io::Cursor<Vec<u8>>>,
     info: crate::VideoInfo,
@@ -102,8 +152,8 @@ impl MemoryMovie {
         let t = &movie.tracks[movie.video];
         let info = crate::VideoInfo {
             container: crate::Container::Avi,
-            width: u32_at(&t.format, 4),
-            height: u32_at(&t.format, 8),
+            width: movie.size[0],
+            height: movie.size[1],
             fps: Some(f64::from(t.rate) / f64::from(t.scale)),
         };
         let first = movie.pos;
@@ -138,15 +188,162 @@ impl crate::VideoStream for MemoryMovie {
         self.movie.pos = self.first;
         self.movie.limits.clear();
         self.movie.limits.push(self.list);
+        self.movie.continuation = 0;
         self.movie.packets = 0;
         self.movie.decoder = None;
         Ok(())
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Codec {
+    Dib,
+    Rle4,
+    Rle8,
+    Mjpeg,
+    Video1,
+    Packed(PackedYuv),
+    I420,
+    Yv12,
+    Cinepak,
+    Wmv2,
+    Wmv3,
+    Wvc1,
+}
+impl Codec {
+    fn parse(t: &Track) -> Result<Self> {
+        let f = &t.format;
+        let code: [u8; 4] = f[16..20].try_into()?;
+        let bits = u16::from_le_bytes(f[14..16].try_into()?);
+        // BI_RGB is zero. Never route a typed, uncompressed DIB through
+        // Cinepak merely because it has no compression FourCC.
+        let code = if code == [0; 4] && (bits == 0 || t.handler.eq_ignore_ascii_case(b"cvid")) {
+            t.handler
+        } else {
+            code
+        };
+        Ok(match &code.map(|v| v.to_ascii_uppercase()) {
+            b"WMV2" => Self::Wmv2,
+            b"WMV3" => Self::Wmv3,
+            b"WVC1" => Self::Wvc1,
+            b"CVID" => Self::Cinepak,
+            b"MSVC" | b"CRAM" | b"WHAM" => Self::Video1,
+            b"YUY2" | b"YUYV" => Self::Packed(PackedYuv::Yuy2),
+            b"UYVY" => Self::Packed(PackedYuv::Uyvy),
+            b"I420" | b"IYUV" => Self::I420,
+            b"YV12" => Self::Yv12,
+            b"MJPG" | b"JPEG" | b"DMB1" => Self::Mjpeg,
+            [0, 0, 0, 0] | [3, 0, 0, 0] | b"DIB " | b"RGB " => Self::Dib,
+            [1, 0, 0, 0] | b"MRLE" if bits == 8 => Self::Rle8,
+            [2, 0, 0, 0] | b"MRLE" if bits == 4 => Self::Rle4,
+            _ => anyhow::bail!("unsupported AVI video codec {code:?}, {bits} bpp"),
+        })
+    }
+    fn name(self) -> &'static str {
+        match self {
+            Self::Dib => "dib",
+            Self::Rle4 => "rle4",
+            Self::Rle8 => "rle8",
+            Self::Mjpeg => "mjpeg",
+            Self::Video1 => "msvideo1",
+            Self::Packed(PackedYuv::Yuy2) => "yuy2",
+            Self::Packed(PackedYuv::Uyvy) => "uyvy",
+            Self::I420 => "i420",
+            Self::Yv12 => "yv12",
+            Self::Cinepak => "cinepak",
+            Self::Wmv2 => "wmv2",
+            Self::Wmv3 => "wmv3",
+            Self::Wvc1 => "wvc1",
+        }
+    }
+}
 enum Pictures {
+    Bitmap(Bitmap),
+    Packed(PackedYuv),
+    Planar { v_first: bool },
+    Mjpeg,
+    Wmv2(Box<wmv_decoder::Wmv2Decoder>),
     Wmv3(Box<wmv_decoder::Wmv3Decoder>),
+    Wvc1(Box<wmv_decoder::Wvc1Decoder>),
     Cinepak(CinepakRgba),
+}
+impl Pictures {
+    fn new(codec: Codec, f: &[u8], size: [u32; 2]) -> Result<Self> {
+        let [w, h] = size;
+        let extra = &f[40..];
+        Ok(match codec {
+            Codec::Dib => Self::Bitmap(Bitmap::new(f, size, Encoding::Dib)?),
+            Codec::Video1 => Self::Bitmap(Bitmap::new(f, size, Encoding::Video1)?),
+            Codec::Rle4 | Codec::Rle8 => Self::Bitmap(Bitmap::new(f, size, Encoding::Rle)?),
+            Codec::Packed(order) => Self::Packed(order),
+            Codec::I420 | Codec::Yv12 => Self::Planar {
+                v_first: codec == Codec::Yv12,
+            },
+            Codec::Mjpeg => Self::Mjpeg,
+            Codec::Wmv2 => Self::Wmv2(Box::new(wmv_decoder::Wmv2Decoder::new(w, h, extra))),
+            Codec::Wmv3 => Self::Wmv3(Box::new(wmv_decoder::Wmv3Decoder::new(w, h, extra)?)),
+            Codec::Wvc1 => Self::Wvc1(Box::new(wmv_decoder::Wvc1Decoder::new(w, h, extra)?)),
+            Codec::Cinepak => Self::Cinepak(CinepakRgba::new()),
+        })
+    }
+    fn decode(&mut self, bytes: Vec<u8>, size: [u32; 2], pts: i64) -> Result<Option<Vec<u8>>> {
+        let [w, h] = size;
+        let frame = match self {
+            Self::Bitmap(bitmap) => return Ok(Some(bitmap.decode(&bytes)?)),
+            Self::Packed(order) => {
+                let (width, height) = (w as usize, h as usize);
+                let stride = width.div_ceil(2) * 4;
+                ensure!(bytes.len() == height * stride, "AVI packed YUV packet size");
+                let mut rgba = Vec::with_capacity(width * height * 4);
+                for line in bytes.chunks_exact(stride) {
+                    for color in packed_yuv_to_rgb(line, width, 1, stride, *order) {
+                        let [_, r, g, b] = color.to_be_bytes();
+                        rgba.extend_from_slice(&[r, g, b, 255]);
+                    }
+                }
+                return Ok(Some(rgba));
+            }
+            Self::Planar { v_first } => {
+                let (width, height) = (w as usize, h as usize);
+                let y = width * height;
+                let cw = width.div_ceil(2);
+                let c = cw * height.div_ceil(2);
+                ensure!(bytes.len() == y + 2 * c, "AVI planar YUV packet size");
+                let (luma, uv) = bytes.split_at(y);
+                let (a, b) = uv.split_at(c);
+                let planes = if *v_first { [luma, b, a] } else { [luma, a, b] };
+                return Ok(Some(crate::i420::rgba(w, h, planes, [width, cw])?));
+            }
+            Self::Mjpeg => return Ok(Some(mjpeg(bytes, size)?)),
+            Self::Cinepak(dec) => {
+                let (width, height, pixels) = dec.decode(&bytes)?;
+                ensure!(
+                    [width, height] == size,
+                    "AVI Cinepak frame dimensions changed"
+                );
+                return Ok(Some(pixels));
+            }
+            Self::Wmv2(dec) => dec.decode_frame_owned(&bytes, false)?,
+            Self::Wmv3(dec) => dec.decode_frame_owned(&bytes, false, u32::try_from(pts)?)?,
+            Self::Wvc1(dec) => dec.decode_frame_owned(&bytes, false, u32::try_from(pts)?)?,
+        };
+        Ok(frame.map(|f| wmv_decoder::yuv420p_to_rgba_scaled(&f, w, h)))
+    }
+}
+
+// AVI MJPEG can omit the standard Huffman tables. The shared JPEG decoder
+// supplies missing tables when it sees an AVI1 APP0 marker. Keep custom DHTs.
+fn mjpeg(mut bytes: Vec<u8>, size: [u32; 2]) -> Result<Vec<u8>> {
+    ensure!(bytes.starts_with(&[0xff, 0xd8]), "missing AVI JPEG SOI");
+    if bytes.get(6..11) != Some(b"AVI1\0") {
+        drop(bytes.splice(2..2, *b"\xff\xe0\x00\x07AVI1\0"));
+    }
+    let img = crysirror_image::decode_standard(&bytes)?;
+    ensure!(
+        [img.width, img.height] == size,
+        "AVI MJPEG frame dimensions disagree with stream"
+    );
+    Ok(img.rgba)
 }
 
 impl<R: Read + Seek> Movie<R> {
@@ -157,10 +354,13 @@ impl<R: Read + Seek> Movie<R> {
             root.kind == *b"RIFF" && root.list_type(&mut reader)? == *b"AVI ",
             "AVI signature"
         );
-        ensure!(root.next == len, "unsupported multi-segment AVI");
+        let mut total_frames = None;
         let mut pos = 12;
         let mut tracks = Vec::new();
+        let mut header_chunks = 0usize;
         while pos < root.end {
+            header_chunks += 1;
+            ensure!(header_chunks <= 4096, "AVI header chunk budget");
             let c = Chunk::read(&mut reader, pos, root.end)?;
             pos = c.next;
             if c.kind != *b"LIST" {
@@ -174,11 +374,34 @@ impl<R: Read + Seek> Movie<R> {
                     );
                     let mut i = c.start + 4;
                     while i < c.end {
+                        header_chunks += 1;
+                        ensure!(header_chunks <= 4096, "AVI header chunk budget");
                         let st = Chunk::read(&mut reader, i, c.end)?;
                         i = st.next;
-                        if st.kind == *b"LIST" && st.list_type(&mut reader)? == *b"strl" {
+                        if st.kind != *b"LIST" {
+                            continue;
+                        }
+                        let kind = st.list_type(&mut reader)?;
+                        if kind == *b"odml" {
+                            let mut j = st.start + 4;
+                            while j < st.end {
+                                header_chunks += 1;
+                                ensure!(header_chunks <= 4096, "AVI header chunk budget");
+                                let item = Chunk::read(&mut reader, j, st.end)?;
+                                j = item.next;
+                                if item.kind == *b"dmlh" {
+                                    ensure!(
+                                        item.end - item.start >= 4,
+                                        "short OpenDML frame count"
+                                    );
+                                    let mut n = [0; 4];
+                                    reader.read_exact(&mut n)?;
+                                    total_frames = Some(u32::from_le_bytes(n));
+                                }
+                            }
+                        } else if kind == *b"strl" {
                             ensure!(tracks.len() < 100, "AVI stream count");
-                            tracks.push(Self::track(&mut reader, &st)?);
+                            tracks.push(Self::track(&mut reader, &st, &mut header_chunks)?);
                         }
                     }
                 }
@@ -188,24 +411,73 @@ impl<R: Read + Seek> Movie<R> {
                         .position(|t| t.kind == *b"vids")
                         .context("AVI video stream")?;
                     let audio = tracks.iter().position(|t| t.kind == *b"auds");
+                    let continuations = avix(&mut reader, root.next, len, &mut header_chunks)?;
+                    if !continuations.is_empty() {
+                        // strh can count only the first RIFF in OpenDML files.
+                        tracks[video].length = total_frames.unwrap_or(0);
+                    }
                     let t = &tracks[video];
                     ensure!(
                         t.format.len() >= 40 && t.rate != 0 && t.scale != 0,
                         "AVI video format"
                     );
-                    let [w, h] = [u32_at(&t.format, 4), u32_at(&t.format, 8)];
-                    crysirror_image::rgba_len(w, h)?;
-                    return Ok(Self {
+                    let codec = Codec::parse(t)?;
+                    let h = u32_at(&t.format, 8) as i32;
+                    let size = [u32_at(&t.format, 4), h.unsigned_abs()];
+                    let mut movie = Self {
+                        size,
+                        codec,
                         reader,
                         tracks,
                         video,
                         audio,
                         decoder: None,
+                        continuations,
+                        continuation: 0,
                         limits: vec![(c.end, c.next)],
                         pos: c.start + 4,
                         packets: 0,
                         samples: 0,
-                    });
+                    };
+                    // Old Cinepak files may omit the stream dimensions. Probe
+                    // the first non-empty picture without consuming it.
+                    if codec == Codec::Cinepak && size == [0, 0] {
+                        let mut budget = 4096usize;
+                        loop {
+                            let chunk = movie
+                                .packet(video, &[*b"dc", *b"db"], &mut || {
+                                    budget = budget.saturating_sub(1);
+                                    budget == 0
+                                })?
+                                .context("missing AVI Cinepak header within probe budget")?;
+                            if chunk.start == chunk.end {
+                                continue;
+                            }
+                            ensure!(chunk.end - chunk.start >= 10, "truncated AVI Cinepak frame");
+                            let mut header = [0; 10];
+                            movie.reader.seek(SeekFrom::Start(chunk.start))?;
+                            movie.reader.read_exact(&mut header)?;
+                            let frame = oxideav_cinepak::header::FrameHeader::parse(&header)
+                                .map_err(|e| anyhow::anyhow!("AVI Cinepak header: {e}"))?;
+                            movie.size = [frame.width.into(), frame.height.into()];
+                            movie.continuation = 0;
+                            movie.pos = c.start + 4;
+                            movie.limits = vec![(c.end, c.next)];
+                            break;
+                        }
+                    }
+                    crysirror_image::rgba_len(movie.size[0], movie.size[1])?;
+                    if matches!(
+                        codec,
+                        Codec::Dib | Codec::Video1 | Codec::Rle4 | Codec::Rle8
+                    ) {
+                        movie.decoder = Some(Pictures::new(
+                            codec,
+                            &movie.tracks[video].format,
+                            movie.size,
+                        )?);
+                    }
+                    return Ok(movie);
                 }
                 _ => {}
             }
@@ -213,11 +485,13 @@ impl<R: Read + Seek> Movie<R> {
         anyhow::bail!("AVI movie list missing")
     }
 
-    fn track(r: &mut R, list: &Chunk) -> Result<Track> {
+    fn track(r: &mut R, list: &Chunk, header_chunks: &mut usize) -> Result<Track> {
         let mut pos = list.start + 4;
         let mut head = Vec::new();
         let mut format = Vec::new();
         while pos < list.end {
+            *header_chunks += 1;
+            ensure!(*header_chunks <= 4096, "AVI header chunk budget");
             let c = Chunk::read(r, pos, list.end)?;
             pos = c.next;
             match &c.kind {
@@ -229,6 +503,7 @@ impl<R: Read + Seek> Movie<R> {
         ensure!(head.len() >= 36, "AVI stream header");
         Ok(Track {
             kind: head[..4].try_into()?,
+            handler: head[4..8].try_into()?,
             scale: u32_at(&head, 20),
             rate: u32_at(&head, 24),
             start: u32_at(&head, 28),
@@ -240,34 +515,35 @@ impl<R: Read + Seek> Movie<R> {
         let t = &self.tracks[self.video];
         let frame_ms = 1000. * f64::from(t.scale) / f64::from(t.rate);
         VideoMetadata {
-            size: [u32_at(&t.format, 4), u32_at(&t.format, 8)],
-            duration_ms: Some((frame_ms * f64::from(t.length)).round() as u64),
+            size: self.size,
+            duration_ms: (t.length != 0)
+                .then(|| (frame_ms * (f64::from(t.start) + f64::from(t.length))).round() as u64),
             frame_ms: Some(frame_ms),
         }
     }
     pub fn has_audio(&self) -> bool {
         self.audio.is_some()
     }
+    /// Video decoder selected from the AVI stream format at open.
     pub fn codec(&self) -> Result<&'static str> {
-        let fourcc = &self.tracks[self.video].format[16..20];
-        if fourcc.eq_ignore_ascii_case(b"WMV3") {
-            Ok("wmv3")
-        } else if fourcc == [0; 4] || fourcc.eq_ignore_ascii_case(b"cvid") {
-            Ok("cinepak")
-        } else {
-            anyhow::bail!(
-                "unsupported AVI video codec {:?}",
-                String::from_utf8_lossy(fourcc)
-            )
-        }
+        Ok(self.codec.name())
     }
     fn packet(
         &mut self,
         stream: usize,
         suffixes: &[[u8; 2]],
         cancelled: &mut impl FnMut() -> bool,
-    ) -> Result<Option<Vec<u8>>> {
-        while let Some(&(end, next)) = self.limits.last() {
+    ) -> Result<Option<Chunk>> {
+        loop {
+            if self.limits.is_empty() {
+                let Some(&(start, end)) = self.continuations.get(self.continuation) else {
+                    return Ok(None);
+                };
+                self.continuation += 1;
+                self.pos = start;
+                self.limits.push((end, end));
+            }
+            let &(end, next) = self.limits.last().unwrap();
             if cancelled() {
                 return Ok(None);
             }
@@ -287,52 +563,50 @@ impl<R: Read + Seek> Movie<R> {
             if c.kind[..2] == [(stream / 10) as u8 + b'0', (stream % 10) as u8 + b'0']
                 && suffixes.iter().any(|s| c.kind[2..] == *s)
             {
-                return Ok(Some(c.data(&mut self.reader, 32 << 20)?));
+                return Ok(Some(c));
             }
         }
-        Ok(None)
     }
 
     pub fn next_picture(
         &mut self,
         mut cancelled: impl FnMut() -> bool,
     ) -> Result<Option<VideoFrame>> {
-        if self.decoder.is_none() {
-            let f = &self.tracks[self.video].format;
-            self.decoder = Some(match self.codec()? {
-                "wmv3" => Pictures::Wmv3(Box::new(wmv_decoder::Wmv3Decoder::new(
-                    u32_at(f, 4),
-                    u32_at(f, 8),
-                    &f[40..],
-                )?)),
-                _ => Pictures::Cinepak(CinepakRgba::new()),
-            });
+        if cancelled() {
+            return Ok(None);
         }
-        while let Some(bytes) = self.packet(self.video, &[*b"dc", *b"db"], &mut cancelled)? {
-            let t = &self.tracks[self.video];
-            let pts_ms = i64::try_from(
-                (u128::from(self.packets) + u128::from(t.start)) * u128::from(t.scale) * 1000
-                    / u128::from(t.rate),
-            )?;
-            self.packets += 1;
-            if bytes.is_empty() {
+        if self.decoder.is_none() {
+            self.decoder = Some(Pictures::new(
+                self.codec,
+                &self.tracks[self.video].format,
+                self.size,
+            )?);
+        }
+        while let Some(c) = self.packet(self.video, &[*b"dc", *b"db", *b"pc"], &mut cancelled)? {
+            let decoder = self.decoder.as_mut().unwrap();
+            if &c.kind[2..] == b"pc" {
+                let Pictures::Bitmap(bitmap) = decoder else {
+                    anyhow::bail!("palette change on non-bitmap AVI")
+                };
+                bitmap.palette_change(&c.data(&mut self.reader, 1028)?)?;
                 continue;
             }
-            let (width, height, rgba) = match self.decoder.as_mut().unwrap() {
-                Pictures::Wmv3(dec) => {
-                    let Some(frame) =
-                        dec.decode_frame_owned(&bytes, false, u32::try_from(pts_ms)?)?
-                    else {
-                        continue;
-                    };
-                    (
-                        frame.width,
-                        frame.height,
-                        wmv_decoder::yuv420p_to_rgba_scaled(&frame, frame.width, frame.height),
-                    )
-                }
-                Pictures::Cinepak(dec) => dec.decode(&bytes)?,
+            let t = &self.tracks[self.video];
+            let rate = u128::from(t.rate);
+            let pts_ms = i64::try_from(
+                ((u128::from(self.packets) + u128::from(t.start)) * u128::from(t.scale) * 1000
+                    + rate / 2)
+                    / rate,
+            )?;
+            self.packets += 1;
+            if c.end == c.start {
+                continue;
+            }
+            let bytes = c.data(&mut self.reader, 64 << 20)?;
+            let Some(rgba) = decoder.decode(bytes, self.size, pts_ms)? else {
+                continue;
             };
+            let [width, height] = self.size;
             return Ok(Some(VideoFrame {
                 pts_ms,
                 width,
@@ -368,7 +642,8 @@ impl<R: Read + Seek> Movie<R> {
         } else {
             u64::try_from(u128::from(t.start) * u128::from(t.scale) * 1000 / u128::from(t.rate))?
         };
-        while let Some(bytes) = self.packet(index, &[*b"wb"], &mut cancelled)? {
+        while let Some(chunk) = self.packet(index, &[*b"wb"], &mut cancelled)? {
+            let bytes = chunk.data(&mut self.reader, 32 << 20)?;
             ensure!(
                 bytes.len() % (usize::from(channels) * usize::from(bits / 8)) == 0,
                 "misaligned AVI PCM packet"
