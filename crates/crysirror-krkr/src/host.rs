@@ -1143,6 +1143,7 @@ impl TjsHost for KrkrHost {
         self.pads.roots(out);
         self.fftgraph.roots(out);
         self.http.roots(out);
+        self.record.roots(out);
         if let Some(pending)=&self.province_load {out.push(crate::province::target(pending));}
         let ids = self.windows.keys()
             .chain(self.timers.keys())

@@ -738,6 +738,7 @@ impl KrkrVm {
             if !crate::edit_dialog::poll(self.rt.as_mut().unwrap(), h, self.client)? {
                 return Ok(false);
             }
+            if !crate::record_plugins::poll(self.rt.as_mut().unwrap())? {return Ok(false);}
             if !crate::save_struct::poll(self.rt.as_mut().unwrap())? {
                 return Ok(false);
             }

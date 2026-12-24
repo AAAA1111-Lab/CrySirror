@@ -8,6 +8,7 @@
 pub mod amv;
 pub mod avi;
 pub mod avi_writer;
+pub mod wmv_writer;
 pub mod cmv;
 pub mod mgv;
 pub mod imoavi;

@@ -6008,7 +6008,7 @@ impl MacroblockDecoder {
 // These tables match the conventional MPEG-4 Part 2 DC scale tables.
 // (They are also used by MSMPEG4/WMV1-family decoders.)
 #[inline(always)]
-fn wmv2_dc_scale(pquant: i32, is_luma: bool) -> i32 {
+pub fn wmv2_dc_scale(pquant: i32, is_luma: bool) -> i32 {
     // upstream: ff_wmv1_y_dc_scale_table / ff_wmv1_c_dc_scale_table (used for WMV1/WMV2).
     const Y: [i32; 32] = [
         0, 8, 8, 8, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13, 14, 14, 15, 15, 16, 16, 17, 17, 18,

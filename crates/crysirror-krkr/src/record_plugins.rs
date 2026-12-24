@@ -14,34 +14,55 @@
 //! so both fail visibly and are logged. `startWAV`/`stopWAV`/`closeWAV`
 //! without an opened device do nothing, as natively.
 //!
-//! videoEncoder encodes WMV through the Windows Media Format SDK. CrySirror
-//! has no WMV encoder, so `open` fails visibly (logged) instead of creating
-//! a file; properties keep their native defaults and `encodeVideoSample`
-//! without an open encoder raises the native `not opened`.
+//! videoEncoder (217f6057 Main.cpp) uses the shared intra-only WMV2
+//! encoder in place of the Windows WMV3 SDK. Every frame is a key frame.
+//! Only immutable pixels and the writer move to the recording worker.
 use crate::natives::{Rt, methods, object_arg, this_of, unsupported};
+use crysirror_tasks::{Task, TaskPool};
 use crysirror_tjs2::{
     Result, TjsError,
     runtime::{ObjectHandle, Variant},
 };
 use crysirror_video::avi_writer::DibAviWriter;
+use crysirror_video::wmv_writer::WmvWriter;
 use std::collections::BTreeMap;
 
 /// Open AVI recordings by layer handle: (file name, writer, last frame).
 #[derive(Default)]
 pub(crate) struct State {
+    wmv: BTreeMap<usize, (String, WmvWriter)>,
+    pool: Option<TaskPool>,
+    pending: Option<(ObjectHandle, String, Task<WmvWriter>)>,
     avi: BTreeMap<usize, (String, DibAviWriter, i64)>,
 }
 impl State {
+    pub(crate) fn roots(&self, out: &mut Vec<ObjectHandle>) {
+        if let Some((owner, _, _)) = &self.pending {
+            out.push(*owner);
+        }
+    }
     /// The native destructor closes the file; write what was recorded.
-    pub(crate) fn invalidate(&mut self, handle: usize, storage: Option<&crate::storage::Storage>, writes: &mut std::collections::VecDeque<Box<dyn crysirror_core::service::StorageWrite>>, log: &mut Vec<String>) {
-        let Some((name, writer, _)) = self.avi.remove(&handle) else { return };
+    pub(crate) fn invalidate(
+        &mut self,
+        handle: usize,
+        storage: Option<&crate::storage::Storage>,
+        writes: &mut std::collections::VecDeque<Box<dyn crysirror_core::service::StorageWrite>>,
+        log: &mut Vec<String>,
+    ) {
+        let (name, bytes) = if let Some((name, writer, _)) = self.avi.remove(&handle) {
+            (name, writer.finish())
+        } else if let Some((name, writer)) = self.wmv.remove(&handle) {
+            (name, writer.finish())
+        } else {
+            return;
+        };
         let job = storage
             .filter(|_| writes.len() < 64)
             .ok_or_else(|| anyhow::anyhow!("no storage write capacity"))
-            .and_then(|s| s.begin_write(&name, writer.finish().into()));
+            .and_then(|s| s.begin_write(&name, bytes.into()));
         match job {
             Ok(job) => writes.push_back(job),
-            Err(e) => log.push(format!("layerExAVI: {name} was not written: {e:#}")),
+            Err(e) => log.push(format!("recording: {name} was not written: {e:#}")),
         }
     }
 }
@@ -51,14 +72,23 @@ fn err(e: impl std::fmt::Display) -> TjsError {
 }
 
 fn close_avi(rt: &mut Rt, h: ObjectHandle) -> Result<()> {
-    let Some((name, writer, _)) = rt.host().record.avi.get(&h.0) else { return Ok(()) };
+    let Some((name, writer, _)) = rt.host().record.avi.get(&h.0) else {
+        return Ok(());
+    };
     if !rt.host().can_suspend {
-        return Err(unsupported("Layer.closeAVI in this callback", "a resumable atomic write"));
+        return Err(unsupported(
+            "Layer.closeAVI in this callback",
+            "a resumable atomic write",
+        ));
     }
     if rt.host().writes.len() >= 64 {
         return Err(TjsError::runtime("native write queue budget"));
     }
-    let job = rt.host().storage()?.begin_write(name, writer.finish().into()).map_err(err)?;
+    let job = rt
+        .host()
+        .storage()?
+        .begin_write(name, writer.finish().into())
+        .map_err(err)?;
     rt.host_mut().record.avi.remove(&h.0);
     rt.host_mut().writes.push_back(job);
     rt.request_suspend();
@@ -67,15 +97,26 @@ fn close_avi(rt: &mut Rt, h: ObjectHandle) -> Result<()> {
 
 fn open_avi(rt: &mut Rt, t: Option<ObjectHandle>, a: Vec<Variant>) -> Result<Variant> {
     let h = this_of(rt, t, "Layer.openAVI")?;
-    let name = a.first().ok_or_else(TjsError::bad_param_count)?.to_tjs_string()?;
-    let fps = a.get(1).ok_or_else(TjsError::bad_param_count)?.to_integer()?;
+    let name = a
+        .first()
+        .ok_or_else(TjsError::bad_param_count)?
+        .to_tjs_string()?;
+    let fps = a
+        .get(1)
+        .ok_or_else(TjsError::bad_param_count)?
+        .to_integer()?;
     let fps = u32::try_from(fps).map_err(|_| TjsError::runtime("AVIFileCreateStream"))?;
     let layer = rt.host().layer(h)?.clone();
     if crate::storage::overlay_path(&name).map_err(err)?.is_none() {
         return Err(TjsError::runtime(format!("{name}:can't open")));
     }
-    let writer = DibAviWriter::new(layer.image_width as u32, layer.image_height as u32, fps, Some("KIRIKIRI".into()))
-        .map_err(|_| TjsError::runtime("AVIFileCreateStream"))?;
+    let writer = DibAviWriter::new(
+        layer.image_width as u32,
+        layer.image_height as u32,
+        fps,
+        Some("KIRIKIRI".into()),
+    )
+    .map_err(|_| TjsError::runtime("AVIFileCreateStream"))?;
     close_avi(rt, h)?;
     rt.host_mut().record.avi.insert(h.0, (name, writer, -1));
     Ok(Variant::Void)
@@ -83,7 +124,10 @@ fn open_avi(rt: &mut Rt, t: Option<ObjectHandle>, a: Vec<Variant>) -> Result<Var
 
 fn record_avi(rt: &mut Rt, t: Option<ObjectHandle>, a: Vec<Variant>) -> Result<Variant> {
     let h = this_of(rt, t, "Layer.recordAVI")?;
-    let frame = a.first().ok_or_else(TjsError::bad_param_count)?.to_integer()?;
+    let frame = a
+        .first()
+        .ok_or_else(TjsError::bad_param_count)?
+        .to_integer()?;
     let Some((_, writer, last)) = rt.host().record.avi.get(&h.0) else {
         return Err(TjsError::runtime("AVI file not opened"));
     };
@@ -107,31 +151,49 @@ fn record_avi(rt: &mut Rt, t: Option<ObjectHandle>, a: Vec<Variant>) -> Result<V
         }
     }
     let (_, writer, last) = rt.host_mut().record.avi.get_mut(&h.0).unwrap();
-    writer.push(frame as u32, bgra).map_err(|e| TjsError::runtime(format!("AVIStreamWrite: {e}")))?;
+    writer
+        .push(frame as u32, bgra)
+        .map_err(|e| TjsError::runtime(format!("AVIStreamWrite: {e}")))?;
     *last = frame;
     Ok(Variant::Void)
 }
 
 fn declined(rt: &mut Rt, member: &str, capability: &str) -> TjsError {
-    rt.host_mut().log.push(format!("{member}: declined, the player does not provide {capability}"));
+    rt.host_mut().log.push(format!(
+        "{member}: declined, the player does not provide {capability}"
+    ));
     unsupported(member, capability)
 }
 
 pub(crate) fn install_layer_ex_avi(rt: &mut Rt) {
-    let Some(class) = rt.global_member("Layer").object_handle() else { return };
+    let Some(class) = rt.global_member("Layer").object_handle() else {
+        return;
+    };
     methods(
         rt,
         class,
         &[
             ("openAVI", open_avi),
-            ("openCompressedAVI", |rt, _, _| Err(declined(rt, "Layer.openCompressedAVI", "the system video compressor dialog"))),
+            ("openCompressedAVI", |rt, _, _| {
+                Err(declined(
+                    rt,
+                    "Layer.openCompressedAVI",
+                    "the system video compressor dialog",
+                ))
+            }),
             ("recordAVI", record_avi),
             ("closeAVI", |rt, t, _| {
                 let h = this_of(rt, t, "Layer.closeAVI")?;
                 close_avi(rt, h)?;
                 Ok(Variant::Void)
             }),
-            ("openWAV", |rt, _, _| Err(declined(rt, "Layer.openWAV", "audio input device recording"))),
+            ("openWAV", |rt, _, _| {
+                Err(declined(
+                    rt,
+                    "Layer.openWAV",
+                    "audio input device recording",
+                ))
+            }),
             ("startWAV", |_, _, _| Ok(Variant::Void)),
             ("stopWAV", |_, _, _| Ok(Variant::Void)),
             ("closeWAV", |_, _, _| Ok(Variant::Void)),
@@ -154,7 +216,11 @@ pub(crate) fn install_video_encoder(rt: &mut Rt) {
     }
     fn members(rt: &mut Rt, h: ObjectHandle) {
         for (name, default) in ENCODER_PROPERTIES {
-            rt.set_object_member(h, &format!("__videoEncoder_{name}"), Variant::Integer(default));
+            rt.set_object_member(
+                h,
+                &format!("__videoEncoder_{name}"),
+                Variant::Integer(default),
+            );
             rt.register_object_native_property(
                 h,
                 name,
@@ -166,7 +232,11 @@ pub(crate) fn install_video_encoder(rt: &mut Rt) {
                     let h = this_of(rt, t, name)?;
                     // NCB long properties: integer conversion of the value.
                     let v = v.to_integer()? as i32;
-                    rt.set_object_member(h, &format!("__videoEncoder_{name}"), Variant::Integer(i64::from(v)));
+                    rt.set_object_member(
+                        h,
+                        &format!("__videoEncoder_{name}"),
+                        Variant::Integer(i64::from(v)),
+                    );
                     Ok(())
                 },
             );
@@ -175,24 +245,13 @@ pub(crate) fn install_video_encoder(rt: &mut Rt) {
             rt,
             h,
             &[
-                ("open", |rt, _, a| {
-                    if a.is_empty() {
-                        return Err(TjsError::bad_param_count());
-                    }
-                    Err(declined(rt, "videoEncoder.open", "a WMV encoder"))
+                ("open", open_wmv),
+                ("close", |rt, t, _| {
+                    let h = this_of(rt, t, "videoEncoder.close")?;
+                    close_wmv(rt, h)?;
+                    Ok(Variant::Void)
                 }),
-                ("close", |_, _, _| Ok(Variant::Void)),
-                ("encodeVideoSample", |rt, _, a| {
-                    let Some(layer) = a.first() else { return Err(TjsError::bad_param_count()) };
-                    let is_layer = object_arg(layer).is_some_and(|o| {
-                        let o = rt.bound_this(o).unwrap_or(o);
-                        rt.object_class_infos(o).iter().any(|c| c == "Layer")
-                    });
-                    if !is_layer {
-                        return Err(TjsError::runtime("invalid type"));
-                    }
-                    Err(TjsError::runtime("not opened"))
-                }),
+                ("encodeVideoSample", encode_sample),
             ],
         );
     }
@@ -207,4 +266,109 @@ pub(crate) fn install_video_encoder(rt: &mut Rt) {
     });
     rt.add_object_class_info(class, "videoEncoder");
     rt.set_global_member("videoEncoder", Variant::Object(class));
+}
+
+fn close_wmv(rt: &mut Rt, h: ObjectHandle) -> Result<()> {
+    if !rt.host().record.wmv.contains_key(&h.0) {
+        return Ok(());
+    }
+    if !rt.host().can_suspend || rt.host().writes.len() >= 64 {
+        return Err(unsupported(
+            "videoEncoder.close",
+            "a resumable storage write",
+        ));
+    }
+    let storage = rt.host().storage()?;
+    let (name, writer) = rt.host().record.wmv.get(&h.0).unwrap();
+    let job = storage
+        .begin_write(name, writer.finish().into())
+        .map_err(err)?;
+    rt.host_mut().record.wmv.remove(&h.0);
+    rt.host_mut().writes.push_back(job);
+    rt.request_suspend();
+    Ok(())
+}
+fn open_wmv(rt: &mut Rt, t: Option<ObjectHandle>, args: Vec<Variant>) -> Result<Variant> {
+    let h = this_of(rt, t, "videoEncoder.open")?;
+    let name = args
+        .first()
+        .ok_or_else(TjsError::bad_param_count)?
+        .to_tjs_string()?;
+    close_wmv(rt, h)?;
+    let get = |key: &str| -> Result<u32> {
+        let n = rt
+            .object_member(h, &format!("__videoEncoder_{key}"))
+            .to_integer()?;
+        Ok(n.try_into().unwrap_or(0))
+    };
+    let writer = WmvWriter::new(
+        [get("videoWidth")?, get("videoHeight")?],
+        get("videoTimeRate")?,
+        get("videoTimeScale")?,
+        get("videoQuality")?,
+    );
+    let Ok(writer) = writer else {
+        return Ok(Variant::Integer(0));
+    };
+    if crate::storage::overlay_path(&name).map_err(err)?.is_none()
+        || rt.host().storage()?.asset_collision(&name)
+        || rt.host().record.wmv.len() >= 4
+    {
+        return Ok(Variant::Integer(0));
+    }
+    rt.host_mut().record.wmv.insert(h.0, (name, writer));
+    Ok(Variant::Integer(1))
+}
+fn encode_sample(rt: &mut Rt, t: Option<ObjectHandle>, args: Vec<Variant>) -> Result<Variant> {
+    let h = this_of(rt, t, "videoEncoder.encodeVideoSample")?;
+    let value = args.first().ok_or_else(TjsError::bad_param_count)?;
+    let layer = object_arg(value)
+        .filter(|&v| rt.host().layer(v).is_ok())
+        .ok_or_else(|| TjsError::runtime("invalid type"))?;
+    let size = rt
+        .host()
+        .record
+        .wmv
+        .get(&h.0)
+        .ok_or_else(|| TjsError::runtime("not opened"))?
+        .1
+        .size();
+    let l = rt.host().layer(layer)?;
+    if [l.image_width, l.image_height] != size.map(i64::from) {
+        return Err(TjsError::runtime("invalid layer size"));
+    }
+    if !rt.host().can_suspend || rt.host().record.pending.is_some() {
+        return Err(unsupported(
+            "encodeVideoSample",
+            "a resumable encoder worker",
+        ));
+    }
+    let (_, rgba) = crate::province_ex::pixels(rt, layer, "videoEncoder.encodeVideoSample")?;
+    let state = &mut rt.host_mut().record;
+    if state.pool.is_none() {
+        state.pool = Some(TaskPool::new("krkr.videoEncoder", 1, 1).map_err(err)?);
+    }
+    let permit = state.pool.as_ref().unwrap().reserve().map_err(err)?;
+    let (name, mut writer) = state.wmv.remove(&h.0).unwrap();
+    let task = permit
+        .spawn(move |cancel| {
+            cancel.check()?;
+            writer.push(&rgba)?;
+            Ok(writer)
+        })
+        .map_err(err)?;
+    state.pending = Some((h, name, task));
+    rt.request_suspend();
+    Ok(Variant::Void)
+}
+pub(crate) fn poll(rt: &mut Rt) -> anyhow::Result<bool> {
+    let state = &mut rt.host_mut().record;
+    if let Some((_, _, task)) = &mut state.pending {
+        let Some(writer) = task.try_take()? else {
+            return Ok(false);
+        };
+        let (h, name, _) = state.pending.take().unwrap();
+        state.wmv.insert(h.0, (name, writer));
+    }
+    Ok(true)
 }

@@ -350,3 +350,36 @@ fn krwic_saves_single_frame_gif_and_tiff_through_the_overlay() {
         assert_eq!(image.get_pixel(1,1).0,[17,51,85,255]);
     }
 }
+
+#[test]
+fn video_encoder_records_layer_frames_at_the_requested_time_base() {
+    let (_dir, mut rt) = fixture(r#"
+        Plugins.link("videoEncoder.dll");
+        var w=new Window(),l=new Layer(w,null),encoder=new videoEncoder();
+        encoder.videoWidth=32;encoder.videoHeight=16;
+        encoder.videoTimeScale=2;encoder.videoTimeRate=0;
+        if(encoder.open("savedata/no.wmv"))throw "zero fps";
+        encoder.videoTimeRate=50;
+        if(!encoder.open("savedata/test.wmv"))throw "open";
+        var caught=false;try{encoder.encodeVideoSample(l);}catch(e){caught=true;}
+        if(!caught)throw "accepted mismatched layer";
+        l.setImageSize(32,16);
+        l.fillRect(0,0,32,16,0xffff0000);encoder.encodeVideoSample(l);
+        l.fillRect(0,0,32,16,0xff0000ff);encoder.encodeVideoSample(l);
+        encoder.close();
+        if(!Storages.isExistentStorage("savedata/test.wmv"))throw "early resume";
+        Debug.message("wmv-ready");
+    "#);
+    finish(&mut rt, "wmv-ready");
+    let storage=rt.host.storage(ClientId(1)).unwrap();
+    let bytes=storage.read(&VfsPath::new(Mount::Save,"test.wmv").unwrap()).unwrap();
+    let mut pts=Vec::new();
+    crysirror_video::asf::decode_video(std::io::Cursor::new(bytes),||false,|f|{
+        assert_eq!((f.width,f.height),(32,16));
+        let channel=if pts.is_empty(){0}else{2};
+        assert!(f.rgba[channel]>240 && f.rgba[2-channel]<10);
+        pts.push(f.pts_ms);
+        Ok(true)
+    }).unwrap();
+    assert_eq!(pts,[0,40]);
+}

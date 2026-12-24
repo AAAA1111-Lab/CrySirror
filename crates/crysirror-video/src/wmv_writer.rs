@@ -1,0 +1,359 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Video-only ASF writer. WMV2 intra pictures use the same VLC tables, scan
+//! order, DC predictors and quantizer scales as the shared decoder. Every
+//! frame is independently decodable. No system codec, file or device access.
+use anyhow::{Result, ensure};
+use wmv_decoder::{
+    asf::{
+        GUID_ASF_DATA, GUID_ASF_HEADER, GUID_FILE_PROPERTIES, GUID_STREAM_PROPERTIES,
+        GUID_STREAM_TYPE_VIDEO,
+    },
+    decoder::{Wmv2DcPredBuffer, wmv2_dc_scale},
+    na_rl_tables::{FF_RL_BASES, FF_WMV1_SCANTABLE},
+    na_wmv2_tables::{FF_MSMP4_DC_TABLES, FF_MSMP4_MB_I_TABLE},
+};
+
+const PACKET: usize = 4096;
+const PAYLOAD: usize = PACKET - 28;
+const HEADER: usize = 30 + 104 + 133;
+const DATA_HEADER: usize = 50;
+const LIMIT: usize = 256 << 20;
+
+/// One bounded recording. The time base is scale/rate seconds per sample.
+pub struct WmvWriter {
+    size: [u32; 2],
+    rate: u32,
+    scale: u32,
+    q: i32,
+    frames: u64,
+    packets: Vec<u8>,
+}
+impl WmvWriter {
+    pub fn new(size: [u32; 2], rate: u32, scale: u32, quality: u32) -> Result<Self> {
+        let [w, h] = size;
+        ensure!(
+            w > 0 && h > 0 && w % 2 == 0 && h % 2 == 0 && w <= 4096 && h <= 4096,
+            "WMV2 requires even dimensions up to 4096"
+        );
+        ensure!(
+            rate > 0
+                && scale > 0
+                && rate <= scale.saturating_mul(1000)
+                && scale <= rate.saturating_mul(60),
+            "WMV time base"
+        );
+        ensure!(quality <= 100, "WMV quality");
+        Ok(Self {
+            size,
+            rate,
+            scale,
+            q: 2 + ((100 - quality) as i32 * 19 / 100),
+            frames: 0,
+            packets: Vec::new(),
+        })
+    }
+    pub fn size(&self) -> [u32; 2] {
+        self.size
+    }
+    fn time(&self, frame: u64) -> u64 {
+        ((u128::from(frame) * 10_000_000 * u128::from(self.scale)) / u128::from(self.rate)) as u64
+    }
+    /// Encode straight RGBA, top row first. Alpha is discarded.
+    pub fn push(&mut self, rgba: &[u8]) -> Result<()> {
+        let [w, h] = self.size;
+        ensure!(rgba.len() == w as usize * h as usize * 4, "WMV sample size");
+        let pts = self.time(self.frames) / 10000;
+        let end = self.time(self.frames + 1) / 10000;
+        ensure!(end <= u64::from(u32::MAX), "ASF duration");
+        let bytes = picture(rgba, w as usize, h as usize, self.q)?;
+        ensure!(
+            self.packets.len() + bytes.len().div_ceil(PAYLOAD) * PACKET <= LIMIT,
+            "WMV recording budget"
+        );
+        for (i, part) in bytes.chunks(PAYLOAD).enumerate() {
+            let p = &mut self.packets;
+            // No sequence field, 16-bit padding, single payload, 1-byte
+            // media object number, 4-byte offset, 8 bytes of replicated data.
+            p.extend([0x82, 0, 0, 0x10, 0x5d]);
+            let padding = PAYLOAD - part.len();
+            p.extend((padding as u16).to_le_bytes());
+            p.extend((pts as u32).to_le_bytes());
+            p.extend(((end - pts) as u16).to_le_bytes());
+            p.extend([0x81, self.frames as u8]);
+            p.extend(((i * PAYLOAD) as u32).to_le_bytes());
+            p.push(8);
+            p.extend((bytes.len() as u32).to_le_bytes());
+            p.extend((pts as u32).to_le_bytes());
+            p.extend(part);
+            p.resize(p.len() + padding, 0);
+        }
+        self.frames += 1;
+        Ok(())
+    }
+    /// Finalize file and stream properties after the last packet.
+    pub fn finish(&self) -> Vec<u8> {
+        let [w, h] = self.size;
+        let duration = self.time(self.frames);
+        let packets = (self.packets.len() / PACKET) as u64;
+        let len = HEADER + DATA_HEADER + self.packets.len();
+        let bitrate =
+            (self.packets.len() as u64 * 80_000_000 / duration.max(1)).min(u32::MAX as u64) as u32;
+        let mut v = Vec::with_capacity(len);
+        let file_id = *b"CrySirrorWMV2ASF";
+        v.extend(GUID_ASF_HEADER.0);
+        v.extend((HEADER as u64).to_le_bytes());
+        v.extend([2, 0, 0, 0, 1, 2]);
+        v.extend(GUID_FILE_PROPERTIES.0);
+        v.extend(104u64.to_le_bytes());
+        v.extend(file_id);
+        for n in [len as u64, 0, packets, duration, duration, 0] {
+            v.extend(n.to_le_bytes());
+        }
+        for n in [2u32, PACKET as u32, PACKET as u32, bitrate] {
+            v.extend(n.to_le_bytes());
+        }
+        v.extend(GUID_STREAM_PROPERTIES.0);
+        v.extend(133u64.to_le_bytes());
+        v.extend(GUID_STREAM_TYPE_VIDEO.0);
+        // ASF No Error Correction.
+        v.extend([
+            0x00, 0x57, 0xfb, 0x20, 0x55, 0x5b, 0xcf, 0x11, 0xa8, 0xfd, 0, 0x80, 0x5f, 0x5c, 0x44,
+            0x2b,
+        ]);
+        v.extend([0; 8]);
+        v.extend(55u32.to_le_bytes());
+        v.extend([0, 0, 0, 0, 1, 0, 0, 0, 0, 0]);
+        v.extend(w.to_le_bytes());
+        v.extend(h.to_le_bytes());
+        v.extend([2, 44, 0]);
+        v.extend(44u32.to_le_bytes());
+        v.extend(w.to_le_bytes());
+        v.extend(h.to_le_bytes());
+        v.extend([1, 0, 24, 0]);
+        v.extend(b"WMV2");
+        v.extend((w * h * 3).to_le_bytes());
+        v.extend([0; 16]);
+        // One slice, no loop filtering, adaptive transforms or per-MB VLC.
+        let fps = (self.rate / self.scale).clamp(1, 31);
+        let extra = (fps << 27) | ((bitrate / 1024).min(2047) << 16) | (1 << 7);
+        v.extend(extra.to_be_bytes());
+        debug_assert_eq!(v.len(), HEADER);
+        v.extend(GUID_ASF_DATA.0);
+        v.extend(((len - HEADER) as u64).to_le_bytes());
+        v.extend(file_id);
+        v.extend(packets.to_le_bytes());
+        v.extend([1, 1]);
+        v.extend_from_slice(&self.packets);
+        v
+    }
+}
+
+#[derive(Default)]
+struct Bits {
+    data: Vec<u8>,
+    bit: u8,
+    escape: bool,
+}
+impl Bits {
+    fn put(&mut self, v: u32, n: u8) {
+        for shift in (0..n).rev() {
+            if self.bit == 0 {
+                self.data.push(0);
+            }
+            *self.data.last_mut().unwrap() |= (((v >> shift) & 1) as u8) << (7 - self.bit);
+            self.bit = (self.bit + 1) % 8;
+        }
+    }
+    fn code(&mut self, (v, n): (u32, u8)) {
+        self.put(v, n)
+    }
+    fn coeff(&mut self, chroma: bool, run: u32, value: i32, last: bool, q: i32) {
+        let t = &FF_RL_BASES[if chroma { 3 } else { 0 }];
+        let range = if last { t.last..t.n } else { 0..t.last };
+        let level = value.unsigned_abs();
+        if let Some(i) = range
+            .into_iter()
+            .find(|&i| u32::from(t.run[i]) == run && u32::from(t.level[i]) == level)
+        {
+            self.code(t.vlc[i]);
+            self.put((value < 0) as u32, 1);
+        } else {
+            // Escape 3 explicitly codes a run, sign and magnitude. Widths
+            // appear only once per picture and cover every subsequent escape.
+            self.code(t.vlc[t.n]);
+            self.put(0, 2);
+            self.put(last as u32, 1);
+            if !self.escape {
+                self.put(0, if q < 8 { 4 } else { 6 });
+                self.put(3, 2);
+                self.escape = true;
+            }
+            self.put(run, 6);
+            self.put((value < 0) as u32, 1);
+            self.put(level.min(255), 8);
+        }
+    }
+}
+fn dct(block: &mut [i32; 64], q: i32, scale: i32) {
+    static BASIS: std::sync::LazyLock<[[f32; 8]; 8]> = std::sync::LazyLock::new(|| {
+        std::array::from_fn(|k| {
+            std::array::from_fn(|x| {
+                if k == 0 {
+                    std::f32::consts::FRAC_1_SQRT_2 / 2.
+                } else {
+                    (std::f32::consts::PI * (2 * x + 1) as f32 * k as f32 / 16.).cos() / 2.
+                }
+            })
+        })
+    });
+    if block.iter().all(|x| *x == block[0]) {
+        block[0] = (block[0] * 8 + scale / 2) / scale;
+        block[1..].fill(0);
+        return;
+    }
+    let mut tmp = [[0f32; 8]; 8];
+    for y in 0..8 {
+        for u in 0..8 {
+            tmp[y][u] = (0..8).map(|x| block[y * 8 + x] as f32 * BASIS[u][x]).sum();
+        }
+    }
+    for v in 0..8 {
+        for u in 0..8 {
+            let f: f32 = (0..8).map(|y| tmp[y][u] * BASIS[v][y]).sum();
+            let i = v * 8 + u;
+            block[i] = if i == 0 {
+                (f / scale as f32).round() as i32
+            } else {
+                let a = ((f.abs() - ((q - 1) | 1) as f32) / (2 * q) as f32)
+                    .round()
+                    .clamp(0., 255.) as i32;
+                if f < 0. { -a } else { a }
+            };
+        }
+    }
+}
+fn picture(rgba: &[u8], w: usize, h: usize, q: i32) -> Result<Vec<u8>> {
+    let (mw, mh) = (w.div_ceil(16), h.div_ceil(16));
+    let mut dc = Wmv2DcPredBuffer::new(mw, mh);
+    let stride = mw * 2 + 1;
+    let mut coded = vec![false; stride * (mh * 2 + 1)];
+    let mut bits = Bits::default();
+    bits.put(0, 8);
+    bits.put(q as u32, 5);
+    bits.put(0, 3);
+    for my in 0..mh {
+        for mx in 0..mw {
+            let mut blocks = [[0i32; 64]; 6];
+            for y in 0..16 {
+                for x in 0..16 {
+                    let i = ((my * 16 + y).min(h - 1) * w + (mx * 16 + x).min(w - 1)) * 4;
+                    let (r, g, b) = (
+                        i32::from(rgba[i]),
+                        i32::from(rgba[i + 1]),
+                        i32::from(rgba[i + 2]),
+                    );
+                    blocks[y / 8 * 2 + x / 8][y % 8 * 8 + x % 8] =
+                        16 + ((66 * r + 129 * g + 25 * b + 128) >> 8);
+                    let c = y / 2 * 8 + x / 2;
+                    blocks[4][c] += -38 * r - 74 * g + 112 * b;
+                    blocks[5][c] += 112 * r - 94 * g - 18 * b;
+                }
+            }
+            let mut pattern = 0;
+            let mut ends = [0; 6];
+            let scan = &FF_WMV1_SCANTABLE[1];
+            for (j, b) in blocks.iter_mut().enumerate() {
+                if j >= 4 {
+                    for x in b.iter_mut() {
+                        *x = 128 + ((*x + 512) >> 10);
+                    }
+                }
+                let scale = wmv2_dc_scale(q, j < 4);
+                dct(b, q, scale);
+                let pred = dc.predict(my, mx, j, scale).0;
+                dc.store(my, mx, j, b[0] * scale);
+                b[0] -= pred;
+                ends[j] = scan.iter().rposition(|&i| b[i] != 0).unwrap_or(0);
+                let mut flag = ends[j] != 0;
+                if j < 4 {
+                    let p = (my * 2 + j / 2 + 1) * stride + mx * 2 + j % 2 + 1;
+                    coded[p] = flag;
+                    flag ^= if coded[p - stride - 1] == coded[p - stride] {
+                        coded[p - 1]
+                    } else {
+                        coded[p - stride]
+                    };
+                }
+                pattern = pattern * 2 + usize::from(flag);
+            }
+            bits.code(FF_MSMP4_MB_I_TABLE[pattern]);
+            bits.put(0, 1);
+            for (j, b) in blocks.iter().enumerate() {
+                let n = b[0].unsigned_abs();
+                bits.code(FF_MSMP4_DC_TABLES[0][usize::from(j >= 4)][n.min(119) as usize]);
+                if n >= 119 {
+                    bits.put(n, 8);
+                }
+                if n != 0 {
+                    bits.put(u32::from(b[0] < 0), 1);
+                }
+                let mut run = 0;
+                for k in 1..=ends[j] {
+                    let v = b[scan[k]];
+                    if v == 0 {
+                        run += 1;
+                    } else {
+                        bits.coeff(j >= 4, run, v, k == ends[j], q);
+                        run = 0;
+                    }
+                }
+            }
+            ensure!(bits.data.len() <= 32 << 20, "WMV picture size limit");
+        }
+    }
+    Ok(bits.data)
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn wmv2_roundtrip_timing_gradients_and_fragmented_frames() {
+        let mut writer = WmvWriter::new([128, 96], 30000, 1001, 95).unwrap();
+        for n in 0..3 {
+            let mut rgba = Vec::new();
+            for y in 0..96 {
+                for x in 0..128 {
+                    let v = if n == 2 {
+                        ((x * 937 + y * 1337 + x * y * 59) % 256) as u8
+                    } else {
+                        (x * 2) as u8
+                    };
+                    rgba.extend([v, v, v, 255]);
+                }
+            }
+            writer.push(&rgba).unwrap();
+        }
+        let out = writer.finish();
+        let mut times = Vec::new();
+        crate::asf::decode_video(
+            std::io::Cursor::new(out),
+            || false,
+            |f| {
+                assert_eq!([f.width, f.height], [128, 96]);
+                if times.len() < 2 {
+                    for x in 0..128 {
+                        assert!(
+                            (i32::from(f.rgba[x * 4]) - 2 * x as i32).abs() <= 6,
+                            "x={x} got {}",
+                            f.rgba[x * 4]
+                        );
+                    }
+                }
+                times.push(f.pts_ms);
+                Ok(true)
+            },
+        )
+        .unwrap();
+        assert_eq!(times, [0, 33, 66]);
+    }
+}

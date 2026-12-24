@@ -896,7 +896,7 @@ impl Storage {
         self.files.begin_write_atomic(&path, data).map_err(err)
     }
     /// Whether a write of this logical name would shadow an existing asset.
-    fn asset_collision(&self, name: &str) -> bool {
+    pub(crate) fn asset_collision(&self, name: &str) -> bool {
         // savedata/ is a virtual mount, even if the installation also has a
         // savedata folder. Check what the overlay can actually shadow: a file
         // at its relative path (e.g. savedata/startup.tjs -> startup.tjs).
