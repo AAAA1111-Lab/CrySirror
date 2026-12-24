@@ -20,6 +20,16 @@ font styles, compound and outset pens, hatch styles after `DiagonalCross`, aniso
 multi-image draws, `Image.RotateFlip`, metafile recording, `saveImage` and `getColorRegionRects`;
 layerExVector letter spacing and text wrapping.
 
+The [plug-in contract](../../KIRIKIRI.md#plug-in-compatibility) lists the
+supported members. Remaining limitations include compressed AVI and WMV3,
+sample-by-sample DSP parameter ramps, non-flat PSD adjustment stacks,
+PackinOne temporary files, live script object proxies, additional OLE classes,
+Steam and DMM online services, native window hooks, arbitrary dialog templates,
+modal popups and resourceRW icon and version helpers.
+
+Wamsoft modules without a binding include `clipfile`, `krkreffekseer`, `krkrgles`,
+`krkrlive2d`, `krkrlivliv`, `krkrthreepp`, `kzgpu` and `richtext`.
+
 <!-- vndb:begin -->
 
 ## Unverified games (4,707)

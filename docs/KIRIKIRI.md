@@ -132,7 +132,14 @@ before startup scripts, in filename order.
 | `KAGParserEx.dll` | Extended KAG parser and tag-list access. | Supports the tag-list interface used by the scenario parser. |
 | `KAGParserExb.dll` | Exb multiline tags, parameter macros, ordered tag names and native parser checkpoints. | Attribute-name macros, script access to the alias dictionary and saves with aliases are unavailable. |
 | `prmi.tpm` | The reviewed XP3-only module is registered after the shared archive reader verifies its rotating Adler-XOR profile. | The native Windows module supplies no TJS methods. The launcher checks the reviewed module revision. |
-| `ExtKAGParser.dll` | Extended scenarios with `while`, local dictionaries, multiline commands and parameter macros. Native save restore can relocate a saved return line within ten lines when `fuzzyReturn` is enabled. | `enableNP` expands blank paragraphs through the ordinary macro path and survives native saves. Alternate return-error storage is unavailable. |
+| `ExtKAGParser.dll` | Extended scenarios with `while`, local dictionaries, multiline commands and parameter macros. Native save restore can relocate a saved return line within ten lines when `fuzzyReturn` is enabled. `enableNP` expands blank paragraphs through the ordinary macro path and survives native saves. | Alternate return-error storage is unavailable. |
+| `sqlite3.dll` | `Sqlite`, `SqliteStatement` and `SqliteThread` with parameter binding, row callbacks, transactions and cancellable worker batches. | Non-Wasm. The connection uses an in-memory snapshot with scoped persistence. Extension loading, attaching external databases and arbitrary filesystem access are unavailable. |
+| `xmlhttprequest.dll` | Synchronous and asynchronous HTTP requests, response headers, text, bytes and explicit `executeCallback` dispatch. | Only authorized origins. |
+| `httpserv.dll` | `SimpleHTTPServer` dispatches requests on the owner thread. Responses can contain text, binary data, scoped files or redirects. | Granted IPv4 loopback port only. One request per connection. |
+| `javascript.dll` | Per-session Boa context with `Scripts.execJS`, `execStorageJS` and global function calls. | `jsglobal` exposes snapshots. Live object proxies and debugger integration are unavailable. |
+| `squirrel.dll` | `Scripts.execSQ`, `loadSQ`, `callSQ`, storage variants and `SQFunction` via the shared Squirrel VM. | Native threads, debugger, registration and VM snapshots are unavailable. |
+| `win32ole.dll`, `oleclass.dll` | `WIN32OLE` and `Scripts.createOleClass` support Scripting.Dictionary, ADODB.Stream and Microsoft/MSXML2 XMLHTTP. | Portable implementations only. Text streams read the whole text. ActiveX has no embedded native UI. |
+| `resourceRW.dll` | `ResourceReader` enumerates PE types, names and languages and reads text, octets and files. `ResourceWriter` stages changes until close. | Repacking requires an unsigned image with a dedicated non-executable `.rsrc` and enough existing space. Icon and version helper classes are unavailable. |
 | `ScriptsEx.dll` | Script reflection and structure helpers. | — |
 | `json.dll` | JSON parsing, serialization, loading and saving; Japanese game-script extensions. | Plain values, arrays and dictionaries; callable/cyclic objects are not serializable. |
 | `toml.dll` | Loading and decoding TOML documents. | `Scripts.tomlDecodeFromStorage`. |
@@ -159,18 +166,24 @@ before startup scripts, in filename order.
 | `shrinkCopy.dll` | `shrinkCopy` area-average reduction and `shrinkCopyFast` integer reduction. | — |
 | `layerStwCopy.dll` | `stitchWrappedCopy` wrapped row copies. | — |
 | `GlitchEffect.dll` | `glitchCopy` and `doGlitch` block/line displacement with channel splitting. The `glitch` transition (rows switch to the new image as it progresses), `fadeglitch` (one image glitches while fading to or from `color`; `nofade` keeps colours) and `loopglitch` (finishes at its first update without drawing, as natively). | Without `seed`, and in transitions, the pattern differs from run to run, as natively. `fadeglitch` with `fadein` needs a source layer. Transition sources must match the destination size. |
-| `PackinOne.dll` | The bundled members listed for the plug-ins above, data-pack and octet storage functions, `Layer.fetchImageSize`, `System.waitForAppLock` and `System.setDpiAwareness`. `SliceLayer` and its loader. `System.commandExecute` runs nothing and reports `status` `"failed"`. | Temporary-file helpers are unavailable. |
+| `PackinOne.dll` | The bundled members listed for the plug-ins above, data-pack and octet storage functions including flag 1 keyed digests, `Layer.fetchImageSize`, `System.waitForAppLock` and `System.setDpiAwareness`. `SliceLayer` and its loader. `System.commandExecute` runs nothing and reports `status` `"failed"`. | Temporary-file helpers are unavailable. |
 | `textrender.dll` | `TextRenderBase`, styled text layout, ruby, width measurement and rendering callbacks. | — |
 | `addFont.dll` | Registering fonts supplied with the game. | — |
 | `msdfrender.dll` | `makeGlyphSDF`, `makeGlyphMSDF`, `makeBitmapFromProvince`, `operateGlyphToProvince`, `getAscentHeight`, `copyGlyphByColorTable` and `Scripts.makeColorTable`. | None known. |
 | `psbfile.dll` | PSBFile/PSBValue access and `psb://` image resources. | Does not enable every animation format that uses a PSB container. |
-| `psd.dll` | `PSD` documents: layer pixels, masks, names, types, blend modes, groups, guides, slices and layer comps; `psd://` layer images for `Layer.loadImages`. | Adjustment layers, layer effects and smart objects load as their stored pixels, not re-rendered. |
+| `psd.dll` | `PSD` documents: layer pixels, masks, names, types, blend modes, groups, guides, slices and layer comps; `psd://` layer images for `Layer.loadImages`. `getBlend` crops a merged preview or composites flat normal RGB layers with masks, invert, threshold, posterize, levels and legacy brightness/contrast. | Adjustment layers have no standalone pixel image. Other adjustments, effects and smart objects need a stored preview. |
 
 ### Movies, animation and sound
 
 | Plug-in | Available features | Restrictions |
 | --- | --- | --- |
 | `fftgraph.dll` | Fire and LCD spectrum graphs from playing audio, with peak hold and decay. | Source decoding and rasterization run on shared workers. |
+| `krwic.dll` | GIF, ICO and TIFF input and single-frame GIF/TIFF output through shared image codecs. | No system WIC plug-in discovery. |
+| `tftSave.dll` | Save and read pre-rendered fonts, edit origin and advance fields, and use single-character `drawGlyph`, `renderGlyph` and `setGlyphInfo`. | BMP scalar values. Glyphs use the authorized font face and resident layer alpha or a 65-level coverage octet. Windows charset fallback is unavailable. |
+| `krdstheora.dll` | Ogg Theora playback through VideoOverlay. | Uses the shared decoder. |
+| `layerExAVI.dll` | Uncompressed bottom-up AVI and capture of one raw PCM interval with the WAV methods. | Capture requires a host grant. No RIFF header or compressed AVI codec chooser. |
+| `videoEncoder.dll` | Worker-based `open`, `encodeVideoSample` and `close` to an ASF file. | WMV2 intra frames. Native WMV3 encoding is unavailable. |
+| `flashPlayer.dll` | Shared Ruffle player with open, clear, timeline control, layer drawing, frame callbacks, input and PCM output. | Requires the desktop Flash feature. Separate `krflash.dll` objects are unavailable. |
 | `krmovie.dll` | VideoOverlay movie playback. | Playback depends on the movie's supported container and codecs. |
 | `extNagano.dll` | `zoomfade` with centered scaling and a byte-domain dissolve. | On the WGSL renderer. `zoom1` defaults to 100% and `zoom2` to 200%. |
 | `krglhwebp.dll` | WebP loading through the shared image decoder. | WebP save modes are unavailable. |
@@ -178,24 +191,28 @@ before startup scripts, in filename order.
 | `DrawDeviceD2Dm.dll` | Presents an additional primary layer through `viewState`. Supports destination rectangles, window zoom, visibility, opacity and layer-manager order. | Rectangle mode 0. The shared renderer controls texture filtering. Exchanging an additional view root during a transition is unsupported. |
 | `DrawDeviceForSteam.dll` | `DrawDeviceForSteam` presents through the shared retained-layer renderer. | Steam API state is handled separately by `krkrsteam.dll`. |
 | `AlphaMovie.dll` | AJPM alpha-video playback. | Other alpha-video layouts are not implied. |
-| `layerExMovie.dll` | RGB movies rendered into layers, looping and playback status. | Side-by-side alpha and resized-image modes are unavailable. |
+| `layerExMovie.dll` | RGB movies, looping, playback status and `openMovie(name, true)` with color on the left and blue-channel opacity on the right. | Resizing the destination does not rescale the movie. |
 | `motionplayer.dll`, `motionplayer_nod3d.dll`, `emoteplayer.dll` (M2 Motion) | M2 motion resources and layer attachment; `play` with `PlayFlagForce`, `PlayFlagChain`, `PlayFlagAsCan` and `PlayFlagStealth`; several `metadata.timelineControl` timelines at once (main and difference, `TimelinePlayFlagParallel`/`TimelinePlayFlagDifference`), `setTimelineBlendRatio`, `fadeInTimeline`/`fadeOutTimeline` and the timeline and variable queries; `EmotePlayer.setVariable` transitions (time in 1/60 s frames, E-mote easing); hair, bust and parts physics with `startWind`/`stopWind`, `setOuterForce` and the physics scales; `maskMode` alpha (continuous mask coverage) or stencil (0.5 cutoff). | `PlayFlagJoin`, the `outline` edge, nested or mixed inside/outside mask chains, stencil wipes, `initPhysics` rules, `serialize`/`unserialize` and per-layer action tags are unavailable. |
 | `wuvorbis.dll` | Vorbis playback and seeking. | Native gain, ReplayGain and PCM-format command-line overrides are unavailable. |
 | `wumsadp.dll` | Microsoft ADPCM WAVE playback through the shared decoder. | Other ADPCM formats are not implied. |
 | `kropus.dll` | Opus playback and seeking. | Native gain and PCM-format command-line overrides are unavailable. |
 | `wvdecoder.dll` | `WaveSoundData.F32` and `WaveSoundData.S16`: `open`, `close`, `getSample`, `setSample`, `channels`, `frequency`, `samples`, `totalTime`, `format`, `foreach`, `getLipSync`, `makeThumbnail`, `save` and `rawdata` (an opaque token for `OscLoop`). | Sounds longer than 16 Mi frames do not open. |
 | `wumultitrack.dll` | `.mtrk` (`dir/a|b|ID.mtrk` track files, or a TAB list of `name, path, flag`) and `.mchx` (`channel`, `source`, `track`, `volume` over one multichannel source) multi-track music, each track an independently gained stem of one voice. `setMultiTrackMask(id, tracks, gain, time)` fades tracks linearly; `setDelayMultiTrackMask(id, positions, [tracks, gain, …], time)` waits for the first listed sample position; `rebindMultiTrackID`, `multiTrackOpenCallbacks` (called with id, storage, track count, names and aliases) and the gain-callback functions. | `.mchx` output is mono or stereo, and Opus sources must be mono or stereo. WaveSoundBuffer `filters` cannot be combined with multi-track music. |
-| `gamepad.dll` | `GamepadPort`. | No controllers are reported. |
-| `wfBasicEffect.dll` | `WaveSoundBuffer.DelayEffect`, `StkFreeVerb`, `GraphicEqualizer`, `GainLimit`, `MathAbs`/`MathConstAdd`/`MathConstMul`, `RingModulation` and `Vocoder` filters with the `Osc*` carrier generators (sine, noise, Blit/BlitSaw/BlitSquare, modulate, mix, filter, const), including the `extend` tail after the sound ends (the voice effects of `voiceeffect.tjs`). | Filters apply when the sound opens; changing a sound's filters after `open` and before `play` is an error. `OscLoop` needs `wvdecoder.dll`. Unseeded `OscNoise` uses a fixed seed. |
-| `wfTypicalDSP.dll` | `WaveSoundBuffer.WaveDSPFilter`: RBJ, Butterworth, Chebyshev I/II, Elliptic, Bessel, Legendre and custom pole/zero designs, all four filter structures, `setParams` and `getParamInfo`. | As above; parameter changes while a sound plays take effect at its next `open`, without the gradual 1024-sample change. |
+| `gamepad.dll` | `GamepadPort` samples up to four host controllers at initialize and update. | Normalized ID, axes and buttons only. No rumble. |
+| `wfBasicEffect.dll` | `WaveSoundBuffer.DelayEffect`, `StkFreeVerb`, `GraphicEqualizer`, `GainLimit`, `MathAbs`/`MathConstAdd`/`MathConstMul`, `RingModulation` and `Vocoder` filters with the `Osc*` carrier generators (sine, noise, Blit/BlitSaw/BlitSquare, modulate, mix, filter, const), including the `extend` tail after the sound ends (the voice effects of `voiceeffect.tjs`). | Changed filters are prepared on a worker before play or during playback, with the current cursor retained. `OscLoop` needs `wvdecoder.dll`. Unseeded `OscNoise` uses a fixed seed. |
+| `wfTypicalDSP.dll` | `WaveSoundBuffer.WaveDSPFilter`: RBJ, Butterworth, Chebyshev I/II, Elliptic, Bessel, Legendre and custom pole/zero designs, all four filter structures, `setParams` and `getParamInfo`. | Live changes replace the prepared sound at the current cursor. The native 1024-sample interpolation is unavailable. |
 
 ### Transitions and windows
 
 | Plug-in | Available features | Restrictions |
 | --- | --- | --- |
+| `messenger.dll`, `msgreceiver.dll` | Send and post messages, copy-data events, registration and stored window identifiers. | Only windows in the same session participate. |
+| `windowExProgress.dll` | Progress widgets with message updates and cancellation. | Uses the host event loop. |
+| `clipboardEx.dll`, `clipboardExFixAsText.dll` | Presenter Unicode text, per-client TJS and bitmap snapshots, format queries and watcher notifications. | Private formats stay in the current client. |
+| `krkrsteam.dll`, `dmmcloud.dll` | Offline startup and service detection. | No Steamworks or DMM cloud provider. |
 | `menu.dll` | Menu bars and menu items. | Synchronous modal popup calls are unavailable. |
 | `win32dialog.dll` | Message boxes and modal text-edit templates, including initialization, command callbacks, edit text, OK and Cancel. The script receives the chosen button ID. | The supported template has one editable field, a caption or label, OK and Cancel, and optionally a third push button. |
-| `extrans.dll`, `extNagano.dll` | `crossfade` and `universal` rule-image transitions. | Other named transition methods are unavailable. |
+| `extrans.dll`, `extNagano.dll` | `wave`, `mosaic`, `turn`, `rotatezoom`, `rotatevanish`, `rotateswap`, `ripple` and the Nagano `scanline`, `rgbfade`, `spin` effects. | Requires a renderer with scanline support. |
 | `kaichoTrans.dll` | `blur` and `dim` transitions. | — |
 | `k2compat.dll` | `Window.TouchMouse` forwarding of touch handlers to mouse handlers and a hidden `System.ModelessOwnerWindow`. | The engine itself raises no touch events. |
 | `windowEx.dll` | Window geometry, game-window cursor-position queries, constants and script helpers. | Win32 message hooks and HWND-only window actions are unavailable. |
@@ -208,6 +225,12 @@ A DLL being present in the game folder does not add that functionality.
 The player uses the game's normal startup scripts and disables the optional
 Windows developer console by default. You do not need to extract XP3 archives
 or write a bootstrap project.
+
+Desktop networking and capture are opt-in. Grant outgoing HTTP origins with
+`--allow-http-origin`. The independent `--allow-loopback-http-port 0` grant
+allows an ephemeral port on `127.0.0.1`. A nonzero grant selects a specific
+port. For recording, `--audio-capture-file` supplies a replay source and
+`--allow-audio-capture` grants access to the capture device.
 
 For installed-game launches, the selected game directory is published as virtual
 media labelled with the executable's stem. `Storages.searchCD` can find this

@@ -27520,6 +27520,12 @@
           "doc": "Centered zoom of the old and new subtrees with a byte-domain dissolve.",
           "name": "zoom_fade",
           "rust_type": "outgoing_percent: u32, incoming_percent: u32"
+        },
+        {
+          "default": null,
+          "doc": "A divisible scanline program (wave, mosaic, turn, rotate, ripple, row slide, channel fade, column spin) evaluated into a per-frame integer table over the destination root rectangle.",
+          "name": "scanline",
+          "rust_type": "program: ScanlineProgram"
         }
       ],
       "name": "SubtreeTransitionEffect",
@@ -28210,6 +28216,12 @@
         },
         {
           "default": null,
+          "doc": "Decode colour in the left half and alpha from the blue channel of the right half of each picture (KiriKiri layerExMovie alpha movies). Geometry is half the encoded width.",
+          "name": "PlaySideAlpha",
+          "rust_type": "id: u32, asset: String, looping: bool, audio: bool, gain: f32"
+        },
+        {
+          "default": null,
           "doc": "",
           "name": "Stop",
           "rust_type": "id: u32"
@@ -28353,6 +28365,12 @@
           "default": false,
           "doc": "Top colour/bottom green-channel alpha packed pictures. Disabled by default; applies before publication and survives seek/loop/restart.",
           "name": "packed_alpha",
+          "rust_type": "bool"
+        },
+        {
+          "default": false,
+          "doc": "Left colour/right blue-channel alpha pictures; exclusive with `packed_alpha`.",
+          "name": "side_alpha",
           "rust_type": "bool"
         },
         {
@@ -31906,7 +31924,7 @@
       "used_by": "UiEvent.widget client/local identity"
     }
   ],
-  "fingerprint": "34ad7e6f29287421",
+  "fingerprint": "2bd100b1c8baf788",
   "generated_by": "crysirror-engine api_doc (tests/api_docs.rs)",
   "globals": [
     {
