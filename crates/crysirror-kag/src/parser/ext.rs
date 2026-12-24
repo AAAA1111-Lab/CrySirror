@@ -33,12 +33,12 @@ impl Default for ExtState {
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct WhileFrame {
-    offset: usize,
-    macro_stack: Vec<ExpansionFrame>,
-    macro_params: Vec<Attribute>,
-    conditions: Vec<ConditionFrame>,
-    expression: String,
-    each: String,
+    pub(super) offset: usize,
+    pub(super) macro_stack: Vec<ExpansionFrame>,
+    pub(super) macro_params: Vec<Attribute>,
+    pub(super) conditions: Vec<ConditionFrame>,
+    pub(super) expression: String,
+    pub(super) each: String,
 }
 
 impl KagParser {

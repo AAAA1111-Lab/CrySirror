@@ -634,7 +634,30 @@ fn ext_original_call_macro_save_roundtrips_typed_values_and_label_rewind() {
         if(names.join('|')!='callee|inner-after|outer-after|done'||parser.callStackDepth!=0||parser.localVariablesDepth!=1)throw new Exception('native restored continuation '+names.join('|'));
         delete parser.onScenarioLoaded;
         parser.loadScenario('while.ks');parser.getNextTag();
-        var failed=false;try{parser.store();}catch(e){failed=e.message.indexOf('while-loop')>=0;}if(!failed)throw new Exception('unknown active while save must fail');
+        var loopSave=parser.store();
+        if(loopSave.whileStack.count!=1 || loopSave.WhileLevelExp!="true" ||
+           loopSave.whileStack[0].WhileLevelExp!="" || loopSave.IfLevel!=1 ||
+           loopSave.IfLevelExecutedStack!="")throw "while checkpoint";
+        parser.clear();
+        parser.restore(loopSave);
+        if(parser.localVariablesDepth!=1 || parser.whileStackDepth!=0 || parser.getNextTag().name!="loop" ||
+           parser.whileStackDepth!=1)throw "label loop reentry";
+        parser.clear();
+        global.loopIndex=0;
+        parser.loadScenario("loop-call.ks");
+        if(parser.getNextTag().name!="callee")throw "loop call";
+        var nested=parser.store();
+        if(nested.whileStack.count!=3 || nested.callStack[0].WhileStackDepth!=3 ||
+           nested.whileStack[1].WhileLevelExp!="global.loopIndex<2" ||
+           nested.whileStack[2].WhileLevelExp!="true")throw "nested checkpoint";
+        parser.clear();
+        parser.restore(nested);
+        var visits=0;
+        while((tag=parser.getNextTag())!==void) {
+            if(tag.name=="callee")visits++;
+            if(visits>2)throw "unbounded caller loop";
+        }
+        if(visits!=2 || global.loopIndex!=2 || parser.whileStackDepth!=0)throw "loop return";
         Debug.message('native-active-save-complete');
     "#,
     );
@@ -650,7 +673,13 @@ fn ext_original_call_macro_save_roundtrips_typed_values_and_label_rewind() {
     .unwrap();
     std::fs::write(
         dir.path().join("assets/while.ks"),
-        "[while exp=true][item name=loop][endwhile]",
+        "[pushlocalvar value=inner][while exp=true][item name=loop][endwhile][poplocalvar]",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("assets/loop-call.ks"),
+        r#"*begin
+[while exp="global.loopIndex<2" each="global.loopIndex++"][if exp=true][while exp=true][call storage=callee.ks target=*save][break][endwhile][endif][endwhile]"#,
     )
     .unwrap();
     for _ in 0..100 {

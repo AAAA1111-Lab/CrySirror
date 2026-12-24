@@ -515,10 +515,8 @@ pub(super) fn install(rt: &mut Rt) {
     }
 }
 
-/// Original-format saves at a native quiescent boundary. Active native loop,
-/// macro/call line buffers are rejected until their original dictionaries map.
+/// Original dictionaries retain caller loops and macro line buffers.
 pub(super) fn capture(rt: &mut Rt, owner: ObjectHandle, p: &KagParser) -> Result<Variant> {
-    p.native_ext_control().map_err(error)?;
     let value = crate::kag_save::capture(rt, p)?;
     let h = value.object_handle().unwrap();
     let d = copy_struct(rt, member(rt, owner, "__kag_pmacros")?)?;
@@ -533,9 +531,6 @@ pub(super) fn capture(rt: &mut Rt, owner: ObjectHandle, p: &KagParser) -> Result
     rt.set_object_member(h, "LocalVariables", Variant::Object(a));
     rt.set_object_member(h, "IgnoreCR", Variant::Integer(p.ignore_cr() as i64));
     rt.set_object_member(h, "EnableNP", Variant::Integer(p.enable_np() as i64));
-    for key in ["WhileLevelExp", "WhileLevelEach"] {
-        rt.set_object_member(h, key, Variant::String(String::new()));
-    }
     super::extended_save::augment(rt, h, owner, p)?;
     Ok(value)
 }
@@ -575,7 +570,7 @@ pub(super) fn restore_values(
         .array_elements(source)
         .ok_or_else(|| error("ExtKAGParser LocalVariables must be array"))?
         .to_vec();
-    if values.is_empty() || values.len() > 1024 || values.len() != parser.local_variables_depth() {
+    if values.is_empty() || values.len() > 1024 || values.len() < parser.local_variables_depth() {
         return Err(error("native Ext saved local stack count mismatch"));
     }
     if values.iter().any(|value| value.object_handle().is_none()) {
@@ -585,7 +580,7 @@ pub(super) fn restore_values(
     let locals = rt.array_elements(cloned).unwrap().to_vec();
     let a = member(rt, owner, "__kag_locals")?;
     rt.array_clear(a);
-    for local in locals {
+    for local in locals.into_iter().take(parser.local_variables_depth()) {
         rt.array_push(a, local);
     }
     restore_parameter_macros(rt, owner, data, parser)

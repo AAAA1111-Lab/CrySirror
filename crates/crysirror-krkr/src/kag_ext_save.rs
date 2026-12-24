@@ -1,7 +1,9 @@
 //! Original ExtKAGParser dictionary layout, including suspended call/macro
 //! buffers and typed argument/local dictionaries. No private save appendix.
 use super::*;
-use crysirror_kag::{NativeCall, NativeExtControl, NativePosition};
+use crysirror_kag::{
+    Krkr2ConditionState, NativeCall, NativeExtControl, NativeLoop, NativePosition,
+};
 
 fn put(rt: &mut Rt, h: ObjectHandle, name: &str, value: Variant) {
     rt.set_object_member(h, name, value);
@@ -38,7 +40,7 @@ fn object(value: &Variant) -> Result<ObjectHandle> {
         .object_handle()
         .ok_or_else(|| error("native Ext save dictionary required"))
 }
-fn position(rt: &Rt, h: ObjectHandle) -> Result<NativePosition> {
+fn position(rt: &Rt, h: ObjectHandle, conditions: Krkr2ConditionState) -> Result<NativePosition> {
     Ok(NativePosition {
         storage: text(rt, h, "storage")?,
         label: text(rt, h, "label")?,
@@ -47,7 +49,7 @@ fn position(rt: &Rt, h: ObjectHandle) -> Result<NativePosition> {
         line_buffer: text(rt, h, "lineBuffer")?,
         position: number(rt, h, "pos", 4 * 1024 * 1024)?,
         using_buffer: rt.object_member(h, "lineBufferUsing").is_truthy(),
-        conditions: crate::kag_save::read_conditions(rt, h)?,
+        conditions,
     })
 }
 fn write_position(rt: &mut Rt, h: ObjectHandle, p: &NativePosition, full: bool) {
@@ -77,6 +79,102 @@ fn write_position(rt: &mut Rt, h: ObjectHandle, p: &NativePosition, full: bool) 
         );
         put(rt, h, "IfLevel", Variant::Integer(p.conditions.if_level));
     }
+}
+fn write_loop_level(rt: &mut Rt, h: ObjectHandle, previous: Option<&NativeLoop>) {
+    for (key, value) in [
+        ("WhileLevelExp", previous.map(|v| v.expression.as_str())),
+        ("WhileLevelEach", previous.map(|v| v.each.as_str())),
+    ] {
+        put(
+            rt,
+            h,
+            key,
+            Variant::String(value.unwrap_or_default().to_owned()),
+        );
+    }
+}
+
+fn write_loops(
+    rt: &mut Rt,
+    owner: ObjectHandle,
+    level: ObjectHandle,
+    position: &NativePosition,
+    rows: &[NativeLoop],
+    out: &mut Vec<Variant>,
+) -> Result<()> {
+    let mut conditions = position.conditions.clone();
+    if conditions.if_level > 128 {
+        return Err(error("native Ext condition depth"));
+    }
+    for row in rows.iter().rev() {
+        let index = row.position.conditions.if_level as usize;
+        if index >= conditions.exclude_level_stack.len() {
+            return Err(error("native Ext loop condition depth"));
+        }
+        conditions.exclude_level_stack.remove(index);
+        conditions.if_level_executed_stack.remove(index);
+    }
+    crate::kag_save::conditions(rt, owner, &conditions);
+    let mut previous = None;
+    for checkpoint in rows {
+        let item = rt.alloc_dictionary_object();
+        write_position(rt, item, &checkpoint.position, false);
+        write_loop_level(rt, item, previous);
+        previous = Some(checkpoint);
+        out.push(Variant::Object(item));
+    }
+    write_loop_level(rt, level, previous);
+    Ok(())
+}
+
+fn read_loops(
+    rt: &Rt,
+    owner: ObjectHandle,
+    level: ObjectHandle,
+    rows: &[Variant],
+) -> Result<(Vec<NativeLoop>, Krkr2ConditionState)> {
+    if rows.is_empty() {
+        if !text(rt, level, "WhileLevelExp")?.is_empty()
+            || !text(rt, level, "WhileLevelEach")?.is_empty()
+        {
+            return Err(error("native Ext orphan loop level"));
+        }
+        return Ok((Vec::new(), crate::kag_save::read_conditions(rt, owner)?));
+    }
+    if rows.len() > 128 {
+        return Err(error("native Ext loop depth"));
+    }
+    let mut loops = Vec::new();
+    let mut depths = Vec::new();
+    let mut previous = object(&rows[0])?;
+    if !text(rt, previous, "WhileLevelExp")?.is_empty()
+        || !text(rt, previous, "WhileLevelEach")?.is_empty()
+    {
+        return Err(error("native Ext loop base"));
+    }
+    for index in 0..rows.len() {
+        let next = match rows.get(index + 1) {
+            Some(v) => object(v)?,
+            None => level,
+        };
+        let depth = number(rt, previous, "IfLevel", 128)?;
+        let exclude = rt.object_member(previous, "ExcludeLevel").to_integer()?;
+        depths.push((depth, exclude));
+        let conditions = Krkr2ConditionState {
+            if_level: depth as i64,
+            exclude_level: exclude,
+            exclude_level_stack: vec![],
+            if_level_executed_stack: vec![],
+        };
+        loops.push(NativeLoop {
+            position: position(rt, previous, conditions)?,
+            expression: text(rt, next, "WhileLevelExp")?,
+            each: text(rt, next, "WhileLevelEach")?,
+        });
+        previous = next;
+    }
+    let state = crysirror_kag::krkr_store::read_conditions_with_loops(rt, owner, &depths)?;
+    Ok((loops, state))
 }
 pub(super) fn augment(
     rt: &mut Rt,
@@ -116,20 +214,29 @@ pub(super) fn augment(
         if p.is_exb() {
             continue;
         }
-        put(rt, row, "WhileStackDepth", Variant::Integer(call.while_depth as i64));
-        put(rt, row, "LocalVariablesCount", Variant::Integer(call.local_count as i64));
+        put(
+            rt,
+            row,
+            "WhileStackDepth",
+            Variant::Integer(call.while_depth as i64),
+        );
+        put(
+            rt,
+            row,
+            "LocalVariablesCount",
+            Variant::Integer(call.local_count as i64),
+        );
         // Native PushCallStack pushes this while sentinel before recording
         // its stack depth, even when no while loop is active.
         let sentinel = rt.alloc_dictionary_object();
         write_position(rt, sentinel, &call.position, false);
-        for key in ["WhileLevelExp", "WhileLevelEach"] {
-            put(rt, sentinel, key, Variant::String(String::new()));
-        }
+        write_loops(rt, row, sentinel, &call.position, &call.loops, &mut whiles)?;
         whiles.push(Variant::Object(sentinel));
     }
     let calls = rt.alloc_array_object(calls);
     put(rt, h, "callStack", Variant::Object(calls));
     if !p.is_exb() {
+        write_loops(rt, h, h, &control.current, &control.loops, &mut whiles)?;
         let whiles = rt.alloc_array_object(whiles);
         put(rt, h, "whileStack", Variant::Object(whiles));
     }
@@ -173,23 +280,20 @@ pub(super) fn augment(
 }
 fn decode(rt: &Rt, h: ObjectHandle, exb: bool) -> Result<(NativeExtControl, Vec<Vec<Attribute>>)> {
     let rows = array(rt, h, "callStack", 128)?;
-    let loops = if exb { Vec::new() } else { array(rt, h, "whileStack", 128)? };
-    if !exb && (rows.len() != loops.len()
-        || !text(rt, h, "WhileLevelExp")?.is_empty()
-        || !text(rt, h, "WhileLevelEach")?.is_empty())
-    {
-        return Err(unsupported(
-            "ExtKAGParser.restore",
-            "active original while-loop save mapping",
-        ));
-    }
+    let loops = if exb {
+        Vec::new()
+    } else {
+        array(rt, h, "whileStack", 1024)?
+    };
+    let mut start = 0;
     let mut calls = Vec::new();
     for (index, row) in rows.iter().enumerate() {
         let row = object(row)?;
-        let p = position(rt, row)?;
         if exb {
+            let p = position(rt, row, crate::kag_save::read_conditions(rt, row)?)?;
             calls.push(NativeCall {
                 position: p,
+                loops: Vec::new(),
                 macro_base: number(rt, row, "macroArgStackBase", 1024)?,
                 macro_depth: number(rt, row, "macroArgStackDepth", 1024)?,
                 while_depth: index + 1,
@@ -197,9 +301,14 @@ fn decode(rt: &Rt, h: ObjectHandle, exb: bool) -> Result<(NativeExtControl, Vec<
             });
             continue;
         }
-        let sentinel = object(&loops[index])?;
-        // A genuine active while row is not interchangeable with a call's
-        // sentinel. Reject it instead of clearing loops to make a save load.
+        let depth = number(rt, row, "WhileStackDepth", 1024)?;
+        if depth <= start || depth > loops.len() {
+            return Err(error("native Ext call loop bounds"));
+        }
+        let sentinel = object(&loops[depth - 1])?;
+        let (checkpoints, conditions) = read_loops(rt, row, sentinel, &loops[start..depth - 1])?;
+        let p = position(rt, row, conditions)?;
+        start = depth;
         for (key, value) in [
             ("storage", p.storage.as_str()),
             ("label", p.label.as_str()),
@@ -207,10 +316,7 @@ fn decode(rt: &Rt, h: ObjectHandle, exb: bool) -> Result<(NativeExtControl, Vec<
             ("lineBuffer", p.line_buffer.as_str()),
         ] {
             if text(rt, sentinel, key)? != value {
-                return Err(unsupported(
-                    "ExtKAGParser.restore",
-                    "active original while-loop checkpoint",
-                ));
+                return Err(error("native Ext call/while sentinel mismatch"));
             }
         }
         for (key, value) in [
@@ -222,23 +328,25 @@ fn decode(rt: &Rt, h: ObjectHandle, exb: bool) -> Result<(NativeExtControl, Vec<
                 return Err(error("native Ext call/while sentinel mismatch"));
             }
         }
-        if !text(rt, sentinel, "WhileLevelExp")?.is_empty()
-            || !text(rt, sentinel, "WhileLevelEach")?.is_empty()
-        {
-            return Err(unsupported(
-                "ExtKAGParser.restore",
-                "active original while-loop checkpoint",
-            ));
-        }
         calls.push(NativeCall {
+            loops: checkpoints,
             position: p,
             macro_base: number(rt, row, "macroArgStackBase", 1024)?,
             macro_depth: number(rt, row, "macroArgStackDepth", 1024)?,
-            while_depth: number(rt, row, "WhileStackDepth", 128)?,
+            while_depth: depth,
             local_count: number(rt, row, "LocalVariablesCount", 1024)?,
         });
     }
-    let local_count = if exb { 1 } else { array(rt, h, "LocalVariables", 1024)?.len() };
+    let local_count = if exb {
+        1
+    } else {
+        array(rt, h, "LocalVariables", 1024)?.len()
+    };
+    let (current_loops, conditions) = if exb {
+        (Vec::new(), crate::kag_save::read_conditions(rt, h)?)
+    } else {
+        read_loops(rt, h, h, &loops[start..])?
+    };
     let current = NativePosition {
         storage: text(rt, h, "storageName")?,
         label: text(rt, h, "curLabel")?,
@@ -247,7 +355,7 @@ fn decode(rt: &Rt, h: ObjectHandle, exb: bool) -> Result<(NativeExtControl, Vec<
         line_buffer: text(rt, h, "lineBuffer")?,
         position: number(rt, h, "curPos", 4 * 1024 * 1024)?,
         using_buffer: rt.object_member(h, "lineBufferUsing").is_truthy(),
-        conditions: crate::kag_save::read_conditions(rt, h)?,
+        conditions,
     };
     let args = array(rt, h, "macroArgs", 1024)?
         .iter()
@@ -260,19 +368,20 @@ fn decode(rt: &Rt, h: ObjectHandle, exb: bool) -> Result<(NativeExtControl, Vec<
             }
         })
         .collect::<Result<Vec<_>>>()?;
-    let control = NativeExtControl {
+    let mut control = NativeExtControl {
+        loops: current_loops,
         current,
         calls,
         macro_base: number(rt, h, "macroArgStackBase", 1024)?,
         macro_depth: number(rt, h, "macroArgStackDepth", 1024)?,
         local_count,
     };
-    if control.local_count != control.calls.last().map_or(1, |call| call.local_count) {
-        return Err(unsupported(
-            "ExtKAGParser.restore",
-            "current label-local scope rewind mapping",
-        ));
+    // LoadScenario pops local scopes created since the latest call.
+    let retained = control.calls.last().map_or(1, |call| call.local_count);
+    if retained > control.local_count {
+        return Err(error("native Ext caller local count exceeds saved stack"));
     }
+    control.local_count = retained;
     Ok((control, args))
 }
 pub(super) fn restore(
@@ -311,7 +420,8 @@ pub(super) fn restore(
         staged.restore_native_ext_control(control.clone(), args.clone(), macros.clone())?;
         extended::restore_values(host.rt, host.owner, data, &mut staged, multiline, numeric)
             .map_err(|e| host.wrap(e))?;
-        extended::restore_saved_arguments(host.rt, host.owner, data, exb).map_err(|e| host.wrap(e))?;
+        extended::restore_saved_arguments(host.rt, host.owner, data, exb)
+            .map_err(|e| host.wrap(e))?;
         staged.reload_native_scenario_with(
             control.current.storage.clone(),
             args.last().cloned().unwrap_or_default(),

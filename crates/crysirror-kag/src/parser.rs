@@ -9,7 +9,7 @@ use crate::{
 mod ext;
 mod native_save;
 use ext::{ExtState, WhileFrame};
-pub use native_save::{NativeCall, NativeExtControl, NativePosition};
+pub use native_save::{NativeCall, NativeExtControl, NativeLoop, NativePosition};
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum DebugLevel {
