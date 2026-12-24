@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! wamsoft/clipfile 9db86ce9f750e0beeffc7538bd063d08047f8b50.
-//! Storage is read-only. Structural and tile edits are unsupported.
+//! clip:// media remain read-only. Writers publish isolated document copies.
 use super::*;
-use crysirror_image::clip::Document;
+use crysirror_image::clip::{Change, Document};
 use crysirror_tjs2::runtime::{StorageAction, StorageRequest};
 pub(super) struct Open {
     domain: Option<String>,
@@ -57,6 +57,14 @@ fn set(rt: &mut Rt, h: H, domain: Option<String>, result: anyhow::Result<Documen
     Ok(())
 }
 fn call(rt: &mut Rt, h: H, a: Vec<V>, op: &str) -> Result<V> {
+    if op == "setSeed" {
+        rt.set_object_member(
+            h,
+            "__clip_seed",
+            V::Integer(arg(&a, 0)?.to_integer()? as u32 as i64),
+        );
+        return Ok(V::Void);
+    }
     match op {
         "clearData" => {
             rt.host_mut().visuals.clips.remove(&h.0);
@@ -99,6 +107,74 @@ fn call(rt: &mut Rt, h: H, a: Vec<V>, op: &str) -> Result<V> {
         .get(&h.0)
         .ok_or_else(|| err("CLIP document not loaded"))?;
     let d = open.doc.clone();
+    if matches!(
+        op,
+        "setPixels" | "addLayer" | "deleteLayer" | "dropThumbnail" | "resizeCanvas"
+    ) {
+        let edits = open.edits.clone();
+        let seed = match rt.object_member(h, "__clip_seed") {
+            V::Integer(n) => n as u64,
+            _ => 0x9e3779b97f4a7c15u64 ^ h.0 as u64,
+        };
+        let integer = |i| arg(&a, i)?.to_integer();
+        let change = match op {
+            "setPixels" => Change::Pixels(
+                integer(0)?,
+                crate::province_ex::pixels(rt, obj(&a, 1)?, "CLIP pixels")?,
+            ),
+            "addLayer" => Change::Add {
+                name: text(&a, 0)?,
+                template: integer(1)?,
+                pixels: match a.get(2) {
+                    None | Some(V::Void | V::Null) => None,
+                    _ => Some(crate::province_ex::pixels(rt, obj(&a, 2)?, "CLIP layer")?),
+                },
+                after: a.get(3).map(V::to_integer).transpose()?.unwrap_or(-1),
+                parent: a.get(4).map(V::to_integer).transpose()?.unwrap_or(0),
+            },
+            "deleteLayer" => Change::Delete(integer(0)?),
+            "dropThumbnail" => Change::DropThumbnail(integer(0)?),
+            _ => Change::Resize(
+                [
+                    integer(0)?.try_into().map_err(err)?,
+                    integer(1)?.try_into().map_err(err)?,
+                ],
+                if a.len() > 2 { num(&a, 2)? } else { 0. },
+            ),
+        };
+        return submit(rt, h, move |cancel| {
+            cancel.check()?;
+            let result = (|| -> anyhow::Result<_> {
+                let doc = if edits.is_empty() {
+                    d
+                } else {
+                    Arc::new(Document::parse(d.edit(&edits, None)?.into())?)
+                };
+                doc.change(change, seed, &|| cancel.check())
+            })();
+            cancel.check()?;
+            Ok(Box::new(move |rt: &mut Rt, h: H| {
+                let (n, message) = match result {
+                    Ok((doc, n, seed)) => {
+                        let f = rt
+                            .host_mut()
+                            .visuals
+                            .clips
+                            .get_mut(&h.0)
+                            .ok_or_else(|| err("CLIP closed"))?;
+                        f.doc = Arc::new(doc);
+                        f.edits.clear();
+                        rt.set_object_member(h, "__clip_seed", V::Integer(seed as i64));
+                        (n, String::new())
+                    }
+                    Err(e) => (0, e.to_string()),
+                };
+                rt.set_object_member(h, "error", V::String(message));
+                rt.set_resume_value(V::Integer(n));
+                Ok(())
+            }))
+        });
+    }
     if op == "save" {
         let output = text(&a, 0)?;
         let changes = open.edits.clone();
@@ -138,13 +214,22 @@ fn call(rt: &mut Rt, h: H, a: Vec<V>, op: &str) -> Result<V> {
             return Err(err("unknown CLIP layer id"));
         }
         let mut changes = vec![];
-        for k in ["name", "visibility", "opacity", "composite", "clipping"] {
+        for k in [
+            "name",
+            "visibility",
+            "opacity",
+            "composite",
+            "clipping",
+            "folder",
+        ] {
             let v = rt.object_member(attrs, k);
             if matches!(v, V::Void) {
                 continue;
             }
             let n = if k == "name" {
                 v.to_tjs_string()?
+            } else if k == "visibility" {
+                i64::from(v.is_truthy()).to_string()
             } else {
                 v.to_integer()?.to_string()
             };
@@ -347,6 +432,12 @@ pub(crate) fn install(rt: &mut Rt) -> Result<()> {
                     "clearData",
                     "setCanvasPreview",
                     "setLayerAttr",
+                    "setPixels",
+                    "addLayer",
+                    "deleteLayer",
+                    "dropThumbnail",
+                    "resizeCanvas",
+                    "setSeed",
                 ]
             };
             for &op in ops {
@@ -401,6 +492,61 @@ pub(crate) fn install(rt: &mut Rt) -> Result<()> {
             {
                 rt.set_object_member(ctor, k, V::Integer(i as i64));
             }
+        } else {
+            for (n, name) in [
+                "normal",
+                "darken",
+                "multiply",
+                "color_burn",
+                "linear_burn",
+                "subtract",
+                "darker_color",
+                "lighten",
+                "screen",
+                "color_dodge",
+                "dodge_glow",
+                "add",
+                "add_glow",
+                "lighter_color",
+                "overlay",
+                "soft_light",
+                "hard_light",
+                "vivid_light",
+                "linear_light",
+                "pin_light",
+                "hard_mix",
+                "difference",
+                "exclusion",
+                "hue",
+                "saturation",
+                "color",
+                "luminosity",
+            ]
+            .into_iter()
+            .enumerate()
+            .chain([(30, "pass_through"), (36, "divide")])
+            {
+                rt.set_object_member(ctor, format!("composite_{name}"), V::Integer(n as i64));
+            }
+            rt.register_object_native(ctor, "validate", move |rt: &mut Rt, _, a: Vec<V>| {
+                let path = text(&a, 0)?;
+                let data = match rt.read_storage_binary(&path, "") {
+                    Ok(b) => b,
+                    Err(e) => return Ok(array(rt, [V::String(e.to_string())])),
+                };
+                submit(rt, ctor, move |cancel| {
+                    cancel.check()?;
+                    let issues = Document::parse(data.into())
+                        .and_then(|doc| doc.problems(&|| cancel.check()))
+                        .unwrap_or_else(|e| vec![e.to_string()]);
+                    cancel.check()?;
+                    Ok(Box::new(move |rt: &mut Rt, _: H| {
+                        let values = array(rt, issues.into_iter().map(V::String));
+                        rt.set_resume_value(values);
+                        Ok(())
+                    }))
+                })
+            });
         }
         rt.add_object_class_info(ctor, class);
         rt.set_global_member(class, V::Object(ctor));

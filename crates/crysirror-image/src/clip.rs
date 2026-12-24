@@ -3,6 +3,8 @@
 //! 322a273c0e059d1dee9132af78289efa12a59522 (clipfile.cpp, CLIP_FORMAT.md).
 //! Layer indices are bottom-up postorder and the synthetic root is excluded.
 mod adjust;
+mod write;
+pub use write::{Change, Pixels};
 use crate::{ImageSurface, rgba_len};
 use anyhow::{Context, Result, bail, ensure};
 use rusqlite::{Connection, MAIN_DB, OptionalExtension, limits::Limit};
@@ -228,8 +230,9 @@ impl Document {
             let range = id
                 .as_ref()
                 .filter(|s| !s.is_empty())
-                .map(|k| exts.get(k).context("missing CLIP external id"))
-                .transpose()?;
+                // Offscreen rows may reserve a key without physical tiles
+                // after resizing or when a lower mip is generated lazily.
+                .and_then(|k| exts.get(k));
             let p = plane(&attr, range)?;
             budget = budget
                 .checked_sub(p.blocks.len() * std::mem::size_of::<Range<usize>>())
@@ -559,12 +562,7 @@ impl Document {
         }
         Ok(())
     }
-    /// Edit an isolated copy of the metadata database and retain pixel chunks.
-    pub fn edit(
-        &self,
-        updates: &[(i64, String, String)],
-        preview: Option<(&[u8], u32, u32)>,
-    ) -> Result<Vec<u8>> {
+    fn editable(&self) -> Result<Connection> {
         let c = database(&self.source[self.db.clone()], false)?;
         ensure!(
             c.query_row(
@@ -574,6 +572,16 @@ impl Document {
             )? == 0,
             "unsupported active CLIP schema"
         );
+        c.execute_batch("PRAGMA max_page_count=16384;")?;
+        Ok(c)
+    }
+    /// Edit an isolated copy of the metadata database and retain pixel chunks.
+    pub fn edit(
+        &self,
+        updates: &[(i64, String, String)],
+        preview: Option<(&[u8], u32, u32)>,
+    ) -> Result<Vec<u8>> {
+        let c = self.editable()?;
         for (id, k, v) in updates {
             let col = match k.as_str() {
                 "name" => "LayerName",
@@ -581,18 +589,28 @@ impl Document {
                 "opacity" => "LayerOpacity",
                 "composite" => "LayerComposite",
                 "clipping" => "LayerClip",
+                "folder" => "LayerFolder",
                 _ => bail!("unknown layer attribute"),
+            };
+            let value = if k == "name" {
+                rusqlite::types::Value::Text(v.clone())
+            } else {
+                let n = v.parse::<i64>()?;
+                if n < 0 { continue; }
+                rusqlite::types::Value::Integer(n)
             };
             ensure!(
                 c.execute(
                     &format!("UPDATE Layer SET {col}=?1 WHERE MainId=?2"),
-                    rusqlite::params![v, id]
+                    rusqlite::params![value, id]
                 )? == 1,
                 "CLIP layer id"
             );
         }
         if let Some((png, w, h)) = preview {
-            ensure!(c.execute("UPDATE CanvasPreview SET ImageType=1,ImageWidth=?1,ImageHeight=?2,ImageData=?3",rusqlite::params![w,h,png])?==1,"missing canvas preview");
+            if c.execute("UPDATE CanvasPreview SET ImageType=1,ImageWidth=?1,ImageHeight=?2,ImageData=?3",rusqlite::params![w,h,png])? == 0 {
+                ensure!(c.execute("INSERT INTO CanvasPreview(MainId,CanvasId,ImageType,ImageWidth,ImageHeight,ImageData) SELECT 1,MainId,1,?1,?2,?3 FROM Canvas",rusqlite::params![w,h,png])?==1,"missing canvas preview");
+            }
         }
         let db = c.serialize(MAIN_DB)?;
         let mut bytes = self.source[..self.db.start].to_vec();
