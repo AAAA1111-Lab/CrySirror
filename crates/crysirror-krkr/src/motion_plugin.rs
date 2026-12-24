@@ -1,10 +1,13 @@
 // Copyright (c) 2026 CrySirror contributors.
 // This Source Code Form is subject to the terms of the Mozilla Public
 // License, v. 2.0. A copy is available at https://mozilla.org/MPL/2.0/.
-//! `motionplayer.dll` / `motionplayer_nod3d.dll` `Motion` namespace, first
-//! profile: resource, clock and worker-handle mapping onto the engine-owned
-//! motion sampler and dynamic puppet mesh publication. Unsupported native
-//! features fail visibly; no private rasterizer or composed screen is used.
+//! `motionplayer.dll` / `motionplayer_nod3d.dll` `Motion` namespace:
+//! resource, clock and worker-handle mapping onto the engine-owned motion
+//! sampler and dynamic puppet mesh publication. Timelines, variable
+//! transitions and physics are the shared E-mote control runtime
+//! ([`MotionControl`]); its evaluated variables drive each sample. Unsupported
+//! native features fail visibly; no private rasterizer or composed screen is
+//! used.
 //!
 //! Member names and constant values are those the reference DLL registers.
 use crate::natives::{int, object_arg, read_only};
@@ -12,15 +15,19 @@ use crate::natives::{methods, string, this_of, unsupported, Rt};
 use crysirror_core::{service::HostServices, state::ClientId};
 use crysirror_puppet::PuppetFrame;
 use crysirror_puppet_eluna::motion::{
-    MotionClock, MotionJob, MotionModel, MotionSample, MotionStep, MotionTiming, MotionWorkers,
+    MotionClock, MotionControl, MotionJob, MotionModel, MotionSample, MotionStep, MotionTiming,
+    MotionWorkers,
 };
-use eluna::EmoteStaticScene;
+use eluna::{EmotePlayerControl, EmoteStaticScene, TimelinePlayMode};
 use eluna::psb::PsbValue;
 use crysirror_tjs2::{
     runtime::{Closure, ObjectHandle, Variant},
     Result, TjsError,
 };
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 const CONSTANTS: &[(&str, i64)] = &[
     ("PlayFlagForce", 1),
@@ -33,6 +40,14 @@ const CONSTANTS: &[(&str, i64)] = &[
     // The nod3d profile: the game rewrites this from its own useD3D probe.
     ("enableD3D", 0),
 ];
+
+const PLAY_FORCE: i64 = 1;
+const PLAY_JOIN: i64 = 2;
+const PLAY_CHAIN: i64 = 4;
+const PLAY_AS_CAN: i64 = 8;
+const PLAY_STEALTH: i64 = 16;
+const MASK_ALPHA: i64 = 1;
+const MASK_STENCIL: i64 = 2;
 
 /// Player methods of the reference registration that need the puppet mapping.
 const PLAYER_METHODS: &[&str] = &[
@@ -148,7 +163,14 @@ struct Player {
     animation: String,
     resource: Option<Arc<Resource>>,
     clock: MotionClock,
-    variables: BTreeMap<String, f32>,
+    /// Timelines, variables (and their transitions) and physics: the shared
+    /// E-mote control runtime of the active model.
+    control: MotionControl,
+    /// Variables the script wrote; they survive a change of model.
+    written: BTreeSet<String>,
+    /// `PlayFlagStealth` request recorded without loading.
+    stealth_motion: String,
+    mask_mode: i64,
     affine: [f32; 6],
     opacity: f32,
     visible: bool,
@@ -367,7 +389,10 @@ pub fn install(rt: &mut Rt) {
                             loop_start: None,
                         },
                     },
-                    variables: BTreeMap::new(),
+                    control: MotionControl::new(),
+                    written: BTreeSet::new(),
+                    stealth_motion: String::new(),
+                    mask_mode: MASK_ALPHA,
                     affine: [1., 0., 0., 1., 0., 0.],
                     opacity: 1.,
                     visible: true,
@@ -385,7 +410,10 @@ pub fn install(rt: &mut Rt) {
                 ))
             });
         }
-        install_player(rt, c);
+        for (n, v) in [("TimelinePlayFlagParallel", 1), ("TimelinePlayFlagDifference", 2)] {
+            rt.set_object_member(c, n, Variant::Integer(v));
+        }
+        install_player(rt, c, name == "EmotePlayer");
     }
     for name in ["SeparateLayerAdaptor", "LayerAdaptor"] {
         let c = class(rt, motion, name, |rt, t, a| {
@@ -492,7 +520,7 @@ fn real(args: &[Variant], i: usize, default: f64) -> Result<f64> {
         Some(v) => v.to_real(),
     }
 }
-fn install_player(rt: &mut Rt, c: ObjectHandle) {
+fn install_player(rt: &mut Rt, c: ObjectHandle, emote: bool) {
     for key in ["chara", "motion"] {
         rt.register_object_native_property(
             c,
@@ -526,7 +554,17 @@ fn install_player(rt: &mut Rt, c: ObjectHandle) {
             key,
             move |rt: &mut Rt, t| {
                 let h = this_of(rt, t, key)?;
-                Ok(Variant::Integer(player(rt, h)?.clock.playing as i64))
+                let p = player(rt, h)?;
+                let control = p.control.player();
+                // `playing` is the main motion clock; `allplaying` adds the
+                // playing timelines; `animating` also counts variable
+                // transitions and settling controllers.
+                let on = match key {
+                    "playing" => p.clock.playing,
+                    "allplaying" => p.clock.playing || control.is_timeline_playing(""),
+                    _ => p.clock.playing || control.is_timeline_playing("") || control.is_animating(),
+                };
+                Ok(Variant::Integer(on as i64))
             },
             read_only,
         );
@@ -563,7 +601,7 @@ fn install_player(rt: &mut Rt, c: ObjectHandle) {
                     "visible" => p.visible as i32 as f64,
                     "completionType" => p.completion as f64,
                     "colorWeight" => 4286611584.,
-                    "maskMode" => 1.,
+                    "maskMode" => p.mask_mode as f64,
                     _ => unreachable!(),
                 };
                 Ok(Variant::Real(n))
@@ -583,7 +621,9 @@ fn install_player(rt: &mut Rt, c: ObjectHandle) {
                     "visible" => p.visible = v.is_truthy(),
                     "completionType" if n == 0. || n == 1. || n == 2. => p.completion = n as i64,
                     "colorWeight" if n == 4286611584. => {}
-                    "maskMode" if n == 1. || n == 2. => {}
+                    "maskMode" if n == MASK_ALPHA as f64 || n == MASK_STENCIL as f64 => {
+                        p.mask_mode = n as i64
+                    }
                     _ => {
                         return Err(unsupported(
                             &format!("Motion.Player.{key}={n}"),
@@ -611,7 +651,7 @@ fn install_player(rt: &mut Rt, c: ObjectHandle) {
         rt.register_object_native_property(c,key,
             move |rt: &mut Rt,t| {
                 let h=this_of(rt,t,key)?;
-                let values=player(rt,h)?.variables.keys().cloned().map(Variant::String).collect();
+                let values=player(rt,h)?.control.player().variables().keys().cloned().map(Variant::String).collect();
                 Ok(Variant::Object(rt.alloc_array_object(values)))
             },read_only);
     }
@@ -637,12 +677,21 @@ fn install_player(rt: &mut Rt, c: ObjectHandle) {
             ("play", |rt, t, a| {
                 let h = this_of(rt, t, "Motion.Player.play")?;
                 let animation = string(&a, 0, "play")?;
-                let flags = int(&a, 1, 1)?;
-                if flags & !1 != 0 {
+                let flags = int(&a, 1, PLAY_FORCE)?;
+                if flags & PLAY_JOIN != 0 {
                     return Err(unsupported(
-                        "Motion.Player.play flags",
-                        "timeline joining/chaining",
+                        "Motion.Player.play PlayFlagJoin",
+                        "joined motion playback",
                     ));
+                }
+                if flags & !(PLAY_FORCE | PLAY_CHAIN | PLAY_AS_CAN | PLAY_STEALTH) != 0 {
+                    return Err(err(format!("unknown play flags {flags:#x}")));
+                }
+                // A stealth request only records the motion (no load, no
+                // playback change).
+                if flags & PLAY_STEALTH != 0 {
+                    player_mut(rt, h)?.stealth_motion = animation;
+                    return Ok(Variant::Void);
                 }
                 let p = player(rt, h)?;
                 let manager = p.manager;
@@ -671,9 +720,38 @@ fn install_player(rt: &mut Rt, c: ObjectHandle) {
                 };
                 let timing = resource.model.timing(&object, &animation).map_err(err)?;
                 let p = player_mut(rt, h)?;
+                let same_model = p
+                    .resource
+                    .as_ref()
+                    .is_some_and(|r| Arc::ptr_eq(&r.model, &resource.model));
+                // The requested motion already playing is kept unless the
+                // play forces a restart.
+                if same_model
+                    && p.object == object
+                    && p.animation == animation
+                    && flags & (PLAY_FORCE | PLAY_AS_CAN) == 0
+                {
+                    return Ok(Variant::Void);
+                }
+                if !same_model {
+                    // A new model brings its own timelines, variables and
+                    // controllers; script-written variables carry over.
+                    let mut control = MotionControl::for_model(&resource.model);
+                    for name in &p.written {
+                        if let Some(v) = p.control.player().variable_value(name) {
+                            control.player_mut().set_variable_immediate(name, v);
+                        }
+                    }
+                    p.control = control;
+                }
                 let speed = p.clock.speed;
+                // A chained play continues from the current time.
+                let tick = (flags & PLAY_CHAIN != 0).then_some(p.clock.tick);
                 p.clock = MotionClock::new(timing);
                 p.clock.speed = speed;
+                if let Some(tick) = tick {
+                    p.clock.tick = tick.min(p.clock.timing.duration);
+                }
                 p.resource = Some(resource);
                 p.animation = animation;
                 p.object = object;
@@ -696,28 +774,18 @@ fn install_player(rt: &mut Rt, c: ObjectHandle) {
                 p.clock.tick = p.clock.timing.duration;
                 Ok(Variant::Void)
             }),
-            ("setVariable", |rt, t, a| {
-                let h = this_of(rt, t, "setVariable")?;
-                let name = string(&a, 0, "setVariable")?;
-                let n = real(&a, 1, 0.)?;
-                if real(&a, 2, 0.)? != 0. {
-                    return Err(unsupported(
-                        "Motion.Player.setVariable tween",
-                        "shared parameter tween",
-                    ));
-                }
-                if !n.is_finite() {
-                    return Err(err("nonfinite variable"));
-                }
-                player_mut(rt, h)?.variables.insert(name, n as f32);
-                Ok(Variant::Void)
-            }),
             ("getVariable", |rt, t, a| {
                 let h = this_of(rt, t, "getVariable")?;
                 let name = string(&a, 0, "getVariable")?;
-                Ok(Variant::Real(
-                    player(rt, h)?.variables.get(&name).copied().unwrap_or(0.) as f64,
-                ))
+                // The evaluated value: timeline, difference and controller
+                // outputs included.
+                let control = player(rt, h)?.control.player();
+                let value = control
+                    .evaluated_variable_values()
+                    .get(&name)
+                    .copied()
+                    .or_else(|| control.variable_value(&name));
+                Ok(Variant::Real(value.unwrap_or(0.) as f64))
             }),
             ("setDrawAffineTranslateMatrix", |rt, t, a| {
                 if a.len() != 6 {
@@ -770,13 +838,16 @@ fn install_player(rt: &mut Rt, c: ObjectHandle) {
     for key in ["onSync", "onAction", "onFindMotion", "tags"] {
         rt.set_object_member(c, key, Variant::Void);
     }
+    install_control(rt, c, emote);
 }
 fn progress(rt: &mut Rt, t: Option<ObjectHandle>, a: Vec<Variant>) -> Result<Variant> {
     let h = this_of(rt, t, "Motion.Player.progress")?;
-    let finished = player_mut(rt, h)?
-        .clock
-        .advance_ms(real(&a, 0, 0.)?)
-        .map_err(err)?;
+    let ms = real(&a, 0, 0.)?;
+    let p = player_mut(rt, h)?;
+    let finished = p.clock.advance_ms(ms).map_err(err)?;
+    // Timelines, variable transitions and controllers run on the player's
+    // speed whether or not the main motion still plays.
+    p.control.progress((ms * 0.06 * p.clock.speed) as f32).map_err(err)?;
     if finished {
         let callback = rt.object_member(h, "onSync");
         if !matches!(callback, Variant::Void | Variant::Null) {
@@ -830,12 +901,13 @@ fn draw(rt: &mut Rt, t: Option<ObjectHandle>, a: Vec<Variant>) -> Result<Variant
         object: p.object.clone(),
         animation: p.animation.clone(),
         tick: p.clock.tick,
-        variables: p.variables.clone(),
+        variables: p.control.variables(),
         affine: p.affine,
         size,
         opacity: if p.visible { p.opacity } else { 0. },
         // Filled when the job launches, from the player's latest step.
         previous: None,
+        coverage_masks: p.mask_mode == MASK_ALPHA,
     };
     if std::env::var_os("CRYSIRROR_KRKR_TRACE_MOTION").is_some() {
         eprintln!(
@@ -979,6 +1051,11 @@ pub fn poll(rt: &mut Rt, host: &mut dyn HostServices, client: ClientId) -> anyho
         }
         if let Some(step) = job.job.try_take()? {
             if let Some(p) = rt.host_mut().motion.players.get_mut(&job.player) {
+                // Physics follows the published pose and drives the next
+                // (a pose of a model the player has since left is skipped).
+                if p.resource.as_ref().is_some_and(|r| step_key(&r.model, &p.object, &p.animation) == job.key) {
+                    p.control.publish(&step.scene);
+                }
                 p.step = Some((job.key.clone(), step.scene));
             }
             let mut frame = step.frame;
@@ -1064,4 +1141,347 @@ impl State {
         out.extend(self.published.iter().map(|k| ObjectHandle(*k)));
         out.extend(self.clears.keys().map(|k| ObjectHandle(*k)));
     }
+}
+
+fn control<'a>(rt: &'a Rt, t: Option<ObjectHandle>, what: &str) -> Result<&'a eluna::ElunaPlayer> {
+    let h = this_of(rt, t, what)?;
+    Ok(player(rt, h)?.control.player())
+}
+fn control_mut<'a>(rt: &'a mut Rt, t: Option<ObjectHandle>, what: &str) -> Result<&'a mut eluna::ElunaPlayer> {
+    let h = this_of(rt, t, what)?;
+    Ok(player_mut(rt, h)?.control.player_mut())
+}
+fn finite(args: &[Variant], i: usize, default: f64, what: &str) -> Result<f32> {
+    let n = real(args, i, default)?;
+    if !n.is_finite() {
+        return Err(err(format!("{what}: nonfinite argument {i}")));
+    }
+    Ok(n as f32)
+}
+fn need_real(args: &[Variant], i: usize, what: &str) -> Result<f32> {
+    if args.len() <= i {
+        return Err(TjsError::bad_param_count());
+    }
+    finite(args, i, 0., what)
+}
+fn optional_label(args: &[Variant]) -> Result<String> {
+    match args.first() {
+        None | Some(Variant::Void) => Ok(String::new()),
+        Some(v) => v.to_tjs_string(),
+    }
+}
+fn strings(rt: &mut Rt, items: Vec<String>) -> Variant {
+    let items = items.into_iter().map(Variant::String).collect();
+    Variant::Object(rt.alloc_array_object(items))
+}
+fn index(args: &[Variant], i: usize, what: &str) -> Result<usize> {
+    let n = int(args, i, 0)?;
+    usize::try_from(n).map_err(|_| err(format!("{what}: negative index {n}")))
+}
+fn write_variable(rt: &mut Rt, t: Option<ObjectHandle>, a: &[Variant], ticks: f32, easing: f32) -> Result<Variant> {
+    let h = this_of(rt, t, "setVariable")?;
+    let name = string(a, 0, "setVariable")?;
+    let value = need_real(a, 1, "setVariable")?;
+    let p = player_mut(rt, h)?;
+    p.control.player_mut().set_variable_timed(&name, value, ticks.max(0.), easing);
+    p.written.insert(name);
+    Ok(Variant::Void)
+}
+/// Timeline, variable-transition and physics members over the shared E-mote
+/// control runtime. Times are 1/60 s frames and easing is the E-mote easing
+/// value, as the control runtime takes them.
+fn install_control(rt: &mut Rt, c: ObjectHandle, emote: bool) {
+    if emote {
+        methods(rt, c, &[("setVariable", |rt, t, a| {
+            let ticks = finite(&a, 2, 0., "setVariable")?;
+            let easing = finite(&a, 3, 0., "setVariable")?;
+            write_variable(rt, t, &a, ticks, easing)
+        })]);
+    } else {
+        // The motion Player's third argument is a write mode, not a
+        // transition time.
+        methods(rt, c, &[("setVariable", |rt, t, a| {
+            if int(&a, 2, 0)? != 0 {
+                return Err(unsupported("Motion.Player.setVariable mode", "evaluation-result write modes"));
+            }
+            write_variable(rt, t, &a, 0., 0.)
+        })]);
+    }
+    for key in ["hairScale", "partsScale", "bustScale"] {
+        rt.register_object_native_property(
+            c,
+            key,
+            move |rt: &mut Rt, t| {
+                let p = control(rt, t, key)?;
+                Ok(Variant::Real(f64::from(match key {
+                    "hairScale" => p.hair_scale(),
+                    "partsScale" => p.parts_scale(),
+                    _ => p.bust_scale(),
+                })))
+            },
+            move |rt: &mut Rt, t, v| {
+                let n = v.to_real()?;
+                if !n.is_finite() {
+                    return Err(err(format!("nonfinite {key}")));
+                }
+                let p = control_mut(rt, t, key)?;
+                match key {
+                    "hairScale" => p.set_hair_scale(n as f32),
+                    "partsScale" => p.set_parts_scale(n as f32),
+                    _ => p.set_bust_scale(n as f32),
+                }
+                Ok(())
+            },
+        );
+    }
+    rt.register_object_native_property(
+        c,
+        "stealthMotion",
+        |rt: &mut Rt, t| {
+            let h = this_of(rt, t, "stealthMotion")?;
+            Ok(Variant::String(player(rt, h)?.stealth_motion.clone()))
+        },
+        |rt: &mut Rt, t, v| {
+            let h = this_of(rt, t, "stealthMotion")?;
+            player_mut(rt, h)?.stealth_motion = v.to_tjs_string()?;
+            Ok(())
+        },
+    );
+    methods(
+        rt,
+        c,
+        &[
+            ("playTimeline", |rt, t, a| {
+                let label = string(&a, 0, "playTimeline")?;
+                let flags = int(&a, 1, 0)?;
+                if !(0..=3).contains(&flags) {
+                    return Err(err(format!("playTimeline: unknown timeline flags {flags:#x}")));
+                }
+                // A label the model does not define starts nothing.
+                control_mut(rt, t, "playTimeline")?.play_timeline(&label, TimelinePlayMode::from_flags(flags as u32));
+                Ok(Variant::Void)
+            }),
+            ("stopTimeline", |rt, t, a| {
+                let label = optional_label(&a)?;
+                control_mut(rt, t, "stopTimeline")?.stop_timeline(&label);
+                Ok(Variant::Void)
+            }),
+            ("getTimelinePlaying", |rt, t, a| {
+                let label = optional_label(&a)?;
+                Ok(Variant::Integer(control(rt, t, "getTimelinePlaying")?.is_timeline_playing(&label) as i64))
+            }),
+            ("isTimelinePlaying", |rt, t, a| {
+                let label = optional_label(&a)?;
+                Ok(Variant::Integer(control(rt, t, "isTimelinePlaying")?.is_timeline_playing(&label) as i64))
+            }),
+            ("setTimelineBlendRatio", |rt, t, a| {
+                let label = string(&a, 0, "setTimelineBlendRatio")?;
+                let ratio = need_real(&a, 1, "setTimelineBlendRatio")?;
+                let ticks = finite(&a, 2, 0., "setTimelineBlendRatio")?;
+                let easing = finite(&a, 3, 0., "setTimelineBlendRatio")?;
+                let stop = a.get(4).is_some_and(|v| v.is_truthy());
+                control_mut(rt, t, "setTimelineBlendRatio")?
+                    .set_timeline_blend_ratio(&label, ratio, ticks.max(0.), easing, stop);
+                Ok(Variant::Void)
+            }),
+            ("getTimelineBlendRatio", |rt, t, a| {
+                let label = string(&a, 0, "getTimelineBlendRatio")?;
+                Ok(Variant::Real(f64::from(control(rt, t, "getTimelineBlendRatio")?.timeline_blend_ratio(&label))))
+            }),
+            ("fadeInTimeline", |rt, t, a| {
+                let label = string(&a, 0, "fadeInTimeline")?;
+                let ticks = finite(&a, 1, 0., "fadeInTimeline")?;
+                let easing = finite(&a, 2, 0., "fadeInTimeline")?;
+                control_mut(rt, t, "fadeInTimeline")?.fade_in_timeline(&label, ticks.max(0.), easing);
+                Ok(Variant::Void)
+            }),
+            ("fadeOutTimeline", |rt, t, a| {
+                let label = string(&a, 0, "fadeOutTimeline")?;
+                let ticks = finite(&a, 1, 0., "fadeOutTimeline")?;
+                let easing = finite(&a, 2, 0., "fadeOutTimeline")?;
+                control_mut(rt, t, "fadeOutTimeline")?.fade_out_timeline(&label, ticks.max(0.), easing);
+                Ok(Variant::Void)
+            }),
+            ("getMainTimelineLabelList", |rt, t, _| {
+                let v = control(rt, t, "getMainTimelineLabelList")?.main_timeline_labels().into_iter().map(str::to_owned).collect();
+                Ok(strings(rt, v))
+            }),
+            ("getDiffTimelineLabelList", |rt, t, _| {
+                let v = control(rt, t, "getDiffTimelineLabelList")?.diff_timeline_labels().into_iter().map(str::to_owned).collect();
+                Ok(strings(rt, v))
+            }),
+            ("countMainTimelines", |rt, t, _| {
+                Ok(Variant::Integer(control(rt, t, "countMainTimelines")?.main_timeline_labels().len() as i64))
+            }),
+            ("countDiffTimelines", |rt, t, _| {
+                Ok(Variant::Integer(control(rt, t, "countDiffTimelines")?.diff_timeline_labels().len() as i64))
+            }),
+            ("getMainTimelineLabelAt", |rt, t, a| {
+                let i = index(&a, 0, "getMainTimelineLabelAt")?;
+                let v = control(rt, t, "getMainTimelineLabelAt")?.main_timeline_labels().get(i).map(|s| s.to_string());
+                Ok(Variant::String(v.unwrap_or_default()))
+            }),
+            ("getDiffTimelineLabelAt", |rt, t, a| {
+                let i = index(&a, 0, "getDiffTimelineLabelAt")?;
+                let v = control(rt, t, "getDiffTimelineLabelAt")?.diff_timeline_labels().get(i).map(|s| s.to_string());
+                Ok(Variant::String(v.unwrap_or_default()))
+            }),
+            ("getPlayingTimelineInfoList", |rt, t, _| {
+                let info = control(rt, t, "getPlayingTimelineInfoList")?.playing_timeline_info();
+                let mut items = Vec::new();
+                for (label, flags) in info {
+                    let d = rt.alloc_dictionary_object();
+                    rt.set_object_member(d, "label", Variant::String(label));
+                    rt.set_object_member(d, "flags", Variant::Integer(i64::from(flags)));
+                    items.push(Variant::Object(d));
+                }
+                Ok(Variant::Object(rt.alloc_array_object(items)))
+            }),
+            ("countPlayingTimelines", |rt, t, _| {
+                Ok(Variant::Integer(control(rt, t, "countPlayingTimelines")?.playing_timeline_info().len() as i64))
+            }),
+            ("getPlayingTimelineLabelAt", |rt, t, a| {
+                let i = index(&a, 0, "getPlayingTimelineLabelAt")?;
+                let info = control(rt, t, "getPlayingTimelineLabelAt")?.playing_timeline_info();
+                Ok(Variant::String(info.into_iter().nth(i).map(|(l, _)| l).unwrap_or_default()))
+            }),
+            ("getPlayingTimelineFlagsAt", |rt, t, a| {
+                let i = index(&a, 0, "getPlayingTimelineFlagsAt")?;
+                let info = control(rt, t, "getPlayingTimelineFlagsAt")?.playing_timeline_info();
+                Ok(Variant::Integer(info.into_iter().nth(i).map_or(0, |(_, f)| i64::from(f))))
+            }),
+            ("getLoopTimeline", |rt, t, a| {
+                let label = string(&a, 0, "getLoopTimeline")?;
+                Ok(Variant::Integer(control(rt, t, "getLoopTimeline")?.is_loop_timeline(&label) as i64))
+            }),
+            ("isLoopTimeline", |rt, t, a| {
+                let label = string(&a, 0, "isLoopTimeline")?;
+                Ok(Variant::Integer(control(rt, t, "isLoopTimeline")?.is_loop_timeline(&label) as i64))
+            }),
+            ("getTimelineTotalFrameCount", |rt, t, a| {
+                let label = string(&a, 0, "getTimelineTotalFrameCount")?;
+                let n = control(rt, t, "getTimelineTotalFrameCount")?.timeline_total_frame_count(&label);
+                Ok(Variant::Real(f64::from(n.unwrap_or(0.))))
+            }),
+            ("getVariableRange", |rt, t, a| {
+                let label = string(&a, 0, "getVariableRange")?;
+                let range = control(rt, t, "getVariableRange")?
+                    .variables()
+                    .get(&label)
+                    .and_then(|v| Some((v.info.min_value?, v.info.max_value?)));
+                Ok(match range {
+                    Some((lo, hi)) => {
+                        let items = vec![Variant::Real(f64::from(lo)), Variant::Real(f64::from(hi))];
+                        Variant::Object(rt.alloc_array_object(items))
+                    }
+                    None => Variant::Void,
+                })
+            }),
+            ("getVariableFrameList", |rt, t, a| {
+                let label = string(&a, 0, "getVariableFrameList")?;
+                let frames = control(rt, t, "getVariableFrameList")?
+                    .variables()
+                    .get(&label)
+                    .map(|v| v.info.frames.clone())
+                    .unwrap_or_default();
+                let mut items = Vec::new();
+                for frame in frames {
+                    let d = rt.alloc_dictionary_object();
+                    rt.set_object_member(d, "label", Variant::String(frame.label));
+                    rt.set_object_member(d, "value", Variant::Real(f64::from(frame.value)));
+                    items.push(Variant::Object(d));
+                }
+                Ok(Variant::Object(rt.alloc_array_object(items)))
+            }),
+            ("countVariables", |rt, t, _| {
+                Ok(Variant::Integer(control(rt, t, "countVariables")?.variables().len() as i64))
+            }),
+            ("getVariableLabelAt", |rt, t, a| {
+                let i = index(&a, 0, "getVariableLabelAt")?;
+                let v = control(rt, t, "getVariableLabelAt")?.variables().keys().nth(i).cloned();
+                Ok(Variant::String(v.unwrap_or_default()))
+            }),
+            ("countVariableFrameAt", |rt, t, a| {
+                let i = index(&a, 0, "countVariableFrameAt")?;
+                let n = control(rt, t, "countVariableFrameAt")?.variables().values().nth(i).map_or(0, |v| v.info.frames.len());
+                Ok(Variant::Integer(n as i64))
+            }),
+            ("getVariableFrameLabelAt", |rt, t, a| {
+                let (i, j) = (index(&a, 0, "getVariableFrameLabelAt")?, index(&a, 1, "getVariableFrameLabelAt")?);
+                let v = control(rt, t, "getVariableFrameLabelAt")?
+                    .variables().values().nth(i).and_then(|v| v.info.frames.get(j)).map(|f| f.label.clone());
+                Ok(Variant::String(v.unwrap_or_default()))
+            }),
+            ("getVariableFrameValueAt", |rt, t, a| {
+                let (i, j) = (index(&a, 0, "getVariableFrameValueAt")?, index(&a, 1, "getVariableFrameValueAt")?);
+                let v = control(rt, t, "getVariableFrameValueAt")?
+                    .variables().values().nth(i).and_then(|v| v.info.frames.get(j)).map(|f| f.value);
+                Ok(Variant::Real(f64::from(v.unwrap_or(0.))))
+            }),
+            ("initPhysics", |rt, t, a| {
+                if !matches!(a.first(), None | Some(Variant::Void | Variant::Null)) {
+                    return Err(unsupported(
+                        "Motion.Player.initPhysics rule",
+                        "script-supplied physics metadata",
+                    ));
+                }
+                // Restart the model's authored physics controllers.
+                let p = control_mut(rt, t, "initPhysics")?;
+                p.set_physics_enabled(true);
+                p.reset_physics();
+                Ok(Variant::Void)
+            }),
+            ("startWind", |rt, t, a| {
+                let mut v = [0f32; 5];
+                for (i, slot) in v.iter_mut().enumerate() {
+                    *slot = need_real(&a, i, "startWind")?;
+                }
+                control_mut(rt, t, "startWind")?.start_wind(v[0], v[1], v[2], v[3], v[4]);
+                Ok(Variant::Void)
+            }),
+            ("stopWind", |rt, t, _| {
+                control_mut(rt, t, "stopWind")?.stop_wind();
+                Ok(Variant::Void)
+            }),
+            ("setOuterForce", |rt, t, a| {
+                let label = string(&a, 0, "setOuterForce")?;
+                let x = need_real(&a, 1, "setOuterForce")?;
+                let y = need_real(&a, 2, "setOuterForce")?;
+                let ticks = finite(&a, 3, 0., "setOuterForce")?;
+                let easing = finite(&a, 4, 0., "setOuterForce")?;
+                control_mut(rt, t, "setOuterForce")?.set_outer_force(&label, x, y, ticks.max(0.), easing);
+                Ok(Variant::Void)
+            }),
+            ("getOuterForce", |rt, t, a| {
+                let label = optional_label(&a)?;
+                let label = if label.is_empty() { "bust".to_owned() } else { label };
+                let [x, y] = control(rt, t, "getOuterForce")?.outer_force(&label);
+                let items = vec![Variant::Real(f64::from(x)), Variant::Real(f64::from(y))];
+                Ok(Variant::Object(rt.alloc_array_object(items)))
+            }),
+            ("setHairScale", |rt, t, a| {
+                let v = need_real(&a, 0, "setHairScale")?;
+                control_mut(rt, t, "setHairScale")?.set_hair_scale(v);
+                Ok(Variant::Void)
+            }),
+            ("setPartsScale", |rt, t, a| {
+                let v = need_real(&a, 0, "setPartsScale")?;
+                control_mut(rt, t, "setPartsScale")?.set_parts_scale(v);
+                Ok(Variant::Void)
+            }),
+            ("setBustScale", |rt, t, a| {
+                let v = need_real(&a, 0, "setBustScale")?;
+                control_mut(rt, t, "setBustScale")?.set_bust_scale(v);
+                Ok(Variant::Void)
+            }),
+            ("skip", |rt, t, _| {
+                control_mut(rt, t, "skip")?.skip();
+                Ok(Variant::Void)
+            }),
+            ("pass", |rt, t, _| {
+                control_mut(rt, t, "pass")?.pass();
+                Ok(Variant::Void)
+            }),
+        ],
+    );
 }

@@ -818,6 +818,9 @@ pub struct MotionSample {
     pub opacity: f32,
     /// The player's previous step (same model, object and animation).
     pub previous: Option<Arc<EmoteStaticScene>>,
+    /// Native alpha mask mode: clipping meshes apply their continuous alpha
+    /// coverage. The stencil mode cuts coverage at 0.5.
+    pub coverage_masks: bool,
 }
 /// A sampled frame and the step state that continues it.
 pub struct MotionStep {
@@ -849,9 +852,93 @@ impl MotionWorkers {
                 sample.opacity,
                 sample.previous.as_deref(),
             )?;
+            let mut frame = frame;
+            frame.coverage_masks = sample.coverage_masks;
             frame.validate()?;
             cancel.check()?;
             Ok(MotionStep { frame, scene: Arc::new(scene) })
         })
+    }
+}
+
+/// Timeline, variable-transition and physics state of one motion player.
+///
+/// The shared E-mote control runtime ([`eluna::ElunaPlayer`]) evaluates the
+/// model's `metadata.timelineControl` tracks (several at once, main and
+/// difference, with blend-ratio transitions and fades), timed variable
+/// writes and the physics/wind controllers. Its evaluated variables are the
+/// variables a [`MotionSample`] is sampled with; nothing here draws.
+pub struct MotionControl {
+    player: eluna::ElunaPlayer,
+    /// Ticks progressed since the last published pose, for the physics pass.
+    physics_ticks: f32,
+    has_physics: bool,
+}
+impl Default for MotionControl {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl MotionControl {
+    /// A player without a model: plain variables only.
+    pub fn new() -> Self {
+        Self {
+            player: eluna::ElunaPlayer::from_scene(EmoteStaticScene::empty(String::new())),
+            physics_ticks: 0.,
+            has_physics: false,
+        }
+    }
+    /// The model's declared variables, timelines and control pipeline, all at
+    /// their authored defaults with no timeline playing.
+    pub fn for_model(model: &MotionModel) -> Self {
+        let psb = model.psb();
+        let pipeline = eluna::collect_emote_runtime_pipeline(psb);
+        let has_physics = !pipeline.physics_controls.is_empty();
+        Self {
+            player: eluna::ElunaPlayer::from_scene_variables_timelines_runtime(
+                EmoteStaticScene::empty(model.base_object()),
+                eluna::collect_emote_variables(psb),
+                eluna::collect_emote_timelines(psb),
+                pipeline,
+            ),
+            physics_ticks: 0.,
+            has_physics,
+        }
+    }
+    pub fn player(&self) -> &eluna::ElunaPlayer {
+        &self.player
+    }
+    pub fn player_mut(&mut self) -> &mut eluna::ElunaPlayer {
+        &mut self.player
+    }
+    /// Advance timelines, variable transitions and the non-physics
+    /// controllers. Physics runs when the next sampled pose is published.
+    pub fn progress(&mut self, ticks: f32) -> Result<()> {
+        ensure!(ticks.is_finite() && ticks >= 0., "invalid motion control delta");
+        self.player.progress_ticks_without_physics(ticks);
+        // One physics pass covers at most the driver's per-update cap.
+        let cap = eluna::milliseconds_to_emote_ticks(eluna::EMOTE_UPDATE_MS_CAP);
+        self.physics_ticks = (self.physics_ticks + ticks).min(cap);
+        Ok(())
+    }
+    /// Variable values the next sample uses (mirror and clamp applied).
+    pub fn variables(&self) -> BTreeMap<String, f32> {
+        self.player.evaluated_variable_values()
+    }
+    /// Whether published poses feed a physics controller.
+    pub fn needs_pose(&self) -> bool {
+        self.has_physics && self.player.is_physics_enabled()
+    }
+    /// Publish a sampled pose: physics anchors follow it, then the solver
+    /// runs for the ticks progressed since the previous publication (the
+    /// driver's order: pose first, then physics, whose outputs drive the
+    /// next pose).
+    pub fn publish(&mut self, scene: &EmoteStaticScene) {
+        let ticks = std::mem::take(&mut self.physics_ticks);
+        if !self.needs_pose() {
+            return;
+        }
+        self.player.replace_scene(scene.clone());
+        self.player.evaluate_physics_for_current_scene(ticks);
     }
 }
