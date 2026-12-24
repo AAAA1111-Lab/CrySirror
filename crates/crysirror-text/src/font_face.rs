@@ -13,6 +13,8 @@ use anyhow::{Context, Result, ensure};
 use rustybuzz::ttf_parser::{self, GlyphId};
 use std::sync::Arc;
 
+pub mod layout;
+
 /// Face-wide metrics in pixels at the face's point size.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FaceMetrics {
@@ -80,6 +82,25 @@ impl FontFace {
         FontRef::try_from_slice_and_index(&bytes, index).context("font outlines")?;
         ensure!((1..=4096).contains(&point_size), "point size {point_size} out of range");
         Ok(Self { bytes, index, point_size })
+    }
+
+    /// Position of this face in its font collection.
+    pub fn face_index(&self) -> u32 {
+        self.index
+    }
+
+    /// Faces in the file this one came from.
+    pub fn face_count(&self) -> u32 {
+        layout::face_count(&self.bytes)
+    }
+
+    /// Another face of the same file at the same size.
+    pub fn sibling(&self, index: u32) -> Result<Self> {
+        Self::parse(self.bytes.clone(), index, self.point_size)
+    }
+
+    pub fn units_per_em(&self) -> u16 {
+        self.face().units_per_em()
     }
 
     pub fn point_size(&self) -> u32 {

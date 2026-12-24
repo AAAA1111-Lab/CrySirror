@@ -9,6 +9,8 @@ pub mod canvas;
 pub mod checkpoint;
 pub mod components;
 pub mod gameplay;
+pub mod grid;
+pub mod outline;
 pub mod input;
 pub mod input_buffer;
 pub mod input_ledger;

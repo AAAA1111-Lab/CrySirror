@@ -2,6 +2,8 @@
 //! Persistent CPU rigid-body simulation. No device, window or scene dependency.
 #![forbid(unsafe_code)]
 pub mod cloth;
+mod contacts;
+mod axis_joint;
 mod joints;
 mod queries;
 mod shapes;
@@ -12,6 +14,8 @@ pub use shape_query::{
 };
 mod types;
 mod world;
+pub use axis_joint::{AxisDrive, AxisJoint, AxisJointState, AxisMotion};
+pub use contacts::{ContactPhase, ContactPoint, ContactTracker, TouchingPair, Transition};
 pub use types::*;
 pub use world::PhysicsWorld;
 

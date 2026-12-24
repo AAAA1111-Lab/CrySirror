@@ -13,7 +13,7 @@ crysirror-puppet.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 anyhow.workspace = true
-glam.workspace = true
+glam = { workspace = true, features = ["serde"] }
 unicode-segmentation = "=1.13.3"
 lz4_flex = { version = "=0.11.6", default-features = false, features = ["safe-encode", "safe-decode"] }
 

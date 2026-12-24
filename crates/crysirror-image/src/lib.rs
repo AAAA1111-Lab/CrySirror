@@ -586,6 +586,7 @@ pub mod particle;
 
 pub mod alpha_stamps;
 pub mod packed_stamps;
+pub mod path_mesh;
 pub mod row_strip;
 
 pub mod alpha_mask;
