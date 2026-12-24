@@ -20,6 +20,7 @@ pub(crate) struct State {
     objects: BTreeMap<usize, JsObject>,
     sq: Option<Interpreter>,
     jobs: Vec<threads::Job>,
+    next_thread: i64,
     driving: bool,
 }
 impl State {
@@ -29,6 +30,12 @@ impl State {
     pub(crate) fn invalidate(&mut self, id: usize) {
         self.callbacks.remove(&id);
         self.objects.remove(&id);
+        if let Some(i) = self.jobs.iter().position(|job| job.owner == id) {
+            let slot = self.finish_job(i);
+            if let Some(vm) = self.sq.as_mut() {
+                let _ = vm.cancel(slot);
+            }
+        }
     }
 }
 fn err(e: impl std::fmt::Display) -> TjsError {

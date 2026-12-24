@@ -956,6 +956,19 @@ fn squirrel_context_compiles_calls_and_returns_arrays() {
         Scripts.triggerSQ("go");
         Scripts.driveSQ(0,function(t){done=t.getExitCode();});
         if(done!=42||Scripts.getThreadCountSQ()!=0)throw "completion";
+        var producer=Scripts.forkSQ("wait(3);return 9;");
+        var consumer=Scripts.forkSQ("local t=vargv[0];return wait(t,100)==t ? 7 : 0;",producer);
+        Scripts.driveSQ(0);
+        if(consumer.getStatus()!=5)throw "thread dependency";
+        Scripts.driveSQ(4);
+        if(consumer.getExitCode()!=7||Scripts.threadCountSQ)throw "thread wake";
+        var blocker=Scripts.forkSQ("wait(100);");
+        var queued=Scripts.forkSQ("return 12;");
+        queued.wait(blocker);
+        Scripts.driveSQ(0);
+        blocker.exit();
+        Scripts.driveSQ(0);
+        if(queued.getExitCode()!=12 || Scripts.threadCountSQ)throw "explicit exit";
         Debug.message("sq-ok");
     "#.to_vec()),("script.nut",br#"function sum(a,b){return [a+b,"ok"];}"#.to_vec())],json!({}),"sq-ok");
 }
