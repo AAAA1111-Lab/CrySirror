@@ -957,6 +957,40 @@ impl MediaManager {
         self.slots.keys().any(|(owner,_)|*owner==client)
             || self.pending_audio.iter().any(|update|update.client==client)
     }
+    /// Whether a starting resource still waits for its first frame or its
+    /// audio track. Received results are kept for the next tick, which
+    /// starts the resource exactly as if they had arrived during it; a
+    /// disconnected worker counts as settled (the tick reports it).
+    pub fn has_loading(&mut self) -> bool {
+        let mut waiting = false;
+        for slot in self.slots.values_mut() {
+            if slot.status.state != MediaState::Loading || slot.start_ms.is_some() {
+                continue;
+            }
+            let Some(workers) = &mut slot.workers else { continue };
+            if !slot.audio_ready
+                && let Some(rx) = &workers.audio
+            {
+                match rx.try_recv() {
+                    Ok(track) => {
+                        slot.track = track;
+                        slot.audio_ready = true;
+                        workers.audio = None;
+                    }
+                    Err(TryRecvError::Empty) => waiting = true,
+                    Err(TryRecvError::Disconnected) => {}
+                }
+            }
+            if slot.pending.is_none() && !slot.eof {
+                match workers.video.try_recv() {
+                    Ok(frame) => slot.pending = Some(frame),
+                    Err(TryRecvError::Empty) => waiting = true,
+                    Err(TryRecvError::Disconnected) => {}
+                }
+            }
+        }
+        waiting
+    }
     pub fn has_active(&self) -> bool {
         self.slots
             .values()

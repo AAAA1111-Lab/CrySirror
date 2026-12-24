@@ -165,6 +165,14 @@ pub fn offscreen(
                 }
             }
         }
+        // Unpaced runs tick far faster than wall time: let a starting media
+        // resource deliver its first frame and audio track (bounded) so the
+        // movie starts at the tick it would under real pacing. Native time
+        // and completion receipts are unchanged.
+        let media_wait = std::time::Instant::now();
+        while runtime(&mut core)?.host.media.has_loading() && media_wait.elapsed() < std::time::Duration::from_secs(2) {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
         let completion_deadline = std::time::Instant::now() + std::time::Duration::from_millis(16);
         let step = crysirror_tasks::with_completion_deadline(completion_deadline, || -> Result<()> {
             if let Some(sink)=pcm_sink.as_mut() {
