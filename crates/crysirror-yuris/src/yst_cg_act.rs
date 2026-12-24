@@ -10,7 +10,7 @@ use super::{
 };
 use anyhow::{Context, Result, bail, ensure};
 use crysirror_core::{
-    image_processing::{ImageCompositeLayer, ImageCompositeMath, ImageInput, ImageJob, ImageProcessState, PsBlend},
+    image_processing::{ImageCompositeLayer, ImageCompositeMath, ImageInput, ImageJob, ImageProcessState},
     service::HostServices,
 };
 use serde_json::{Value, json};
@@ -43,25 +43,14 @@ fn graph_depth(input: &ImageInput) -> u32 {
     }
 }
 
-fn math(mode: i64) -> Result<ImageCompositeMath> {
-    let ps = |blend| Ok(ImageCompositeMath::Ps { blend, hold_alpha: true });
-    match mode {
-        0 => Ok(ImageCompositeMath::AlphaOnAlphaScalar256),
-        1 => ps(PsBlend::Additive),
-        2 => ps(PsBlend::Subtractive),
-        3 => ps(PsBlend::Multiplicative),
-        5 => ps(PsBlend::Screen),
-        6 => ps(PsBlend::Lighten),
-        7 => ps(PsBlend::Darken),
-        8 => ps(PsBlend::Difference),
-        9 => ps(PsBlend::Exclusion),
-        10 => ps(PsBlend::Overlay),
-        11 => ps(PsBlend::ColorDodge),
-        12 => ps(PsBlend::ColorBurn),
-        14 => ps(PsBlend::HardLight),
-        15 => ps(PsBlend::SoftLight),
-        m => bail!("YU-RIS layer mode {m} has no shared bitmap blend"),
+/// Software layer composition (`0x404a51`): mode 0 is the scalar alpha
+/// blend, 1..=18 the byte tables at the layer's 0..=256 opacity `a`.
+fn math(mode: i64, a: i64) -> Result<ImageCompositeMath> {
+    if mode == 0 {
+        return Ok(ImageCompositeMath::AlphaOnAlphaScalar256);
     }
+    let blend = super::cg::software_table(mode).with_context(|| format!("YU-RIS layer mode {mode} is outside 0..=18"))?;
+    Ok(ImageCompositeMath::ByteTable { blend, opacity: a.clamp(0, 256) as u16, alpha_channel: true })
 }
 
 fn opacity(a: i64) -> u8 {
@@ -250,7 +239,7 @@ impl Runtime {
                         destination: clamp_dest([n.x.round() as i32, n.y.round() as i32]),
                         clip: None,
                         opacity: opacity(n.a),
-                        math: math(n.mode)?,
+                        math: math(n.mode, n.a)?,
                     });
                 }
                 return Ok((ImageInput::Composite { base: Box::new(ImageInput::Solid { size, color: [0; 4] }), layers }, size));
@@ -612,7 +601,7 @@ impl Runtime {
             };
             let graph = ImageInput::Composite {
                 base: Box::new(base),
-                layers: vec![ImageCompositeLayer { input: Box::new(top), source: [0, 0, tsize[0] as i32, tsize[1] as i32], destination: clamp_dest(at), clip: None, opacity: opacity(node.a), math: math(node.mode)? }],
+                layers: vec![ImageCompositeLayer { input: Box::new(top), source: [0, 0, tsize[0] as i32, tsize[1] as i32], destination: clamp_dest(at), clip: None, opacity: opacity(node.a), math: math(node.mode, node.a)? }],
             };
             return self.cg_begin(host, dst, graph, bsize, None, [0., 0.]);
         }
@@ -676,7 +665,7 @@ impl Runtime {
                     destination: clamp_dest([node.x.round() as i32, node.y.round() as i32]),
                     clip: None,
                     opacity: opacity(node.a),
-                    math: math(node.mode)?,
+                    math: math(node.mode, node.a)?,
                 }],
             };
             return self.cg_begin(host, dst, graph, canvas, None, [0., 0.]);

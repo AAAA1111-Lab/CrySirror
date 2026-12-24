@@ -11,7 +11,7 @@
 //! depth-first order of the tree (siblings by Z, then creation order).
 //! Known differences from the original compositor are documented in the
 //! adapter README (set opacity is inherited per layer rather than applied to
-//! the composited set; modes 4, 11, 12, 15 and 16 have no shared blend).
+//! the composited set).
 use super::{Runtime, syn};
 use anyhow::{Context, Result, bail, ensure};
 use crysirror_core::service::HostServices;
@@ -22,6 +22,44 @@ use std::collections::BTreeMap;
 const HOST_ID_BASE: u32 = 0x4000_0000;
 /// Live nodes of one tree.
 const NODE_BUDGET: usize = 16_384;
+
+/// Layer modes drawn with the software compositor's tables: 4 divide,
+/// 8 difference, 10 overlay, 11 colour dodge, 12 colour burn, 13 linear
+/// burn, 14 hard light, 15 soft light, 16 vivid light, 17 linear light,
+/// 18 pin light.
+pub(super) fn byte_table(mode: i64) -> Option<crysirror_core::image_blend::ByteTableBlend> {
+    use crysirror_core::image_blend::ByteTableBlend as B;
+    Some(match mode {
+        4 => B::Divide,
+        8 => B::Difference,
+        10 => B::Overlay,
+        11 => B::ColorDodge,
+        12 => B::ColorBurn,
+        13 => B::LinearBurn,
+        14 => B::HardLight,
+        15 => B::SoftLight,
+        16 => B::VividLight,
+        17 => B::LinearLight,
+        18 => B::PinLight,
+        _ => return None,
+    })
+}
+
+/// Every layer mode 1..=18 as the software compositor's table (CGACT
+/// graphs and set screenshots are composed in software).
+pub(super) fn software_table(mode: i64) -> Option<crysirror_core::image_blend::ByteTableBlend> {
+    use crysirror_core::image_blend::ByteTableBlend as B;
+    Some(match mode {
+        1 => B::Add,
+        2 => B::Subtract,
+        3 => B::Multiply,
+        5 => B::Screen,
+        6 => B::Lighten,
+        7 => B::Darken,
+        9 => B::Exclusion,
+        m => return byte_table(m),
+    })
+}
 
 #[derive(Clone, Debug)]
 pub(super) enum CgImage {
@@ -296,29 +334,34 @@ impl CgTree {
             };
             let [w, h] = n.extent();
             let (w, h) = if path == root { (f64::from(canvas[0]), f64::from(canvas[1])) } else { (w.max(0.), h.max(0.)) };
-            // MODE (manual `cg/cg.html`; DirectX states in 0.555 `0x40ceac`):
-            // 0 normal, 1 add, 2 subtract, 3 multiply, 5 screen, 6 lighten
-            // (D3D MAX), 7 darken (MIN), 8 difference, 9 exclusion, 10
-            // overlay, 13 linear burn, 14 hard light, 17 linear light, 18
-            // pin light. 4 divide, 11 colour dodge, 12 colour burn, 15 soft
-            // light and 16 vivid light have no verified shared kernel.
+            // MODE (manual `cg/cg.html`). The 0.555 Direct3D path
+            // (`0x40ceac`) sets fixed-function states for 0–3, 5–7 and 9
+            // only (normal, add, reverse-subtract, multiply, screen, MAX,
+            // MIN, exclusion); the other modes exist only in the software
+            // compositor (`0x404a51`), whose integer tables are the shared
+            // byte-table blends. Those carry the 0..=256 opacity themselves.
             let stored = |m: &str| json!({"stored_byte":{"mode":m}});
-            let blend = match n.mode {
-                0 => json!("normal"),
-                1 => json!("add"),
-                2 => json!("subtract"),
-                3 => json!("multiply"),
-                5 => json!("screen"),
-                6 => stored("lighten"),
-                7 => stored("darken"),
-                8 => stored("difference"),
-                9 => stored("exclusion"),
-                10 => stored("overlay"),
-                13 => stored("linear_burn"),
-                14 => stored("hard_light"),
-                17 => stored("linear_light"),
-                18 => stored("pin_light"),
-                m => bail!("YU-RIS layer mode {m} has no shared blend implementation"),
+            let fade = match n.tid.as_deref().and_then(|t| self.nodes.get(t)) {
+                Some(_) if n.ta <= 0 => n.t.clamp(0, 256),
+                _ => 256,
+            };
+            let table = |b: crysirror_core::image_blend::ByteTableBlend| {
+                // The layer's alpha channel weights the colour; the
+                // destination alpha is kept (kernels `0x41312c`/`0x4131d4`).
+                json!({"stored_byte":{"mode":{"table":{"blend":b,"opacity":n.a.clamp(0, 256) * fade / 256,"alpha_channel":true}}}})
+            };
+            let table_blend = byte_table(n.mode);
+            let blend = match (n.mode, table_blend) {
+                (_, Some(b)) => table(b),
+                (0, _) => json!("normal"),
+                (1, _) => json!("add"),
+                (2, _) => json!("subtract"),
+                (3, _) => json!("multiply"),
+                (5, _) => json!("screen"),
+                (6, _) => stored("lighten"),
+                (7, _) => stored("darken"),
+                (9, _) => stored("exclusion"),
+                (m, _) => bail!("YU-RIS layer mode {m} is outside 0..=18"),
             };
             let mut spec = json!({
                 "id": n.host,
@@ -328,7 +371,7 @@ impl CgTree {
                 "rect": if path == root { [0., 0., w, h] } else { [n.x.clamp(-1e6, 1e6), n.y.clamp(-1e6, 1e6), w.clamp(1., 16_384.), h.clamp(1., 16_384.)] },
                 "paint": paint,
                 "order": [rank as i32, 0],
-                "opacity": (n.a.clamp(0, 256) * 255 / 256) as u8,
+                "opacity": if table_blend.is_some() { if n.a > 0 { 255 } else { 0 } } else { (n.a.clamp(0, 256) * 255 / 256) as u8 },
                 "visible": n.e && (n.set || !matches!(n.image, CgImage::None | CgImage::Graph { .. })),
                 "blend": blend,
             });
@@ -348,7 +391,7 @@ impl CgTree {
                             "canvas": canvas,
                         }}});
                     }
-                } else {
+                } else if table_blend.is_none() {
                     spec["opacity"] = json!((n.a.clamp(0, 256) * n.t.clamp(0, 256) * 255 / 65_536) as u8);
                 }
             }
@@ -941,5 +984,21 @@ mod tests {
         assert_eq!(order, ["/", "/W0/", "/W0/A/", "/W0/A/Y", "/W0/A/X", "/W0/B"]);
         assert!(t.remove("/W0/A/"));
         assert!(!t.nodes.contains_key("/W0/A/X"));
+    }
+
+    #[test]
+    fn software_modes_publish_byte_tables_at_the_layer_opacity() {
+        let mut t = CgTree::new([640, 480]);
+        let n = t.entry("/W0/S", true).unwrap().unwrap();
+        n.image = CgImage::Solid([10, 20, 30, 255]);
+        n.mode = 15;
+        n.a = 100;
+        let ops = t.publish_ops([640, 480], "/").unwrap();
+        let spec = ops.iter().find_map(|o| o.get("layer").filter(|l| l["blend"].get("stored_byte").is_some())).unwrap();
+        assert_eq!(spec["blend"]["stored_byte"]["mode"]["table"]["blend"], "soft_light");
+        assert_eq!(spec["blend"]["stored_byte"]["mode"]["table"]["opacity"], 100);
+        assert_eq!(spec["opacity"], 255);
+        assert_eq!(software_table(2), Some(crysirror_core::image_blend::ByteTableBlend::Subtract));
+        assert_eq!(byte_table(2), None);
     }
 }
