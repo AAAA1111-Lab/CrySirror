@@ -1819,3 +1819,33 @@ fn eval_storage_probes_binary_struct_at_the_requested_offset() {
     );
     wait_for_startup_log(&mut runtime, InputFrame::default(), "binary-offset-ready");
 }
+
+#[test]
+fn window_ex_can_consume_a_key_and_change_hooks_during_delivery() {
+    let (_dir, mut rt) = fixture(r#"
+        Plugins.link("windowEx.dll");
+        class HookWindow extends Window {
+            function HookWindow(){ super.Window(); setMessageHook(true, "KEYDOWN"); }
+            function onWindowsMessageHook(msg, key, data, result) {
+                if(msg!=0x100 || key!=13 || data!=1 || result!=0) throw "message";
+                setMessageHook(false, msg);
+                Debug.message("hook-called");
+                return true;
+            }
+            function onKeyDown(k,s){ Debug.message("normal-down"); }
+            function onKeyUp(k,s){ Debug.message("normal-up"); }
+        }
+        var win=new HookWindow(); win.visible=true;
+        Debug.message("hook-ready");
+    "#, &[]);
+    let idle = InputFrame::default();
+    wait_for_startup_log(&mut rt, idle, "hook-ready");
+    for _ in 0..2 {
+        rt.tick(16, InputFrame { buttons_down: buttons::ENTER, ..idle }).unwrap();
+        rt.tick(16, idle).unwrap();
+    }
+    let log = rt.inspect()["sessions"][0]["native"]["log_tail"].to_string();
+    assert_eq!(log.matches("hook-called").count(), 1);
+    assert_eq!(log.matches("normal-down").count(), 1);
+    assert_eq!(log.matches("normal-up").count(), 2);
+}

@@ -100,7 +100,7 @@
 //! * **host metrics** — `System.getSystemMetrics` for every metric the engine
 //!   does not publish, and `System.getDoubleClickTime`;
 //! * **a window message channel** — the `on*` extended events
-//!   (`WINDOW_EX_EVENTS` below), `Window.setMessageHook`'s hooks and
+//!   (`WINDOW_EX_EVENTS` below), `non-client events and
 //!   `Pad.registerExEvent`'s `onClose`;
 //! * **Win32 menu backing** — the menu-bar update the
 //!   `MenuItem` icon properties perform after storing their value;
@@ -149,7 +149,7 @@
 //! * **message channel** — a `pub fn push_window_event(&mut self,
 //!   WindowEvent) -> Result<()>` the shell calls from its window-event loop,
 //!   dispatching the names tabulated in [`WINDOW_EX_EVENTS`] and reaching
-//!   `setMessageHook`'s bit hooks.
+//!   `setMessageHook` for messages beyond input, activation and close.
 //! * **`Pad` class** — a `Pad` native class in `native/classes.rs` (krkr2
 //!   `src/core/utils/PadIntf.cpp`), installed through `install_native_class`
 //!   (`classes.rs:43`); `install_pad_ex` above attaches `registerExEvent` as
@@ -928,6 +928,38 @@ fn state_flag(runtime: &Runtime<KrkrHost>, this_obj: Option<ObjectHandle>, name:
 /// `DWORD bitHooks[0x0400 / 32]` (`main.cpp:818`): one bit per message number,
 /// stored as a 32-element integer array.
 const MESSAGE_HOOK_WORDS: usize = 0x0400 / 32;
+
+/// WindowEx::WindowProc, main.cpp:490. Native callback arguments are signed
+/// 32-bit values and the result must be known before the normal event runs.
+pub(crate) fn dispatch_message(
+    rt: &mut Runtime<KrkrHost>,
+    window: ObjectHandle,
+    message: i64,
+    wparam: i64,
+    lparam: i64,
+) -> anyhow::Result<bool> {
+    let Some(h) = state_value(rt, Some(window), "messageHooks").object_handle() else {
+        return Ok(false);
+    };
+    let word = rt
+        .array_elements(h)
+        .and_then(|words| words.get((message >> 5) as usize))
+        .and_then(|v| v.to_integer().ok())
+        .unwrap_or(0);
+    const CALLBACK: &str = "onWindowsMessageHook";
+    if word & (1 << (message & 31)) == 0 || !member_in_class_chain(rt, window, CALLBACK) {
+        return Ok(false);
+    }
+    let args = [message, wparam, lparam, 0].map(|n| Variant::Integer(n as i32 as i64));
+    let old = rt.host().can_suspend;
+    rt.host_mut().can_suspend = false;
+    let answer = rt.call_object_method(window, CALLBACK, args.to_vec());
+    rt.host_mut().can_suspend = old;
+    answer
+        .and_then(|v| v.to_integer())
+        .map(|n| n != 0)
+        .map_err(|e| anyhow::anyhow!("{CALLBACK}: {e}"))
+}
 
 fn message_hook_words(
     runtime: &Runtime<KrkrHost>,

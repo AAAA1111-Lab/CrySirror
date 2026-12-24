@@ -221,7 +221,7 @@ before startup scripts, in filename order.
 | `extrans.dll`, `extNagano.dll` | `wave`, `mosaic`, `turn`, `rotatezoom`, `rotatevanish`, `rotateswap`, `ripple` and the Nagano `scanline`, `rgbfade`, `spin` effects. | Requires a renderer with scanline support. |
 | `kaichoTrans.dll` | `blur` and `dim` transitions. | — |
 | `k2compat.dll` | `Window.TouchMouse` forwarding of touch handlers to mouse handlers and a hidden `System.ModelessOwnerWindow`. | The engine itself raises no touch events. |
-| `windowEx.dll` | Window geometry, game-window cursor-position queries, constants and script helpers. | Win32 message hooks and HWND-only window actions are unavailable. |
+| `windowEx.dll` | Window geometry, game-window cursor-position queries, constants and script helpers. | Synchronous message hooks cover key, mouse, wheel, activation and close. Pointer coordinates use game space. No raw HWND or scan codes. |
 
 An unavailable plug-in function produces an error naming the interface or method.
 A DLL being present in the game folder does not add that functionality.

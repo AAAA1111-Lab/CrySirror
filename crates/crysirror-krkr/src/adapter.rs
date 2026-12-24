@@ -509,6 +509,12 @@ impl KrkrVm {
             rt.host_mut().ui_op(json!({"op":"hide_tooltip"}));
         }
         let system=rt.global_member("System").object_handle().context("System object missing")?;
+        let output=rt.host().windows.iter().find(|(_,w)|w.output).map(|(id,_)|ObjectHandle(*id));
+        if let Some(window)=output
+            && crate::plugin_ports::window_ex::dispatch_message(rt,window,0x1c,i64::from(current),0)?
+        {
+            return Ok(());
+        }
         let callback=rt.object_member(system,event);
         let old=rt.host().can_suspend;rt.host_mut().can_suspend=false;
         // TVPFireOnApplicationActivateEvent calls the stored closure without a
@@ -870,11 +876,15 @@ impl KrkrVm {
             if std::mem::take(&mut rt.host_mut().user_close_pending) {
                 let modal=rt.host().modal_windows.last().map(|m|m.window);
                 if let Some(modal)=modal {
-                    modal_window::close(rt,ObjectHandle(modal))?;
+                    if !crate::plugin_ports::window_ex::dispatch_message(rt,ObjectHandle(modal),0x10,0,0)? {
+                        modal_window::close(rt,ObjectHandle(modal))?;
+                    }
                 } else { match rt.host().windows.iter().find(|(_,window)|window.output).map(|(handle,_)|*handle) {
                     Some(main) => {
-                        rt.host_mut().closing_by_user = true;
-                        self.call(ObjectHandle(main), "onCloseQuery", vec![Variant::Integer(1)])?;
+                        if !crate::plugin_ports::window_ex::dispatch_message(rt,ObjectHandle(main),0x10,0,0)? {
+                            rt.host_mut().closing_by_user = true;
+                            self.call(ObjectHandle(main), "onCloseQuery", vec![Variant::Integer(1)])?;
+                        }
                     }
                     None => rt.host_mut().exit_requested = true,
                 }}
