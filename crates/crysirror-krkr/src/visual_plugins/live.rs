@@ -1,16 +1,36 @@
 // SPDX-License-Identifier: MPL-2.0
 //! wamsoft/krkrlive2d 4cd50a5fa45eb08b77094428c271a54eb90e19e3.
-//! Cubism 3+ settings and ZIP packages. Motion groups share a foreground
-//! manager; proprietary driver packages and mosaic shaders aren't interpreted.
+//! Motion groups follow wtnbgo/live2d 195392657cef7c8a89c42cfc2c0bae2eb976697e
+//! src/LAppModel.cpp. Only motions in the loaded model settings are available.
 use super::*;
-use crysirror_puppet_live2d::{effects::EyeBlink, frame, motion::Kind, user_model::UserModel};
+use crysirror_puppet_live2d::{
+    effects::EyeBlink,
+    frame,
+    motion::{Kind, MotionManager},
+    user_model::UserModel,
+};
 
 struct Data {
     settings: Vec<u8>,
     deps: BTreeMap<String, Vec<u8>>,
     textures: Vec<SnapshotTexture>,
     groups: Vec<String>,
+    names: BTreeMap<String, String>,
     expressions: Vec<String>,
+}
+#[derive(Clone, Default)]
+struct Track {
+    manager: MotionManager,
+    name: String,
+    loop_flag: i64,
+}
+fn motion_basename(path: &str) -> &str {
+    path.rsplit(['/', '\\'])
+        .next()
+        .unwrap_or_default()
+        .split('.')
+        .next()
+        .unwrap_or_default()
 }
 pub(super) struct Player {
     data: Arc<Data>,
@@ -20,9 +40,8 @@ pub(super) struct Player {
     voice: f64,
     weight: f64,
     expression: String,
-    group: String,
-    motion: String,
-    looping: bool,
+    tracks: BTreeMap<String, Track>,
+    events: Vec<String>,
     params: BTreeMap<usize, f64>,
     parts: BTreeMap<usize, f64>,
 }
@@ -37,9 +56,8 @@ impl Player {
             voice: 0.,
             weight: 1.,
             expression: String::new(),
-            group: String::new(),
-            motion: String::new(),
-            looping: false,
+            tracks: BTreeMap::new(),
+            events: vec![],
             params: BTreeMap::new(),
             parts: BTreeMap::new(),
         }
@@ -56,7 +74,19 @@ impl Player {
             .iter()
             .map(|n| files.texture(n))
             .collect::<anyhow::Result<Vec<_>>>()?;
-        let mut groups = Vec::new();
+        let mut groups = vec!["main".to_owned(), "diff".to_owned(), "Idle".to_owned()];
+        let mut names = BTreeMap::new();
+        let root: serde_json::Value =
+            serde_json::from_slice(settings.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&settings))?;
+        if let Some(defs) = root["FileReferences"]["Motions"].as_object() {
+            for (group, items) in defs {
+                for (i, m) in items.as_array().into_iter().flatten().enumerate() {
+                    if let Some(path) = m["File"].as_str() {
+                        names.insert(format!("{group}_{i}"), motion_basename(path).to_owned());
+                    }
+                }
+            }
+        }
         for name in &user.motion_order {
             if let Some((g, _)) = name.rsplit_once('_')
                 && !groups.iter().any(|s| s == g)
@@ -71,6 +101,7 @@ impl Player {
                 deps,
                 textures,
                 groups,
+                names,
                 expressions,
             }),
             user,
@@ -78,19 +109,37 @@ impl Player {
     }
     fn step(&mut self, dt: f64) {
         let ids = self.user.lip_sync_ids.clone();
-        self.user.update_with(dt, |m| {
-            for (&i, &n) in &self.params {
-                m.set(i, n, 1.);
-            }
-            for (&i, &n) in &self.parts {
-                m.set_part_opacity(i, n);
-            }
-            if self.voice != 0. {
-                for id in &ids {
-                    m.add_id(id, self.voice, self.weight);
+        let (main, diff): (Vec<_>, Vec<_>) = self
+            .tracks
+            .iter_mut()
+            .partition(|(g, _)| !matches!(g.as_str(), "diff" | "Idle"));
+        self.user.update_tracks(
+            dt,
+            main.into_iter().map(|(_, t)| &mut t.manager),
+            diff.into_iter().map(|(_, t)| &mut t.manager),
+            |m| {
+                for (&i, &n) in &self.params {
+                    m.set(i, n, 1.);
                 }
+                for (&i, &n) in &self.parts {
+                    m.set_part_opacity(i, n);
+                }
+                if self.voice != 0. {
+                    for id in &ids {
+                        m.add_id(id, self.voice, self.weight);
+                    }
+                }
+            },
+        );
+        self.events.clear();
+        for (group, t) in &mut self.tracks {
+            if matches!(group.as_str(), "diff" | "Idle") {
+                t.manager.events.clear()
+            } else {
+                self.events.append(&mut t.manager.events)
             }
-        });
+        }
+        self.tracks.retain(|_, t| !t.manager.finished());
     }
     fn index(&self, v: &V, part: bool) -> Result<usize> {
         let moc = self.user.model.core.moc();
@@ -143,6 +192,7 @@ fn duplicate(rt: &mut Rt, h: H, source: H, return_clone: bool) -> Result<V> {
         .get(&source.0)
         .ok_or_else(|| err("Live2D source missing"))?;
     let data = p.data.clone();
+    let tracks = p.tracks.clone();
     let params = p.user.model.core.parameters.clone();
     let parts = p.user.model.core.part_opacities.clone();
     let (matrix, scale, expression, overrides, part_overrides) = (
@@ -165,6 +215,7 @@ fn duplicate(rt: &mut Rt, h: H, source: H, return_clone: bool) -> Result<V> {
         p.user.model.core.part_opacities = parts;
         p.user.model.save_parameters();
         p.user.model.update();
+        p.tracks = tracks;
         p.matrix = matrix;
         p.scale = scale;
         p.params = overrides;
@@ -289,16 +340,21 @@ fn call(rt: &mut Rt, h: H, a: &[V], name: &str) -> Result<V> {
         }
         "getMotionName" => {
             let key = format!("{}_{}", text(a, 0)?, idx(1)?);
-            V::String(if p.user.motions.contains_key(&key) {
-                key
-            } else {
-                String::new()
-            })
+            V::String(p.data.names.get(&key).cloned().unwrap_or_default())
         }
         "startMotion" => {
             let group = text(a, 0)?;
             let key = match arg(a, 1)? {
-                V::String(s) => s.clone(),
+                V::String(name) => p
+                    .user
+                    .motion_order
+                    .iter()
+                    .find(|key| {
+                        key.rsplit_once('_').is_some_and(|(g, _)| g == group)
+                            && (*key == name || p.data.names.get(*key) == Some(name))
+                    })
+                    .cloned()
+                    .ok_or_else(|| err("missing motion in group"))?,
                 _ => format!("{group}_{}", idx(1)?),
             };
             let mut m = p
@@ -307,42 +363,83 @@ fn call(rt: &mut Rt, h: H, a: &[V], name: &str) -> Result<V> {
                 .get(&key)
                 .ok_or_else(|| err("missing motion"))?
                 .clone();
+            let loop_flag = a.get(2).map(V::to_integer).transpose()?.unwrap_or(-1);
             let motion = Arc::make_mut(&mut m);
-            if let Kind::Curves(ref mut c) = motion.kind {
-                if let Some(v) = a.get(2) {
-                    c.is_loop = v.is_truthy();
-                }
-                p.looping = c.is_loop;
+            if loop_flag >= 0
+                && let Kind::Curves(c) = &mut motion.kind
+            {
+                c.is_loop = loop_flag != 0;
+                c.is_loop_fade_in = false;
             }
+            // Driver overrides are seconds, and fade-out defaults to fade-in.
             if a.len() > 3 {
-                motion.fade_in = num(a, 3)? / 1000.;
+                let fade = num(a, 3)?;
+                if fade > 0. {
+                    motion.fade_in = fade;
+                    motion.fade_out = fade;
+                }
             }
             if a.len() > 4 {
-                motion.fade_out = num(a, 4)? / 1000.;
+                let fade = num(a, 4)?;
+                if fade >= 0. {
+                    motion.fade_out = fade;
+                }
             }
-            p.user.motion_manager.start(m);
-            p.group = group;
-            p.motion = key;
+            let name = p
+                .data
+                .names
+                .get(&key)
+                .ok_or_else(|| err("missing motion file name"))?;
+            let track = p.tracks.entry(group.clone()).or_default();
+            if track.manager.entries.len() >= 256 {
+                return Err(err("motion crossfade limit"));
+            }
+            track.name = format!(
+                "{}.{name}",
+                if group.is_empty() {
+                    "main"
+                } else {
+                    group.as_str()
+                }
+            );
+            track.loop_flag = loop_flag;
+            track.manager.start(m);
             V::Void
         }
         "stopMotion" => {
-            if a.is_empty() || text(a, 0)? == p.group {
-                p.user.motion_manager.stop_all();
+            let group = if a.is_empty() {
+                String::new()
+            } else {
+                text(a, 0)?
+            };
+            if group.is_empty() {
+                p.tracks.clear()
+            } else {
+                p.tracks.remove(&group);
             }
             V::Void
         }
         "getCurrentMotions" => {
-            let item = (!p.user.motion_manager.finished()).then(|| {
-                [
-                    ("name", V::String(p.motion.clone())),
-                    ("loop", V::Integer(p.looping.into())),
-                ]
-            });
-            let items = item.map(|fields| dict(rt, &fields));
+            let fields: Vec<_> = p
+                .tracks
+                .values()
+                .map(|t| {
+                    [
+                        ("name", V::String(t.name.clone())),
+                        ("loop", V::Integer(t.loop_flag)),
+                    ]
+                })
+                .collect();
+            let items: Vec<_> = fields.iter().map(|x| dict(rt, x)).collect();
             return Ok(array(rt, items));
         }
         "isPlaying" => V::Integer(
-            (!p.user.motion_manager.finished() && (a.is_empty() || text(a, 0)? == p.group)).into(),
+            if a.is_empty() {
+                !p.tracks.is_empty()
+            } else {
+                p.tracks.contains_key(&text(a, 0)?)
+            }
+            .into(),
         ),
         "getParameterCount" => V::Integer(p.user.model.parameter_count() as i64),
         "getPartCount" => V::Integer(p.user.model.core.part_opacities.len() as i64),
@@ -445,15 +542,8 @@ fn call(rt: &mut Rt, h: H, a: &[V], name: &str) -> Result<V> {
             }
             V::Void
         }
-        "getEventCount" => V::Integer(p.user.motion_manager.events.len() as i64),
-        "getEventName" => V::String(
-            p.user
-                .motion_manager
-                .events
-                .get(idx(0)?)
-                .cloned()
-                .unwrap_or_default(),
-        ),
+        "getEventCount" => V::Integer(p.events.len() as i64),
+        "getEventName" => V::String(p.events.get(idx(0)?).cloned().unwrap_or_default()),
         _ => return Err(err("unsupported Live2D operation")),
     })
 }
