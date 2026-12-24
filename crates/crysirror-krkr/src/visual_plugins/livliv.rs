@@ -115,11 +115,8 @@ fn call(rt: &mut Rt, h: H, a: &[V], op: &str) -> Result<V> {
             if players.len() >= 32 {
                 return Err(err("LivLiv player limit"));
             }
-            let model = players
-                .get(&h.0)
-                .ok_or_else(|| err("no model"))?
-                .model
-                .clone();
+            let src = players.get(&h.0).ok_or_else(|| err("no model"))?;
+            let (model, tuning, scale) = (src.model.clone(), src.tuning.clone(), src.physics_scale);
             let result = rt.construct(rt.global_member("LivLivPlayer"), vec![])?;
             let dest = result
                 .object_handle()
@@ -127,7 +124,12 @@ fn call(rt: &mut Rt, h: H, a: &[V], op: &str) -> Result<V> {
             rt.host_mut()
                 .visuals
                 .livliv
-                .insert(dest.0, Player::new(model));
+                .insert(dest.0, {
+                    // The original copies the tuning to the clone.
+                    let mut p = Player::new(model);
+                    (p.tuning, p.physics_scale) = (tuning, scale);
+                    p
+                });
             for k in ["storage", "language"] {
                 rt.set_object_member(dest, k, rt.object_member(h, k));
             }
@@ -148,7 +150,7 @@ fn call(rt: &mut Rt, h: H, a: &[V], op: &str) -> Result<V> {
         _ => (),
     }
     let Some(p) = rt.host_mut().visuals.livliv.get_mut(&h.0) else {
-        return if op == "progress" {
+        return if op == "progress" || op == "resetPhysics" {
             Ok(V::Void)
         } else {
             Err(err("LivLiv model not loaded"))
@@ -226,6 +228,20 @@ fn call(rt: &mut Rt, h: H, a: &[V], op: &str) -> Result<V> {
             }
         }
         "act" => return Ok(V::Integer(p.act(&text(a, 0)?, opt(1, 1.)?).into())),
+        "resetPhysics" => p.reset_physics(),
+        "setTuning" => {
+            let v = match a.get(1) {
+                None | Some(V::Void) => f64::NAN,
+                Some(v) => v.to_real()?,
+            };
+            return Ok(V::Integer(p.set_tuning(&text(a, 0)?, v).into()));
+        }
+        "getTuning" => {
+            return Ok(match p.tuning(&text(a, 0)?) {
+                Some(v) if v >= 0. => V::Real(v),
+                _ => V::Void,
+            });
+        }
         "blink" => p.blink(),
         "hitTest" => {
             let ids = p.hits([n(0)?, n(1)?]);
@@ -271,6 +287,21 @@ pub(crate) fn install(rt: &mut Rt) {
                 |_, _, _| Err(err("read-only LivLiv property")),
             );
         }
+        rt.register_object_native_property(
+            h,
+            "physicsScale",
+            |rt, t| {
+                let h = this_of(rt, t, "physicsScale")?;
+                Ok(rt.host().visuals.livliv.get(&h.0).map_or(V::Real(0.), |p| V::Real(p.physics_scale)))
+            },
+            |rt, t, v| {
+                let h = this_of(rt, t, "physicsScale")?;
+                let v = v.to_real()?;
+                let p = rt.host_mut().visuals.livliv.get_mut(&h.0).ok_or_else(|| err("no LivLiv model"))?;
+                p.physics_scale = v;
+                Ok(())
+            },
+        );
         for k in ["idle", "away"] {
             rt.register_object_native_property(
                 h,
@@ -328,6 +359,9 @@ pub(crate) fn install(rt: &mut Rt) {
             "hitTest",
             "prepare",
             "restoreTextures",
+            "resetPhysics",
+            "setTuning",
+            "getTuning",
         ] {
             rt.register_object_native(h, op, move |rt: &mut Rt, t, a: Vec<V>| {
                 let h = this_of(rt, t, op)?;

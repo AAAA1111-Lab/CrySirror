@@ -1509,6 +1509,12 @@ fn visual_plugin_properties_and_livliv_clone_state() {
             other.setExpression("happy");
             other.setLayerVisible("face",false);
             if(other.hitTest(4,4).count!=0 || p.hitTest(4,4).count!=1) throw "shared pose";
+            if(p.physicsScale!=1 || p.getTuning("hairBack")!==void || p.getTuning("hair")!=1) throw "tuning defaults";
+            if(!p.setTuning("hair_back",0.5) || p.setTuning("unknown",1)) throw "set tuning";
+            p.physicsScale=0.5;
+            p.progress(16); p.resetPhysics();
+            var third=p.clone();
+            if(third.getTuning("hairBack")!=0.5 || third.physicsScale!=0.5) throw "cloned tuning";
             Debug.message("visual-state-ok");
         "#
                 .to_vec(),

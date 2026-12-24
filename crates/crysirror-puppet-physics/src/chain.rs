@@ -584,24 +584,103 @@ impl Chain {
         let (cr, sr) = (self.rho.cos(), self.rho.sin());
         [lx * cr - ly * sr, lx * sr + ly * cr]
     }
-    /// The segment nearest `point` as `(segment, t, offset from the segment
-    /// point at t)`, for binding a vertex to this chain.
-    pub fn nearest(&self, point: [f64; 2]) -> Option<(usize, f64, [f64; 2], f64)> {
-        let n = self.rest.len() / 2;
-        let r = |i: usize| f64::from(self.rest[i]);
-        let mut best: Option<(usize, f64, [f64; 2], f64)> = None;
-        for k in 0..n.saturating_sub(1) {
-            let (ax, ay, bx, by) = (r(2 * k), r(2 * k + 1), r(2 * k + 2), r(2 * k + 3));
-            let (dx, dy) = (bx - ax, by - ay);
-            let l2 = dx * dx + dy * dy;
-            let t = if l2 > 0. { clampd(((point[0] - ax) * dx + (point[1] - ay) * dy) / l2, 0., 1.) } else { 0. };
-            let (cx, cy) = (ax + dx * t, ay + dy * t);
-            let d = (point[0] - cx).hypot(point[1] - cy);
-            if best.is_none_or(|b| d < b.3) {
-                best = Some((k, t, [point[0] - cx, point[1] - cy], d));
+}
+
+/// Vertices bound to chains (`Puppet::skinOf`): per vertex and bone the
+/// nearest segment, its parameter, the rest offset from it and a Gaussian
+/// weight of the distance (`sigma`, default 40), normalised over the bones
+/// and faded out past `reach`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Skin {
+    pub bones: usize,
+    pub chain: Vec<usize>,
+    pub seg: Vec<usize>,
+    pub t: Vec<f32>,
+    pub ux: Vec<f32>,
+    pub uy: Vec<f32>,
+    pub w: Vec<f32>,
+    pub sum: Vec<f32>,
+}
+impl Skin {
+    /// Binds `rest` points to the chains at `indices` of `chains`/`defs`;
+    /// `None` without bones.
+    pub fn bind(chains: &[Chain], defs: &[ChainDef], indices: &[usize], rest: &[[f64; 2]]) -> Option<Self> {
+        if indices.is_empty() {
+            return None;
+        }
+        let (n, nb) = (rest.len(), indices.len());
+        let mut s = Self { bones: nb, chain: vec![0; n * nb], seg: vec![0; n * nb], t: vec![0.; n * nb], ux: vec![0.; n * nb], uy: vec![0.; n * nb], w: vec![0.; n * nb], sum: vec![0.; n] };
+        for (i, &[x, y]) in rest.iter().enumerate() {
+            let mut sum = 0.;
+            for (b, &c) in indices.iter().enumerate() {
+                let r = &chains[c].rest;
+                let m = r.len() / 2;
+                let rf = |i: usize| f64::from(r[i]);
+                let (mut best, mut bt, mut bk) = (f64::INFINITY, 0., 0usize);
+                for k in 0..m.saturating_sub(1) {
+                    let (ax, ay) = (rf(2 * k), rf(2 * k + 1));
+                    let (dx, dy) = (rf(2 * k + 2) - ax, rf(2 * k + 3) - ay);
+                    let q = dx * dx + dy * dy;
+                    let l2 = if q != 0. { q } else { 1. };
+                    let mut t = ((x - ax) * dx + (y - ay) * dy) / l2;
+                    if k > 0 {
+                        t = t.max(0.);
+                    }
+                    if k + 2 < m {
+                        t = t.min(1.);
+                    }
+                    let d = (x - ax - dx * t).hypot(y - ay - dy * t);
+                    if d < best {
+                        (best, bk, bt) = (d, k, t);
+                    }
+                }
+                let j = i * nb + b;
+                let tt = bt.min(1.);
+                let px = rf(2 * bk) + (rf(2 * bk + 2) - rf(2 * bk)) * tt;
+                let py = rf(2 * bk + 1) + (rf(2 * bk + 3) - rf(2 * bk + 1)) * tt;
+                let sg = defs[c].sigma.unwrap_or(40.);
+                s.chain[j] = c;
+                s.seg[j] = bk;
+                s.t[j] = bt as f32;
+                s.ux[j] = (x - px) as f32;
+                s.uy[j] = (y - py) as f32;
+                s.w[j] = ((-(best / sg) * (best / sg)).exp() + 1e-6) as f32;
+                sum += f64::from(s.w[j]);
+            }
+            let (mut near, mut reach) = (f64::INFINITY, f64::INFINITY);
+            for b in 0..nb {
+                let j = i * nb + b;
+                s.w[j] = (f64::from(s.w[j]) / sum) as f32;
+                if let Some(r) = defs[s.chain[j]].reach {
+                    reach = reach.min(r);
+                }
+                near = near.min(f64::from(s.ux[j]).hypot(f64::from(s.uy[j])));
+            }
+            if reach < f64::INFINITY {
+                let k = 1. - smooth(reach, 1.6 * reach, near);
+                for b in 0..nb {
+                    s.w[i * nb + b] = (f64::from(s.w[i * nb + b]) * k) as f32;
+                }
+            }
+            for b in 0..nb {
+                s.sum[i] = (f64::from(s.sum[i]) + f64::from(s.w[i * nb + b])) as f32;
             }
         }
-        best
+        Some(s)
+    }
+    /// The displacement of vertex `i` (`Puppet::skinOffset`).
+    pub fn offset(&self, chains: &[Chain], i: usize) -> [f64; 2] {
+        let mut o = [0., 0.];
+        if self.sum[i] < 1e-4 {
+            return o;
+        }
+        for b in 0..self.bones {
+            let j = i * self.bones + b;
+            let d = chains[self.chain[j]].skin_offset(self.seg[j], f64::from(self.t[j]), [f64::from(self.ux[j]), f64::from(self.uy[j])]);
+            o[0] += f64::from(self.w[j]) * d[0];
+            o[1] += f64::from(self.w[j]) * d[1];
+        }
+        o
     }
 }
 
@@ -663,9 +742,12 @@ mod tests {
         }
         let snap: Chain = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
         assert_eq!((&snap.p, &snap.q, &snap.disp, &snap.beta), (&c.p, &c.q, &c.disp, &c.beta));
-        let (k, t, u, _) = c.nearest([3., 15.]).unwrap();
-        assert_eq!((k, t), (1, 0.5));
-        let _ = c.skin_offset(k, t, u);
+        let skin = Skin::bind(std::slice::from_ref(&c), std::slice::from_ref(&def), &[0], &[[3., 15.], [200., 15.]]).unwrap();
+        assert_eq!((skin.seg[0], skin.t[0]), (1, 0.5));
+        assert!(skin.w[0] > 0.99 && skin.sum[1] > 0.99);
+        let o = skin.offset(std::slice::from_ref(&c), 0);
+        assert!(o[0].is_finite() && o[0] != 0.);
+        assert!(Skin::bind(&[], &[], &[], &[[0., 0.]]).is_none());
         c.reset();
         assert!(!c.moving && c.p == c.rest);
     }

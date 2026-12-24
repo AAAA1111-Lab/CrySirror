@@ -19,7 +19,7 @@ forbidden.
 | `spring` | per-variable damped springs pushed by motion and linked variables (E-mote inertia) | `crysirror-puppet-eluna::inertia`, `crysirror-catsystem2` M2 driver |
 | `strand` | Cubism 4 `physics3.json` particle strands | `crysirror-puppet-live2d::physics` |
 | `hair2` | Cubism 2 `PhysicsHair` two-point pendulums (`physics_hair`) | `crysirror-puppet-live2d::framework2` |
-| `chain` | two-segment spring pairs and the hair field, Verlet point chains with skinning offsets, pendulum sway, lash bounce and eye jelly | `crysirror-puppet::livliv` |
+| `chain` | two-segment spring pairs and the hair field, Verlet point chains and their multi-bone skin (`skinOf`), pendulum sway, lash bounce and eye jelly | `crysirror-puppet::livliv` |
 
 ## Contracts
 
@@ -53,7 +53,5 @@ forbidden.
 
 ## Known gaps
 
-- LivLiv soft parts (`rig.parts`: ears, cheeks, masses in `Parts.cpp`),
-  the full-body hip and hem springs (`stepFb`) and keyform fields are not
-  here yet; `chain::Chain::nearest` binds a vertex to one bone, not the
-  original's weighted multi-bone skin.
+- LivLiv soft parts (`rig.parts`: ears, cheeks, masses in `Parts.cpp`)
+  and the full-body hip and hem springs (`stepFb`) are not here yet.
