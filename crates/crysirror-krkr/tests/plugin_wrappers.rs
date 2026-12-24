@@ -1303,6 +1303,27 @@ fn threepp_capture_keeps_the_nearer_textured_box_when_a_farther_box_is_drawn_las
             renderer.onEndScene();
         },null,0);
         if((dest.getMainPixel(16,16)&0xffffff)!=0x3366ee) throw "texture or depth";
+        var material=new Threepp.MeshStandardMaterial();
+        material.metalness=1;
+        material.roughness=0.3;
+        material.emissive=0x00cc22;
+        var mesh=new Threepp.Mesh(new Threepp.PlaneGeometry(2,2),material);
+        scene=new Threepp.Scene();
+        scene.add(mesh);
+        function drawMaterial(width,height,p) {
+            renderer.onBeginScene(width,height);
+            renderer.render(scene,cam);
+            renderer.onEndScene();
+        }
+        gl.capture(dest,drawMaterial,null,0);
+        if((dest.getMainPixel(13,19)&0xffffff)!=0x00cc22) throw "emissive";
+        var phong=new Threepp.MeshPhongMaterial();
+        phong.emissive=0xcc4400;
+        phong.wireframe=true;
+        phong.wireframeLinewidth=2;
+        mesh.setMaterial(phong);
+        gl.capture(dest,drawMaterial,null,0);
+        if(dest.getMaskPixel(13,19)!=0 || (dest.getMainPixel(16,16)&0xffffff)!=0xcc4400) throw "wireframe";
         Debug.message("scene-depth-ok");
     "#
             .to_vec(),

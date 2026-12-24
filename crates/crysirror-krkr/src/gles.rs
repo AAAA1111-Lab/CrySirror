@@ -14,7 +14,10 @@ use std::{collections::BTreeMap, sync::Arc};
 type Texture = ([u32; 2], Arc<[u8]>);
 enum Captured {
     Puppet(crysirror_puppet::cpu_snapshot::MeshSnapshot),
-    Scene(crysirror_scene::primitive_scene::Scene),
+    Scene(
+        crysirror_scene::primitive_scene::Scene,
+        Vec<crysirror_scene::primitive_scene::Material>,
+    ),
 }
 struct Capture {
     owner: H,
@@ -198,7 +201,9 @@ fn capture(rt: &mut Rt, t: Option<H>, a: Vec<V>) -> Result<V> {
             for (i, mesh, clip) in batch.meshes {
                 let img = match mesh {
                     Captured::Puppet(mesh) => mesh.render([w, h], &|| cancel.check())?,
-                    Captured::Scene(scene) => scene.render([w, h], &|| cancel.check())?,
+                    Captured::Scene(scene, materials) => {
+                        scene.render_with_materials([w, h], &materials, &|| cancel.check())?
+                    }
                 };
                 draws.insert(
                     i,
@@ -373,8 +378,12 @@ pub(crate) fn mesh(
 ) -> Result<()> {
     enqueue(rt, Captured::Puppet(snapshot))
 }
-pub(crate) fn scene(rt: &mut Rt, scene: crysirror_scene::primitive_scene::Scene) -> Result<()> {
-    enqueue(rt, Captured::Scene(scene))
+pub(crate) fn scene(
+    rt: &mut Rt,
+    scene: crysirror_scene::primitive_scene::Scene,
+    materials: Vec<crysirror_scene::primitive_scene::Material>,
+) -> Result<()> {
+    enqueue(rt, Captured::Scene(scene, materials))
 }
 pub(crate) fn snapshot(rt: &Rt, h: H) -> Result<crysirror_puppet::cpu_snapshot::SnapshotTexture> {
     let (size, rgba) = rt

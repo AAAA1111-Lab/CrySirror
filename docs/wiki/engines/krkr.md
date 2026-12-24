@@ -34,7 +34,7 @@ access, effect groups and stencil masks. `krkrlive2d` lacks unlisted motion file
 groups. `krkrlivliv` uses simplified poses without keyform files, full-body
 rigs or spring chains. `krkreffekseer` lacks custom materials, distortion,
 lighting, scene depth sampling and sound. `krkrthreepp` has primitive meshes
-and diffuse lighting without VRM, skinning or physically based shading.
+and direct lighting without VRM, skinning or environment maps.
 `clipfile` requires SQLite and lacks structural edits, pixel
 replacement, glow blends and adjustment filters.
 

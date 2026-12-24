@@ -3,7 +3,9 @@
 //! Object3D/mesh bindings for the basic and cube scenes. VRM import, skinning,
 //! programmable shaders and the native GL API are outside this profile.
 use super::*;
-use crysirror_scene::primitive_scene::{Camera, Lens, Light, Primitive, Scene, Shape, Transform};
+use crysirror_scene::primitive_scene::{
+    Camera, Lens, Light, Material, Primitive, Scene, Shading, Shape, Transform,
+};
 fn f(rt: &Rt, h: H, k: &str) -> Result<f32> {
     let n = rt.object_member(h, k).to_real()? as f32;
     if !n.is_finite() {
@@ -237,6 +239,7 @@ fn collect(
     h: H,
     chain: &mut Vec<Transform>,
     scene: &mut Scene,
+    materials: &mut Vec<Material>,
     remaining: &mut usize,
 ) -> Result<()> {
     if chain.len() > 64 || *remaining == 0 {
@@ -263,19 +266,35 @@ fn collect(
                 },
                 _ => return Err(err("unsupported Threepp geometry")),
             };
-            if rt.object_member(mat, "wireframe").is_truthy() {
-                return Err(err("wireframe unavailable"));
-            }
             let texture = rt
                 .object_member(mat, "__map")
                 .object_handle()
                 .map(|h| crate::gles::snapshot(rt, h))
                 .transpose()?;
-            let lit = match rt.object_member(mat, "type").to_tjs_string()?.as_str() {
-                "MeshBasicMaterial" => false,
-                "MeshLambertMaterial" | "MeshStandardMaterial" => true,
+            let kind = rt.object_member(mat, "type").to_tjs_string()?;
+            let lit = kind != "MeshBasicMaterial";
+            let shading = match kind.as_str() {
+                "MeshBasicMaterial" | "MeshLambertMaterial" => Shading::Diffuse,
+                "MeshPhongMaterial" => Shading::Phong {
+                    specular: color(rt, mat, "specular")?,
+                    shininess: f(rt, mat, "shininess")?,
+                },
+                "MeshStandardMaterial" => Shading::Standard {
+                    roughness: f(rt, mat, "roughness")?,
+                    metalness: f(rt, mat, "metalness")?,
+                },
                 _ => return Err(err("unsupported Threepp material")),
             };
+            materials.push(Material {
+                shading,
+                emissive: color(rt, mat, "emissive")?,
+                flat: rt.object_member(mat, "flatShading").is_truthy(),
+                wireframe: if rt.object_member(mat, "wireframe").is_truthy() {
+                    f(rt, mat, "wireframeLinewidth")?.clamp(1., 256.)
+                } else {
+                    0.
+                },
+            });
             scene.objects.push(Primitive {
                 shape,
                 chain: chain.clone(),
@@ -303,6 +322,7 @@ fn collect(
             child.object_handle().ok_or_else(|| err("invalid child"))?,
             chain,
             scene,
+            materials,
             remaining,
         )?;
     }
@@ -354,8 +374,16 @@ fn render(rt: &mut Rt, h: H, a: &[V]) -> Result<V> {
         clear: [r, g, b, alpha],
     };
     let mut remaining = 1024;
-    collect(rt, root, &mut vec![], &mut scene, &mut remaining)?;
-    crate::gles::scene(rt, scene)?;
+    let mut materials = Vec::new();
+    collect(
+        rt,
+        root,
+        &mut vec![],
+        &mut scene,
+        &mut materials,
+        &mut remaining,
+    )?;
+    crate::gles::scene(rt, scene, materials)?;
     Ok(V::Void)
 }
 fn create(rt: &mut Rt, class: &str, a: &[V]) -> Result<V> {
@@ -431,7 +459,20 @@ fn create(rt: &mut Rt, class: &str, a: &[V]) -> Result<V> {
                 });
             }
         }
-        "MeshBasicMaterial" | "MeshLambertMaterial" | "MeshStandardMaterial" => {
+        "MeshBasicMaterial"
+        | "MeshLambertMaterial"
+        | "MeshStandardMaterial"
+        | "MeshPhongMaterial" => {
+            rt.set_object_member(h, "emissive", V::Integer(0));
+            rt.set_object_member(h, "wireframeLinewidth", V::Real(1.));
+            rt.set_object_member(h, "flatShading", V::Integer(0));
+            if class == "MeshStandardMaterial" {
+                rt.set_object_member(h, "roughness", V::Real(1.));
+                rt.set_object_member(h, "metalness", V::Real(0.));
+            } else if class == "MeshPhongMaterial" {
+                rt.set_object_member(h, "specular", V::Integer(0x111111));
+                rt.set_object_member(h, "shininess", V::Real(30.));
+            }
             rt.set_object_member(h, "color", V::Integer(0xffffff));
             rt.set_object_member(h, "opacity", V::Real(1.));
             rt.set_object_member(h, "wireframe", V::Integer(0));
@@ -476,6 +517,7 @@ pub(crate) fn install(rt: &mut Rt) {
         "OrthographicCamera",
         "MeshBasicMaterial",
         "MeshStandardMaterial",
+        "MeshPhongMaterial",
         "MeshLambertMaterial",
         "AmbientLight",
         "DirectionalLight",
