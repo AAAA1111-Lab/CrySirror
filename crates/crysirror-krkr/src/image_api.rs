@@ -245,7 +245,7 @@ pub(crate) struct LayerImageSave{
     job:Option<crysirror_core::image_processing::ImageJob>,
 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-enum SaveFormat{Bmp(crysirror_image::bmp_encode::BmpDepth),Png,Jpeg(u8)}
+enum SaveFormat{Bmp(crysirror_image::bmp_encode::BmpDepth),Png,Jpeg(u8),Gif,Tiff}
 enum LayerImageDestination { File(String), Bookmark }
 /// Layer.saveLayerImage handler modes. The PackinOne bookmark encoder selects
 /// its JPEG quality separately from this mode string.
@@ -267,7 +267,16 @@ pub(crate) fn save_layer_image(rt:&mut Rt,t:Option<ObjectHandle>,args:Vec<Varian
     let h=this_of(rt,t,M)?;
     let name=crate::natives::string(&args,0,M)?;
     let mode=if matches!(args.get(1),None|Some(Variant::Void)){"bmp".to_owned()}else{crate::natives::string(&args,1,M)?};
-    let Some(format)=save_format(&mode) else{
+    // krwic 0825de44 dllmain.cpp registers two additional save handlers.
+    let format=save_format(&mode).or_else(|| {
+        if !rt.host().loaded_plugins.contains("krwic.dll") { return None; }
+        match mode.to_ascii_lowercase().trim_start_matches('.') {
+            m if m.starts_with("gif") => Some(SaveFormat::Gif),
+            m if m.starts_with("tiff") => Some(SaveFormat::Tiff),
+            _ => None,
+        }
+    });
+    let Some(format)=format else{
         return Err(if matches!(mode.to_ascii_lowercase().trim_start_matches('.'),"jpg"|"jpeg"|"tlg"|"tlg5"|"tlg6"){
             unsupported(&format!("{M} type {mode:?}"),"a registered layer-save handler for this mode")
         }else{
@@ -349,6 +358,8 @@ fn poll_save(rt:&mut Rt,host:&mut dyn HostServices,client:ClientId)->anyhow::Res
             let [width,height]=image.size();
             let bytes=match save.format{
                 SaveFormat::Bmp(depth)=>crysirror_image::bmp_encode::encode_bmp(width,height,&image.rgba(),depth)?,
+                SaveFormat::Gif=>crysirror_image::encode_gif(&crysirror_image::ImageSurface{width,height,rgba:image.rgba().to_vec()})?,
+                SaveFormat::Tiff=>crysirror_image::encode_tiff(&crysirror_image::ImageSurface{width,height,rgba:image.rgba().to_vec()})?,
                 SaveFormat::Png=>crysirror_image::encode_png(&crysirror_image::ImageSurface{width,height,rgba:image.rgba().to_vec()})?,
                 SaveFormat::Jpeg(quality)=>crysirror_image::encode_jpeg(&crysirror_image::ImageSurface{width,height,rgba:image.rgba().to_vec()},quality)?,
             };

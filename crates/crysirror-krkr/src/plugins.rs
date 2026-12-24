@@ -50,6 +50,8 @@ const FACADES: &[Facade] = &[
     facade!("menu.dll", "UI.MenuSpec"),
     facade!("kagparser.dll", "native KAG scenario VM", |rt, _| { crate::kag::install(rt); Ok(()) }),
     facade!("layerexraster.dll", "shared ImageEffect sine row copy (full clip/source-resource profile)", |rt, _| { crate::image_api::install_raster(rt); Ok(()) }),
+    facade!("clipboardex.dll", "Clipboard formats with per-client TJS and layer snapshots", |rt,_|crate::clipboard::extend(rt)),
+    facade!("clipboardexfixastext.dll", "Clipboard.asText over Unicode presenter text"),
     facade!("json.dll", "shared structured_text (bounded Japanese JSON profile)", |rt, _| { crate::json_plugin::install(rt); Ok(()) }),
     facade!("layerexdraw.dll", "GDI+ paths, pens, brushes, text and images over the shared vector scene", |rt, _| { crate::draw_plugin::install(rt); Ok(()) }),
     facade!("layerexvector.dll", "ThorVG-style GdiPlus classes over the shared vector scene", |rt, _| { crate::draw_plugin::install_vector(rt); Ok(()) }),
@@ -63,6 +65,7 @@ const FACADES: &[Facade] = &[
     // members; the core VideoOverlay class maps onto engine video.
     facade!("krmovie.dll", "VideoOverlay decoder module (engine video service)"),
     // Format-only plug-in. WebP loading already uses the shared image decoder.
+    facade!("krwic.dll", "GIF, ICO and TIFF decoding and single-frame GIF/TIFF saves via crysirror-image"),
     facade!("krglhwebp.dll", "shared WebP image decoding"),
     facade!("alphamovie.dll", "AlphaMovie (AJPM) through the shared media service", |rt, _| { crate::alpha_movie::install(rt); Ok(()) }),
     facade!("layereximage.dll", "shared ImageEffect CxImage colour/noise/blur profile", |rt, _| { crate::image_api::install_ex_image(rt); Ok(()) }),

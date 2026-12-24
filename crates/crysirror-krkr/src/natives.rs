@@ -20,6 +20,7 @@ pub(crate) mod native_extra;
 
 pub fn install(rt: &mut Rt) {
     crate::constants::install_tvp_constants(rt);
+    crate::clipboard::install(rt);
     install_system(rt);
     crate::save_struct::install(rt);
     install_debug(rt);

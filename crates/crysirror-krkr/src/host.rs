@@ -204,6 +204,7 @@ pub struct KrkrHost {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) sql: crate::sqlite_plugin::State,
     pub(crate) scripts: crate::script_plugins::State,
+    pub(crate) clipboard: crate::clipboard::State,
     pub(crate) http: crate::http_plugin::Http,
     pub(crate) system_ex: crate::system_ex::State,
     pub(crate) binary_stream: crate::binary_stream::State,
@@ -376,6 +377,7 @@ impl KrkrHost {
             #[cfg(not(target_arch = "wasm32"))]
             sql: Default::default(),
             scripts: Default::default(),
+            clipboard: Default::default(),
             http: Default::default(),
             system_ex: Default::default(),
             binary_stream: Default::default(),

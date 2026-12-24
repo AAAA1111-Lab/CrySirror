@@ -430,6 +430,27 @@ pub fn encode_png_channels(surface: &ImageSurface, channels: PngChannels) -> Res
 mod exr;
 pub use exr::encode_exr;
 
+/// Encode a single GIF frame, quantizing RGBA to a GIF palette.
+pub fn encode_gif(surface: &ImageSurface) -> Result<Vec<u8>> {
+    surface.validate()?;
+    let mut out = Vec::new();
+    image::codecs::gif::GifEncoder::new(&mut out).encode(
+        &surface.rgba, surface.width, surface.height, image::ColorType::Rgba8,
+    )?;
+    Ok(out)
+}
+
+/// Single-page RGBA TIFF.
+pub fn encode_tiff(surface: &ImageSurface) -> Result<Vec<u8>> {
+    use image::ImageEncoder;
+    surface.validate()?;
+    let mut out = std::io::Cursor::new(Vec::new());
+    image::codecs::tiff::TiffEncoder::new(&mut out).write_image(
+        &surface.rgba, surface.width, surface.height, image::ColorType::Rgba8,
+    )?;
+    Ok(out.into_inner())
+}
+
 /// Uncompressed 32-bit TGA of an RGBA surface.
 pub fn encode_tga(surface: &ImageSurface) -> Result<Vec<u8>> {
     use image::ImageEncoder;

@@ -22,6 +22,7 @@
 #[cfg(not(target_arch = "wasm32"))]
 mod sqlite_plugin;
 mod script_plugins;
+mod clipboard;
 mod province;
 mod native_pad;
 mod fftgraph;

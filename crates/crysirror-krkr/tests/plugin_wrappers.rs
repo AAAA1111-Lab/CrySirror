@@ -930,3 +930,23 @@ fn squirrel_context_compiles_calls_and_returns_arrays() {
         Debug.message("sq-ok");
     "#.to_vec()),("script.nut",br#"function sum(a,b){return [a+b,"ok"];}"#.to_vec())],json!({}),"sq-ok");
 }
+
+#[test]
+fn clipboard_snapshots_structured_values_and_layer_pixels_without_a_presenter() {
+    run(&[("startup.tjs",br#"
+        Plugins.link("clipboardEx.dll");
+        Plugins.link("clipboardExFixAsText.dll");
+        var w=new Window(), root=new Layer(w,null), l=new Layer(w,root);
+        l.setImageSize(4,3);l.fillRect(0,0,4,3,0xff112233);
+        var v=%[type:"test",body:[42]];
+        Clipboard.setMultipleData(%[text:"abc",tjs:v,layer:l]);
+        v.body[0]=8;
+        if(!Clipboard.hasFormat(cbfText)||Clipboard.asText!="abc"||!Clipboard.hasFormat(cbfTJS)||
+           Clipboard.asTJS.body[0]!=42||!Clipboard.hasFormat(cbfBitmap))throw "clipboard formats";
+        var l2=new Layer(w,root);
+        if(!Clipboard.getAsBitmap(l2)||l2.width!=4||l2.imageHeight!=3||l2.getMainPixel(0,0)!=0x112233)throw "clipboard image";
+        Clipboard.asText="new";
+        if(Clipboard.hasFormat(cbfBitmap)||Clipboard.asTJS!==void||Clipboard.asText!="new")throw "stale formats";
+        Debug.message("clipboard-ok");
+    "#.to_vec())],json!({}),"clipboard-ok");
+}
