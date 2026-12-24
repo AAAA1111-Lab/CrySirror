@@ -3,7 +3,7 @@ name = "crysirror-squirrel"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-license = "MIT"
+license = "MIT AND MPL-2.0"
 publish = false
 description = "Bounded Squirrel source interpreter with an isolated, device-free host boundary"
 

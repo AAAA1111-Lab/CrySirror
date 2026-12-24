@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: MPL-2.0
 //! Bounded, single-owner Squirrel source sessions with an explicit host callback.
 /// A script chunk, named function, or session-local compiled closure.
 pub enum Callable<'a> {

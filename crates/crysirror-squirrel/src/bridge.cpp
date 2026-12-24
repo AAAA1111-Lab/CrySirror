@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: MPL-2.0
 // No file/system libraries or bytecode loader are exposed. Squirrel owns only
 // logical values; the host retains all device and storage authority.
 #include <cstdlib>

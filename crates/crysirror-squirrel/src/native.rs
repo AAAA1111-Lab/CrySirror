@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: MPL-2.0
 //! Squirrel source VM without file, OS or device access. Every invocation has
 //! an instruction allowance and a 32 MiB native arena. Host values are bounded
 //! logical JSON values; retained closures are opaque per-session indices.
