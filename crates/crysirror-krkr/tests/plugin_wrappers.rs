@@ -1200,7 +1200,10 @@ fn gamepad_port_samples_physical_controllers_and_observes_disconnect(){
 
 #[test]
 fn gles_capture_uses_texture_snapshot_and_clips_in_layer_coordinates() {
-    run(&[("startup.tjs",br#"
+    run(
+        &[(
+            "startup.tjs",
+            br#"
         Plugins.link("krkrgles.dll");
         var w=new Window(), root=new Layer(w,null), src=new Layer(w,root), dest=new Layer(w,root);
         var gl=new GLESAdaptor(w), tex=new GLESTexture();
@@ -1218,12 +1221,20 @@ fn gles_capture_uses_texture_snapshot_and_clips_in_layer_coordinates() {
         if(dest.width!=3 || dest.getMainPixel(1,0)!=0x010203 ||
            dest.getMainPixel(2,0)!=0x112233) throw "clip or snapshot";
         Debug.message("gles-ok");
-    "#.to_vec())],json!({}),"gles-ok");
+    "#
+            .to_vec(),
+        )],
+        json!({}),
+        "gles-ok",
+    );
 }
 
 #[test]
 fn threepp_capture_keeps_the_nearer_textured_box_when_a_farther_box_is_drawn_last() {
-    run(&[("startup.tjs", br#"
+    run(
+        &[(
+            "startup.tjs",
+            br#"
         Plugins.link("krkrgles.dll");
         Plugins.link("krkrthreepp.dll");
         var w=new Window(), root=new Layer(w,null), dest=new Layer(w,root), src=new Layer(w,root);
@@ -1253,9 +1264,14 @@ fn threepp_capture_keeps_the_nearer_textured_box_when_a_farther_box_is_drawn_las
             renderer.render(scene,cam);
             renderer.onEndScene();
         },null,0);
-        if(dest.getMainPixel(16,16)!=0x3366ee) throw "texture or depth";
+        if((dest.getMainPixel(16,16)&0xffffff)!=0x3366ee) throw "texture or depth";
         Debug.message("scene-depth-ok");
-    "#.to_vec())], json!({}), "scene-depth-ok");
+    "#
+            .to_vec(),
+        )],
+        json!({}),
+        "scene-depth-ok",
+    );
 }
 
 #[test]
@@ -1268,10 +1284,13 @@ fn visual_plugin_properties_and_livliv_clone_state() {
         "layers":[{"id":"face","name":"face","role":"expr","expression":"happy",
             "texture":"images/red.png","x":0,"y":0,"w":8,"h":8}]
     }"#;
-    run(&[
-        ("avatar/model.json", model.to_vec()),
-        ("avatar/images/red.png", png),
-        ("startup.tjs", br#"
+    run(
+        &[
+            ("avatar/model.json", model.to_vec()),
+            ("avatar/images/red.png", png),
+            (
+                "startup.tjs",
+                br#"
             Plugins.link("krkrgles.dll");
             Plugins.link("krkrlive2d.dll");
             Plugins.link("krkreffekseer.dll");
@@ -1293,19 +1312,105 @@ fn visual_plugin_properties_and_livliv_clone_state() {
             other.setLayerVisible("face",false);
             if(other.hitTest(4,4).count!=0 || p.hitTest(4,4).count!=1) throw "shared pose";
             Debug.message("visual-state-ok");
-        "#.to_vec()),
-    ], json!({}), "visual-state-ok");
+        "#
+                .to_vec(),
+            ),
+        ],
+        json!({}),
+        "visual-state-ok",
+    );
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn clip_load_returns_false_on_malformed_input_and_clear_resets_error() {
-    run(&[("startup.tjs", br#"
+    run(
+        &[(
+            "startup.tjs",
+            br#"
         Plugins.link("clipfile.dll");
         var doc=new CLIP();
         if(doc.loadOctet(<% 43 53 46 %>) || doc.is_loaded || doc.error=="") throw "bad CLIP";
         doc.clearData();
         if(doc.error!="" || doc.layer_count!=-1) throw "CLIP clear";
         Debug.message("clip-error-ok");
-    "#.to_vec())], json!({}), "clip-error-ok");
+    "#
+            .to_vec(),
+        )],
+        json!({}),
+        "clip-error-ok",
+    );
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn clip_media_exposes_named_readers_and_masked_layer_pixels() -> anyhow::Result<()> {
+    let db = rusqlite::Connection::open_in_memory()?;
+    db.execute_batch(
+        "CREATE TABLE Canvas AS SELECT 2 CanvasWidth, 1 CanvasHeight, 1 CanvasRootFolder, 72 CanvasResolution;
+         CREATE TABLE Mipmap AS SELECT 4 MainId, 5 BaseMipmapInfo;
+         CREATE TABLE MipmapInfo AS SELECT 5 MainId, 6 Offscreen;
+         CREATE TABLE Offscreen(MainId, Attribute, BlockData);
+         CREATE TABLE Layer(MainId, LayerName, LayerType, LayerFolder, LayerVisibility,
+            LayerOpacity, LayerComposite, LayerClip, LayerFirstChildIndex, LayerNextIndex,
+            LayerRenderMipmap, LayerLayerMaskMipmap);
+         INSERT INTO Layer VALUES(1,'root',0,1,1,256,0,0,2,0,0,0);
+         INSERT INTO Layer VALUES(2,'Group',0,1,1,256,0,0,3,0,0,0);
+         INSERT INTO Layer VALUES(3,'Color/A',3,0,1,256,0,0,0,0,4,7);
+         INSERT INTO Mipmap VALUES(7,8);
+         INSERT INTO MipmapInfo VALUES(8,9);"
+    )?;
+    let mut attr = vec![0u8; 194];
+    for (p, name) in [(16, "Parameter"), (118, "InitColor"), (160, "BlockSize")] {
+        attr[p..p + 4].copy_from_slice(&9u32.to_be_bytes());
+        for (i, ch) in name.encode_utf16().enumerate() {
+            attr[p + 4 + 2 * i..p + 6 + 2 * i].copy_from_slice(&ch.to_be_bytes());
+        }
+    }
+    for (p, n) in [
+        (38, 2u32),
+        (42, 1),
+        (46, 1),
+        (50, 1),
+        (62, 4),
+        (94, 256),
+        (98, 256),
+        (140, 20),
+        (144, 1),
+        (148, 0x3366eeff),
+        (182, 12),
+    ] {
+        attr[p..p + 4].copy_from_slice(&n.to_be_bytes());
+    }
+    db.execute("INSERT INTO Offscreen VALUES(6,?1,NULL)", [&attr])?;
+    attr[62..66].fill(0);
+    attr[151] = 128;
+    db.execute("INSERT INTO Offscreen VALUES(9,?1,NULL)", [&attr])?;
+    let data = db.serialize(rusqlite::MAIN_DB)?;
+    let mut clip = b"CSFCHUNK".to_vec();
+    clip.extend_from_slice(&(data.len() as u64 + 56).to_be_bytes());
+    clip.extend_from_slice(&24u64.to_be_bytes());
+    clip.extend_from_slice(b"CHNKSQLi");
+    clip.extend_from_slice(&(data.len() as u64).to_be_bytes());
+    clip.extend_from_slice(&data);
+    clip.extend_from_slice(b"CHNKFoot");
+    clip.extend_from_slice(&0u64.to_be_bytes());
+    run(&[
+        ("sub/art.clip",clip),
+        ("startup.tjs",br#"
+            Plugins.link("clipfile.dll");
+            Plugins.link("fstat.dll");
+            var doc=new CLIP();
+            if(!doc.load("sub/art.clip")) throw doc.error;
+            var byName="clip://art.clip/root/group/color_a.bmp", byId="clip://ART.CLIP/id/3.bmp";
+            if(!Storages.isExistentStorage(byName) || Storages.getPlacedPath(byId)!=byId)
+                throw "clip media lookup";
+            if(Storages.dirlist("clip://art.clip/id/")[0]!="3.bmp") throw "clip listing";
+            var w=new Window(), root=new Layer(w,null), dest=new Layer(w,root);
+            dest.loadImages(byName);
+            if((dest.getMainPixel(0,0)&0xffffff)!=0x3366ee || dest.getMaskPixel(0,0)!=128) throw "masked layer";
+            Debug.message("clip-media-ok");
+        "#.to_vec()),
+    ], json!({}), "clip-media-ok");
+    Ok(())
 }

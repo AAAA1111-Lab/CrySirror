@@ -771,7 +771,7 @@ fn install_storages(rt: &mut Rt) {
             ("getPlacedPath", |rt, _, a| {
                 let name = string(&a, 0, "Storages.getPlacedPath")?;
                 crate::wrapper_plugins::sync_proxy(rt)?;
-                if crate::varfile_plugin::is_uri(&name)
+                if crate::media::is_clip(rt, &name) || crate::varfile_plugin::is_uri(&name)
                     || crate::memfile_plugin::is_uri(&name)
                     || crate::minizip_plugin::is_uri(&name)
                 {
@@ -786,7 +786,7 @@ fn install_storages(rt: &mut Rt) {
                     crate::varfile_plugin::validate_uri(&name)?;
                     return Ok(Variant::String(name));
                 }
-                if crate::memfile_plugin::is_uri(&name) || crate::minizip_plugin::is_uri(&name) {
+                if crate::media::is_clip(rt, &name) || crate::memfile_plugin::is_uri(&name) || crate::minizip_plugin::is_uri(&name) {
                     return Ok(Variant::String(name));
                 }
                 let full = rt
@@ -2963,6 +2963,10 @@ fn layer_load_images(rt: &mut Rt, t: Option<ObjectHandle>, a: Vec<Variant>) -> R
         let mut bytes = rt.host().storage()?.read_limited(&name, 64 * 1024 * 1024)
             .map_err(|e| TjsError::runtime(format!("read save image `{name}`: {e}")))?;
         return crate::image_api::load_save_thumbnail(rt, h, &name, bytes);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    if crate::media::is_clip(rt, &name) {
+        return crate::visual_plugins::clip::load_image(rt, h, &name);
     }
     if crate::psbfile_plugin::is_uri(&name) {
         return crate::psbfile_plugin::load_image(rt, h, &name);

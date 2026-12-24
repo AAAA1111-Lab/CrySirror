@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 //! wamsoft/clipfile 9db86ce9f750e0beeffc7538bd063d08047f8b50.
-//! Unsupported: storage URI registration, structural and tile edits.
+//! Storage is read-only. Structural and tile edits are unsupported.
 use super::*;
 use crysirror_image::clip::Document;
+use crysirror_tjs2::runtime::{StorageAction, StorageRequest};
 pub(super) struct Open {
+    domain: Option<String>,
     doc: Arc<Document>,
     edits: Vec<(i64, String, String)>,
     preview: Option<([u32; 2], Arc<[u8]>)>,
@@ -26,7 +28,7 @@ fn mode(c: i64) -> (i64, &'static str) {
         _ => (13, "norm"),
     }
 }
-fn set(rt: &mut Rt, h: H, result: anyhow::Result<Document>) -> Result<()> {
+fn set(rt: &mut Rt, h: H, domain: Option<String>, result: anyhow::Result<Document>) -> Result<()> {
     let ok = result.is_ok();
     let message = match result {
         Ok(d) => {
@@ -37,6 +39,7 @@ fn set(rt: &mut Rt, h: H, result: anyhow::Result<Document>) -> Result<()> {
             clips.insert(
                 h.0,
                 Open {
+                    domain,
                     doc: Arc::new(d),
                     edits: vec![],
                     preview: None,
@@ -61,8 +64,12 @@ fn call(rt: &mut Rt, h: H, a: Vec<V>, op: &str) -> Result<V> {
             return Ok(V::Void);
         }
         "load" | "loadOctet" => {
+            let mut domain = None;
             let data = if op == "load" {
                 let path = text(&a, 0)?;
+                if rt.object_member(h, "__clip_reader").is_truthy() {
+                    domain = path.rsplit(['/', '\\', '>']).next().map(str::to_lowercase);
+                }
                 match rt.read_storage_binary(&path, "") {
                     Ok(b) => b,
                     Err(e) => {
@@ -80,7 +87,7 @@ fn call(rt: &mut Rt, h: H, a: Vec<V>, op: &str) -> Result<V> {
             return submit(rt, h, move |cancel| {
                 cancel.check()?;
                 let r = Document::parse(data.into());
-                Ok(Box::new(move |rt: &mut Rt, h: H| set(rt, h, r)))
+                Ok(Box::new(move |rt: &mut Rt, h: H| set(rt, h, domain, r)))
             });
         }
         _ => (),
@@ -308,10 +315,12 @@ fn call(rt: &mut Rt, h: H, a: Vec<V>, op: &str) -> Result<V> {
         _ => Err(err("unsupported CLIP operation")),
     }
 }
-pub(crate) fn install(rt: &mut Rt) {
+pub(crate) fn install(rt: &mut Rt) -> Result<()> {
+    rt.register_storage_media("clip", request)?;
     for class in ["CLIP", "CLIPWriter"] {
         let ctor = rt.alloc_native_constructor(move |rt: &mut Rt, t: Option<H>, _| {
             let h = instance(rt, t, class);
+            rt.set_object_member(h, "__clip_reader", V::Integer((class == "CLIP").into()));
             rt.set_object_member(h, "error", V::String(String::new()));
             let ops: &[&'static str] = if class == "CLIP" {
                 &[
@@ -396,4 +405,148 @@ pub(crate) fn install(rt: &mut Rt) {
         rt.add_object_class_info(ctor, class);
         rt.set_global_member(class, V::Object(ctor));
     }
+    Ok(())
+}
+
+// clipclass.cpp startStorage, CheckExistentStorage and GetListAt. A named,
+// live reader wins over a file lookup. Octets and writers have no domain.
+enum Source {
+    Loaded(Arc<Document>),
+    File(Vec<u8>),
+}
+impl Source {
+    fn parse(self) -> anyhow::Result<Arc<Document>> {
+        match self {
+            Self::Loaded(doc) => Ok(doc),
+            Self::File(bytes) => Ok(Arc::new(Document::parse(bytes.into())?)),
+        }
+    }
+}
+fn source(rt: &Rt, uri: &str) -> Result<Option<(Source, String)>> {
+    let (_, rest) = uri
+        .split_once("://")
+        .ok_or_else(|| err("invalid CLIP URI"))?;
+    let (file, key) = rest
+        .split_once('/')
+        .ok_or_else(|| err("missing CLIP layer"))?;
+    if matches!(file, "" | "." | "..") || file.contains(['\\', ':', '>', '\0']) || uri.len() > 4096
+    {
+        return Err(err("invalid CLIP domain"));
+    }
+    let domain = file.to_lowercase();
+    let key = key.to_lowercase();
+    if let Some(f) = rt
+        .host()
+        .visuals
+        .clips
+        .values()
+        .find(|f| f.domain.as_deref() == Some(domain.as_str()))
+    {
+        return Ok(Some((Source::Loaded(f.doc.clone()), key)));
+    }
+    let storage = rt.host().storage()?;
+    let Some(path) = storage.resolve(file) else {
+        return Ok(None);
+    };
+    Ok(Some((
+        Source::File(storage.read_limited(&path, 128 << 20).map_err(err)?),
+        key,
+    )))
+}
+fn leaf(name: &str) -> String {
+    name.replace('/', "_").to_lowercase()
+}
+fn addressable(l: &crysirror_image::clip::Layer) -> bool {
+    l.folder & 1 == 0 && l.kind & 4096 == 0 && l.image.is_some()
+}
+fn in_dir(d: &Document, i: usize, dir: &str) -> bool {
+    let mut parent = d.layers[i].parent;
+    let mut path = dir.trim_end_matches('/');
+    while let Some(index) = parent {
+        let Some((prefix, name)) = path.rsplit_once('/') else {
+            return false;
+        };
+        if leaf(&d.layers[index].name) != name {
+            return false;
+        }
+        path = prefix;
+        parent = d.layers[index].parent;
+    }
+    path == "root"
+}
+fn lookup(d: &Document, key: &str) -> Option<usize> {
+    let (dir, file) = key.rsplit_once('/')?;
+    let name = file.strip_suffix(".bmp")?;
+    if dir == "id" {
+        if !name.bytes().all(|c| c.is_ascii_digit()) {
+            return None;
+        }
+        let id = name.parse::<i64>().ok()?;
+        return d.layers.iter().position(|l| l.id == id && addressable(l));
+    }
+    d.layers
+        .iter()
+        .enumerate()
+        .find(|(i, l)| addressable(l) && leaf(&l.name) == name && in_dir(d, *i, dir))
+        .map(|(i, _)| i)
+}
+pub(crate) fn exists(rt: &Rt, uri: &str) -> Result<bool> {
+    let Some((src, key)) = source(rt, uri)? else {
+        return Ok(false);
+    };
+    Ok(src.parse().is_ok_and(|doc| lookup(&doc, &key).is_some()))
+}
+pub(crate) fn list(rt: &Rt, uri: &str) -> Result<Vec<String>> {
+    let Some((src, key)) = source(rt, uri)? else {
+        return Ok(vec![]);
+    };
+    let doc = src.parse().map_err(err)?;
+    let mut names = std::collections::BTreeSet::new();
+    for (i, l) in doc
+        .layers
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| addressable(l))
+    {
+        if key == "id/" {
+            names.insert(format!("{}.bmp", l.id));
+        } else if in_dir(&doc, i, &key) {
+            names.insert(format!("{}.bmp", leaf(&l.name)));
+        }
+    }
+    Ok(names.into_iter().collect())
+}
+fn image(
+    src: Source,
+    key: &str,
+    check: &dyn Fn() -> anyhow::Result<()>,
+) -> anyhow::Result<crysirror_image::ImageSurface> {
+    check()?;
+    let doc = src.parse()?;
+    let i = lookup(&doc, key).context("CLIP layer not found")?;
+    let [w, h] = doc.size;
+    doc.region(i, [0, 0, w as i32, h as i32], 2, check)
+}
+fn request(rt: &mut Rt, req: StorageRequest) -> Result<V> {
+    if !matches!(req.action, StorageAction::ReadBinary) || !matches!(req.mode.as_str(), "" | "b") {
+        return Err(err("CLIP supports binary reads only"));
+    }
+    let (src, key) = source(rt, &req.name)?.ok_or_else(|| err("missing CLIP file"))?;
+    let img = image(src, &key, &|| Ok(())).map_err(err)?;
+    Ok(V::Octet(crysirror_image::psd::bmp32(
+        img.width, img.height, &img.rgba,
+    )))
+}
+pub(crate) fn load_image(rt: &mut Rt, h: H, uri: &str) -> Result<V> {
+    let (src, key) = source(rt, uri)?.ok_or_else(|| err("missing CLIP file"))?;
+    submit(rt, h, move |cancel| {
+        let img = image(src, &key, &|| cancel.check())?;
+        Ok(Box::new(move |rt: &mut Rt, h: H| {
+            crate::psbfile_plugin::defer_rgba(rt, h, [img.width, img.height], img.rgba)?;
+            let layer = rt.host_mut().layer_mut(h)?;
+            layer.width = img.width.into();
+            layer.height = img.height.into();
+            Ok(())
+        }))
+    })
 }

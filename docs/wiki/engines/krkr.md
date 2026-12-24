@@ -34,7 +34,7 @@ groups. `krkrlivliv` uses simplified poses without keyform files, full-body
 rigs or spring chains. `krkreffekseer` lacks custom materials, distortion,
 lighting, scene depth sampling and sound. `krkrthreepp` has primitive meshes
 and diffuse lighting without VRM, skinning or physically based shading.
-`clipfile` requires SQLite and lacks storage URIs, structural edits, pixel
+`clipfile` requires SQLite and lacks structural edits, pixel
 replacement and complex blends.
 
 <!-- vndb:begin -->
