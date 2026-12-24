@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Video-only ASF writer. WMV2 and WMV3 intra pictures use the same VLC tables, scan
-//! order, DC predictors and quantizer scales as the shared decoder. Every
-//! frame is independently decodable. No system codec, file or device access.
+//! order, DC predictors and quantizer scales as the shared decoder. WMV3 also supports zero-motion skipped macroblocks.
+//! No system codec, file or device access.
 use anyhow::{Result, ensure};
 use wmv_decoder::{
     asf::{
@@ -75,7 +75,66 @@ impl IntraEncoder {
     pub(crate) fn encode(self, rgba: &[u8], frame: u64) -> Result<Vec<u8>> {
         let [w, h] = self.size;
         ensure!(rgba.len() == w as usize * h as usize * 4, "WMV sample size");
-        picture(rgba, w as usize, h as usize, self.q, self.codec, frame)
+        picture(
+            rgba, w as usize, h as usize, self.q, self.codec, frame, None,
+        )
+    }
+}
+
+/// References are input samples, not reconstructed pixels. Only identical
+/// macroblocks are copied, so no residual is computed against a lossy source.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Prediction {
+    previous: Vec<u8>,
+    last_key: u64,
+    interval: u64,
+}
+impl Prediction {
+    pub(crate) fn set_interval(&mut self, frames: u64) {
+        self.interval = frames.max(1);
+    }
+    pub(crate) fn encode(
+        &self,
+        encoder: IntraEncoder,
+        rgba: &[u8],
+        frame: u64,
+    ) -> Result<(Vec<u8>, bool)> {
+        let [w, h] = encoder.size.map(|v| v as usize);
+        ensure!(rgba.len() == w * h * 4, "WMV sample size");
+        if encoder.codec != Codec::Wmv3
+            || self.previous.is_empty()
+            || frame - self.last_key >= self.interval
+        {
+            return Ok((encoder.encode(rgba, frame)?, true));
+        }
+        let mut skip = Vec::with_capacity(w.div_ceil(16) * h.div_ceil(16));
+        for y in (0..h).step_by(16) {
+            for x in (0..w).step_by(16) {
+                skip.push((y..h.min(y + 16)).all(|r| {
+                    let start = (r * w + x) * 4;
+                    let end = start + (w - x).min(16) * 4;
+                    rgba[start..end] == self.previous[start..end]
+                }));
+            }
+        }
+        if !skip.iter().any(|&s| s) {
+            return Ok((encoder.encode(rgba, frame)?, true));
+        }
+        Ok((
+            picture(rgba, w, h, encoder.q, encoder.codec, frame, Some(&skip))?,
+            false,
+        ))
+    }
+    pub(crate) fn accept(&mut self, rgba: &[u8], frame: u64, key: bool) {
+        if key {
+            self.last_key = frame;
+        }
+        if self.interval > 1 {
+            self.previous.clear();
+            self.previous.extend_from_slice(rgba);
+        } else {
+            self.previous.clear();
+        }
     }
 }
 
@@ -85,6 +144,9 @@ pub struct WmvWriter {
     rate: u32,
     scale: u32,
     frames: u64,
+    prediction: Prediction,
+    target_bits: u64,
+    initial_q: i32,
     packets: Vec<u8>,
 }
 impl WmvWriter {
@@ -109,8 +171,27 @@ impl WmvWriter {
             rate,
             scale,
             frames: 0,
+            prediction: Prediction::default(),
+            target_bits: 0,
+            initial_q: IntraEncoder::new(codec, size, quality)?.q,
             packets: Vec::new(),
         })
+    }
+    /// Maximum keyframe distance in seconds, and soft video payload budget
+    /// in bits/sec. Zero seconds forces intra pictures, zero bitrate fixes Q.
+    pub fn set_compression(&mut self, seconds: u32, bits_per_second: u64) -> Result<()> {
+        ensure!(
+            self.frames == 0 && self.encoder.codec == Codec::Wmv3,
+            "configure WMV3 before the first frame"
+        );
+        self.prediction
+            .set_interval(u64::from(seconds) * u64::from(self.rate) / u64::from(self.scale));
+        self.target_bits = if bits_per_second == 0 {
+            0
+        } else {
+            (bits_per_second.saturating_mul(u64::from(self.scale)) / u64::from(self.rate)).max(1)
+        };
+        Ok(())
     }
     pub fn size(&self) -> [u32; 2] {
         self.encoder.size
@@ -123,7 +204,7 @@ impl WmvWriter {
         let pts = self.time(self.frames) / 10000;
         let end = self.time(self.frames + 1) / 10000;
         ensure!(end <= u64::from(u32::MAX), "ASF duration");
-        let bytes = self.encoder.encode(rgba, self.frames)?;
+        let (bytes, key) = self.prediction.encode(self.encoder, rgba, self.frames)?;
         ensure!(
             HEADER + DATA_HEADER + self.packets.len() + bytes.len().div_ceil(PAYLOAD) * PACKET
                 <= LIMIT,
@@ -138,13 +219,22 @@ impl WmvWriter {
             p.extend((padding as u16).to_le_bytes());
             p.extend((pts as u32).to_le_bytes());
             p.extend(((end - pts) as u16).to_le_bytes());
-            p.extend([0x81, self.frames as u8]);
+            p.extend([if key { 0x81 } else { 1 }, self.frames as u8]);
             p.extend(((i * PAYLOAD) as u32).to_le_bytes());
             p.push(8);
             p.extend((bytes.len() as u32).to_le_bytes());
             p.extend((pts as u32).to_le_bytes());
             p.extend(part);
             p.resize(p.len() + padding, 0);
+        }
+        self.prediction.accept(rgba, self.frames, key);
+        if self.target_bits > 0 {
+            let actual = bytes.len() as u64 * 8;
+            if actual > self.target_bits.saturating_add(self.target_bits / 4) {
+                self.encoder.q = (self.encoder.q + 1).min(21);
+            } else if actual < self.target_bits - self.target_bits / 4 {
+                self.encoder.q = (self.encoder.q - 1).max(self.initial_q);
+            }
         }
         self.frames += 1;
         Ok(())
@@ -317,7 +407,7 @@ fn vc1_transform(block: &mut [i32; 64], q: i32, scale: i32) {
     const NORM: [i64; 8] = [1152, 1156, 1168, 1156, 1152, 1156, 1168, 1156];
     if block.iter().all(|&v| v == block[0]) {
         // For DC only, IDCT output is round(9 * coefficient / 64).
-        block[0] = (block[0] * 64 + (9 * scale) / 2) / (9 * scale);
+        block[0] = block[0].signum() * ((block[0].abs() * 64 + (9 * scale) / 2) / (9 * scale));
         block[1..].fill(0);
         return;
     }
@@ -338,12 +428,43 @@ fn vc1_transform(block: &mut [i32; 64], q: i32, scale: i32) {
     }
 }
 
-fn picture(rgba: &[u8], w: usize, h: usize, q: i32, codec: Codec, frame: u64) -> Result<Vec<u8>> {
+// Each plane has an unavailable border. Inter DC prediction uses only
+// previously intra-coded neighbours, in quantized units.
+fn predict_inter(plane: &mut [Option<i32>], stride: usize, x: usize, y: usize, value: i32) -> i32 {
+    let i = (y + 1) * stride + x + 1;
+    let top = plane[i - stride];
+    let left = plane[i - 1];
+    let diag = plane[i - stride - 1].unwrap_or(0);
+    plane[i] = Some(value);
+    match (top, left) {
+        (Some(a), Some(c)) if (a - diag).abs() <= (diag - c).abs() => c,
+        (Some(a), _) => a,
+        (_, Some(c)) => c,
+        _ => 0,
+    }
+}
+
+fn picture(
+    rgba: &[u8],
+    w: usize,
+    h: usize,
+    q: i32,
+    codec: Codec,
+    frame: u64,
+    skip: Option<&[bool]>,
+) -> Result<Vec<u8>> {
     let (mw, mh) = (w.div_ceil(16), h.div_ceil(16));
     let mut dc = Wmv2DcPredBuffer::new(mw, mh);
     let stride = mw * 2 + 1;
     let mut coded = vec![false; stride * (mh * 2 + 1)];
     let mut bits = Bits::default();
+    let mut planes = skip.map(|_| {
+        [
+            vec![None; stride * (2 * mh + 1)],
+            vec![None; (mw + 1) * (mh + 1)],
+            vec![None; (mw + 1) * (mh + 1)],
+        ]
+    });
     match codec {
         Codec::Wmv2 => {
             bits.put(0, 8);
@@ -352,16 +473,34 @@ fn picture(rgba: &[u8], w: usize, h: usize, q: i32, codec: Codec, frame: u64) ->
         }
         Codec::Wmv3 => {
             bits.put((frame & 3) as u32, 2); // FRMCNT
-            bits.put(0, 8); // PTYPE I, BF
+            if skip.is_some() {
+                bits.put(1, 1);
+            } else {
+                bits.put(0, 8);
+            } // PTYPE, BF for I
             bits.put(q as u32, 5);
             if q < 9 {
                 bits.put(0, 1); // HALFQP
             }
-            bits.put(0b10_10_0, 5); // TRANSACFRM, TRANSACFRM2, DCTAB
+            if skip.is_some() {
+                bits.put(1, 1); // MVMODE: one MV
+                bits.put(0, 5); // SKIPMB: not inverted, raw
+                bits.put(0, 4); // MVTAB, CBPTAB
+                bits.put(0b100, 3); // TRANSACFRM, DCTAB
+            } else {
+                bits.put(0b10_10_0, 5); // TRANSACFRM, TRANSACFRM2, DCTAB
+            }
         }
     }
     for my in 0..mh {
         for mx in 0..mw {
+            if let Some(flags) = skip {
+                let skipped = flags[my * mw + mx];
+                bits.put(u32::from(skipped), 1);
+                if skipped {
+                    continue;
+                }
+            }
             let mut blocks = [[0i32; 64]; 6];
             for y in 0..16 {
                 for x in 0..16 {
@@ -380,7 +519,7 @@ fn picture(rgba: &[u8], w: usize, h: usize, q: i32, codec: Codec, frame: u64) ->
             }
             let mut pattern = 0;
             let mut ends = [0; 6];
-            let scan = &FF_WMV1_SCANTABLE[1];
+            let scan = &FF_WMV1_SCANTABLE[usize::from(skip.is_none())];
             for (j, b) in blocks.iter_mut().enumerate() {
                 if j >= 4 {
                     for x in b.iter_mut() {
@@ -395,18 +534,32 @@ fn picture(rgba: &[u8], w: usize, h: usize, q: i32, codec: Codec, frame: u64) ->
                     }
                     Codec::Wmv3 => {
                         let step = vc1_dc_scale(q);
+                        if skip.is_some() {
+                            for sample in b.iter_mut() {
+                                *sample -= 128;
+                            }
+                        }
                         vc1_transform(b, q, step);
                         step
                     }
                 };
                 // Without overlap both syntaxes use the same gradient
                 // predictor with a scaled outer boundary of 1024.
-                let pred = dc.predict(my, mx, j, scale).0;
-                dc.store(my, mx, j, b[0] * scale);
+                let pred = if let Some(planes) = &mut planes {
+                    if j < 4 {
+                        predict_inter(&mut planes[0], stride, 2 * mx + j % 2, 2 * my + j / 2, b[0])
+                    } else {
+                        predict_inter(&mut planes[j - 3], mw + 1, mx, my, b[0])
+                    }
+                } else {
+                    let pred = dc.predict(my, mx, j, scale).0;
+                    dc.store(my, mx, j, b[0] * scale);
+                    pred
+                };
                 b[0] -= pred;
                 ends[j] = scan.iter().rposition(|&i| b[i] != 0).unwrap_or(0);
                 let mut flag = ends[j] != 0;
-                if j < 4 {
+                if j < 4 && skip.is_none() {
                     let p = (my * 2 + j / 2 + 1) * stride + mx * 2 + j % 2 + 1;
                     coded[p] = flag;
                     flag ^= if coded[p - stride - 1] == coded[p - stride] {
@@ -417,8 +570,16 @@ fn picture(rgba: &[u8], w: usize, h: usize, q: i32, codec: Codec, frame: u64) ->
                 }
                 pattern = pattern * 2 + usize::from(flag);
             }
-            bits.code(FF_MSMP4_MB_I_TABLE[pattern]);
-            bits.put(0, 1);
+            if skip.is_some() {
+                bits.code(wmv_decoder::vc1_tables::intra_mv_code(pattern != 0));
+                bits.put(0, 1); // ACPRED
+                if pattern != 0 {
+                    bits.code(wmv_decoder::vc1_tables::intra_cbp_code(pattern).unwrap());
+                }
+            } else {
+                bits.code(FF_MSMP4_MB_I_TABLE[pattern]);
+                bits.put(0, 1);
+            }
             for (j, b) in blocks.iter().enumerate() {
                 let n = b[0].unsigned_abs();
                 bits.code(FF_MSMP4_DC_TABLES[0][usize::from(j >= 4)][n.min(119) as usize]);
@@ -486,6 +647,38 @@ mod tests {
         )
         .unwrap();
         assert_eq!(times, [0, 33, 66]);
+    }
+
+    #[test]
+    fn wmv3_skips_unchanged_blocks_and_refreshes_on_schedule() -> Result<()> {
+        let mut writer = WmvWriter::new_wmv3([32, 16], 3, 1, 85)?;
+        writer.set_compression(1, 0)?;
+        let mut pixels = [230, 10, 10, 255].repeat(32 * 16);
+        let mut markers = Vec::new();
+        for i in 0..4 {
+            if i == 1 {
+                for row in pixels.chunks_exact_mut(32 * 4) {
+                    row[64..].copy_from_slice(&[0, 10, 240, 255].repeat(16));
+                }
+            }
+            let offset = writer.packets.len();
+            writer.push(&pixels)?;
+            markers.push(writer.packets[offset + 13]);
+        }
+        assert_eq!(markers, [0x81, 1, 1, 0x81]);
+        let mut n = 0;
+        crate::asf::decode_video(
+            std::io::Cursor::new(writer.finish()),
+            || false,
+            |f| {
+                assert!(f.rgba[0] > 190);
+                assert!(f.rgba[24 * 4 + if n == 0 { 0 } else { 2 }] > 190);
+                n += 1;
+                Ok(true)
+            },
+        )?;
+        assert_eq!(n, 4);
+        Ok(())
     }
 
     #[test]

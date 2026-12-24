@@ -15,8 +15,8 @@
 //! the engine dialog for codec selection and returns false on cancel.
 //!
 //! videoEncoder (217f6057 Main.cpp and krkr2 dec49af9 WMVEncoder.cpp)
-//! uses WMV3 in ASF. Each sample is a key frame, satisfying the maximum
-//! key-frame spacing. Both plug-ins share a bounded recording worker.
+//! uses WMV3 in ASF. Repeated blocks use zero-motion prediction until the
+//! configured key-frame deadline. Both plug-ins share a bounded recording worker.
 use crate::natives::{Rt, methods, object_arg, this_of, unsupported};
 use crysirror_scene::ui::dialog::{DialogButton, DialogSpec};
 use crysirror_tasks::{Task, TaskPermit, TaskPool};
@@ -34,6 +34,7 @@ struct AviChoice {
     name: String,
     mjpeg: AviWriter,
     wmv3: Option<AviWriter>,
+    pcm: Option<(u32,u16,u16,Vec<u8>)>,
 }
 
 enum Recording {
@@ -83,11 +84,15 @@ impl State {
         }
         let choice = self.choice.take().unwrap();
         let writer = match button {
-            1 => Some(choice.mjpeg),
-            2 => choice.wmv3,
+            1 | 3 => Some(choice.mjpeg),
+            2 | 4 => choice.wmv3,
             _ => None,
         };
-        if let Some(writer) = writer {
+        if let Some(mut writer) = writer {
+            if matches!(button, 3 | 4) {
+                let Some((rate, channels, bits, samples)) = choice.pcm else { return 0; };
+                if writer.attach_pcm(rate, channels, bits, samples).is_err() { return 0; }
+            }
             self.avi.insert(choice.layer.0, (choice.name, writer, -1));
             1
         } else {
@@ -207,6 +212,17 @@ fn open_avi(
             label: "WMV3".into(),
         });
     }
+    // Only offer an existing, completed capture on this layer. Selecting a
+    // compressor must never open a device or opt the user into recording.
+    let pcm = rt.host().record.wav.get(&h.0)
+        .filter(|c| c.started && !c.running && c.rate >= fps)
+        .map(Capture::avi_pcm);
+    if pcm.is_some() {
+        buttons.push(DialogButton { id: 3, label: "MJPEG + PCM".into() });
+        if wmv3.is_some() {
+            buttons.push(DialogButton { id: 4, label: "WMV3 + PCM".into() });
+        }
+    }
     buttons.push(DialogButton {
         id: 0,
         label: "Cancel".into(),
@@ -230,6 +246,7 @@ fn open_avi(
         name,
         mjpeg,
         wmv3,
+        pcm,
     });
     Ok(value)
 }
@@ -448,9 +465,14 @@ fn open_wmv(rt: &mut Rt, t: Option<ObjectHandle>, args: Vec<Variant>) -> Result<
         get("videoTimeScale")?,
         get("videoQuality")?,
     );
-    let Ok(writer) = writer else {
+    let Ok(mut writer) = writer else {
         return Ok(Variant::Integer(0));
     };
+    // WMVEncoder.cpp AddVideoStream targets 1/30 of the input bit rate.
+    let [width,height] = writer.size();
+    let target = u64::from(width) * u64::from(height) * 32 * u64::from(get("videoTimeRate")?)
+        / u64::from(get("videoTimeScale")?) / 30;
+    writer.set_compression(get("secondPerKey")?,target.max(1)).map_err(err)?;
     if crate::storage::overlay_path(&name).map_err(err)?.is_none()
         || rt.host().storage()?.asset_collision(&name)
         || rt.host().record.wmv.len() >= 4
@@ -538,12 +560,25 @@ pub(crate) fn poll(
 struct Capture {
     path: String,
     rate: u32,
+    channels: u8,
+    bits: u8,
     started: bool,
     running: bool,
     stream: Option<Box<dyn crysirror_core::service::AudioCaptureStream>>,
     pcm: crysirror_audio::capture::PcmCaptureBuffer,
 }
 impl Capture {
+    fn avi_pcm(&self) -> (u32, u16, u16, Vec<u8>) {
+        let width = usize::from(self.bits / 8);
+        let data = if width <= 2 {
+            self.bytes().to_vec()
+        } else {
+            self.bytes().chunks_exact(width)
+                .flat_map(|v| [v[width - 2], v[width - 1]]).collect()
+        };
+        (self.rate, self.channels.into(), self.bits.min(16).into(), data)
+    }
+
     fn read(&mut self, now: u64) -> anyhow::Result<()> {
         if let Some(stream) = &mut self.stream {
             let mut frames = vec![];
@@ -613,6 +648,8 @@ fn open_wav(rt: &mut Rt, t: Option<ObjectHandle>, a: Vec<Variant>) -> Result<Var
         Capture {
             path,
             rate,
+            channels,
+            bits,
             started: false,
             running: false,
             stream: None,

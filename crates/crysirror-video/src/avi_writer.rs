@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Bounded single-track AVI 1.0 recording. DIB stores bottom-up BGRA,
-//! MJPEG and WMV3 store independent pictures. All preserve sparse frame
+//! Bounded AVI 1.0 recording. DIB stores bottom-up BGRA,
+//! MJPEG and WMV3 support optional interleaved PCM. All preserve sparse frame
 //! positions using empty chunks and index offsets relative to `movi`.
-use crate::wmv_writer::IntraEncoder;
+use crate::wmv_writer::{IntraEncoder, Prediction};
 use anyhow::{Result, ensure};
 use crysirror_image::ImageSurface;
 
@@ -20,13 +20,76 @@ pub const MAX_BYTES: usize = 256 * 1024 * 1024;
 pub type DibAviWriter = AviWriter;
 
 #[derive(Clone, Debug)]
+struct Audio {
+    rate: u32,
+    channels: u16,
+    bits: u16,
+    data: Vec<u8>,
+}
+impl Audio {
+    fn stride(&self) -> u32 {
+        u32::from(self.channels * self.bits / 8)
+    }
+    fn samples(&self) -> u32 {
+        self.data.len() as u32 / self.stride()
+    }
+    fn packet(&self, tick: u32, fps: u32) -> &[u8] {
+        let boundary = |i: u32| {
+            ((u64::from(i) * u64::from(self.rate) / u64::from(fps)).min(u64::from(self.samples()))
+                as usize)
+                * self.stride() as usize
+        };
+        &self.data[boundary(tick)..boundary(tick + 1)]
+    }
+    fn ticks(&self, fps: u32) -> u64 {
+        (u64::from(self.samples()) * u64::from(fps)).div_ceil(u64::from(self.rate))
+    }
+    fn header(&self, hdrl: &mut Vec<u8>, fps: u32) {
+        let stride = self.stride();
+        let speed = stride * self.rate;
+        hdrl.extend(b"LIST");
+        hdrl.extend(92u32.to_le_bytes());
+        hdrl.extend(b"strlstrh");
+        hdrl.extend(56u32.to_le_bytes());
+        hdrl.extend(b"auds");
+        for v in [
+            0,
+            0,
+            0,
+            0,
+            stride,
+            speed,
+            0,
+            self.samples(),
+            self.rate.div_ceil(fps) * stride,
+            u32::MAX,
+            stride,
+            0,
+            0,
+        ] {
+            hdrl.extend(v.to_le_bytes());
+        }
+        hdrl.extend(b"strf");
+        hdrl.extend(16u32.to_le_bytes());
+        hdrl.extend(1u16.to_le_bytes());
+        hdrl.extend(self.channels.to_le_bytes());
+        hdrl.extend(self.rate.to_le_bytes());
+        hdrl.extend(speed.to_le_bytes());
+        hdrl.extend((stride as u16).to_le_bytes());
+        hdrl.extend(self.bits.to_le_bytes());
+    }
+}
+
+#[derive(Clone, Debug)]
 pub struct AviWriter {
     width: u32,
     height: u32,
     rate: u32,
     name: Option<String>,
     format: Format,
-    frames: Vec<(u32, Vec<u8>)>,
+    frames: Vec<(u32, Vec<u8>, bool)>,
+    prediction: Prediction,
+    audio: Option<Audio>,
     /// Fixed header and stored packet bytes including word padding.
     bytes: usize,
 }
@@ -55,6 +118,8 @@ impl AviWriter {
             name,
             format: Format::Dib,
             frames: Vec::new(),
+            prediction: Prediction::default(),
+            audio: None,
             bytes,
         })
     }
@@ -72,7 +137,7 @@ impl AviWriter {
         w.format = Format::Mjpeg(quality);
         Ok(w)
     }
-    /// Independently decodable VC-1 Main pictures with a WMV3 format header.
+    /// VC-1 Main pictures with a WMV3 format header.
     pub fn wmv3(
         width: u32,
         height: u32,
@@ -83,8 +148,50 @@ impl AviWriter {
         let mut w = Self::new(width, height, rate, name)?;
         let encoder = IntraEncoder::wmv3([width, height], quality.into())?;
         w.format = Format::Wmv3(encoder, quality);
+        w.prediction.set_interval(u64::from(rate) * 5);
         w.bytes += 4; // sequence header in strf
         Ok(w)
+    }
+    /// Attach a bounded, interleaved PCM interval beginning at time zero.
+    /// The stream retains its own duration even when video ends earlier.
+    pub fn attach_pcm(&mut self, rate: u32, channels: u16, bits: u16, data: Vec<u8>) -> Result<()> {
+        ensure!(
+            self.audio.is_none()
+                && matches!(bits, 8 | 16)
+                && matches!(channels, 1 | 2)
+                && (8000..=192000).contains(&rate)
+                && self.rate <= rate,
+            "AVI PCM format"
+        );
+        let audio = Audio {
+            rate,
+            channels,
+            bits,
+            data,
+        };
+        ensure!(
+            !audio.data.is_empty()
+                && audio.data.len() <= MAX_BYTES
+                && audio.data.len() % audio.stride() as usize == 0,
+            "AVI PCM alignment"
+        );
+        let ticks = audio.ticks(self.rate);
+        ensure!(
+            ticks * 24 + audio.data.len() as u64 + 100 <= MAX_BYTES as u64,
+            "AVI audio budget"
+        );
+        let padding = if audio.stride() % 2 == 0 {
+            0
+        } else {
+            (0..ticks as u32)
+                .filter(|&tick| audio.packet(tick, self.rate).len() % 2 != 0)
+                .count()
+        };
+        let extra = 100 + audio.data.len() + padding + ticks as usize * 24;
+        self.check_budget(self.frames.last().map_or(0, |f| f.0), extra)?;
+        self.bytes += extra;
+        self.audio = Some(audio);
+        Ok(())
     }
     pub fn size(&self) -> [u32; 2] {
         [self.width, self.height]
@@ -98,7 +205,7 @@ impl AviWriter {
     /// Reject impossible sparse positions before scheduling compression.
     pub fn check_position(&self, position: u32) -> Result<()> {
         ensure!(
-            self.frames.last().is_none_or(|(p, _)| *p < position),
+            self.frames.last().is_none_or(|(p, _, _)| *p < position),
             "AVI positions must increase"
         );
         let minimum = if self.is_compressed() {
@@ -139,15 +246,21 @@ impl AviWriter {
             surface.flip_rows()?;
             crysirror_image::swap_red_blue(&mut surface.rgba)?;
         }
-        let data = match self.format {
-            Format::Mjpeg(q) => crysirror_image::encode_jpeg(&surface, q)?,
-            Format::Wmv3(encoder, _) => encoder.encode(&surface.rgba, position.into())?,
-            Format::Dib => surface.rgba,
+        let (data, key) = match self.format {
+            Format::Mjpeg(q) => (crysirror_image::encode_jpeg(&surface, q)?, true),
+            Format::Wmv3(encoder, _) => {
+                self.prediction
+                    .encode(encoder, &surface.rgba, position.into())?
+            }
+            Format::Dib => (std::mem::take(&mut surface.rgba), true),
         };
         let padded = data.len().next_multiple_of(2);
         self.check_budget(position, padded)?;
         self.bytes += padded;
-        self.frames.push((position, data));
+        if matches!(self.format, Format::Wmv3(..)) {
+            self.prediction.accept(&surface.rgba, position.into(), key);
+        }
+        self.frames.push((position, data, key));
         Ok(())
     }
 
@@ -156,7 +269,7 @@ impl AviWriter {
         let largest = self
             .frames
             .iter()
-            .map(|(_, d)| d.len() as u32)
+            .map(|(_, d, _)| d.len() as u32)
             .max()
             .unwrap_or(0);
         let (handler, chunk, bits, frame_bytes, quality, extra) = match self.format {
@@ -178,7 +291,7 @@ impl AviWriter {
                 Some(encoder.extra(self.rate, 0)),
             ),
         };
-        let length = self.frames.last().map_or(0, |(p, _)| p + 1);
+        let length = self.frames.last().map_or(0, |(p, _, _)| p + 1);
         let fourcc = |out: &mut Vec<u8>, f: &[u8; 4]| out.extend_from_slice(f);
         let u32le = |out: &mut Vec<u8>, v: u32| out.extend_from_slice(&v.to_le_bytes());
         let mut strl = Vec::new();
@@ -230,16 +343,18 @@ impl AviWriter {
         fourcc(&mut hdrl, b"avih");
         u32le(&mut hdrl, 56);
         let usec = (1_000_000u64 / u64::from(self.rate.max(1))) as u32;
-        let bps = frame_bytes.saturating_mul(self.rate);
+        let bps = frame_bytes
+            .saturating_mul(self.rate)
+            .saturating_add(self.audio.as_ref().map_or(0, |a| a.rate * a.stride()));
         // AVIF_HASINDEX
         for v in [
             usec,
             bps,
             0,
-            0x10,
+            if self.audio.is_some() { 0x110 } else { 0x10 },
             length,
             0,
-            1,
+            if self.audio.is_some() { 2 } else { 1 },
             frame_bytes,
             self.width,
             self.height,
@@ -253,6 +368,11 @@ impl AviWriter {
         fourcc(&mut hdrl, b"LIST");
         u32le(&mut hdrl, strl.len() as u32);
         hdrl.extend_from_slice(&strl);
+        let audio_ticks = self.audio.as_ref().map_or(0, |a| a.ticks(self.rate) as u32);
+        if let Some(a) = &self.audio {
+            a.header(&mut hdrl, self.rate);
+        }
+        let entries = length + audio_ticks;
 
         // Emit the index in a second pass without copying the movie data
         // into intermediate RIFF and movi buffers.
@@ -265,23 +385,20 @@ impl AviWriter {
         u32le(&mut out, hdrl.len() as u32);
         out.extend(hdrl);
         fourcc(&mut out, b"LIST");
-        let movi_size = total - out.len() - 4 - (8 + length as usize * 16);
+        let movi_size = total - out.len() - 4 - (8 + entries as usize * 16);
         u32le(&mut out, movi_size as u32);
         fourcc(&mut out, b"movi");
         for index in [false, true] {
             if index {
                 fourcc(&mut out, b"idx1");
-                u32le(&mut out, length * 16);
+                u32le(&mut out, entries * 16);
             }
             let mut offset = 4;
             let mut frames = self.frames.iter().peekable();
-            for position in 0..length {
-                let data = frames
-                    .next_if(|(p, _)| *p == position)
-                    .map_or(&[][..], |(_, d)| d.as_slice());
-                fourcc(&mut out, chunk);
+            let mut emit = |tag: &[u8; 4], data: &[u8], key: bool| {
+                fourcc(&mut out, tag);
                 if index {
-                    u32le(&mut out, if data.is_empty() { 0 } else { 0x10 });
+                    u32le(&mut out, if key { 0x10 } else { 0 });
                     u32le(&mut out, offset);
                 }
                 u32le(&mut out, data.len() as u32);
@@ -292,6 +409,19 @@ impl AviWriter {
                     }
                 }
                 offset += 8 + data.len().next_multiple_of(2) as u32;
+            };
+            for position in 0..length.max(audio_ticks) {
+                if position < length {
+                    let (data, key) = frames
+                        .next_if(|f| f.0 == position)
+                        .map_or((&[][..], false), |(_, d, k)| (d.as_slice(), *k));
+                    emit(chunk, data, key);
+                }
+                if position < audio_ticks
+                    && let Some(a) = &self.audio
+                {
+                    emit(b"01wb", a.packet(position, self.rate), true);
+                }
             }
             debug_assert_eq!(offset, movi_size as u32);
         }
@@ -375,6 +505,37 @@ mod tests {
             assert_eq!(second.pts_ms, 80);
             assert!(second.rgba[1] > 225);
             assert!(stream.next_frame()?.is_none());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn mixed_avi_preserves_odd_pcm_chunks_and_p_frame_flags() -> Result<()> {
+        let mut w = AviWriter::wmv3(16, 16, 30, None, 80)?;
+        w.attach_pcm(8000, 1, 8, vec![128; 801])?;
+        assert!(w.attach_pcm(8000, 1, 8, vec![128; 4]).is_err());
+        for n in 0..3 {
+            w.push_rgba(n, [200, 20, 40, 255].repeat(256))?;
+        }
+        let bytes = w.finish();
+        let index = bytes.windows(4).rposition(|b| b == b"idx1").unwrap() + 8;
+        assert_eq!(bytes[index + 4], 16);
+        assert_eq!(bytes[index + 32 + 4], 0);
+        let mut reader = crate::avi::stream::Movie::open(std::io::Cursor::new(&bytes))?;
+        assert_eq!(reader.audio_streams(), 1);
+        let mut total = 0;
+        reader.pcm(
+            || false,
+            |_, rate, channels, s| {
+                assert_eq!((rate, channels), (8000, 1));
+                total += s.len();
+                Ok(true)
+            },
+        )?;
+        assert_eq!(total, 801);
+        let mut reader = crate::avi::stream::Movie::open(std::io::Cursor::new(bytes))?;
+        for _ in 0..3 {
+            assert!(reader.next_picture(|| false)?.unwrap().rgba[0] > 160);
         }
         Ok(())
     }

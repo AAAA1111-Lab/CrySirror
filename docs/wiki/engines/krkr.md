@@ -23,8 +23,8 @@ The [plug-in contract](../../KIRIKIRI.md#plug-in-compatibility) lists the
 supported members. AVI playback uses the [shared video reader](../../../crates/crysirror-video/README.md#riffavi).
 OpenDML index seeking and scalable MPEG-4 layers are unavailable.
 [Recording](../../../crates/crysirror-video/README.md#recording) uses built-in DIB, MJPEG and
-WMV3 codecs. It has no inter-frame compression, audio multiplexing or
-system codec configuration. Other limitations include
+WMV3 codecs. Remaining gaps include motion search, live audio multiplexing,
+ASF audio and system codec configuration. Other limitations include
 sample-by-sample DSP parameter ramps, non-flat PSD adjustment stacks,
 PackinOne temporary files, live script object proxies, additional OLE classes,
 Steam and DMM online services, native window hooks, arbitrary dialog templates,

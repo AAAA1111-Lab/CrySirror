@@ -94,9 +94,15 @@ offsets and excludes it from payload sizes.
 `wmv_writer::WmvWriter::new_wmv3` writes the same WMV3 pictures in ASF at the
 requested scale/rate time base. `WmvWriter::new` retains WMV2. WMV3 takes
 even dimensions up to 4096 per axis. It uses 4:2:0 chroma, 8×8 integer
-transforms and a picture-wide uniform quantizer. Every picture is independent.
+transforms and a picture-wide uniform quantizer. With prediction enabled, repeated
+16×16 regions use skipped P macroblocks, and changed regions are intra coded.
+AVI refreshes at least every five seconds. ASF callers can use `set_compression`
+to choose the maximum keyframe spacing and soft video payload rate. The rate
+controller adjusts the quantizer between pictures. It excludes ASF padding.
 
-Both writers produce video-only files up to 256 MiB. The caller owns the
+AVI can interleave one mono or stereo 8/16-bit PCM interval from `attach_pcm`.
+Audio boundaries use the rational sample-to-frame ratio. ASF remains video only.
+Both writers limit finalized files to 256 MiB. The caller owns the
 recording worker, the frame snapshots and publication of the finalized bytes.
 
 ## CMV3, CMV5, CMV6, CMV7, CMV8 and CMV9
