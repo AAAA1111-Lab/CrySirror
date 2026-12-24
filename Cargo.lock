@@ -3154,6 +3154,7 @@ dependencies = [
  "anyhow",
  "crysirror-image",
  "crysirror-puppet-physics",
+ "libm",
  "serde",
  "serde_json",
 ]

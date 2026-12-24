@@ -12,3 +12,5 @@ crysirror-puppet-physics.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 anyhow.workspace = true
+# erfc for the LivLiv watermark shadow (already in the lock through glam).
+libm = "0.2.16"

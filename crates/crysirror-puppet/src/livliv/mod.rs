@@ -13,13 +13,18 @@
 //! `crysirror_puppet_physics::{chain, livliv, soft}`. A character draws
 //! into a [`crysirror_image::mesh2d::Batch`], the kzgpu mesh contract the
 //! original `GpuSink` fills.
+pub mod analysis;
+pub mod character;
+pub mod mark;
 pub mod model;
 pub mod motion;
 mod motion_tables;
 pub mod params;
 mod player;
+pub mod puppet;
 
 
+pub use character::Character;
 // The reduced-pose player the krkr plug-in still drives.
 pub use player::{ACTIONS, Model, Player};
 pub use model::{Keyforms, ModelDef};

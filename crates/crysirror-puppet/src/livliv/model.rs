@@ -250,7 +250,7 @@ pub struct BrowStyle {
     pub curve: Option<Vec3>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct ModelDef {
     pub name: String,
     pub version: i32,
