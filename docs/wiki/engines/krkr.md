@@ -12,10 +12,8 @@
 
 Known gaps: lossy WebP output; SWF playback on hosts without the Flash feature; scroll and zoom-fade subtree
 transitions on the Vita and Switch shader packages; `motionplayer.dll` `PlayFlagJoin`,
-the `outline` edge,
-`initPhysics` rules, `serialize`/`unserialize` and per-layer action tags; layerExDraw asymmetric compound pens on open paths,
-metafile recording and
-encoder options beyond JPEG quality. Decorative hatch tiles, synthetic font
+the `outline` edge, `initPhysics` rules, `serialize`/`unserialize` and per-layer action tags; layerExDraw asymmetric compound pens on open paths,
+metafile recording and encoder options beyond JPEG quality. Decorative hatch tiles, synthetic font
 styles and line breaks can differ from the native rasterizer.
 
 The [plug-in contract](../../KIRIKIRI.md#plug-in-compatibility) lists the
@@ -30,8 +28,7 @@ Steam and DMM online services, non-client window hooks, arbitrary dialog templat
 system menu bitmaps and growth of the PE resource section.
 
 Wamsoft graphics plug-ins use offscreen captures. `krkrgles` lacks native GL
-access. Noise, blur and translucent effect groups may differ from GPU output. `krkrlive2d` lacks unlisted motion files, proprietary driver packages and nested offscreen
-groups. `krkrlivliv` uses simplified poses without keyform files, full-body
+access. Noise, blur and translucent effect groups may differ from GPU output. `krkrlive2d` lacks proprietary driver packages and mosaic shaders. `krkrlivliv` uses simplified poses without keyform files, full-body
 rigs or spring chains. `krkreffekseer` lacks custom materials, distortion,
 lighting, scene depth sampling and sound. `krkrthreepp` has primitive meshes
 and direct lighting without VRM, skinning or environment maps.

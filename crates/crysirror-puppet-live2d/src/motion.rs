@@ -70,6 +70,19 @@ pub struct Expression {
     pub parameters: Vec<(String, ExpressionBlend, f64)>,
 }
 
+impl Expression {
+    /// Apply expression parameters once, without starting or fading a track.
+    pub fn apply(&self, model: &mut FrameworkModel, weight: f64) {
+        for (id, blend, value) in &self.parameters {
+            match blend {
+                ExpressionBlend::Add => model.add_id(id, *value, weight),
+                ExpressionBlend::Multiply => model.multiply_id(id, *value, weight),
+                ExpressionBlend::Overwrite => model.set_id(id, *value, weight),
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum Kind {
     Curves(Motion3),
@@ -304,15 +317,7 @@ impl Entry {
         self.fade_weight = weight;
         match &motion.kind {
             Kind::Curves(m) => self.update_curves(&motion, m, model, now, weight, additive),
-            Kind::Expression(e) => {
-                for (id, blend, value) in &e.parameters {
-                    match blend {
-                        ExpressionBlend::Add => model.add_id(id, *value, weight),
-                        ExpressionBlend::Multiply => model.multiply_id(id, *value, weight),
-                        ExpressionBlend::Overwrite => model.set_id(id, *value, weight),
-                    }
-                }
-            }
+            Kind::Expression(e) => e.apply(model, weight),
         }
         if self.end > 0. && self.end < now {
             self.finished = true;

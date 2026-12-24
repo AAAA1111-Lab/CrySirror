@@ -1,16 +1,17 @@
 // SPDX-License-Identifier: MPL-2.0
 //! wamsoft/krkrlive2d 4cd50a5fa45eb08b77094428c271a54eb90e19e3.
 //! Motion groups follow wtnbgo/live2d 195392657cef7c8a89c42cfc2c0bae2eb976697e
-//! src/LAppModel.cpp. Only motions in the loaded model settings are available.
+//! src/LAppModel.cpp.
 use super::*;
 use crysirror_puppet_live2d::{
     effects::EyeBlink,
     frame,
-    motion::{Kind, MotionManager},
+    motion::{Kind, Motion, MotionManager},
     user_model::UserModel,
 };
 
 struct Data {
+    source: (Arc<dyn ClientStorage>, String),
     settings: Vec<u8>,
     deps: BTreeMap<String, Vec<u8>>,
     textures: Vec<SnapshotTexture>,
@@ -40,7 +41,13 @@ pub(super) struct Player {
     voice: f64,
     weight: f64,
     expression: String,
+    expression_names: Vec<String>,
     tracks: BTreeMap<String, Track>,
+    names: BTreeMap<String, String>,
+    types: BTreeMap<String, i64>,
+    extra_bytes: usize,
+    diff: BTreeMap<usize, f64>,
+    multiply: std::collections::BTreeSet<usize>,
     events: Vec<String>,
     params: BTreeMap<usize, f64>,
     parts: BTreeMap<usize, f64>,
@@ -49,6 +56,12 @@ impl Player {
     fn new(data: Arc<Data>, mut user: UserModel) -> Self {
         user.model.update();
         Self {
+            expression_names: data.expressions.clone(),
+            names: data.names.clone(),
+            types: BTreeMap::from([("diff".into(), 1), ("Idle".into(), 1)]),
+            extra_bytes: 0,
+            diff: BTreeMap::new(),
+            multiply: Default::default(),
             data,
             user,
             matrix: [1., 0., 0., 1., 0., 0.],
@@ -62,7 +75,11 @@ impl Player {
             parts: BTreeMap::new(),
         }
     }
-    fn load(mut files: Files, settings: Vec<u8>) -> anyhow::Result<Self> {
+    fn load(
+        mut files: Files,
+        settings: Vec<u8>,
+        source: (Arc<dyn ClientStorage>, String),
+    ) -> anyhow::Result<Self> {
         let mut deps = BTreeMap::new();
         let user = UserModel::load(&settings, &mut |name| {
             let bytes = files.read(name)?;
@@ -97,6 +114,7 @@ impl Player {
         let expressions = user.expressions.keys().cloned().collect();
         Ok(Self::new(
             Arc::new(Data {
+                source,
                 settings,
                 deps,
                 textures,
@@ -107,12 +125,89 @@ impl Player {
             user,
         ))
     }
+    fn expression(&mut self, key: String, fix: bool) -> Result<()> {
+        if key.is_empty() {
+            if !fix {
+                self.user.expression_manager.stop_all();
+                self.expression.clear();
+            }
+            return Ok(());
+        }
+        let motion = self
+            .user
+            .expressions
+            .get(&key)
+            .cloned()
+            .ok_or_else(|| err("missing expression"))?;
+        if fix {
+            let Kind::Expression(e) = &motion.kind else {
+                return Err(err("invalid expression"));
+            };
+            self.user.model.load_parameters();
+            for (&i, &v) in &self.params {
+                self.user.model.set(i, v, 1.);
+            }
+            e.apply(&mut self.user.model, 1.);
+            for (name, _, _) in &e.parameters {
+                if let Some(i) = self.user.model.parameter_index(name) {
+                    self.params.insert(i, self.user.model.get(i));
+                }
+            }
+            self.user.model.save_parameters();
+            self.user.model.update();
+        } else {
+            if self.user.expression_manager.entries.len() >= 256 {
+                return Err(err("expression crossfade limit"));
+            }
+            self.user.expression_manager.start(motion);
+            self.expression = key;
+        }
+        Ok(())
+    }
+    fn start(&mut self, group: String, key: &str, options: Options) -> Result<()> {
+        let mut m = self
+            .user
+            .motions
+            .get(key)
+            .cloned()
+            .ok_or_else(|| err("missing motion"))?;
+        let name = self
+            .names
+            .get(key)
+            .ok_or_else(|| err("missing motion file name"))?;
+        if options.loop_flag >= 0 || options.fade_in.is_some() || options.fade_out.is_some() {
+            let motion = Arc::make_mut(&mut m);
+            if options.loop_flag >= 0
+                && let Kind::Curves(c) = &mut motion.kind
+            {
+                c.is_loop = options.loop_flag != 0;
+                c.is_loop_fade_in = false;
+            }
+            if let Some(f) = options.fade_in {
+                motion.fade_in = f;
+            }
+            if let Some(f) = options.fade_out {
+                motion.fade_out = f;
+            }
+        }
+        let track = self.tracks.entry(group.clone()).or_default();
+        if track.manager.entries.len() >= 256 {
+            return Err(err("motion crossfade limit"));
+        }
+        track.name = format!("{group}.{name}");
+        track.loop_flag = options.loop_flag;
+        track.manager.start(m);
+        if self.types.get(&group).copied().unwrap_or(0) == 0 {
+            self.diff.clear();
+        }
+        Ok(())
+    }
     fn step(&mut self, dt: f64) {
         let ids = self.user.lip_sync_ids.clone();
         let (main, diff): (Vec<_>, Vec<_>) = self
             .tracks
             .iter_mut()
-            .partition(|(g, _)| !matches!(g.as_str(), "diff" | "Idle"));
+            .partition(|(g, _)| self.types.get(g.as_str()).copied().unwrap_or(0) == 0);
         self.user.update_tracks(
             dt,
             main.into_iter().map(|(_, t)| &mut t.manager),
@@ -120,6 +215,18 @@ impl Player {
             |m| {
                 for (&i, &n) in &self.params {
                     m.set(i, n, 1.);
+                }
+                for (&i, &delta) in &self.diff {
+                    let base = m.get(i);
+                    m.set(
+                        i,
+                        if self.multiply.contains(&i) {
+                            base * delta
+                        } else {
+                            base + delta
+                        },
+                        1.,
+                    );
                 }
                 for (&i, &n) in &self.parts {
                     m.set_part_opacity(i, n);
@@ -133,7 +240,7 @@ impl Player {
         );
         self.events.clear();
         for (group, t) in &mut self.tracks {
-            if matches!(group.as_str(), "diff" | "Idle") {
+            if self.types.get(group).copied().unwrap_or(0) != 0 {
                 t.manager.events.clear()
             } else {
                 self.events.append(&mut t.manager.events)
@@ -174,6 +281,196 @@ impl Player {
         )
     }
 }
+struct Options {
+    loop_flag: i64,
+    fade_in: Option<f64>,
+    fade_out: Option<f64>,
+}
+fn sidecar_path(name: &str, suffix: &str) -> Result<String> {
+    let path = name.replace('\\', "/");
+    if path.len() > 1024
+        || path.contains([':', '\0'])
+        || path.split('/').any(|part| matches!(part, "" | "." | ".."))
+    {
+        return Err(err("invalid Live2D motion name"));
+    }
+    Ok(format!("{path}.{suffix}.json"))
+}
+fn sidecar(
+    data: &Data,
+    folder: &str,
+    path: &str,
+    remaining: usize,
+    cancel: &crysirror_tasks::Cancellation,
+) -> anyhow::Result<Vec<u8>> {
+    let (mut files, settings) = Files::open(data.source.clone(), ".model3.json", cancel.clone())?;
+    ensure!(
+        settings == data.settings,
+        "Live2D model changed while loading motion"
+    );
+    files.budget = files.budget.min(remaining.min(8 << 20));
+    let nested = format!("{folder}/{path}");
+    let prefix = files.path.rsplit_once('/').map_or("", |(p, _)| p);
+    let candidate = if prefix.is_empty() {
+        nested.clone()
+    } else {
+        format!("{prefix}/{nested}")
+    };
+    let present = if let Some(zip) = &files.zip {
+        crysirror_resource::zip::Archive::parse(zip)?
+            .find_ignore_case(&candidate)
+            .is_some()
+    } else {
+        let key = VfsPath::new(Mount::Asset, &candidate).map_err(|e| anyhow::anyhow!("{e}"))?;
+        files.storage.open_read(&key).is_ok()
+    };
+    files.read(if present { &nested } else { path })
+}
+
+fn expression(rt: &mut Rt, h: H, a: &[V], fix: bool) -> Result<V> {
+    let p = rt
+        .host_mut()
+        .visuals
+        .live
+        .get_mut(&h.0)
+        .ok_or_else(|| err("no Live2D model"))?;
+    let mut key = if a.is_empty() && fix {
+        String::new()
+    } else {
+        text(a, 0)?
+    };
+    if fix && key.is_empty() {
+        key = p.expression.clone();
+    }
+    if key.is_empty() || p.user.expressions.contains_key(&key) {
+        p.expression(key, fix)?;
+        return Ok(V::Void);
+    }
+    let path = sidecar_path(&key, "exp3")?;
+    let data = p.data.clone();
+    let remaining = (32usize << 20).saturating_sub(p.extra_bytes);
+    if p.expression_names.len() >= 4096 || remaining == 0 {
+        return Err(err("Live2D expression cache limit"));
+    }
+    submit(rt, h, move |cancel| {
+        let bytes = sidecar(&data, "expressions", &path, remaining, &cancel)?;
+        let motion = Arc::new(Motion::expression(&bytes)?);
+        let len = bytes.len();
+        cancel.check()?;
+        Ok(Box::new(move |rt: &mut Rt, h: H| {
+            let p = rt
+                .host_mut()
+                .visuals
+                .live
+                .get_mut(&h.0)
+                .ok_or_else(|| err("expired Live2D model"))?;
+            if !Arc::ptr_eq(&p.data, &data) {
+                return Err(err("replaced Live2D model"));
+            }
+            p.user.expressions.insert(key.clone(), motion);
+            p.expression_names.push(key.clone());
+            p.extra_bytes += len;
+            p.expression(key, fix)?;
+            rt.set_resume_value(V::Void);
+            Ok(())
+        }))
+    })
+}
+
+fn start_motion(rt: &mut Rt, h: H, a: &[V]) -> Result<V> {
+    let mut group = text(a, 0)?;
+    if group.is_empty() {
+        group = "main".into();
+    }
+    let fade_in = if a.len() > 3 {
+        Some(num(a, 3)?).filter(|&v| v > 0.)
+    } else {
+        None
+    };
+    let options = Options {
+        loop_flag: a.get(2).map(V::to_integer).transpose()?.unwrap_or(-1),
+        fade_in,
+        fade_out: if a.len() > 4 {
+            Some(num(a, 4)?).filter(|&v| v >= 0.).or(fade_in)
+        } else {
+            fade_in
+        },
+    };
+    let p = rt
+        .host_mut()
+        .visuals
+        .live
+        .get_mut(&h.0)
+        .ok_or_else(|| err("no Live2D model"))?;
+    if !p.data.groups.contains(&group) {
+        return Err(err("unknown Live2D motion group"));
+    }
+    let name = match arg(a, 1)? {
+        V::String(n) => n.clone(),
+        v => {
+            let i = usize::try_from(v.to_integer()?).map_err(err)?;
+            p.start(group.clone(), &format!("{group}_{i}"), options)?;
+            return Ok(V::Void);
+        }
+    };
+    if let Some(key) = p
+        .user
+        .motion_order
+        .iter()
+        .find(|k| {
+            k.rsplit_once('_').is_some_and(|(g, _)| g == group)
+                && (**k == name || p.names.get(*k) == Some(&name))
+        })
+        .cloned()
+    {
+        p.start(group, &key, options)?;
+        return Ok(V::Void);
+    }
+    // LAppModel::LoadMotionData resolves named motion files lazily inside
+    // the same model package. Do not retain the whole archive per player.
+    let path = sidecar_path(&name, "motion3")?;
+    let data = p.data.clone();
+    let remaining = (32usize << 20).saturating_sub(p.extra_bytes);
+    if p.names.len() >= 4096 || remaining == 0 {
+        return Err(err("Live2D motion cache limit"));
+    }
+    let eyes = p.user.eye_blink_ids.clone();
+    let lips = p.user.lip_sync_ids.clone();
+    submit(rt, h, move |cancel| {
+        let bytes = sidecar(&data, "motions", &path, remaining, &cancel)?;
+        let mut motion = Motion::motion3(&bytes)?;
+        if let Kind::Curves(c) = &mut motion.kind {
+            c.eye_blink_ids = eyes;
+            c.lip_sync_ids = lips;
+        }
+        let len = bytes.len();
+        cancel.check()?;
+        Ok(Box::new(move |rt: &mut Rt, h: H| {
+            let p = rt
+                .host_mut()
+                .visuals
+                .live
+                .get_mut(&h.0)
+                .ok_or_else(|| err("expired Live2D model"))?;
+            if !Arc::ptr_eq(&p.data, &data) {
+                return Err(err("replaced Live2D model"));
+            }
+            let mut i = 0;
+            while p.names.contains_key(&format!("{group}_{i}")) {
+                i += 1;
+            }
+            let key = format!("{group}_{i}");
+            p.names.insert(key.clone(), name);
+            p.user.motion_order.push(key.clone());
+            p.user.motions.insert(key.clone(), Arc::new(motion));
+            p.extra_bytes += len;
+            p.start(group, &key, options)?;
+            rt.set_resume_value(V::Void);
+            Ok(())
+        }))
+    })
+}
+
 fn install_model(p: Player) -> Publish {
     Box::new(move |rt, h| {
         let models = &mut rt.host_mut().visuals.live;
@@ -193,6 +490,21 @@ fn duplicate(rt: &mut Rt, h: H, source: H, return_clone: bool) -> Result<V> {
         .ok_or_else(|| err("Live2D source missing"))?;
     let data = p.data.clone();
     let tracks = p.tracks.clone();
+    let expression_names = p.expression_names.clone();
+    let expressions = p.user.expressions.clone();
+    let expression_manager = p.user.expression_manager.clone();
+    let (names, types, diff, multiply) = (
+        p.names.clone(),
+        p.types.clone(),
+        p.diff.clone(),
+        p.multiply.clone(),
+    );
+    let (motions, order, extra) = (
+        p.user.motions.clone(),
+        p.user.motion_order.clone(),
+        p.extra_bytes,
+    );
+    let (eyes, lips) = (p.user.eye_blink_ids.clone(), p.user.lip_sync_ids.clone());
     let params = p.user.model.core.parameters.clone();
     let parts = p.user.model.core.part_opacities.clone();
     let (matrix, scale, expression, overrides, part_overrides) = (
@@ -216,14 +528,23 @@ fn duplicate(rt: &mut Rt, h: H, source: H, return_clone: bool) -> Result<V> {
         p.user.model.save_parameters();
         p.user.model.update();
         p.tracks = tracks;
+        p.names = names;
+        p.types = types;
+        p.diff = diff;
+        p.multiply = multiply;
+        p.user.motions = motions;
+        p.user.motion_order = order;
+        p.user.eye_blink_ids = eyes;
+        p.user.lip_sync_ids = lips;
+        p.extra_bytes = extra;
         p.matrix = matrix;
         p.scale = scale;
         p.params = overrides;
         p.parts = part_overrides;
-        if let Some(m) = p.user.expressions.get(&expression) {
-            p.user.expression_manager.start(m.clone());
-            p.expression = expression;
-        }
+        p.expression_names = expression_names;
+        p.user.expressions = expressions;
+        p.user.expression_manager = expression_manager;
+        p.expression = expression;
         let install = install_model(p);
         Ok(Box::new(move |rt: &mut Rt, h: H| {
             install(rt, h)?;
@@ -247,10 +568,12 @@ fn call(rt: &mut Rt, h: H, a: &[V], name: &str) -> Result<V> {
                 .model_source(&text(a, 0)?)
                 .map_err(err)?;
             return submit(rt, h, move |cancel| {
-                let (files, settings) = Files::open(source, ".model3.json", cancel)?;
-                Ok(install_model(Player::load(files, settings)?))
+                let (files, settings) = Files::open(source.clone(), ".model3.json", cancel)?;
+                Ok(install_model(Player::load(files, settings, source)?))
             });
         }
+        "setExpression" | "fixExpression" => return expression(rt, h, a, name == "fixExpression"),
+        "startMotion" => return start_motion(rt, h, a),
         "loadModel" => return duplicate(rt, h, obj(a, 0)?, false),
         "clone" => {
             let device = rt.object_member(h, "__device");
@@ -301,29 +624,9 @@ fn call(rt: &mut Rt, h: H, a: &[V], name: &str) -> Result<V> {
             }
             V::Void
         }
-        "getExpressionCount" => V::Integer(p.data.expressions.len() as i64),
+        "getExpressionCount" => V::Integer(p.expression_names.len() as i64),
         "getExpressionName" => {
-            V::String(p.data.expressions.get(idx(0)?).cloned().unwrap_or_default())
-        }
-        "setExpression" | "fixExpression" => {
-            let key = text(a, 0)?;
-            if key.is_empty() {
-                p.user.expression_manager.stop_all();
-            } else {
-                let mut m = p
-                    .user
-                    .expressions
-                    .get(&key)
-                    .ok_or_else(|| err("missing expression"))?
-                    .clone();
-                if name == "fixExpression" {
-                    Arc::make_mut(&mut m).fade_in = 0.;
-                    p.user.expression_manager.stop_all();
-                }
-                p.user.expression_manager.start(m);
-            }
-            p.expression = key;
-            V::Void
+            V::String(p.expression_names.get(idx(0)?).cloned().unwrap_or_default())
         }
         "getExpression" => V::String(p.expression.clone()),
         "getMotionGroupCount" => V::Integer(p.data.groups.len() as i64),
@@ -340,70 +643,14 @@ fn call(rt: &mut Rt, h: H, a: &[V], name: &str) -> Result<V> {
         }
         "getMotionName" => {
             let key = format!("{}_{}", text(a, 0)?, idx(1)?);
-            V::String(p.data.names.get(&key).cloned().unwrap_or_default())
+            V::String(p.names.get(&key).cloned().unwrap_or_default())
         }
-        "startMotion" => {
+        "getMotionType" => V::Integer(*p.types.get(&text(a, 0)?).unwrap_or(&0)),
+        "setMotionType" => {
             let group = text(a, 0)?;
-            let key = match arg(a, 1)? {
-                V::String(name) => p
-                    .user
-                    .motion_order
-                    .iter()
-                    .find(|key| {
-                        key.rsplit_once('_').is_some_and(|(g, _)| g == group)
-                            && (*key == name || p.data.names.get(*key) == Some(name))
-                    })
-                    .cloned()
-                    .ok_or_else(|| err("missing motion in group"))?,
-                _ => format!("{group}_{}", idx(1)?),
-            };
-            let mut m = p
-                .user
-                .motions
-                .get(&key)
-                .ok_or_else(|| err("missing motion"))?
-                .clone();
-            let loop_flag = a.get(2).map(V::to_integer).transpose()?.unwrap_or(-1);
-            let motion = Arc::make_mut(&mut m);
-            if loop_flag >= 0
-                && let Kind::Curves(c) = &mut motion.kind
-            {
-                c.is_loop = loop_flag != 0;
-                c.is_loop_fade_in = false;
+            if p.data.groups.contains(&group) {
+                p.types.insert(group, arg(a, 1)?.to_integer()?);
             }
-            // Driver overrides are seconds, and fade-out defaults to fade-in.
-            if a.len() > 3 {
-                let fade = num(a, 3)?;
-                if fade > 0. {
-                    motion.fade_in = fade;
-                    motion.fade_out = fade;
-                }
-            }
-            if a.len() > 4 {
-                let fade = num(a, 4)?;
-                if fade >= 0. {
-                    motion.fade_out = fade;
-                }
-            }
-            let name = p
-                .data
-                .names
-                .get(&key)
-                .ok_or_else(|| err("missing motion file name"))?;
-            let track = p.tracks.entry(group.clone()).or_default();
-            if track.manager.entries.len() >= 256 {
-                return Err(err("motion crossfade limit"));
-            }
-            track.name = format!(
-                "{}.{name}",
-                if group.is_empty() {
-                    "main"
-                } else {
-                    group.as_str()
-                }
-            );
-            track.loop_flag = loop_flag;
-            track.manager.start(m);
             V::Void
         }
         "stopMotion" => {
@@ -471,14 +718,24 @@ fn call(rt: &mut Rt, h: H, a: &[V], name: &str) -> Result<V> {
         }
         "getParameterValue" => V::Real(p.user.model.get(p.index(arg(a, 0)?, false)?)),
         "getPartValue" => V::Real(p.user.model.part_opacity(p.index(arg(a, 0)?, true)?)),
-        "setParameterValue" | "setDiffParameterValue" => {
+        "setParameterType" => {
             let i = p.index(arg(a, 0)?, false)?;
-            let v = num(a, 1)?
-                + if name == "setDiffParameterValue" {
-                    p.user.model.get(i)
-                } else {
-                    0.
-                };
+            if arg(a, 1)?.to_integer()? != 0 {
+                p.multiply.insert(i);
+            } else {
+                p.multiply.remove(&i);
+            }
+            p.diff.remove(&i);
+            V::Void
+        }
+        "setDiffParameterValue" => {
+            let i = p.index(arg(a, 0)?, false)?;
+            p.diff.insert(i, num(a, 1)?);
+            V::Void
+        }
+        "setParameterValue" => {
+            let i = p.index(arg(a, 0)?, false)?;
+            let v = num(a, 1)?;
             p.params.insert(i, v);
             p.user.model.set(i, v, 1.);
             p.user.model.update();
@@ -516,6 +773,9 @@ fn call(rt: &mut Rt, h: H, a: &[V], name: &str) -> Result<V> {
                     p.user.lip_sync_ids.push(id);
                 }
             } else {
+                if !p.user.eye_blink_ids.contains(&id) {
+                    p.user.eye_blink_ids.push(id.clone());
+                }
                 let blink = p
                     .user
                     .eye_blink
@@ -570,6 +830,8 @@ pub(crate) fn install(rt: &mut Rt) {
                     "getMotionGroupName",
                     "getMotionCount",
                     "getMotionName",
+                    "getMotionType",
+                    "setMotionType",
                     "startMotion",
                     "stopMotion",
                     "getCurrentMotions",
@@ -577,6 +839,7 @@ pub(crate) fn install(rt: &mut Rt) {
                     "getParameterInfo",
                     "getParameterValue",
                     "setParameterValue",
+                    "setParameterType",
                     "setDiffParameterValue",
                     "progress",
                     "canSync",
@@ -618,5 +881,25 @@ pub(crate) fn install(rt: &mut Rt) {
         });
         rt.add_object_class_info(ctor, class);
         rt.set_global_member(class, V::Object(ctor));
+    }
+}
+
+#[test]
+fn model_sidecars_are_relative_and_confined_to_the_package() {
+    assert_eq!(
+        sidecar_path(r"pose\walk", "motion3").unwrap(),
+        "pose/walk.motion3.json"
+    );
+    assert_eq!(sidecar_path("smile", "exp3").unwrap(), "smile.exp3.json");
+    for name in [
+        "",
+        "../x",
+        "a/../../x",
+        "/root",
+        "file://x",
+        r"C:\x",
+        "a//x",
+    ] {
+        assert!(sidecar_path(name, "motion3").is_err());
     }
 }
