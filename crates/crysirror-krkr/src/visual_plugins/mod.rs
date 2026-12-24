@@ -5,6 +5,7 @@
 pub(crate) mod clip;
 pub(crate) mod efk;
 pub(crate) mod live;
+pub(crate) mod livliv;
 use crate::natives::{Rt, object_arg, this_of};
 use anyhow::{Context, ensure};
 use crysirror_core::{
@@ -30,6 +31,7 @@ pub(crate) struct State {
     #[cfg(not(target_arch = "wasm32"))]
     clips: BTreeMap<usize, clip::Open>,
     efk: efk::Effects,
+    livliv: BTreeMap<usize, crysirror_puppet::livliv::Player>,
     live: BTreeMap<usize, live::Player>,
 }
 impl State {
@@ -37,6 +39,7 @@ impl State {
         #[cfg(not(target_arch = "wasm32"))]
         self.clips.remove(&h.0);
         self.efk.remove(h);
+        self.livliv.remove(&h.0);
         self.live.remove(&h.0);
         if self.pending.as_ref().is_some_and(|p| p.0 == h) {
             self.pending = None;
