@@ -1220,3 +1220,40 @@ fn gles_capture_uses_texture_snapshot_and_clips_in_layer_coordinates() {
         Debug.message("gles-ok");
     "#.to_vec())],json!({}),"gles-ok");
 }
+
+#[test]
+fn threepp_capture_keeps_the_nearer_textured_box_when_a_farther_box_is_drawn_last() {
+    run(&[("startup.tjs", br#"
+        Plugins.link("krkrgles.dll");
+        Plugins.link("krkrthreepp.dll");
+        var w=new Window(), root=new Layer(w,null), dest=new Layer(w,root), src=new Layer(w,root);
+        src.setImageSize(2,2);
+        src.fillRect(0,0,2,2,0xff3366ee);
+        var gl=new GLESAdaptor(w);
+        gl.setScreenSize(32,32);
+        gl.unpremultiply=true;
+        var renderer=new Threepp.GLRenderer(gl,32,32), scene=new Threepp.Scene();
+        var cam=new Threepp.PerspectiveCamera(50,1,0.1,100);
+        cam.setPosition(0,0,3);
+        cam.lookAt(0,0,0);
+        var geom=new Threepp.BoxGeometry(1,1,1), group=new Threepp.Group();
+        var front=new Threepp.MeshBasicMaterial(), back=new Threepp.MeshBasicMaterial();
+        front.setMap(textureFromLayer(src));
+        back.color=0xff0000;
+        group.add(new Threepp.Mesh(geom,front));
+        scene.add(group);
+        var farBox=new Threepp.Mesh(geom,back);
+        farBox.setPosition(0,0,-2);
+        scene.add(farBox);
+        var rejected=false;
+        try { group.add(scene); } catch(e) { rejected=true; }
+        if(!rejected) throw "cycle accepted";
+        gl.capture(dest,function(width,height,p) {
+            renderer.onBeginScene(width,height);
+            renderer.render(scene,cam);
+            renderer.onEndScene();
+        },null,0);
+        if(dest.getMainPixel(16,16)!=0x3366ee) throw "texture or depth";
+        Debug.message("scene-depth-ok");
+    "#.to_vec())], json!({}), "scene-depth-ok");
+}

@@ -12,15 +12,15 @@ use crysirror_tjs2::{
 use std::{collections::BTreeMap, sync::Arc};
 
 type Texture = ([u32; 2], Arc<[u8]>);
+enum Captured {
+    Puppet(crysirror_puppet::cpu_snapshot::MeshSnapshot),
+    Scene(crysirror_scene::primitive_scene::Scene),
+}
 struct Capture {
     owner: H,
     target: H,
     draws: Vec<Draw>,
-    meshes: Vec<(
-        usize,
-        crysirror_puppet::cpu_snapshot::MeshSnapshot,
-        Option<[i32; 4]>,
-    )>,
+    meshes: Vec<(usize, Captured, Option<[i32; 4]>)>,
     size: [u32; 2],
     clip: Option<[i32; 4]>,
     bytes: usize,
@@ -196,7 +196,10 @@ fn capture(rt: &mut Rt, t: Option<H>, a: Vec<V>) -> Result<V> {
         .spawn(move |cancel| {
             let mut draws = batch.draws;
             for (i, mesh, clip) in batch.meshes {
-                let img = mesh.render([w, h], &|| cancel.check())?;
+                let img = match mesh {
+                    Captured::Puppet(mesh) => mesh.render([w, h], &|| cancel.check())?,
+                    Captured::Scene(scene) => scene.render([w, h], &|| cancel.check())?,
+                };
                 draws.insert(
                     i,
                     Draw {
@@ -311,7 +314,7 @@ fn adaptor(rt: &mut Rt, t: Option<H>, a: Vec<V>) -> Result<V> {
     }
     Ok(V::Object(h))
 }
-fn texture(rt: &mut Rt, t: Option<H>, _: Vec<V>) -> Result<V> {
+pub(crate) fn texture(rt: &mut Rt, t: Option<H>, _: Vec<V>) -> Result<V> {
     let h = t
         .map(|h| rt.bound_this(h).unwrap_or(h))
         .filter(|h| *h != rt.global_handle())
@@ -368,6 +371,22 @@ pub(crate) fn mesh(
     rt: &mut Rt,
     snapshot: crysirror_puppet::cpu_snapshot::MeshSnapshot,
 ) -> Result<()> {
+    enqueue(rt, Captured::Puppet(snapshot))
+}
+pub(crate) fn scene(rt: &mut Rt, scene: crysirror_scene::primitive_scene::Scene) -> Result<()> {
+    enqueue(rt, Captured::Scene(scene))
+}
+pub(crate) fn snapshot(rt: &Rt, h: H) -> Result<crysirror_puppet::cpu_snapshot::SnapshotTexture> {
+    let (size, rgba) = rt
+        .host()
+        .gles
+        .textures
+        .get(&h.0)
+        .cloned()
+        .ok_or_else(|| err("texture not loaded"))?;
+    Ok(crysirror_puppet::cpu_snapshot::SnapshotTexture { size, rgba })
+}
+fn enqueue(rt: &mut Rt, snapshot: Captured) -> Result<()> {
     let c = rt
         .host_mut()
         .gles

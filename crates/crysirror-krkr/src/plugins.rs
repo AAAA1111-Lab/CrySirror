@@ -106,6 +106,7 @@ const FACADES: &[Facade] = &[
     #[cfg(not(target_arch="wasm32"))]
     facade!("clipfile.dll", "CLIP Studio documents and metadata edits", |rt,_| {crate::visual_plugins::clip::install(rt);Ok(())}),
     facade!("krkrlivliv.dll", "LivLiv layered puppets and capture", |rt, _| {crate::visual_plugins::livliv::install(rt); Ok(())}),
+    facade!("krkrthreepp.dll", "Primitive scene graph and depth-tested offscreen rendering", |rt, _| {crate::visual_plugins::three::install(rt); Ok(())}),
     facade!("krkrgles.dll", "Offscreen layer and texture capture through shared image workers", |rt, _| {crate::gles::install(rt); Ok(())}),
     facade!("resourcerw.dll", "PE resource snapshots and bounded data-only edits", |rt, _| {crate::resource_rw::install(rt); Ok(())}),
     facade!("tftsave.dll", "TFT glyph export, lookup and metric edits", |rt, _| crate::tft_save::install(rt)),

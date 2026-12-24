@@ -20,6 +20,7 @@ pub mod model;
 pub mod physics;
 pub mod program;
 pub mod projection;
+pub mod primitive_scene;
 pub mod raycast;
 pub mod projected_mesh;
 pub mod reading_wait;

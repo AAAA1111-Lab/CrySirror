@@ -6,6 +6,7 @@ pub(crate) mod clip;
 pub(crate) mod efk;
 pub(crate) mod live;
 pub(crate) mod livliv;
+pub(crate) mod three;
 use crate::natives::{Rt, object_arg, this_of};
 use anyhow::{Context, ensure};
 use crysirror_core::{
