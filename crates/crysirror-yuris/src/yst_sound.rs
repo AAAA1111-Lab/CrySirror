@@ -195,6 +195,20 @@ impl Runtime {
         Ok(())
     }
 
+    /// A volume command (kind 4 of the 0.220 sound queue `0x42a304`) to an
+    /// existing layer; missing layers are skipped like a null lookup.
+    pub(super) fn sound_volume(&mut self, id: &str, volume: i64, host: &mut dyn HostServices) -> Result<()> {
+        let Some(l) = self.sounds.get_mut(&id.to_ascii_uppercase()) else { return Ok(()) };
+        l.volume = volume.clamp(0, 256);
+        if l.playing && l.ticket.is_some() {
+            l.dirty = true;
+        } else if l.playing {
+            let gain = Self::sound_gain(l);
+            host.submit_audio(self.id, AudioRequest::SetGain { channel: l.channel, gain, fade_ms: 0. })?;
+        }
+        Ok(())
+    }
+
     pub(super) fn sound_info(&mut self, raw: &str, host: &mut dyn HostServices) -> Result<()> {
         let a = syn::args(raw)?;
         let id = self.cg_text(a.get("ID").context("SOUNDINFO needs ID")?)?.to_ascii_uppercase();

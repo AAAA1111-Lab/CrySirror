@@ -51,6 +51,8 @@ mod product;
 mod movie;
 #[path = "yst_misc.rs"]
 mod misc;
+#[path = "yst_options.rs"]
+mod options;
 #[path = "yst_emote.rs"]
 mod emote_layers;
 
@@ -871,6 +873,10 @@ pub(crate) struct Runtime {
     product_flags: product::ProductFlags,
     movie: movie::Movie,
     desktop: Option<misc::PendingDesktop>,
+    /// 0.220 PRODUCT property dialog, COM=50 capture and pad selection.
+    options: Option<options::OptionDialog>,
+    com50: Option<options::PendingBitmap>,
+    pad_select: i64,
     tray: misc::Tray,
     emote_settings: BTreeMap<String, f64>,
     /// E-mote players of `.psb` layers, by layer path.
@@ -1150,6 +1156,9 @@ impl Runtime {
             product_flags: Default::default(),
             movie: Default::default(),
             desktop: None,
+            options: None,
+            com50: None,
+            pad_select: 0,
             tray: Default::default(),
             emote_settings: BTreeMap::new(),
             emotes: BTreeMap::new(),
@@ -3046,6 +3055,7 @@ impl Runtime {
             input.buttons_pressed = 0;
             consumed = true;
         }
+        let pressed = input.buttons_pressed;
         let sources = match host.input_sources(self.id) {
             Ok(o) => Some(o.sources),
             Err(Error::Unsupported(_)) => None,
@@ -3109,7 +3119,7 @@ impl Runtime {
         if self.id_layers() {
             self.sound_pump(host)?;
             self.movie_poll(host)?;
-            if self.desktop_pump()? {
+            if self.desktop_pump()? || self.options_pump(pressed, host)? {
                 return Ok(VmYield::BudgetExhausted);
             }
             if self.civil_refresh.is_none() {

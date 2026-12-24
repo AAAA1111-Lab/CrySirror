@@ -192,6 +192,35 @@ impl Controls {
         }
     }
 
+    /// Latch press edges of synthesized keys (Windows virtual-key codes)
+    /// for the next `advance`, as a press and release between two frames.
+    pub fn inject(&mut self, codes: &[u32]) {
+        if self.codes.is_empty() {
+            self.codes = vec![Counter::default(); 256];
+        }
+        for &code in codes {
+            if let Some(c) = self.codes.get_mut(code as usize) {
+                c.pressed = true;
+            }
+            let named = match code {
+                0x0D => Some(0),
+                0x20 => Some(1),
+                0x5A => Some(2),
+                0x26 => Some(3),
+                0x28 => Some(4),
+                0x25 => Some(5),
+                0x27 => Some(6),
+                0x11 => Some(7),
+                0x58 => Some(KEY_X),
+                _ => None,
+            };
+            if let Some(i) = named {
+                self.keys[i].pressed = true;
+            }
+            self.last_key = code as i32;
+        }
+    }
+
     pub fn last_key(&self) -> i32 {
         self.last_key
     }
