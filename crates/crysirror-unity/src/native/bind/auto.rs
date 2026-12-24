@@ -62,6 +62,7 @@ fn settings_class(ty: &str) -> Option<i32> {
 fn alias(ty: &str, prop: &str) -> Option<&'static str> {
     Some(match (ty, prop) {
         ("UnityEngine.Rendering.GraphicsSettings", "INTERNAL_renderPipelineAsset" | "INTERNAL_defaultRenderPipeline") => "m_CustomRenderPipeline",
+        ("UnityEngine.Rendering.GraphicsSettings", "INTERNAL_currentRenderPipelineGlobalSettings") => "m_CurrentRenderPipelineGlobalSettings",
         ("UnityEngine.QualitySettings", "INTERNAL_renderPipeline") => "customRenderPipeline",
         ("UnityEngine.RenderSettings", "ambientLight") => "m_AmbientSkyColor",
         ("UnityEngine.Skybox", "material") => "m_CustomSkybox",

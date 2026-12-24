@@ -6,7 +6,8 @@
 //! three outputs: the camera's scene, a texture of the project, or a buffer
 //! that only feeds the pipeline's own passes.
 use super::*;
-use crate::native::bind::{entity_ids, graphics};
+use crate::native::bind::{entity_ids, format_utility, graphics};
+use crate::native::gfx::MaterialData;
 use crate::native::math::bool_arg;
 use glam::Vec2;
 
@@ -19,6 +20,12 @@ pub(crate) enum Output {
     Scene,
     Texture(i32),
     Internal,
+}
+
+/// `CommandBuffer.BeginRenderPass`: where each subpass draws.
+pub(crate) struct NativePass {
+    outputs: Vec<Output>,
+    subpass: usize,
 }
 
 /// A `GetTemporaryRT` name and, once something draws into it, its texture.
@@ -159,17 +166,40 @@ fn copy(e: &Engine, source: Output, target: Output, material: Option<i32>, scale
     }
 }
 
+/// A full-screen draw, as the pipeline packages copy an image: the source is
+/// `_BlitTexture` of the draw or of the frame.
+fn blit_draw(e: &Engine, a: &[Value], block: Option<&MaterialData>, target: Output) -> R<()> {
+    const SOURCE: &str = "_BlitTexture";
+    const SCALE: &str = "_BlitScaleBias";
+    let Output::Texture(_) = target else { return Ok(()) };
+    let (source, scale) = {
+        let g = e.gfx()?;
+        let own = block.and_then(|b| b.textures.get(SOURCE)?.texture);
+        let scale = block.and_then(|b| b.colors.get(SCALE)).or_else(|| g.global_vectors.get(SCALE));
+        (own.or_else(|| g.global_textures.get(SOURCE).copied()), scale.copied())
+    };
+    let Some(source) = source else {
+        e.warn("A command buffer draws a full-screen pass into a texture without a source image; it is not drawn");
+        return Ok(());
+    };
+    let material = a[1..3].iter().find_map(|v| e.world().ok()?.try_id(v));
+    let scale = scale.filter(|s| s.x != 0. || s.y != 0.).unwrap_or(Vec4::new(1., 1., 0., 0.));
+    copy(e, of_texture(e, source)?, target, material, scale.truncate().truncate(), Vec2::new(scale.z, scale.w))
+}
+
 /// Apply a target, blit or draw command. `false`: not one of these.
-pub(in crate::native::bind) fn execute(e: &Engine, vm: &mut Runtime, name: &str, a: &[Value]) -> R<bool> {
+pub(in crate::native::bind) fn execute(e: &Engine, vm: &mut Runtime, name: &str, a: &[Value], rows: &[Vec<Value>], block: Option<&MaterialData>) -> R<bool> {
     match name {
         "GetTemporaryRT" if a.len() >= 6 => {
             let key = e.gfx()?.property_name(a[0].as_i32()?);
             // Negative sizes are fractions of the camera's pixels.
             let camera = e.gfx()?.gl.viewport;
             let size = |v: i32, full: f32| if v < 0 { (full as i64 / -i64::from(v)).max(1) } else { i64::from(v.max(1)) };
+            // From 2023.2 two formats replace the depth bits.
+            let depth = if a.len() >= 11 { format_utility::depth_stencil_bits(a[5].as_i32()?).0 } else { a[3].as_i32()? };
             let descriptor = vec![
                 ("m_Width", size(a[1].as_i32()?, camera[2])), ("m_Height", size(a[2].as_i32()?, camera[3])),
-                ("m_Depth", i64::from(a[3].as_i32()?)), ("m_Format", 0), ("m_AntiAliasing", 1), ("m_VolumeDepth", 1), ("m_Dimension", 2),
+                ("m_Depth", depth.into()), ("m_Format", 0), ("m_AntiAliasing", 1), ("m_VolumeDepth", 1), ("m_Dimension", 2),
             ];
             release(e, &key)?;
             e.gfx()?.srp.temporaries.insert(key, Temporary { descriptor, texture: None });
@@ -186,7 +216,7 @@ pub(in crate::native::bind) fn execute(e: &Engine, vm: &mut Runtime, name: &str,
         }
         _ if name.starts_with("SetRenderTarget") => {
             let first = match &a[0] {
-                Value::Object(_) => crate::native::bind::renamed6000::elements(vm, &a[0])?.into_iter().next(),
+                _ if !rows.is_empty() => rows[0].first().cloned(),
                 v => Some(v.clone()),
             };
             let output = match first {
@@ -195,7 +225,7 @@ pub(in crate::native::bind) fn execute(e: &Engine, vm: &mut Runtime, name: &str,
             };
             select(e, output)?;
         }
-        "ClearRenderTarget" => {
+        "ClearRenderTarget" | "ClearRenderTargetSingle_Internal" => {
             // Flags: 1 color, 2 depth, 4 stencil; two booleans before 2021.2.
             let (color, at) = if matches!(a[1], Value::Struct(_)) { (a[0].as_i32()? & 1 != 0, 1) } else { (bool_arg(&a[1])?, 2) };
             let output = e.gfx()?.srp.output;
@@ -203,6 +233,90 @@ pub(in crate::native::bind) fn execute(e: &Engine, vm: &mut Runtime, name: &str,
                 let color = e.layouts.color(vm, &a[at])?;
                 rendertexture::clear_color(e, id, color)?;
             }
+        }
+        "BeginRenderPass_Internal" => {
+            let [attachments, passes, ..] = rows else { return Err(host("render pass without attachments")) };
+            let mut targets = Vec::new();
+            for attachment in attachments {
+                let target = member(vm, attachment, "m_LoadStoreTarget")?;
+                let target = output(e, vm, &target)?;
+                // RenderBufferLoadAction.Clear.
+                if member(vm, attachment, "m_LoadAction")?.as_i32()? == 1 && let Output::Texture(id) = target {
+                    let color = member(vm, attachment, "m_ClearColor")?;
+                    let color = e.layouts.color(vm, &color)?;
+                    rendertexture::clear_color(e, id, color)?;
+                }
+                targets.push(target);
+            }
+            let mut outputs = Vec::new();
+            for pass in passes {
+                let colors = member(vm, pass, "colorOutputs")?;
+                outputs.push(match member(vm, &colors, "activeAttachments")?.as_i32()? {
+                    0 => Output::Internal,
+                    _ => {
+                        let first = member(vm, &colors, "a0")?.as_i32()?;
+                        *usize::try_from(first).ok().and_then(|i| targets.get(i)).ok_or_else(|| host("render pass attachment index"))?
+                    }
+                });
+            }
+            select(e, outputs.first().copied().unwrap_or(Output::Internal))?;
+            e.gfx()?.srp.native_pass = Some(NativePass { outputs, subpass: 0 });
+        }
+        "NextSubPass_Internal" => {
+            let next = {
+                let mut g = e.gfx()?;
+                let pass = g.srp.native_pass.as_mut().ok_or_else(|| host("NextSubPass outside a render pass"))?;
+                pass.subpass += 1;
+                pass.outputs.get(pass.subpass).copied()
+            };
+            select(e, next.ok_or_else(|| host("render pass has no further subpass"))?)?;
+        }
+        "EndRenderPass_Internal" => {
+            e.gfx()?.srp.native_pass.take().ok_or_else(|| host("EndRenderPass outside a render pass"))?;
+        }
+        "ClearRenderTargetMulti_Internal" => {
+            let first = crate::native::bind::renamed6000::elements(vm, &a[1])?.into_iter().next();
+            let output = e.gfx()?.srp.output;
+            if a[0].as_i32()? & 1 != 0 && let (Output::Texture(id), Some(color)) = (output, first) {
+                let color = e.layouts.color(vm, &color)?;
+                rendertexture::clear_color(e, id, color)?;
+            }
+        }
+        "SetupCameraProperties_Internal" => {
+            let camera = e.world()?.id(&a[0])?;
+            let view = crate::native::bind::camera::view(e, camera)?;
+            let mut g = e.gfx()?;
+            g.gl.model_view = view.world_to_camera;
+            g.gl.projection = view.projection;
+        }
+        "SetViewMatrix" | "SetProjectionMatrix" => {
+            let m = e.layouts.mat4(vm, &a[0])?;
+            let mut g = e.gfx()?;
+            *(if name == "SetViewMatrix" { &mut g.gl.model_view } else { &mut g.gl.projection }) = m;
+        }
+        "Internal_GenerateMips" => {
+            if let Output::Texture(id) = output(e, vm, &a[0])? {
+                rendertexture::generate_mips(e, id)?;
+            }
+        }
+        // (source, element, mip, x, y, width, height, target, element, mip,
+        // x, y, mode); the mode tells how many of them count.
+        "CopyTexture_Internal" => {
+            let (from, to) = (output(e, vm, &a[0])?, output(e, vm, &a[7])?);
+            let (Output::Texture(from), Output::Texture(to)) = (from, to) else {
+                copy(e, from, to, None, Vec2::ONE, Vec2::ZERO)?;
+                return Ok(true);
+            };
+            let from = e.world()?.wrapper(from)?;
+            let to = e.world()?.wrapper(to)?;
+            let mut args = vec![from];
+            match a[12].as_i32()? {
+                1 => args.push(to),
+                2 => args.extend([a[1].clone(), to, a[8].clone()]),
+                3 => args.extend([a[1].clone(), a[2].clone(), to, a[8].clone(), a[9].clone()]),
+                _ => args.extend(a[1..7].iter().cloned().chain([to]).chain(a[8..12].iter().cloned())),
+            }
+            graphics::copy_texture(e, &args)?;
         }
         "SetViewProjectionMatrices" => {
             let (view, projection) = (e.layouts.mat4(vm, &a[0])?, e.layouts.mat4(vm, &a[1])?);
@@ -221,13 +335,56 @@ pub(in crate::native::bind) fn execute(e: &Engine, vm: &mut Runtime, name: &str,
         "Internal_DrawMesh" => {
             let output = e.gfx()?.srp.output;
             match output {
-                _ if covers_target(e)? => {}
+                _ if covers_target(e)? => blit_draw(e, a, block, output)?,
                 Output::Scene => {
                     let matrix = e.layouts.mat4(vm, &a[1])?;
                     graphics::queue_mesh(e, vm, &a[0], a[3].as_i32()?, matrix, &a[2])?;
                 }
                 Output::Texture(_) => e.warn("CommandBuffer.DrawMesh into a texture is not drawn"),
                 Output::Internal | Output::Unset => {}
+            }
+        }
+        "Internal_DrawRenderer" => {
+            let renderer = e.world()?.id(&a[0])?;
+            let output = e.gfx()?.srp.output;
+            let mesh = crate::native::bind::renderer::renderer_mesh(e, vm, renderer)?;
+            let class = e.world()?.obj(renderer)?.class;
+            match (output, mesh) {
+                (Output::Scene, Some(mesh)) if class == 23 => {
+                    let matrix = {
+                        let w = e.world()?;
+                        let owner = w.owner(renderer)?;
+                        w.world_matrix(w.transform_of(owner)?)?
+                    };
+                    let mesh = e.world()?.wrapper(mesh)?;
+                    graphics::queue_mesh(e, vm, &mesh, a[2].as_i32()?, matrix, &a[1])?;
+                }
+                (Output::Internal | Output::Unset, _) | (_, None) => {}
+                _ => e.warn("CommandBuffer.DrawRenderer of a skinned mesh or into a texture is not drawn"),
+            }
+        }
+        // (mesh, submesh, material, pass, matrices, count, properties)
+        "Internal_DrawMeshInstanced" => {
+            let output = e.gfx()?.srp.output;
+            match output {
+                Output::Scene => {
+                    let matrices = vm.array_values(&a[4])?;
+                    for matrix in matrices.iter().take(a[5].as_i32()?.max(0) as usize) {
+                        let matrix = e.layouts.mat4(vm, matrix)?;
+                        graphics::queue_mesh(e, vm, &a[0], a[1].as_i32()?, matrix, &a[2])?;
+                    }
+                }
+                Output::Texture(_) => e.warn("CommandBuffer.DrawMeshInstanced into a texture is not drawn"),
+                Output::Internal | Output::Unset => {}
+            }
+        }
+        // (matrix, material, pass, topology, vertices, instances, properties)
+        "Internal_DrawProcedural" => {
+            let output = e.gfx()?.srp.output;
+            if matches!(a[4].as_i32()?, 3 | 4) && a[5].as_i32()? <= 1 {
+                blit_draw(e, a, block, output)?;
+            } else if matches!(output, Output::Scene | Output::Texture(_)) {
+                e.warn("CommandBuffer.DrawProcedural of more than a full-screen triangle is not drawn");
             }
         }
         _ => return Ok(false),

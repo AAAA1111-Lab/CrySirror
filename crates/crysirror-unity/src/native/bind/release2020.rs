@@ -374,15 +374,7 @@ fn formats(vm: &mut Runtime, e: &Shared) {
     on(vm, e, FORMAT, &["IsHDRFormat"], 1, true, |_, _, a| Ok(boolean(format_utility::need(a[0].as_i32()?)?.float)));
     on(vm, e, FORMAT, &["IsDepthStencilFormat"], 1, true, |_, _, a| Ok(boolean(format_utility::depth_stencil_bits(a[0].as_i32()?) != (0, 0))));
     on(vm, e, FORMAT, &["GetDepthBits"], 1, true, |_, _, a| Ok(Some(Value::I32(format_utility::depth_stencil_bits(a[0].as_i32()?).0))));
-    // Legacy depth: 16 bits have no stencil, more select D24S8 or D32S8.
-    on(vm, e, FORMAT, &["GetDepthStencilFormatFromBitsLegacy_Native"], 1, true, |_, _, a| {
-        Ok(Some(Value::I32(match a[0].as_i32()? {
-            ..=0 => 0,
-            1..=16 => 90,
-            17..=24 => 92,
-            _ => 94,
-        })))
-    });
+    on(vm, e, FORMAT, &["GetDepthStencilFormatFromBitsLegacy_Native"], 1, true, |_, _, a| Ok(Some(Value::I32(super::rendertexture::legacy_depth_format(a[0].as_i32()?)))));
     // Textures are decoded on the CPU, whole or by region.
     on(vm, e, FORMAT, &["CanDecompressFormat"], 2, true, |_, _, a| Ok(boolean(format_utility::need(a[0].as_i32()?)?.compressed.is_some())));
     for (name, arity) in [("ComputeMipChainSize_Native_2D", 4usize), ("ComputeMipChainSize_Native_3D", 5)] {

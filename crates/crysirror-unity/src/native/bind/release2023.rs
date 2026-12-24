@@ -339,7 +339,11 @@ fn settings(vm: &mut Runtime, e: &Shared) {
     });
     on(vm, e, GS, &["Internal_GetSettingsForRenderPipeline"], 1, STATIC, |e, vm, a| {
         let name = crate::native::text(vm, &a[0])?;
-        let id = crate::native::lock(&e.pipeline_settings, "pipeline settings")?.get(&name).copied();
+        let known = crate::native::lock(&e.pipeline_settings, "pipeline settings")?.get(&name).copied();
+        let id = match known {
+            Some(id) => Some(id),
+            None => super::release2022::serialized_pipeline_settings(e, vm, &name)?,
+        };
         Ok(Some(e.world()?.wrapper_opt(id)))
     });
 }

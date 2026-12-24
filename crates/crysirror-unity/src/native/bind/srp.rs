@@ -39,6 +39,8 @@ pub(crate) struct Pipeline {
     pub(crate) submitted: context::Commands,
     pass: Option<context::Pass>,
     output: targets::Output,
+    /// The render pass a command buffer has open.
+    native_pass: Option<targets::NativePass>,
     temporaries: std::collections::HashMap<String, targets::Temporary>,
     stereo: Option<i32>,
     camera: Option<i32>,
@@ -275,8 +277,10 @@ fn invoke_pipeline(e: &Engine, vm: &mut Runtime, pipe: Value, cameras: Vec<i32>,
 }
 /// Replays a `RendererList` recorded in a command buffer.
 pub(super) fn draw_list(e: &Engine, vm: &mut Runtime, handle: &Value) -> R<()> {
-    let command = modern::capture_list(e, vm, handle)?;
-    context::replay(e, vm, command)
+    match modern::capture_list(e, vm, handle)? {
+        Some(command) => context::replay(e, vm, command),
+        None => Ok(()),
+    }
 }
 fn matrix(e: &Engine, vm: &mut Runtime, m: Mat4) -> R<Value> {
     e.layouts

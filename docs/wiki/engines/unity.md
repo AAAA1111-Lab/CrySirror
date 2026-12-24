@@ -100,8 +100,9 @@ the built-in cube. Final pixels and commercial game progression remain unverifie
 - The early standalone path requires a matching framework and embedded type trees. Web Player archives and editor projects do not boot through that path.
 - No original Unity 1.0 assembly has been examined.
 - Early standalone builds use the CLR’s built-in core types. The 2.0–2.5 core libraries examined have a public key without the PublicKey flag and cannot be loaded directly.
-- Experimental 5.6 SRP supports selected unlit draws, camera setup, light culling and submission. Later SRP paths cover selected 2017.4, 2018.2 and 2019.4.9 versions. URP and HDRP games on later releases have no renderer path.
-- UI Toolkit, VFX Graph, `ArticulationBody` and AndroidJNI calls of Unity 2020 and later are mostly unbound. An unbound call raises an error that names it.
+- Experimental 5.6 SRP supports selected unlit draws, camera setup, light culling and submission. Later SRP paths cover selected 2017.4, 2018.2 and 2019.4.9 versions.
+- The Universal Render Pipeline of 2019.4–2022.3 and 6000.0–6000.6 runs its own managed code; the shared renderer draws the scene it selects. Its post-processing, additional lights and the sun shadows of shader variants without a screen-space shadow map are not shown, and commands that render meshes into project textures are skipped with a warning. HDRP has no renderer path.
+- `BatchRendererGroup` of 2022 and later, the GPU resident drawer, `GraphicsStateCollection`, VFX Graph, `ArticulationBody` and AndroidJNI calls are mostly unbound. An unbound call raises an error that names it.
 - Texture mipmap limit groups are ignored with a warning.
 
 <!-- vndb:begin -->

@@ -16,7 +16,9 @@ mod fences;
 const SILENT: &[&str] = &[
     "BeginSample", "BeginSample_CustomSampler", "BeginSample_ProfilerMarker", "EndSample", "EndSample_CustomSampler", "EndSample_ProfilerMarker",
     "SetGlobalDepthBias", "SetExecutionFlags", "ValidateAgainstExecutionFlags", "SetViewport", "EnableScissorRect", "DisableScissorRect",
-    "SetInvertCulling", "SetInstanceMultiplier", "SetFoveatedRenderingMode", "SetSinglePassStereo", "SetWireframe",
+    "SetInvertCulling", "SetInstanceMultiplier", "ClearRandomWriteTargets", "SetShadowSamplingMode_Impl", "IncrementUpdateCount",
+    "Internal_SetSinglePassStereo", "ConfigureFoveatedRendering", "ResetShadingRate_Impl", "SetShadingRateFragmentSize_Impl", "SetShadingRateCombiner_Impl",
+    "Internal_SwitchIntoFastMemory", "Internal_SwitchOutOfFastMemory", "SetLateLatchProjectionMatrices", "MarkLateLatchMatrixShaderPropertyID", "UnmarkLateLatchMatrix", "SetFoveatedRenderingMode", "SetSinglePassStereo", "SetWireframe",
 ];
 const CB: &str = "UnityEngine.Rendering.CommandBuffer";
 
@@ -26,6 +28,10 @@ pub(crate) struct Command {
     pub args: Vec<Value>,
     /// The numbers of an array argument, which the caller may reuse.
     numbers: Vec<f32>,
+    /// The structs of each array or span argument naming render targets.
+    elements: Vec<Vec<Value>>,
+    /// The property block of a draw, whose owner may reuse it.
+    block: Option<Box<crate::native::gfx::MaterialData>>,
     _roots: Vec<RootedObject>,
 }
 
@@ -92,8 +98,25 @@ fn record(e: &Engine, vm: &mut Runtime, buffer: &Value, name: &str, args: &[Valu
     } else {
         Vec::new()
     };
+    let mut elements = Vec::new();
+    if name.starts_with("SetRenderTarget") || name.starts_with("BeginRenderPass") {
+        for v in &values {
+            let rows = match v {
+                Value::Object(_) => true,
+                Value::Struct(s) => s.ty.generic_args.len() == 1,
+                _ => false,
+            };
+            if rows {
+                elements.push(super::renamed6000::elements(vm, v)?);
+            }
+        }
+    }
+    let block = match values.last() {
+        Some(block @ Value::Object(_)) if name.starts_with("Internal_Draw") => super::renderer::block(e, vm, block).ok().map(|(_, b)| Box::new(b)),
+        _ => None,
+    };
     if let Some((_, list)) = e.buffers()?.lists.get_mut(&p) {
-        list.push(Command { name: name.to_owned(), args: values, numbers, _roots: roots });
+        list.push(Command { name: name.to_owned(), args: values, numbers, elements, block, _roots: roots });
     }
     Ok(())
 }
@@ -216,7 +239,7 @@ pub(super) fn snapshot(e: &Engine, vm: &mut Runtime, buffer: &Value) -> R<Vec<Co
 }
 
 pub(super) fn execute_snapshot(e: &Engine, vm: &mut Runtime, commands: Vec<Command>) -> R<()> {
-    for Command { name, args, numbers, _roots } in commands {
+    for Command { name, args, numbers, elements, block, _roots } in commands {
         let prop = |e: &Engine, v: &Value| -> R<String> { Ok(e.gfx()?.property_name(v.as_i32()?)) };
         // Generated wrappers record under their public name.
         match name.strip_suffix("_Injected").unwrap_or(&name) {
@@ -259,10 +282,9 @@ pub(super) fn execute_snapshot(e: &Engine, vm: &mut Runtime, commands: Vec<Comma
             "EnableShaderKeyword" | "DisableShaderKeyword" | "EnableKeywordFast" | "DisableKeywordFast" | "SetKeywordFast"
             | "EnableGlobalKeyword" | "DisableGlobalKeyword" | "SetGlobalKeyword" => {
                 let k = match &args[0] {
-                    v @ Value::Struct(_) => super::physics::member(vm, v, "m_Name")?,
-                    v => v.clone(),
+                    v @ Value::Struct(_) => super::modern_calls::keyword_name(e, vm, v)?,
+                    v => crate::native::text(vm, v)?,
                 };
-                let k = crate::native::text(vm, &k)?;
                 let enable = if name.starts_with("Set") { super::super::math::bool_arg(&args[1])? } else { name.starts_with("Enable") };
                 let mut g = e.gfx()?;
                 g.global_keywords.retain(|x| x != &k);
@@ -270,9 +292,14 @@ pub(super) fn execute_snapshot(e: &Engine, vm: &mut Runtime, commands: Vec<Comma
                     g.global_keywords.push(k);
                 }
             }
+            "EnableMaterialKeyword" | "DisableMaterialKeyword" | "SetMaterialKeyword" => {
+                let k = super::modern_calls::keyword_name(e, vm, &args[1])?;
+                let enable = if name.starts_with("Set") { super::super::math::bool_arg(&args[2])? } else { name.starts_with("Enable") };
+                super::modern_calls::set_material_keyword(e, vm, &args[0], k, enable)?;
+            }
             "Internal_DrawRendererList" | "DrawRendererList" => super::srp::draw_list(e, vm, &args[0])?,
             command => {
-                if !super::srp::targets::execute(e, vm, command, &args)? && !SILENT.contains(&command) {
+                if !super::srp::targets::execute(e, vm, command, &args, &elements, block.as_deref())? && !SILENT.contains(&command) {
                     e.warn(format!("CommandBuffer.{command} is recorded but not executed"));
                 }
             }
@@ -397,6 +424,12 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     }
     for (name, arity, is_static, ret) in members {
         if vm.has_named_binding(CB, &name, arity, is_static) {
+            continue;
+        }
+        // Reached only through a generated method bound above.
+        if let (Some(base), Some(arity)) = (name.strip_suffix("_Injected"), arity.checked_sub(1))
+            && super::generated_wrappers::is_planned(e, CB, base, arity, false)
+        {
             continue;
         }
         let label: &'static str = Box::leak(name.into_boxed_str());

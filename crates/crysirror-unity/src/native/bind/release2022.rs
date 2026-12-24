@@ -288,7 +288,7 @@ fn pipelines(vm: &mut Runtime, e: &Shared) {
 }
 
 /// `m_SRPDefaultSettings` of the project's GraphicsSettings.
-fn serialized_pipeline_settings(e: &Engine, vm: &mut Runtime, name: &str) -> R<Option<i32>> {
+pub(super) fn serialized_pipeline_settings(e: &Engine, vm: &mut Runtime, name: &str) -> R<Option<i32>> {
     let (fields, file) = super::auto::static_fields(e, "UnityEngine.Rendering.GraphicsSettings")?;
     let Some(Field::Array(rows)) = props::field(&fields, "m_SRPDefaultSettings") else { return Ok(None) };
     for row in rows {

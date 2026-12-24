@@ -27,12 +27,12 @@ impl Runtime {
             ManagedByRef::StringElement { .. } => Ok(TypeHandle::builtin(3)),
             ManagedByRef::Local { frame, index } => {
                 let frame = self.frame(*frame)?;
-                let signature = frame
-                    .body
-                    .locals
-                    .get(*index)
-                    .cloned()
-                    .ok_or_else(|| invalid("local address index"))?;
+                let Some(signature) = frame.body.locals.get(*index).cloned() else {
+                    // `newobj` constructs a value type in a slot behind the
+                    // declared locals; the value itself names its type.
+                    let value = frame.locals.get(*index).cloned();
+                    return self.value_type(&value.ok_or_else(|| invalid("local address index"))?);
+                };
                 let method = frame.method.clone();
                 self.resolve_sig(
                     method.assembly,

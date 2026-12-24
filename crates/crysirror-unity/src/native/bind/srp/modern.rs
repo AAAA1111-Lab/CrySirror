@@ -440,6 +440,8 @@ pub(super) enum RendererList {
     Draw(DrawRequest),
     Shadows(isize, usize),
     Skybox(i32),
+    /// Overlays the player composes itself, and editor overlays.
+    Overlay,
 }
 
 fn new_list(e: &Engine, vm: &mut Runtime, out: &Value, list: RendererList) -> R<Option<Value>> {
@@ -470,12 +472,13 @@ fn list(e: &Engine, vm: &mut Runtime, handle: &Value) -> R<Option<RendererList>>
     Ok(usize::try_from(index).ok().and_then(|i| g.srp.lists.get(i)).cloned())
 }
 
-pub(crate) fn capture_list(e: &Engine, vm: &mut Runtime, handle: &Value) -> R<Queued2019> {
-    Ok(match list(e, vm, handle)?.ok_or_else(|| host("invalid or expired RendererList"))? {
+pub(crate) fn capture_list(e: &Engine, vm: &mut Runtime, handle: &Value) -> R<Option<Queued2019>> {
+    Ok(Some(match list(e, vm, handle)?.ok_or_else(|| host("invalid or expired RendererList"))? {
         RendererList::Draw(request) => Queued2019::Draw(request),
         RendererList::Shadows(key, light) => Queued2019::Shadows(key, light),
         RendererList::Skybox(cam) => Queued2019::Skybox(cam),
-    })
+        RendererList::Overlay => return Ok(None),
+    }))
 }
 
 fn renderer_lists(vm: &mut Runtime, e: &Shared) {
@@ -493,6 +496,16 @@ fn renderer_lists(vm: &mut Runtime, e: &Shared) {
         let cam = context::camera_id(e, &a[1])?;
         new_list(e, vm, &a[7], RendererList::Skybox(cam))
     });
+    for (name, arity) in [
+        ("CreateUIOverlayRendererList_Internal_Injected", 4), ("CreateGizmoRendererList_Internal_Injected", 4),
+        ("CreateWireOverlayRendererList_Internal_Injected", 3),
+    ] {
+        on(vm, e, CTX, &[name], arity, true, move |e, vm, a| {
+            context::valid_2019(e, vm, &a[0])?;
+            context::camera_id(e, &a[1])?;
+            new_list(e, vm, &a[arity - 1], RendererList::Overlay)
+        });
+    }
     on(vm, e, CTX, &["PrepareRendererListsAsync_Internal_Injected"], 2, true, |_, _, _| Ok(None));
     // Invalid -2, empty 0, populated 1.
     on(vm, e, CTX, &["QueryRendererListStatus_Internal_Injected"], 2, true, |e, vm, a| {
@@ -501,6 +514,7 @@ fn renderer_lists(vm: &mut Runtime, e: &Shared) {
             Some(RendererList::Draw(r)) => i32::from(e.gfx()?.srp.get(r.handle)?.objects.iter().any(|o| r.selects(o))),
             Some(RendererList::Shadows(key, light)) => i32::from(e.gfx()?.srp.get(key)?.caster_bounds(light).is_some()),
             Some(RendererList::Skybox(_)) => 1,
+            Some(RendererList::Overlay) => 0,
         })))
     });
     for ty in ["UnityEngine.Rendering.RendererList", "UnityEngine.Rendering.RendererUtils.RendererList"] {
@@ -683,9 +697,10 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
         let (key, light) = shadow_request(e, vm, &a[1])?;
         queue(e, vm, &a[0], Queued2019::Shadows(key, light))
     });
-    // 2022.2 inserted the volume depth after the height.
-    for deep in [0usize, 1] {
-    on(vm, e, CTX, &["BeginRenderPass_Internal"], 7 + deep, true, move |e, vm, a| {
+    // 2022.2 inserted the volume depth after the height; 6000.1 appended a
+    // shading rate attachment.
+    for (deep, arity) in [(0usize, 7), (1, 8), (1, 9)] {
+    on(vm, e, CTX, &["BeginRenderPass_Internal"], arity, true, move |e, vm, a| {
         let mut a = a.to_vec();
         if deep == 1 && a.remove(3).as_i32()? > 1 {
             return Err(host("layered SRP render passes need array render targets"));

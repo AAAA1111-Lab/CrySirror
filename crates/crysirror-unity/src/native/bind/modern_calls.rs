@@ -427,7 +427,7 @@ fn materials(vm: &mut Runtime, e: &Shared) {
 
 /// The name of a `LocalKeyword` or `GlobalKeyword`, by value or by
 /// reference. From 6000.2 a global keyword holds only its index.
-fn keyword_name(e: &Engine, vm: &mut Runtime, keyword: &Value) -> R<String> {
+pub(super) fn keyword_name(e: &Engine, vm: &mut Runtime, keyword: &Value) -> R<String> {
     let v = crate::native::math::deref(vm, keyword)?;
     let Value::Struct(s) = &v else { return Err(host("a shader keyword is a struct")) };
     for (field, value) in &s.fields {
@@ -439,7 +439,7 @@ fn keyword_name(e: &Engine, vm: &mut Runtime, keyword: &Value) -> R<String> {
     e.gfx()?.keyword_names.name(index).map(Into::into).ok_or_else(|| host("shader keyword without a name"))
 }
 
-fn set_material_keyword(e: &Engine, vm: &mut Runtime, this: &Value, name: String, enable: bool) -> R<()> {
+pub(super) fn set_material_keyword(e: &Engine, vm: &mut Runtime, this: &Value, name: String, enable: bool) -> R<()> {
     let id = e.world()?.id(this)?;
     material::update_material(e, vm, id, |m| {
         m.keywords.retain(|k| *k != name);

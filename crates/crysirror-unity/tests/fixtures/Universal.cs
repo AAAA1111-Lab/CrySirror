@@ -2,6 +2,7 @@
 // One frame of the Universal Render Pipeline package. Needs its assemblies
 // (UNITY_PROBE_PACKAGES); its shaders are blank.
 using System;
+using System.Collections.Generic;
 using System.Reflection;
 using UnityEngine;
 using UnityEngine.Rendering;
@@ -74,6 +75,29 @@ public static class Probe {
         }
     }
 
+#if R6000_0 || R6000_1 || R6000_2 || R6000_3 || R6000_4 || R6000_5 || R6000_6 || R6000_7
+    // Unity 6 keeps the pipeline's resources in one settings asset.
+    static void Settings() {
+        const BindingFlags Any = BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
+        var owner = typeof(UniversalRenderPipelineAsset).Assembly.GetType("UnityEngine.Rendering.Universal.UniversalRenderPipelineGlobalSettings");
+        var settings = ScriptableObject.CreateInstance(owner);
+        var list = (List<IRenderPipelineGraphicsSettings>)owner.GetProperty("settingsList", Any).GetValue(settings);
+        foreach (var assembly in new[] { typeof(UniversalRenderPipelineAsset).Assembly, typeof(VolumeProfile).Assembly }) {
+            foreach (var type in assembly.GetTypes()) {
+                if (type.IsAbstract || type.IsGenericTypeDefinition || !typeof(IRenderPipelineGraphicsSettings).IsAssignableFrom(type)) continue;
+                var row = (IRenderPipelineGraphicsSettings)Activator.CreateInstance(type, true);
+                Fill(row);
+                list.Add(row);
+            }
+        }
+        ((ISerializationCallbackReceiver)settings).OnAfterDeserialize();
+        // 6000.1 and 6000.2 find them by the pipeline's name only.
+        var set = typeof(GraphicsSettings).GetMethod("TrySetCurrentRenderPipelineGlobalSettings", Any);
+        if (set != null) Check((bool)set.Invoke(null, new object[] { settings }), "global settings");
+        else typeof(GraphicsSettings).GetMethod("Internal_RegisterRenderPipeline", Any).Invoke(null, new object[] { typeof(UniversalRenderPipeline).FullName, settings });
+    }
+#endif
+
     public static object Pipeline() {
 #if R2021_2
         var data = ScriptableObject.CreateInstance<UniversalRendererData>();
@@ -91,6 +115,9 @@ public static class Probe {
         var asset = ScriptableObject.CreateInstance<UniversalRenderPipelineAsset>();
         Fill(asset);
         Set(asset, "m_RendererDataList", new ScriptableRendererData[] { data });
+#if R6000_0 || R6000_1 || R6000_2 || R6000_3 || R6000_4 || R6000_5 || R6000_6 || R6000_7
+        Settings();
+#endif
         GraphicsSettings.renderPipelineAsset = asset;
         return asset;
     }

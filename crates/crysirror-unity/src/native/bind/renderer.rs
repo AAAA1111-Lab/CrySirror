@@ -889,8 +889,8 @@ type BoundsPair = (Vec3, Vec3);
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct BoundsOverrides {
-    local: Option<BoundsPair>,
-    world: Option<BoundsPair>,
+    pub(super) local: Option<BoundsPair>,
+    pub(super) world: Option<BoundsPair>,
 }
 
 pub(crate) fn local_bounds(e: &Engine, vm: &mut Runtime, renderer: i32) -> R<BoundsPair> {

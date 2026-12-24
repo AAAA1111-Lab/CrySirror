@@ -18,6 +18,77 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
     style_data(vm, e);
     sprites(vm, e);
     misc(vm, e);
+    rendering(vm, e);
+}
+
+/// Shading rate, global property and renderer queries.
+fn rendering(vm: &mut Runtime, e: &Shared) {
+    const RATE: &str = "UnityEngine.Rendering.ShadingRateInfo";
+    const RENDERER: &str = "UnityEngine.Renderer";
+    const SHADER: &str = "UnityEngine.Shader";
+    // The device draws every pixel at the full rate.
+    for name in ["SupportsPerDrawCall", "SupportsPerImageTile"] {
+        on(vm, e, RATE, &[name], 0, STATIC, |_, _, _| Ok(boolean(false)));
+    }
+    for (name, arity) in [("GetGraphicsFormat", 0), ("QueryNativeValue", 1)] {
+        on(vm, e, RATE, &[name], arity, STATIC, |_, _, _| Ok(Some(Value::I32(0))));
+    }
+    on(vm, e, RATE, &["GetImageTileSize"], 0, STATIC, |e, vm, _| {
+        let ty = e.managed_type(vm, "UnityEngine.Vector2Int")?;
+        Ok(Some(vm.default_value(&ty)?))
+    });
+    on(vm, e, RATE, &["GetAvailableFragmentSizes"], 0, STATIC, |e, vm, _| {
+        let ty = e.managed_type(vm, "UnityEngine.Rendering.ShadingRateFragmentSize")?;
+        Ok(Some(Value::Object(vm.new_array(ty, Vec::new())?)))
+    });
+    on(vm, e, "UnityEngine.Rendering.ShadingRateImage", &["GetAllocSizeInternal"], 4, STATIC, |_, vm, a| {
+        put(vm, &a[2], Value::I32(0))?;
+        put(vm, &a[3], Value::I32(0))?;
+        Ok(None)
+    });
+    on(vm, e, "UnityEngine.Camera", &["get_isProcessingRenderRequest"], 0, INSTANCE, |_, _, _| Ok(boolean(false)));
+    for (name, world) in [("Internal_HasCustomBounds", true), ("Internal_HasCustomLocalBounds", false)] {
+        on(vm, e, RENDERER, &[name], 0, INSTANCE, move |e, _, a| {
+            let id = e.world()?.id(&a[0])?;
+            let own = e.gfx()?.renderer_bounds.get(&id).copied().unwrap_or_default();
+            Ok(boolean(if world { own.world.is_some() } else { own.local.is_some() }))
+        });
+    }
+    on(vm, e, RENDERER, &["Internal_GetSpriteMaskInteraction"], 0, INSTANCE, |e, _, a| {
+        let id = e.world()?.id(&a[0])?;
+        Ok(Some(Value::I32(props::get_num(e, id, "m_MaskInteraction", 0.)? as i32)))
+    });
+    on(vm, e, RENDERER, &["Internal_SetSpriteMaskInteraction"], 1, INSTANCE, |e, _, a| {
+        let (id, value) = (e.world()?.id(&a[0])?, i64::from(a[1].as_i32()?));
+        props::update_fields(e, id, |f| props::set_field(f, "m_MaskInteraction", crate::managed::Value::Int(value)))?;
+        Ok(None)
+    });
+    // MaterialPropertyType; integers share the float table.
+    fn names(e: &Engine, kind: i32) -> R<Vec<String>> {
+        let g = e.gfx()?;
+        let mut names: Vec<String> = match kind {
+            0 => g.global_floats.keys().cloned().collect(),
+            2 => g.global_vectors.keys().cloned().collect(),
+            3 => g.global_matrices.keys().cloned().collect(),
+            4 => g.global_textures.keys().cloned().collect(),
+            _ => Vec::new(),
+        };
+        names.sort_unstable();
+        Ok(names)
+    }
+    on(vm, e, SHADER, &["GetGlobalPropertyCount"], 0, STATIC, |e, _, _| {
+        let count = (0..=6).map(|kind| Ok(names(e, kind)?.len())).sum::<R<usize>>()?;
+        Ok(Some(Value::I32(count as i32)))
+    });
+    on(vm, e, SHADER, &["GetGlobalPropertyCountImpl"], 1, STATIC, |e, _, a| Ok(Some(Value::I32(names(e, a[0].as_i32()?)?.len() as i32))));
+    on(vm, e, SHADER, &["ExtractGlobalPropertyNamesImpl"], 2, STATIC, |e, vm, a| {
+        let array = a[1].as_object()?;
+        for (index, name) in names(e, a[0].as_i32()?)?.into_iter().enumerate() {
+            let text = e.string(vm, &name)?.unwrap_or(Value::Null);
+            vm.write_byref(&crysirror_dotnet::clr::value::ManagedByRef::ArrayElement { array, index }, text)?;
+        }
+        Ok(None)
+    });
 }
 
 /// Memory labels only name an allocation for the profiler. Every label is

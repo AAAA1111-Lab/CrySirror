@@ -80,6 +80,7 @@ fn field_for(member: &str) -> Option<&'static str> {
         "graphicsFormat" => "m_GraphicsFormat",
         "stencilFormat" => "m_StencilFormat",
         "depthBufferBits" => "m_Depth",
+        "depthStencilFormat" => "m_DepthStencilFormat",
         "dimension" => "m_Dimension",
         "shadowSamplingMode" => "m_ShadowSamplingMode",
         "vrUsage" => "m_VrUsage",
@@ -98,6 +99,7 @@ pub(crate) fn defaults(width: i32, height: i32) -> Fields {
         ("m_VolumeDepth", 1),
         ("m_MipCount", -1),
         ("m_Depth", 24),
+        ("m_DepthStencilFormat", 92),
         ("m_Dimension", 2),
         ("m_Format", 0),
         ("m_Flags", 2),
@@ -216,10 +218,27 @@ fn write_descriptor(e: &Engine, vm: &mut Runtime, id: i32, out: &Value) -> R<()>
     put(vm, out, Value::Struct(Box::new(s)))
 }
 
+/// 16 bits have no stencil, more select D24S8 or D32S8.
+pub(super) fn legacy_depth_format(bits: i32) -> i32 {
+    match bits {
+        ..=0 => 0,
+        1..=16 => 90,
+        17..=24 => 92,
+        _ => 94,
+    }
+}
+
 fn apply(e: &Engine, id: i32, values: &[(&'static str, i64)]) -> R<()> {
     props::update_fields(e, id, |f| {
         for (k, v) in values {
             props::set_field(f, k, managed::Value::Int(*v));
+        }
+        // Since 2021.2 the depth buffer has a format; its bits follow.
+        let has = |name: &str| values.iter().find(|(k, _)| *k == name).map(|(_, v)| *v as i32);
+        if let Some(format) = has("m_DepthStencilFormat") {
+            props::set_field(f, "m_Depth", managed::Value::Int(super::format_utility::depth_stencil_bits(format).0.into()));
+        } else if let Some(bits) = has("m_Depth") {
+            props::set_field(f, "m_DepthStencilFormat", managed::Value::Int(legacy_depth_format(bits).into()));
         }
     })
 }

@@ -244,6 +244,9 @@ struct Emitter<'a> {
     depth: usize,
     tmp: u32,
     switches: Vec<Switch>,
+    /// Registers in the array a relatively indexed input reads.
+    input_count: u32,
+    indexed_inputs: bool,
 }
 
 #[derive(Default)]
@@ -290,7 +293,11 @@ impl Emitter<'_> {
                 ensure!(op.indices.len() == 1, "multi-dimensional DXBC input");
                 match &op.indices[0].rel {
                     None => format!("v{}", op.reg()),
-                    Some(_) => bail!("dynamically indexed DXBC input"),
+                    Some(rel) => {
+                        let at = self.scalar(rel, Ty::U)?;
+                        self.indexed_inputs = true;
+                        format!("inputs[min({}u + {at}, {}u)]", op.reg(), self.input_count.max(1) - 1)
+                    }
                 }
             }
             RegType::Output => format!("o{}", op.reg()),
@@ -936,13 +943,14 @@ fn translate_stage(
         bail!("unsupported: per-primitive render target layer or viewport selection");
     }
     let d = decls(p)?;
-    let mut e = Emitter { p, d, out: String::new(), depth: 0, tmp: 0, switches: Vec::new() };
+    let mut e = Emitter { p, d, out: String::new(), depth: 0, tmp: 0, switches: Vec::new(), input_count: inputs.iter().map(|e| e.register + 1).max().unwrap_or(0), indexed_inputs: false };
     // Body first: it fixes which temporaries exist.
     for i in &e.p.instructions {
         e.instruction(i).with_context(|| format!("opcode {}", i.opcode))?;
     }
     ensure!(e.depth == 0, "unterminated DXBC control flow");
     let body = std::mem::take(&mut e.out);
+    let (indexed_inputs, input_count) = (e.indexed_inputs, e.input_count);
     let d = &e.d;
 
     let mut w = String::new();
@@ -1054,6 +1062,10 @@ fn translate_stage(
         for k in 0..count.min(4 - first) {
             copy_in.push(format!("v{}.{} = {t}.{};", el.register, LANES[first + k], LANES[k]));
         }
+    }
+    if indexed_inputs {
+        writeln!(w, "var<private> inputs: array<vec4<u32>, {input_count}>;")?;
+        copy_in.extend(in_regs.iter().map(|r| format!("inputs[{r}] = v{r};")));
     }
     let mut out_fields = Vec::new();
     let mut copy_out = Vec::new();
