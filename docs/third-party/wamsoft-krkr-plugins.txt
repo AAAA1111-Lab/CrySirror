@@ -27,6 +27,7 @@ systemEx              わたなべごう/miahmie/Kiyobee   71182626b81501709d873
 binaryStream          miahmie                       5663ff66eaba6c7bd44bbda862abb0037cf203d0  KiriKiri
 memfile               わたなべごう                   659f28caa1baa71501834257b7e2abdeb70617af  KiriKiri
 minizip               わたなべごう                   9a20539be30f728c3c8c7b70686b85d340b6f862  zlib
+layerExVector         わたなべごう                   dca3907199c99869c1fa4e6be58ebba056b06b10  KiriKiri
 
 Sources: https://github.com/wamsoft/<plugin>
 
@@ -74,3 +75,10 @@ Component notes
   linked LibTomCrypt/LibTomMath are not used.
 - shellExecute and process: launches are declined by the player and
   logged; they never start host programs.
+- layerExVector: the plugin renders with ThorVG (MIT, Copyright (c) 2020 -
+  2026 ThorVG Project) and optionally JerryScript/RapidJSON for Lottie.
+  CrySirror uses none of them: the GdiPlus classes run on the shared vector
+  scene (crysirror-core vector_scene, crysirror-image vector_scene and
+  vector_geometry), the facade being crates/crysirror-krkr/src/draw_plugin.rs.
+  Its registration of an SVG rasterizer with the krkrz core is not part of
+  the facade.

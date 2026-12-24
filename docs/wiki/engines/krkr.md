@@ -15,7 +15,10 @@ restore of a scenario replaced after a call and the `returnErrorStorage` path; W
 modes of `krglhwebp.dll`; Flash objects of `krflash.dll`; scroll and zoom-fade subtree
 transitions on the Vita and Switch shader packages; `motionplayer.dll` `PlayFlagJoin`,
 the `outline` edge, nested or mixed inside/outside mask chains, stencil wipes,
-`initPhysics` rules, `serialize`/`unserialize` and per-layer action tags.
+`initPhysics` rules, `serialize`/`unserialize` and per-layer action tags; layerExDraw bold/italic/decorated
+font styles, compound and outset pens, hatch styles after `DiagonalCross`, anisotropic path-gradient focus,
+multi-image draws, `Image.RotateFlip`, metafile recording, `saveImage` and `getColorRegionRects`;
+layerExVector letter spacing and text wrapping.
 
 <!-- vndb:begin -->
 
