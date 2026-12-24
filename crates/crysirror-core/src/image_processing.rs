@@ -457,6 +457,13 @@ pub enum ImageCompositeMath {
         blend: PsBlend,
         hold_alpha: bool,
     },
+    /// Byte-table operation at its own 0..=256 opacity (see
+    /// `image_blend::ByteTableBlend`); the layer opacity only gates it.
+    ByteTable {
+        blend: crate::image_blend::ByteTableBlend,
+        opacity: u16,
+        alpha_channel: bool,
+    },
 }
 /// Photoshop-like colour operations with exact byte-table forms.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

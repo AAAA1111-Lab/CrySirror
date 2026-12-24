@@ -83,6 +83,13 @@ pub enum PixelMath {
     /// saturating; mask zero skips, destination alpha is retained.
     /// Only opacity=255 is supported; native fade parameters need a separate operation.
     PremultipliedMask256,
+    /// Byte-table operation (`rgb_lut::byte_table::pixel`) at its own
+    /// 0..=256 opacity; the blit opacity only gates the draw.
+    ByteTable {
+        blend: crysirror_core::image_blend::ByteTableBlend,
+        opacity: u16,
+        alpha_channel: bool,
+    },
 }
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -288,6 +295,10 @@ fn combine(d: &mut [u8], s: &[u8], opacity: u8, mode: PixelMath) {
         return;
     }
     match mode {
+        PixelMath::ByteTable { blend, opacity, alpha_channel } => {
+            let out = crate::rgb_lut::byte_table::pixel(blend, [d[0], d[1], d[2], d[3]], [s[0], s[1], s[2], s[3]], opacity, alpha_channel);
+            d[..4].copy_from_slice(&out);
+        }
         PixelMath::MaskSeparate256 => match s[3] {
             0 => {}
             255 => d[..3].copy_from_slice(&s[..3]),

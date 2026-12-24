@@ -1376,3 +1376,34 @@ fn raster_glyph_view_applies_one_rule_across_both_glyphs() {
         assert_eq!(visible(8), phase == 510);
     }
 }
+
+#[test]
+#[ignore = "requires a real wgpu adapter; execute explicitly"]
+fn byte_table_blends_match_the_image_kernels_on_the_scene_target() {
+    use crysirror_core::image_blend::ByteTableBlend;
+    let (dir, mut rt, mut renderer) = fixture();
+    let assets = dir.path().join("assets");
+    let px = |x: u32, y: u32, k: u32| ((x * 37 + y * 101 + k * 59) % 256) as u8;
+    let dst = image::RgbaImage::from_fn(16, 16, |x, y| image::Rgba([px(x, y, 0), px(x, y, 1), px(x, y, 2), 255]));
+    let src = image::RgbaImage::from_fn(16, 16, |x, y| image::Rgba([px(y, x, 3), px(y, x, 4), px(y, x, 5), px(x + 3, y, 6)]));
+    dst.save(assets.join("dst.png")).unwrap();
+    src.save(assets.join("src.png")).unwrap();
+    for blend in ByteTableBlend::ALL {
+        for (opacity, alpha_channel) in [(256u16, true), (100, true), (256, false), (77, false)] {
+            submit(&mut rt, json!({"layers":[
+                {"op":"put","layer":{"id":1,"rect":[0,0,16,16],"paint":{"kind":"image","asset":"dst.png"}}},
+                {"op":"put","layer":{"id":2,"order":[2,0],"rect":[0,0,16,16],"paint":{"kind":"image","asset":"src.png"},
+                 "blend":{"stored_byte":{"mode":{"table":{"blend":blend,"opacity":opacity,"alpha_channel":alpha_channel}},"force_source_opaque":!alpha_channel}}}}
+            ]}));
+            let frame = capture(&mut rt, &mut renderer);
+            for y in 0..16 {
+                for x in 0..16 {
+                    let source = src.get_pixel(x, y).0;
+                    let source = if alpha_channel { source } else { [source[0], source[1], source[2], 255] };
+                    let expected = crysirror_image::rgb_lut::byte_table::pixel(blend, dst.get_pixel(x, y).0, source, opacity, alpha_channel);
+                    assert_eq!(frame.get_pixel(x, y).0, expected, "{blend:?} opacity {opacity} alpha {alpha_channel} at {x},{y}");
+                }
+            }
+        }
+    }
+}

@@ -1210,6 +1210,9 @@ fn load_inner(input: &ImageInput, context: &ImageLoad<'_>) -> anyhow::Result<Ima
                     ImageCompositeMath::AlphaOnAlphaScalar256 => PixelMath::AlphaOnAlphaScalar256,
                     ImageCompositeMath::MatchClear => PixelMath::MatchClear,
                     ImageCompositeMath::MatchKeep => PixelMath::MatchKeep,
+                    ImageCompositeMath::ByteTable { blend, opacity, alpha_channel } => {
+                        PixelMath::ByteTable { blend, opacity, alpha_channel }
+                    }
                 };
                 // A bounded row is the cancellation granularity; no worker owns
                 // native VM state and publication occurs only after all rows.
