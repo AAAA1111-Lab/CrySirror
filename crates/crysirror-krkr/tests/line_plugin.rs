@@ -1322,8 +1322,6 @@ fn layer_movie_metadata_frames_loop_stop_and_retirement_use_shared_media() {
             function onStopMovie(){stops++;Debug.message("movie-stop");}
         }
         var m=new Movie(w,root);
-        var rejected=false;try{m.openMovie("movie.mpg",true);}catch(e){rejected=true;}
-        if(!rejected)throw new Exception("side-by-side alpha was silently admitted");
         m.openMovie("movie.mpg",false);
         if(m.imageWidth!=64||m.imageHeight!=48||m.type!=ltOpaque)throw new Exception("movie metadata geometry");
         m.startMovie(true);if(!m.isPlayingMovie()||m.starts!=1)throw new Exception("movie start state");
@@ -1634,4 +1632,34 @@ fn save_layer_image_writes_the_requested_bitmap_depths() {
     assert!(scaled_capture_requested, "stretchCopy read back the previous layer image");
     let scaled = image::open(find_file(&state, "scaled.bmp").unwrap()).unwrap().to_rgb8();
     assert_eq!(scaled.get_pixel(0, 0).0, [16, 32, 48]);
+}
+
+#[test]
+fn movie_side_alpha_halves_width_and_publishes_alpha_frames() {
+    let (dir, mut runtime) = fixture(r#"
+        Plugins.link("layerExMovie.dll");
+        var w=new Window();w.visible=true;var root=new Layer(w,null);
+        class SplitMovie extends Layer {
+            function SplitMovie(w,p){super.Layer(w,p);}
+            function onUpdateMovie(){
+                if(imageWidth!=32 || imageHeight!=48 || type!=ltAlpha)
+                    throw new Exception("wrong split frame");
+                Debug.message("split-frame");
+            }
+        }
+        var movie=new SplitMovie(w,root);
+        movie.openMovie("movie.mpg",true);
+        if(movie.imageWidth!=32 || movie.imageHeight!=48 || movie.type!=ltAlpha)
+            throw new Exception("wrong split metadata");
+        movie.startMovie(false);
+    "#);
+    std::fs::write(dir.path().join("assets/movie.mpg"),
+        include_bytes!("../../crysirror-video/tests/fixtures/red_blue.mpg")).unwrap();
+    let deadline=std::time::Instant::now()+std::time::Duration::from_secs(10);
+    loop {
+        runtime.tick(16, InputFrame::default()).unwrap();
+        if runtime.inspect()["sessions"][0]["native"]["log_tail"].to_string().contains("split-frame") {break;}
+        assert!(std::time::Instant::now()<deadline, "{}",runtime.inspect()["media"]);
+        std::thread::yield_now();
+    }
 }

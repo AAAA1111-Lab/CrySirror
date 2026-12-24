@@ -51,14 +51,15 @@ fn err(e: impl std::fmt::Display) -> TjsError {
 }
 
 fn close_avi(rt: &mut Rt, h: ObjectHandle) -> Result<()> {
-    let Some((name, writer, _)) = rt.host_mut().record.avi.remove(&h.0) else { return Ok(()) };
+    let Some((name, writer, _)) = rt.host().record.avi.get(&h.0) else { return Ok(()) };
     if !rt.host().can_suspend {
         return Err(unsupported("Layer.closeAVI in this callback", "a resumable atomic write"));
     }
     if rt.host().writes.len() >= 64 {
         return Err(TjsError::runtime("native write queue budget"));
     }
-    let job = rt.host().storage()?.begin_write(&name, writer.finish().into()).map_err(err)?;
+    let job = rt.host().storage()?.begin_write(name, writer.finish().into()).map_err(err)?;
+    rt.host_mut().record.avi.remove(&h.0);
     rt.host_mut().writes.push_back(job);
     rt.request_suspend();
     Ok(())
@@ -68,13 +69,14 @@ fn open_avi(rt: &mut Rt, t: Option<ObjectHandle>, a: Vec<Variant>) -> Result<Var
     let h = this_of(rt, t, "Layer.openAVI")?;
     let name = a.first().ok_or_else(TjsError::bad_param_count)?.to_tjs_string()?;
     let fps = a.get(1).ok_or_else(TjsError::bad_param_count)?.to_integer()?;
-    close_avi(rt, h)?;
+    let fps = u32::try_from(fps).map_err(|_| TjsError::runtime("AVIFileCreateStream"))?;
     let layer = rt.host().layer(h)?.clone();
     if crate::storage::overlay_path(&name).map_err(err)?.is_none() {
         return Err(TjsError::runtime(format!("{name}:can't open")));
     }
-    let writer = DibAviWriter::new(layer.image_width as u32, layer.image_height as u32, fps as u32, Some("KIRIKIRI".into()))
+    let writer = DibAviWriter::new(layer.image_width as u32, layer.image_height as u32, fps, Some("KIRIKIRI".into()))
         .map_err(|_| TjsError::runtime("AVIFileCreateStream"))?;
+    close_avi(rt, h)?;
     rt.host_mut().record.avi.insert(h.0, (name, writer, -1));
     Ok(Variant::Void)
 }

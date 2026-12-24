@@ -1571,7 +1571,8 @@ fn extrans_and_extnagano_transitions_select_shared_scanline_programs() {
         let (_dir, mut runtime) = fixture(&format!(r#"
             var w = new Window(), root = new Layer(w, null);
             var outgoing = new Layer(w, root), incoming = new Layer(w, root);
-            outgoing.setImageSize(40, 30); incoming.setImageSize(40, 30);
+            outgoing.setSize(40, 30); incoming.setSize(40, 30);
+            outgoing.setImageSize(48, 36); incoming.setImageSize(48, 36);
             outgoing.visible = true;
             {script}
             if (!outgoing.inTransition) throw 'transition did not begin';
@@ -1613,7 +1614,8 @@ fn extrans_and_extnagano_transitions_select_shared_scanline_programs() {
         let (_dir, mut runtime) = fixture(&format!(r#"
             var w = new Window(), root = new Layer(w, null);
             var outgoing = new Layer(w, root), incoming = new Layer(w, root);
-            outgoing.setImageSize(40, 30); incoming.setImageSize(40, 30);
+            outgoing.setSize(40, 30); incoming.setSize(40, 30);
+            outgoing.setImageSize(48, 36); incoming.setImageSize(48, 36);
             try {{ {script} throw 'accepted'; }} catch (e) {{
                 if (e.message.indexOf('{text}') < 0) throw 'wrong error: ' + e.message;
             }}

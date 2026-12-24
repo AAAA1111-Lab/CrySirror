@@ -25,6 +25,7 @@ impl DibAviWriter {
     /// (`dwScale` 1, `dwRate` rate).
     pub fn new(width: u32, height: u32, rate: u32, name: Option<String>) -> Result<Self> {
         ensure!(width > 0 && height > 0 && width <= 16384 && height <= 16384, "AVI frame size");
+        ensure!(rate > 0 && rate <= 1_000_000, "AVI frame rate");
         Ok(Self { width, height, rate, name, frames: Vec::new(), bytes: 0 })
     }
     pub fn size(&self) -> [u32; 2] {
@@ -34,7 +35,11 @@ impl DibAviWriter {
     pub fn push(&mut self, position: u32, bgra: Vec<u8>) -> Result<()> {
         ensure!(bgra.len() == (self.width * self.height * 4) as usize, "AVI frame data size");
         ensure!(self.frames.last().is_none_or(|(p, _)| *p < position), "AVI positions must increase");
-        ensure!(self.bytes + bgra.len() <= MAX_BYTES, "AVI recording exceeds its {MAX_BYTES}-byte budget");
+        // Each skipped position still occupies a chunk header and an idx1
+        // entry. Reject huge sparse positions before iterating or allocating.
+        let file_cost = self.bytes as u64 + bgra.len() as u64
+            + (u64::from(position) + 1) * 24;
+        ensure!(file_cost <= MAX_BYTES as u64, "AVI recording exceeds its {MAX_BYTES}-byte budget");
         self.bytes += bgra.len();
         self.frames.push((position, bgra));
         Ok(())
@@ -143,6 +148,8 @@ mod tests {
     #[test]
     fn writes_a_parseable_dib_stream_with_gaps_as_empty_chunks() {
         let mut w = DibAviWriter::new(2, 2, 30, Some("KIRIKIRI".into())).unwrap();
+        assert!(DibAviWriter::new(2, 2, 0, None).is_err());
+        assert!(w.push(u32::MAX, vec![1; 16]).is_err());
         w.push(0, vec![1; 16]).unwrap();
         w.push(2, vec![2; 16]).unwrap();
         assert!(w.push(2, vec![3; 16]).is_err());

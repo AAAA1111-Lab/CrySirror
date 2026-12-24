@@ -274,3 +274,29 @@ fn moving_a_save_to_an_alias_of_itself_preserves_its_bytes() {
         );
     }
 }
+
+#[test]
+fn layer_avi_rejects_sparse_overflow_and_publishes_bottom_up_bgra() {
+    let (_dir, mut runtime) = fixture(r#"
+        Plugins.link("layerExAVI.dll");
+        var w = new Window(), root = new Layer(w,null), l = new Layer(w,root);
+        l.setImageSize(2,2);
+        l.fillRect(0,0,2,1,0xff112233);
+        l.fillRect(0,1,2,1,0xff445566);
+        l.openAVI("savedata/test.avi", 30);
+        var caught=false;
+        try { l.recordAVI(4294967295); } catch(e) { caught=true; }
+        if (!caught) throw new Exception("sparse frame");
+        l.recordAVI(0); l.recordAVI(0); l.closeAVI(); l.closeAVI();
+        if (!Storages.isExistentStorage("savedata/test.avi")) throw new Exception("early resume");
+        Debug.message("avi-ready");
+    "#);
+    finish(&mut runtime, "avi-ready");
+    let storage = runtime.host.storage(ClientId(1)).unwrap();
+    let bytes = storage.read(&VfsPath::new(Mount::Save,"test.avi").unwrap()).unwrap();
+    assert_eq!(&bytes[..4], b"RIFF");
+    let pos = bytes.windows(8).position(|w| w == b"movi00db").unwrap() + 12;
+    assert_eq!(&bytes[pos..pos+4], &[0x66,0x55,0x44,255]);
+    assert_eq!(&bytes[pos+8..pos+12], &[0x33,0x22,0x11,255]);
+    assert_eq!(&bytes[pos+16..pos+20], b"idx1");
+}

@@ -127,7 +127,7 @@ fn begin(rt: &mut Rt, t: Option<ObjectHandle>, args: Vec<Variant>) -> Result<Var
             (Some(SubtreeTransitionEffect::Scroll { from, stationary }), None)
         }
         None if scanline => {
-            let program = scanline_program(rt, &name, options, dest)?;
+            let program = scanline_program(rt, &name, options, dest, with_children)?;
             (Some(crysirror_scene::layer::SubtreeTransitionEffect::Scanline { program }), None)
         }
         None if zoom => {
@@ -308,6 +308,7 @@ fn scanline_program(
     name: &str,
     options: ObjectHandle,
     dest: ObjectHandle,
+    with_children: bool,
 ) -> Result<crysirror_scene::layer::ScanlineProgram> {
     use crysirror_scene::layer::{LayerBlend, ScanlineProgram as P};
     let int = |rt: &mut Rt, key: &str, default: i64| -> Result<i64> {
@@ -323,7 +324,13 @@ fn scanline_program(
         }
     };
     let layer = rt.host().layer(dest)?.clone();
-    let (w, h) = (layer.width as i64, layer.height as i64);
+    // krkrz LayerIntf.cpp StartTransition passes the rectangle for a
+    // subtree but the main bitmap dimensions for an image-only effect.
+    let (w, h) = if with_children {
+        (layer.width as i64, layer.height as i64)
+    } else {
+        (layer.image_width, layer.image_height)
+    };
     let color = |v: i64| v as i32 as u32;
     let program = match name {
         "wave" => P::Wave {
