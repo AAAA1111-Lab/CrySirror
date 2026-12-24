@@ -834,6 +834,8 @@ impl KrkrVm {
             crate::layer_movie::observe(self.rt.as_mut().unwrap(),h,self.client)?;
             crate::sigcheck_plugin::poll(self.rt.as_mut().unwrap())?;
             crate::layer_ex_save::poll(self.rt.as_mut().unwrap())?;
+            #[cfg(not(target_arch = "wasm32"))]
+            crate::sqlite_plugin::worker::poll(self.rt.as_mut().unwrap())?;
             crate::httpserv::poll(self.rt.as_mut().unwrap());
             crate::messenger::poll(self.rt.as_mut().unwrap()).map_err(|e|anyhow::anyhow!("{e}"))?;
             for target in crate::clipboard::watchers(self.rt.as_mut().unwrap()) {

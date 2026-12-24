@@ -315,7 +315,7 @@ fn sqlite_statements_callbacks_transactions_and_scoped_files() {
         if(db.execValue("select count(*) from lines")!=1)throw "rollback";
         var stmt=new SqliteStatement(db,"select * from lines where id=:id");
         if(stmt.bindAt(1,":id")!=0||stmt.columnCount!=3||!stmt.step())throw "step";
-        if(stmt.get("TEXT")!="日本語"||stmt.get(2,42)!=42||stmt.count!=3||stmt.getType(1)!=SqliteStatement.SQLITE_TEXT||stmt.step())throw "columns";
+        if(stmt.text!="日本語"||stmt.get("TEXT")!="日本語"||stmt.get(2,42)!=42||stmt.count!=3||stmt.getType(1)!=SqliteStatement.SQLITE_TEXT||stmt.step())throw "columns";
         var read=new Sqlite("savedata/story.db",true);
         if(read.exec("delete from lines")||read.errorCode!=Sqlite.SQLITE_READONLY)throw "readonly";
         global.answer="";
@@ -417,4 +417,36 @@ fn layer_ex_avi_wav_records_one_raw_pcm_interval_only_with_owner_input() {
         std::thread::yield_now();
     }
     panic!("PCM capture missing");
+}
+
+#[cfg(not(target_arch="wasm32"))]
+#[test]
+fn sqlite_thread_dispatches_rows_progress_and_rolls_back_cancelled_batches(){
+    let (_d,mut rt)=fixture(r#"
+        Plugins.link("sqlite3.dll");
+        var w=new Window(), db=new Sqlite(":memory:");
+        db.exec("create table t(x integer unique)");
+        var worker=new SqliteThread(w,db), stage=0, steps=[];
+        worker.progressUpdateCount=1;
+        worker.onProgress=function(n){global.steps.add(n);};
+        worker.onStateChange=function(s){
+            var t=global.worker;
+            if(s!=SqliteThread.DONE)return;
+            if(global.stage==0){
+                if(t.errorCode!=Sqlite.SQLITE_DONE||global.steps[0]!=1)throw "update";
+                global.stage=1;t.select("select x from t where x > ? order by x",[1]);
+            }else if(global.stage==1){
+                if(t.selectResult.count!=2||t.selectResult[1][0]!=3)throw "select";
+                global.stage=2;t.update("insert into t values(?)",[[4],[5]]);t.abort();
+            }else if(global.stage==2){
+                if(t.errorCode!=Sqlite.SQLITE_ABORT||global.db.execValue("select count(*) from t")!=3)throw "cancel";
+                global.stage=3;t.update("insert into t values(?)",[[4],[1]]);
+            }else{
+                if(t.errorCode!=Sqlite.SQLITE_CONSTRAINT||global.db.execValue("select count(*) from t")!=3)throw "rollback";
+                Debug.message("thread-complete");
+            }
+        };
+        if(!worker.update("insert into t values(?)",[[1],[2],[3]]))throw "start";
+    "#);
+    finish(&mut rt,"thread-complete");
 }

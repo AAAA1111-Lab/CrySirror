@@ -18,14 +18,17 @@ use std::{
     sync::Arc,
 };
 
+pub(crate) mod worker;
 const LIMIT: usize = 16 << 20;
 #[derive(Default)]
 pub(crate) struct State {
     db: BTreeMap<usize, Db>,
     statements: BTreeMap<usize, Statement>,
+    pub(crate) workers: worker::Workers,
 }
 impl State {
     pub fn invalidate(&mut self, id: usize) {
+        self.workers.invalidate(id);
         self.db.remove(&id);
         self.statements.remove(&id);
     }
@@ -234,6 +237,9 @@ fn query(
     Ok(rows)
 }
 fn db(rt: &mut Rt, h: H) -> Result<&mut Db> {
+    if rt.host().sql.workers.busy(h) {
+        return Err(err("database busy"));
+    }
     rt.host_mut()
         .sql
         .db
@@ -312,20 +318,26 @@ fn construct(rt: &mut Rt, t: Option<H>, a: Vec<V>) -> Result<V> {
         .to_tjs_string()?;
     let ro = a.get(1).is_some_and(V::is_truthy);
     let memory = name.is_empty() || name == ":memory:";
-    if rt.host().sql.db.len() >= 32 {
+    if rt.host().sql.db.len() + rt.host().sql.workers.len() >= 32 {
         return Err(err("Sqlite connection budget"));
     }
     let path = (!ro && !memory).then_some(name.clone());
     if let Some(p) = &path {
-        if crate::storage::overlay_path(p).map_err(err)?.is_none() {
-            return Err(err("Sqlite requires a save path"));
+        let target = crate::storage::overlay_path(p)
+            .map_err(err)?
+            .ok_or_else(|| err("Sqlite requires a save path"))?;
+        if rt.host().storage()?.asset_collision(p) {
+            return Err(err("cannot overwrite a game asset"));
         }
-        if rt
-            .host()
-            .sql
+        let state = &rt.host().sql;
+        if state
             .db
             .values()
-            .any(|d| d.path.as_ref() == Some(p))
+            .filter_map(|d| d.path.as_ref())
+            .chain(state.workers.paths())
+            .any(|other| {
+                crate::storage::overlay_path(other).ok().flatten().as_ref() == Some(&target)
+            })
         {
             return Err(err("database is already open for writing"));
         }
@@ -420,6 +432,7 @@ pub(crate) fn install(rt: &mut Rt) {
         rt.set_object_member(stmt, &format!("SQLITE_{n}"), V::Integer(i as i64 + 1));
     }
     rt.set_global_member("SqliteStatement", V::Object(stmt));
+    worker::install(rt);
 }
 fn statement(rt: &mut Rt, h: H) -> Result<&mut Statement> {
     rt.host_mut()
@@ -440,6 +453,28 @@ fn construct_statement(rt: &mut Rt, t: Option<H>, a: Vec<V>) -> Result<V> {
         let s = prepare(rt, parent, &a[1..])?.map_err(|_| err("failed to open state"))?;
         rt.host_mut().sql.statements.insert(h.0, s);
     }
+    rt.register_object_native(h, "missing", |rt: &mut Rt, t, a: Vec<V>| {
+        let h = this_of(rt, t, "SqliteStatement.missing")?;
+        let [write, key, slot, ..] = a.as_slice() else {
+            return Err(TjsError::bad_param_count());
+        };
+        if write.is_truthy() {
+            return Ok(V::Integer(0));
+        }
+        let Some(s) = rt.host().sql.statements.get(&h.0) else {
+            return Ok(V::Integer(0));
+        };
+        let Some(i) = s.column(key) else {
+            return Ok(V::Integer(0));
+        };
+        let v = s.current.get(i).cloned().unwrap_or(V::Void);
+        // TJS supplies an anonymous value property as the out parameter.
+        let tmp = rt.alloc_ordinary_object();
+        rt.set_object_member(tmp, "value", slot.clone());
+        rt.put_object_member(tmp, "value", v)?;
+        Ok(V::Integer(1))
+    });
+    rt.set_object_call_missing(h, "missing");
     for name in ["sql", "columnCount", "count"] {
         rt.register_object_native_property(
             h,

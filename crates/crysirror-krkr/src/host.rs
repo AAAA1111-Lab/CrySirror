@@ -1158,6 +1158,8 @@ impl TjsHost for KrkrHost {
         self.fftgraph.roots(out);
         #[cfg(all(feature="flash",not(any(target_arch="wasm32",target_os="vita",target_os="horizon"))))]
         self.flash.roots(out);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.sql.workers.roots(out);
         self.http.roots(out);
         self.record.roots(out);
         if let Some(pending)=&self.province_load {out.push(crate::province::target(pending));}
