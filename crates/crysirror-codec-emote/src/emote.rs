@@ -322,8 +322,15 @@ impl EmoteStaticScene {
 
     #[cfg(test)]
     pub(crate) fn empty_for_tests() -> Self {
+        Self::empty(String::new())
+    }
+
+    /// A scene with no drawable layers: the initial pose of a control
+    /// runtime whose geometry is sampled elsewhere (timeline, variable and
+    /// physics state before its first published step).
+    pub fn empty(base_object: impl Into<String>) -> Self {
         Self {
-            base_object: String::new(),
+            base_object: base_object.into(),
             sprites: Vec::new(),
             bounds: None,
             draw_frame_info: Vec::new(),
