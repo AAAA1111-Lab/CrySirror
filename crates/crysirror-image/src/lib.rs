@@ -592,6 +592,8 @@ pub mod fragment_grid;
 pub mod floating_polygon_fragments;
 pub mod overlap_resample;
 pub mod keyed_over;
+pub mod packed_lanes;
+pub mod byte_mask_patterns;
 
 /// Lossless WebP of an RGBA surface (the bundled encoder has no lossy mode).
 pub fn encode_webp_lossless(surface: &ImageSurface) -> Result<Vec<u8>> {
