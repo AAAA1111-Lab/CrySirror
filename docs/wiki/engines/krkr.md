@@ -13,7 +13,9 @@
 Known gaps: `KAGParserExb` attribute-name macros and alias saves; native ExtKAGParser
 restore of a scenario replaced after a call and the `returnErrorStorage` path; WebP save
 modes of `krglhwebp.dll`; Flash objects of `krflash.dll`; scroll and zoom-fade subtree
-transitions on the Vita and Switch shader packages.
+transitions on the Vita and Switch shader packages; `motionplayer.dll` `PlayFlagJoin`,
+the `outline` edge, nested or mixed inside/outside mask chains, stencil wipes,
+`initPhysics` rules, `serialize`/`unserialize` and per-layer action tags.
 
 <!-- vndb:begin -->
 
