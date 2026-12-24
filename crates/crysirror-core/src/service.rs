@@ -1721,6 +1721,8 @@ pub trait ImageMetadata: Send + Sync {
     /// Optional and nonblocking. Missing assets still fail on demand.
     fn prefetch_ui_metadata(&self, _directories: &[&str]) {}
     fn size(&self, asset: &str) -> Result<[u32; 2]>;
+    /// Physical density declared by the encoded image, in pixels per inch.
+    fn image_dpi(&self, _asset: &str) -> Result<Option<[f32; 2]>> { Ok(None) }
     /// True only when every decoded texel has alpha 255.
     fn opaque(&self, _asset: &str) -> Result<bool> {
         Err(crate::Error::Unsupported("image alpha metadata"))

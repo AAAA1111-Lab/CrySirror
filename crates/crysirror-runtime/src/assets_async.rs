@@ -52,7 +52,7 @@ pub struct AssetStatus {
     pub error: Option<String>,
     pub bytes: usize,
 }
-pub(crate) type ImageFacts = ([u32; 2], bool, [u8; 32]);
+pub(crate) type ImageFacts = ([u32; 2], bool, [u8; 32], Option<[f32; 2]>);
 
 pub(crate) fn shares_image_preparation(path: &str) -> bool {
     path.rsplit_once('.').is_some_and(|(_, ext)| {
@@ -404,6 +404,7 @@ impl AsyncAssets {
                         [image.width, image.height],
                         image.rgba.chunks_exact(4).all(|pixel| pixel[3] == 255),
                         *blake3::hash(&bytes).as_bytes(),
+                        crysirror_image::density::dpi(&bytes),
                     ));
                     drop(scratch);
                     Ok(Prepared::Image(Arc::new(image), facts))
@@ -577,7 +578,7 @@ impl ImagePreparation {
         let mut cache = cache.try_lock().ok()?;
         let id = *cache.keys.get(&(client, AssetKind::Image, path.to_owned()))?;
         let entry = cache.entries.get_mut(&id)?;
-        let (Some(Prepared::Image(image, _)), Some((decoded_size, _, hash))) =
+        let (Some(Prepared::Image(image, _)), Some((decoded_size, _, hash, _))) =
             (&entry.value, &entry.image_facts) else {
             return None;
         };

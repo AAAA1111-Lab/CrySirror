@@ -125,6 +125,11 @@ pub struct OutlineEmMetrics {
     pub ascent: f32,
     /// OS/2 sTypoAscender, or the face ascent when absent.
     pub typographic_ascent: f32,
+    /// Positive distance from the baseline to OS/2 sTypoDescender.
+    pub typographic_descent: f32,
+    /// OS/2 usWinAscent and usWinDescent, falling back to the face bounds.
+    pub cell_ascent: f32,
+    pub cell_descent: f32,
 }
 
 /// One variable-font design axis (OpenType `fvar`), in user coordinates.

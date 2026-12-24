@@ -70,6 +70,7 @@ pub(crate) struct Img {
     pub input: crysirror_core::image_processing::ImageInput,
     pub path: String,
     pub orientation: Affine2,
+    pub dpi: Option<[f32; 2]>,
     pub size: [u32; 2],
 }
 #[derive(Clone)]
@@ -274,6 +275,7 @@ pub(crate) fn load_image(rt: &mut Rt, name: &str) -> Result<Img> {
     let size = images.size(&path).map_err(|e| TjsError::runtime(format!("cannot open:{name}: {e}")))?;
     let fingerprint = Some(images.fingerprint(&path).map_err(err)?);
     Ok(Img {
+        dpi: images.image_dpi(&path).map_err(err)?,
         input: crysirror_core::image_processing::ImageInput::Asset { path: path.clone(), size, fingerprint },
         path,
         orientation: IDENTITY,

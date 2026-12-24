@@ -178,6 +178,8 @@ fn image_draws_perspective_copy_and_gdiplus_members() {
  Plugins.link('layerExDraw.dll');Plugins.link('layerExPerspective.dll');
  var w=new Window();var root=new Layer(w,null);var l=new Layer(w,root);l.setImageSize(32,32);l.clear(0);
  var img=new GdiPlus.Image('tex.png');if(img.GetWidth()!=4||img.GetHeight()!=4)throw new Exception('image size');
+ if(img.GetPixelFormat()!=0x26200a || (img.GetFlags()&18)!=18)throw 'image metadata';
+ if(img.GetHorizontalResolution()!=96 || img.GetVerticalResolution()!=96)throw 'image default dpi';
  var b=l.drawImage(2,3,img);if(b.x!=2||b.y!=3||b.width!=4||b.height!=4)throw new Exception('image bounds');
  l.drawImageStretch(10,0,8,8,'tex.png',0,0,4,4);
  var src=new Layer(w,root);src.setImageSize(4,4);src.fillRect(0,0,4,4,0xff00ff00);

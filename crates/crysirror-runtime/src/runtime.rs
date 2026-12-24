@@ -4911,7 +4911,8 @@ fn read_image_facts(
     let source = |name: &str| storage.read(&VfsPath::new(crysirror_core::path::Mount::Asset, name)?);
     let image = decoders.decode_with(asset, &bytes, Some(&source), cx, None)
         .map_err(|e| Error::Io(e.to_string()))?;
-    Ok(([image.width, image.height], image.rgba.chunks_exact(4).all(|p| p[3] == 255), *blake3::hash(&bytes).as_bytes()))
+    Ok(([image.width, image.height], image.rgba.chunks_exact(4).all(|p| p[3] == 255),
+        *blake3::hash(&bytes).as_bytes(), crysirror_image::density::dpi(&bytes)))
 }
 impl SharedImageMetadata {
     fn publish_ui_metadata(&self) -> crysirror_core::Result<()> {
@@ -5121,6 +5122,14 @@ impl crysirror_core::service::ImageMetadata for SharedImageMetadata {
         )
     }
 
+    fn image_dpi(&self, asset: &str) -> crysirror_core::Result<Option<[f32; 2]>> {
+        if shares_image_preparation(asset) {
+            return Ok(self.shared_facts(asset)?.3);
+        }
+        self.size(asset)?;
+        self.sizes.lock().map_err(|_| Error::Io("image metadata lock".into()))?
+            .get(asset).map(|v| v.3).ok_or(Error::NotFound)
+    }
     fn opaque(&self, asset: &str) -> crysirror_core::Result<bool> {
         if shares_image_preparation(asset) {
             return Ok(self.shared_facts(asset)?.1);
