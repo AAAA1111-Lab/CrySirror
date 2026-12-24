@@ -786,8 +786,12 @@ pub fn drive(rt: &mut Rt, h: &mut dyn HostServices, client: ClientId) -> anyhow:
                     let ticket = if filters.is_empty() {
                         h.begin_audio_resource(client, asset, true)?
                     } else {
+                        let prepared = if live {
+                            let start = h.audio_info(client, b.channel)?.map_or(b.start, |i| i.position_frames);
+                            crate::wf_plugins::prepare_chain(rt, ObjectHandle(object), &b.filtered, start)?
+                        } else { filters.clone() };
                         h.begin_transformed_audio_resource(client, asset,
-                            AudioResourceTransform::WaveFilters(filters.clone().into()))?
+                            AudioResourceTransform::WaveFilters(prepared.into()))?
                     };
                     rt.host_mut().sounds.pending = Some(Pending::Refilter { object, ticket, filters, live });
                     continue;

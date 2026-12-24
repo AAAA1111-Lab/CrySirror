@@ -731,6 +731,12 @@ pub enum WaveFilter {
     /// DSPFilters-style cascade. `params[0]` is replaced by the stream rate;
     /// the rest follow the design's parameter order.
     Iir { kind: IirKind, family: IirFamily, structure: IirStructure, params: [f64; 8] },
+    /// A parameter change on a connected filter. The design is updated
+    /// once per source frame, sharing coefficients across channels.
+    IirRamp {
+        kind: IirKind, family: IirFamily, structure: IirStructure,
+        from: [f64; 8], params: [f64; 8], start: u64, frames: u32,
+    },
     /// Linear gain, then by `mode`: 0 nothing, 1..=4 a sigmoid soft limit
     /// above `threshold` (x/(1+|x|), 2·atan(πx/2)/π, x/√(1+x²), tanh), any
     /// other value a hard clip to ±`threshold`.
@@ -822,6 +828,9 @@ impl WaveFilter {
             }
             Self::GraphicEq { gains } => gains.iter().all(|g| g.is_finite()),
             Self::Iir { params, .. } => params.iter().all(|v| v.is_finite()),
+            Self::IirRamp { from, params, frames, .. } => {
+                (1..=65536).contains(frames) && from.iter().chain(params).all(|v| v.is_finite())
+            }
             Self::GainLimit { gain, threshold, .. } => gain.is_finite() && threshold.is_finite(),
             Self::PhaseVocoder { pitch, time, window, overlap } => {
                 pitch.is_finite() && *pitch > 0. && time.is_finite() && *time > 0.

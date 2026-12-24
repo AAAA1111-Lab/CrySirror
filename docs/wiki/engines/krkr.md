@@ -24,7 +24,7 @@ OpenDML index seeking and scalable MPEG-4 layers are unavailable.
 [Recording](../../../crates/crysirror-video/README.md#recording) uses built-in DIB, MJPEG and
 WMV3 codecs. Remaining gaps include motion search, live audio multiplexing,
 ASF audio and system codec configuration. Other limitations include
-sample-by-sample DSP parameter ramps, non-flat PSD adjustment stacks,
+late publication of live DSP ramps, non-flat PSD adjustment stacks,
 PackinOne temporary files, live script object proxies, additional OLE classes,
 Steam and DMM online services, native window hooks, arbitrary dialog templates,
 system menu bitmaps and resourceRW icon and version helpers.
