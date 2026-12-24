@@ -18,7 +18,11 @@
 //! - [`emote`]: E-mote bust springs, two-segment pendulums with bend and
 //!   wind pulses (`EPBustControl`, `EPPendControl`, `EPWindControl`);
 //! - [`chain`]: two-segment spring pairs, Verlet point chains, pendulum
-//!   sway and blink-bounce springs (LivLiv `Dynamics.cpp`, `stepChains`).
+//!   sway and blink-bounce springs (LivLiv `Dynamics.cpp`, `stepChains`);
+//! - [`livliv`]: LivLiv facial relief, torso twist, talk coupling, the
+//!   full-body hem wave and coverage fields (`Dynamics.cpp`);
+//! - [`soft`]: LivLiv soft parts: ear springs and twitches, cheek
+//!   pinches, soft-mass sway (`Parts.cpp`).
 //!
 //! Solvers read and write model parameters through [`ParameterStore`] or
 //! closures, never through a runtime's model type. Every running state is
@@ -29,8 +33,10 @@
 pub mod chain;
 pub mod emote;
 pub mod hair2;
+pub mod livliv;
 pub mod normalize;
 pub mod pendulum;
+pub mod soft;
 pub mod spring;
 pub mod step;
 pub mod strand;
