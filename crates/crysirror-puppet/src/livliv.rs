@@ -76,14 +76,33 @@ impl Model {
     ) -> Result<Self> {
         ensure!(bytes.len() <= 8 << 20, "LivLiv description limit");
         let doc: J = serde_json::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes))?;
-        let version = doc["version"].as_u64().unwrap_or(3);
+        let modern = match doc.get("format") {
+            None => false,
+            Some(v) if v == "livemaker-puppet" => false,
+            Some(v) if v == "livliv-model" => true,
+            _ => anyhow::bail!("unsupported LivLiv format"),
+        };
+        let version = match doc.get("version") {
+            None if !modern => 3,
+            Some(v) => v.as_u64().context("invalid LivLiv version")?,
+            _ => anyhow::bail!("missing LivLiv version"),
+        };
         ensure!(
-            matches!(
-                doc["format"].as_str(),
-                Some("livliv-model" | "livemaker-puppet")
-            ) && (1..=4).contains(&version),
-            "unsupported LivLiv format"
+            if modern {
+                (1..=4).contains(&version)
+            } else {
+                version <= 3
+            },
+            "unsupported LivLiv version"
         );
+        if modern && let Some(required) = doc.get("requires") {
+            for feature in required.as_array().context("LivLiv requirements")? {
+                ensure!(
+                    feature == "toggles",
+                    "unsupported LivLiv requirement {feature}"
+                );
+            }
+        }
         let (w, h) = (number(&doc["canvas"][0])?, number(&doc["canvas"][1])?);
         ensure!(
             w > 0. && h > 0. && w <= 16384. && h <= 16384.,
@@ -110,7 +129,7 @@ impl Model {
             number(&anchors["head"]["cy"])?,
         ];
         let mut layers = vec![];
-        let mut names = Vec::new();
+        let mut names = Vec::<String>::new();
         let mut textures = vec![];
         let mut add = |s: &str| -> Result<u32> {
             ensure!(!s.is_empty() && s.len() <= 1024, "invalid LivLiv texture");
@@ -172,7 +191,7 @@ impl Model {
                 body: layer["group"] == "body",
                 clip: string(&layer["clip"]),
                 toggle: string(&layer["toggle"]),
-                expression: string(&layer[if version == 4 { "expression" } else { "param" }]),
+                expression: string(&layer[if modern { "expression" } else { "param" }]),
             });
         }
         ensure!(!layers.is_empty(), "empty LivLiv model");

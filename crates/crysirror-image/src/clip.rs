@@ -73,7 +73,7 @@ fn tag(b: &[u8], p: usize, s: &str) -> Result<()> {
 }
 fn plane(a: &[u8], data: Option<&Range<usize>>) -> Result<Plane> {
     tag(a, 16, "Parameter")?;
-    let n = |off| word(a, 38 + off);
+    let n = |off: usize| word(a, 38 + off);
     let mut p = Plane {
         size: [n(0)?, n(4)?],
         cols: n(8)?,
@@ -134,7 +134,7 @@ fn database(b: &[u8], readonly: bool) -> Result<Connection> {
             budget -= 1;
             budget <= 0
         }),
-    );
+    )?;
     Ok(c)
 }
 fn flatten(
@@ -173,9 +173,12 @@ impl Document {
             "invalid CLIP header"
         );
         let mut pos = 24;
+        let mut chunks = 0usize;
         let mut exts = BTreeMap::new();
         let mut db = None;
         while pos < b.len() {
+            chunks += 1;
+            ensure!(chunks <= 65540, "CLIP chunk count");
             let kind = slice(b, pos, 8)?;
             let len = wide(b, pos + 8)?;
             let start = pos + 16;
@@ -220,7 +223,15 @@ impl Document {
             budget = budget
                 .checked_sub(attr.len())
                 .context("CLIP attributes limit")?;
-            let p = plane(&attr, id.as_ref().and_then(|k| exts.get(k)))?;
+            let range = id
+                .as_ref()
+                .filter(|s| !s.is_empty())
+                .map(|k| exts.get(k).context("missing CLIP external id"))
+                .transpose()?;
+            let p = plane(&attr, range)?;
+            budget = budget
+                .checked_sub(p.blocks.len() * std::mem::size_of::<Range<usize>>())
+                .context("CLIP block index budget")?;
             planes.insert(row.get::<_, i64>(0)?, Arc::new(p));
         }
         let mut rows = BTreeMap::new();
@@ -327,12 +338,19 @@ impl Document {
                 "CLIP decoded block size"
             );
             let clen = u32::from_le_bytes(slice(b, 70, 4)?.try_into()?) as usize;
-            ensure!(word(b, 66)? as usize == clen + 4, "CLIP compressed length");
+            ensure!(
+                clen <= b.len() && word(b, 66)? as usize == clen + 4,
+                "CLIP compressed length"
+            );
             let mut raw = Vec::with_capacity(n);
             flate2::read::ZlibDecoder::new(slice(b, 74, clen)?)
                 .take(n as u64 + 1)
                 .read_to_end(&mut raw)?;
             ensure!(raw.len() == n, "CLIP inflate length");
+            ensure!(
+                p.channels != 1 || p.plane_bytes as usize <= n,
+                "invalid CLIP channel offset"
+            );
             let byte = |i: usize| raw.get(i).copied().context("short CLIP plane");
             for row in (-dy).max(0)..(h as i64 - dy).min(bh as i64) {
                 if top + row >= p.size[1] as i64 {
@@ -412,6 +430,7 @@ impl Document {
     }
     /// Composite visible normal raster layers in document order.
     pub fn merged(&self, check: &dyn Fn() -> Result<()>) -> Result<ImageSurface> {
+        check()?;
         let [w, h] = self.size;
         let mut out = ImageSurface {
             width: w,
@@ -419,6 +438,7 @@ impl Document {
             rgba: vec![0; rgba_len(w, h)?],
         };
         for (i, l) in self.layers.iter().enumerate() {
+            check()?;
             if !l.visible || l.folder & 1 != 0 || l.opacity == 0 {
                 continue;
             }
@@ -499,5 +519,61 @@ impl Document {
         let size = bytes.len() as u64;
         bytes[8..16].copy_from_slice(&size.to_be_bytes());
         Ok(bytes)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn document(next: i64) -> Result<Arc<[u8]>> {
+        let c = Connection::open_in_memory()?;
+        c.execute_batch(
+            "CREATE TABLE Canvas(CanvasWidth, CanvasHeight, CanvasRootFolder, CanvasResolution);
+             INSERT INTO Canvas VALUES(4, 3, 1, 300);
+             CREATE TABLE Mipmap(MainId, BaseMipmapInfo);
+             CREATE TABLE MipmapInfo(MainId, Offscreen);
+             CREATE TABLE Offscreen(MainId, Attribute, BlockData);
+             CREATE TABLE Layer(MainId INTEGER, LayerName TEXT, LayerType INTEGER,
+                 LayerFolder INTEGER, LayerVisibility INTEGER, LayerOpacity INTEGER,
+                 LayerComposite INTEGER, LayerClip INTEGER, LayerFirstChildIndex INTEGER,
+                 LayerNextIndex INTEGER, LayerRenderMipmap INTEGER, LayerLayerMaskMipmap INTEGER);
+             INSERT INTO Layer VALUES(1,'root',0,1,1,256,0,0,2,0,0,0);
+             INSERT INTO Layer VALUES(2,'folder',0,1,1,256,0,0,3,0,0,0);
+             INSERT INTO Layer VALUES(3,'ink',1,0,1,256,0,0,0,0,0,0);",
+        )?;
+        c.execute("UPDATE Layer SET LayerNextIndex=?1 WHERE MainId=3", [next])?;
+        let db = c.serialize(MAIN_DB)?;
+        let mut out = b"CSFCHUNK".to_vec();
+        out.extend_from_slice(&(db.len() as u64 + 56).to_be_bytes());
+        out.extend_from_slice(&24u64.to_be_bytes());
+        out.extend_from_slice(b"CHNKSQLi");
+        out.extend_from_slice(&(db.len() as u64).to_be_bytes());
+        out.extend_from_slice(&db);
+        out.extend_from_slice(b"CHNKFoot");
+        out.extend_from_slice(&0u64.to_be_bytes());
+        Ok(out.into())
+    }
+
+    #[test]
+    fn layer_order_and_edited_copy() -> Result<()> {
+        let original = Document::parse(document(0)?)?;
+        assert_eq!(original.size, [4, 3]);
+        assert_eq!(original.roots, [1]);
+        assert_eq!(original.layers[1].children, [0]);
+        assert_eq!(original.layers[0].parent, Some(1));
+        let saved = original.edit(
+            &[
+                (3, "name".into(), "linework".into()),
+                (3, "opacity".into(), "120".into()),
+            ],
+            None,
+        )?;
+        let edited = Document::parse(saved.into())?;
+        assert_eq!(edited.layers[0].name, "linework");
+        assert_eq!(edited.layers[0].opacity, 120);
+        assert_eq!(original.layers[0].name, "ink");
+        assert!(Document::parse(document(3)?).is_err());
+        Ok(())
     }
 }

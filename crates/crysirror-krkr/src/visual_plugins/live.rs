@@ -135,7 +135,7 @@ fn install_model(p: Player) -> Publish {
         Ok(())
     })
 }
-fn duplicate(rt: &mut Rt, h: H, source: H) -> Result<V> {
+fn duplicate(rt: &mut Rt, h: H, source: H, return_clone: bool) -> Result<V> {
     let p = rt
         .host()
         .visuals
@@ -173,7 +173,14 @@ fn duplicate(rt: &mut Rt, h: H, source: H) -> Result<V> {
             p.user.expression_manager.start(m.clone());
             p.expression = expression;
         }
-        Ok(install_model(p))
+        let install = install_model(p);
+        Ok(Box::new(move |rt: &mut Rt, h: H| {
+            install(rt, h)?;
+            if return_clone {
+                rt.set_resume_value(V::Object(h));
+            }
+            Ok(())
+        }))
     })
 }
 fn call(rt: &mut Rt, h: H, a: &[V], name: &str) -> Result<V> {
@@ -193,7 +200,7 @@ fn call(rt: &mut Rt, h: H, a: &[V], name: &str) -> Result<V> {
                 Ok(install_model(Player::load(files, settings)?))
             });
         }
-        "loadModel" => return duplicate(rt, h, obj(a, 0)?),
+        "loadModel" => return duplicate(rt, h, obj(a, 0)?, false),
         "clone" => {
             let device = rt.object_member(h, "__device");
             let (class, args) = if device.object_handle().is_some() {
@@ -206,8 +213,9 @@ fn call(rt: &mut Rt, h: H, a: &[V], name: &str) -> Result<V> {
                 rt,
                 result.object_handle().ok_or_else(|| err("clone failed"))?,
                 h,
+                true,
             )?;
-            return Ok(result);
+            return Ok(V::Void);
         }
         "render" => {
             let size = scene_size(rt, h)?;

@@ -38,8 +38,11 @@ impl Device {
         }
     }
     fn finish(&mut self) -> Result<()> {
-        self.manager.take_sounds();
+        let sounds = self.manager.take_sounds();
         self.manager.take_sound_stops();
+        if !sounds.is_empty() {
+            return Err(err("Effekseer sound playback is unavailable"));
+        }
         self.manager.check_finite().map_err(err)
     }
 }
@@ -103,6 +106,10 @@ fn load(rt: &mut Rt, h: H, a: &[V]) -> Result<V> {
         ensure!(
             paths.images.len() <= 128 && paths.models.len() <= 128 && paths.curves.len() <= 128,
             "effect resource budget"
+        );
+        ensure!(
+            paths.sounds.is_empty(),
+            "Effekseer sound resources are unavailable"
         );
         for (i, n) in paths.models.iter().enumerate() {
             effect.models[i] = Some(Arc::new(crysirror_effekseer::model::Model::load(
@@ -586,6 +593,9 @@ pub(crate) fn install(rt: &mut Rt) {
                 );
             }
             if player {
+                for k in ["m12", "m13", "m21", "m23", "rx", "ry"] {
+                    rt.set_object_member(h, format!("__{k}"), V::Real(0.));
+                }
                 for k in ["m11", "m22"] {
                     rt.set_object_member(h, format!("__{k}"), V::Real(1.));
                 }

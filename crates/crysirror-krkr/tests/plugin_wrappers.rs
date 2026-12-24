@@ -1257,3 +1257,55 @@ fn threepp_capture_keeps_the_nearer_textured_box_when_a_farther_box_is_drawn_las
         Debug.message("scene-depth-ok");
     "#.to_vec())], json!({}), "scene-depth-ok");
 }
+
+#[test]
+fn visual_plugin_properties_and_livliv_clone_state() {
+    let png = crysirror_image::encode_png_pixels(1, 1, &[230, 20, 60, 255]).unwrap();
+    let model = br#"{
+        "format":"livliv-model","version":1,"name":"red",
+        "canvas":[8,8],"anchors":{"head":{"cx":4,"cy":4}},
+        "expressions":[{"id":"happy","label":{"en":"Happy"}}],
+        "layers":[{"id":"face","name":"face","role":"expr","expression":"happy",
+            "texture":"images/red.png","x":0,"y":0,"w":8,"h":8}]
+    }"#;
+    run(&[
+        ("avatar/model.json", model.to_vec()),
+        ("avatar/images/red.png", png),
+        ("startup.tjs", br#"
+            Plugins.link("krkrgles.dll");
+            Plugins.link("krkrlive2d.dll");
+            Plugins.link("krkreffekseer.dll");
+            Plugins.link("krkrlivliv.dll");
+            var w=new Window(), gl=new GLESAdaptor(w);
+            var ld=new Live2DDevice(gl), live=new Live2DPlayer(ld);
+            if(live.isPlaying() || live.getParameterCount()!=0) throw "empty Live2D model";
+            var ed=new EffekseerDevice(gl), effect=new EffekseerPlayer(ed);
+            effect.setCoord(5,7);
+            effect.setRotate(1,2,3);
+            if(effect.playing || effect.getCoord().y!=7 || effect.getRotate().z!=3 ||
+               effect.getRenderMatrix().m22!=1) throw "particle defaults";
+            var p=new LivLivPlayer();
+            p.load("avatar/model.json");
+            if(!p.loaded || p.name!="red" || p.hitTest(4,4).count!=0) throw "expression off";
+            if(!p.setExpression("happy") || p.hitTest(4,4)[0]!="face") throw "expression on";
+            var other=p.clone();
+            other.setExpression("happy");
+            other.setLayerVisible("face",false);
+            if(other.hitTest(4,4).count!=0 || p.hitTest(4,4).count!=1) throw "shared pose";
+            Debug.message("visual-state-ok");
+        "#.to_vec()),
+    ], json!({}), "visual-state-ok");
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn clip_load_returns_false_on_malformed_input_and_clear_resets_error() {
+    run(&[("startup.tjs", br#"
+        Plugins.link("clipfile.dll");
+        var doc=new CLIP();
+        if(doc.loadOctet(<% 43 53 46 %>) || doc.is_loaded || doc.error=="") throw "bad CLIP";
+        doc.clearData();
+        if(doc.error!="" || doc.layer_count!=-1) throw "CLIP clear";
+        Debug.message("clip-error-ok");
+    "#.to_vec())], json!({}), "clip-error-ok");
+}
