@@ -3,10 +3,12 @@
 //! ruby, vertical writing, reveal timing, links and glyph atlases.
 //! Adapted from wamsoft/richtext f5264691 (MIT); see docs/third-party/richtext.txt.
 pub mod appearance;
+pub mod atlas;
 pub mod timing;
 pub mod font;
 pub mod shape;
 pub mod paragraph;
+pub mod render;
 pub mod styled;
 pub mod vertical;
 pub mod tags;
