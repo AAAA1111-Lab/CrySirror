@@ -51,7 +51,14 @@ const FACADES: &[Facade] = &[
     facade!("kagparser.dll", "native KAG scenario VM", |rt, _| { crate::kag::install(rt); Ok(()) }),
     facade!("layerexraster.dll", "shared ImageEffect sine row copy (full clip/source-resource profile)", |rt, _| { crate::image_api::install_raster(rt); Ok(()) }),
     facade!("json.dll", "shared structured_text (bounded Japanese JSON profile)", |rt, _| { crate::json_plugin::install(rt); Ok(()) }),
-    facade!("layerexdraw.dll", "shared VectorPath solid-brush path profile", |rt, _| { crate::draw_plugin::install(rt); Ok(()) }),
+    facade!("layerexdraw.dll", "GDI+ paths, pens, brushes, text and images over the shared vector scene", |rt, _| { crate::draw_plugin::install(rt); Ok(()) }),
+    facade!("layerexvector.dll", "ThorVG-style GdiPlus classes over the shared vector scene", |rt, _| { crate::draw_plugin::install_vector(rt); Ok(()) }),
+    facade!("layerexgdiplus.dll", "Layer.Pen/Brush/Font immediate draws over the shared vector scene", |rt, _| { crate::draw_plugin::install_gdiplus(rt); Ok(()) }),
+    facade!("layerexperspective.dll", "Layer.perspectiveCopy over the shared PerspectiveCopy image pair", |rt, _| { crate::layer_ex::install_perspective(rt); Ok(()) }),
+    facade!("layerexagg.dll", "AGGPrimitive SVG (AGG 2.3 subset) over the shared vector scene", |rt, _| { crate::draw_plugin::install_agg(rt); Ok(()) }),
+    // layerExCairo attaches its native instance to Layer and registers no
+    // TJS members (NCB_ATTACH_CLASS_WITH_HOOK with an empty body).
+    facade!("layerexcairo.dll", "no script members"),
     // krmovie.dll is VideoOverlay's decoder module and exports no TJS
     // members; the core VideoOverlay class maps onto engine video.
     facade!("krmovie.dll", "VideoOverlay decoder module (engine video service)"),

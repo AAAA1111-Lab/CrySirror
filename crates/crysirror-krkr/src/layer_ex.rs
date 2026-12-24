@@ -448,3 +448,31 @@ pub(crate) fn install_long_exposure(rt: &mut Rt) {
         ],
     );
 }
+
+/// layerExPerspective (KRKR2 official, krkrz/krkr2 @ dec49af9,
+/// plugins/win32/layerExPerspective/Main.cpp): `Layer.perspectiveCopy(src,
+/// left, top, width, height, x1, y1, x2, y2, x3, y3, x4, y4)` maps the source
+/// rectangle onto the quad top-left, top-right, bottom-left, bottom-right
+/// through the shared `crysirror_image::warp::PerspectiveCopy` effect.
+pub(crate) fn install_perspective(rt: &mut Rt) {
+    let Some(class) = rt.global_member("Layer").object_handle() else { return };
+    crate::natives::methods(
+        rt,
+        class,
+        &[("perspectiveCopy", |rt, t, a| {
+            const M: &str = "Layer.perspectiveCopy";
+            if a.len() < 13 {
+                return Err(TjsError::bad_param_count());
+            }
+            let target = this_of(rt, t, M)?;
+            let source = layer_arg(rt, a.get(0), M)?;
+            let r = |i: usize| a[i].to_real();
+            let source_rect = [r(1)?, r(2)?, r(3)?, r(4)?];
+            // Native quad order: top-left, top-right, bottom-right, bottom-left.
+            let quad = [[r(5)?, r(6)?], [r(7)?, r(8)?], [r(11)?, r(12)?], [r(9)?, r(10)?]];
+            let spec = crysirror_image::warp::PerspectiveCopy { source: source_rect, quad };
+            spec.validate().map_err(|e| TjsError::runtime(format!("{M}: {e}")))?;
+            crate::image_api::begin_pair(rt, target, source, ImageEffect::PerspectiveCopy { spec }, M)
+        })],
+    );
+}

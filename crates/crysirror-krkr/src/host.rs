@@ -1145,7 +1145,7 @@ impl TjsHost for KrkrHost {
         out.extend(ids.map(|h| ObjectHandle(*h)));
         for pending in &self.composite_pending { out.extend(pending.layers()); }
         if let Some(batch) = &self.bitmap_batch { out.push(ObjectHandle(batch.target)); }
-        if let Some(pair)=&self.image_pair{out.extend([ObjectHandle(pair.target),ObjectHandle(pair.source)]);}
+        if let Some(pair)=&self.image_pair{out.extend([pair.target,pair.source].into_iter().filter(|h|*h!=usize::MAX).map(ObjectHandle));}
         if let Some(save)=&self.image_save{out.push(ObjectHandle(save.layer));}
         if let Some(prompt) = &self.input_prompt { out.push(prompt.owner); }
         out.extend(self.mouse.hover.into_iter().chain(self.mouse.capture).map(ObjectHandle));

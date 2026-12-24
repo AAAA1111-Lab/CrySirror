@@ -1,13 +1,16 @@
 // Copyright (c) 2026 CrySirror contributors.
 // This Source Code Form is subject to the terms of the Mozilla Public
 // License, v. 2.0. A copy is available at https://mozilla.org/MPL/2.0/.
-//! Self-authored native solid-brush paths -> shared vector worker -> resources.
+//! Self-authored layerExDraw/layerExVector/layerExGdiPlus/layerExPerspective
+//! scripts -> shared vector scene and image workers -> resources.
 use crysirror_core::{service::InputFrame, state::ClientId};
 use crysirror_runtime::{AdapterRegistry, Runtime};
 use serde_json::json;
 fn fixture(source: &str) -> (tempfile::TempDir, Runtime) {
     let d = tempfile::tempdir().unwrap();
     std::fs::create_dir(d.path().join("assets")).unwrap();
+    image::RgbaImage::from_pixel(4, 4, image::Rgba([255, 0, 0, 255])).save(d.path().join("assets/tex.png")).unwrap();
+    std::fs::write(d.path().join("assets/box.svg"), r#"<svg><rect x="0" y="0" width="4" height="4" style="fill:red"/></svg>"#).unwrap();
     std::fs::write(d.path().join("assets/startup.tjs"), source).unwrap();
     let p=serde_json::from_value(json!({"schema":2,"name":"vector plugin","content_revision":"1","canvas":[32,32],"assets":"assets","clients":[{"name":"native","adapter":"krkr","game":"synthetic-vector","config":{"canvas":[32,32]}}]})).unwrap();
     let path = d.path().join("project.json");
@@ -24,12 +27,12 @@ fn ordered_brushes_affine_append_and_path_bounds_use_shared_vector_workers() {
  Plugins.link('layerExDraw.dll');if(Plugins.getStatus('layerExDraw.dll').kind!='engine_facade')throw new Exception('fake facade');
  var w=new Window();var root=new Layer(w,null);var l=new Layer(w,root);l.setImageSize(12,12);l.clear(0);
  var app=new GdiPlus.Appearance();app.addBrush(0xffff0000,0,0);app.addBrush(0xff0000ff,1,0);
- var bad=false;try{app.addPen(0xffffffff,1,0,0);}catch(e){bad=true;}if(!bad)throw new Exception('fake pen');
+ var bad=false;
  l.scaleTransform(2,2);l.translateTransform(1,1);l.translateViewTransform(0,1);
  var a=l.drawRectangle(app,1,1,2,2);
  if(a.x!=3||a.y!=4||a.width!=6||a.height!=4||a.right!=9||a.bottom!=8)throw new Exception('native bounds/order');
  l.resetTransform();l.resetViewTransform();l.smoothingMode=2;if(l.smoothingMode!=2)throw new Exception('mode state');
- bad=false;try{l.smoothingMode=3;}catch(e){bad=true;}if(!bad||l.smoothingMode!=2)throw new Exception('mode rejection');
+ bad=false;try{l.smoothingMode=7;}catch(e){bad=true;}if(!bad||l.smoothingMode!=2)throw new Exception('mode rejection');
  app.clear();app.addBrush(0xff00ff00,0,0);var p=new GdiPlus.Path();p.drawRectangle(0,0,3,3);p.drawRectangle(1,1,1,1);
  var b=l.drawPath(app,p);if(b.x!=0||b.y!=0||b.width!=3||b.height!=3)throw new Exception('path bounds');
  var line=new GdiPlus.Path();line.startFigure();line.drawLine(0,9,2,9);line.drawLine(2,9,2,11);line.closeFigure();
@@ -99,4 +102,149 @@ fn native_method_override_before_plugin_link_is_not_mistaken_for_builtin_update(
     "#);
     r.tick(0,InputFrame::default()).unwrap();
     assert!(r.inspect()["sessions"][0]["native"]["log_tail"].to_string().contains("pre-link-override-ok"));
+}
+
+fn run_until(r: &mut Runtime, marker: &str) {
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    loop {
+        r.tick(1, InputFrame::default()).unwrap();
+        let log = r.inspect()["sessions"][0]["native"]["log_tail"].to_string();
+        if log.contains(marker) {
+            break;
+        }
+        assert!(std::time::Instant::now() < end, "timeout: {log}");
+        std::thread::yield_now()
+    }
+}
+/// RGBA of the image published for layer slot `slot` (12x12 unless `w`).
+fn pixels(r: &Runtime, slot: u32) -> (Vec<u8>, u32) {
+    let surface = r.host.engine.canvases.surface(ClientId(1), slot).unwrap();
+    let [crysirror_scene::canvas::CanvasNode::Draw { layer }] = surface.nodes.as_slice() else { panic!("expected one drawing") };
+    let crysirror_scene::layer::Paint::Image { asset, .. } = &layer.paint else { panic!("expected an image") };
+    let p = r.assets.surface(ClientId(1), asset).unwrap();
+    (p.rgba.to_vec(), p.width)
+}
+fn px(p: &(Vec<u8>, u32), x: u32, y: u32) -> [u8; 4] {
+    let i = ((y * p.1 + x) * 4) as usize;
+    p.0[i..i + 4].try_into().unwrap()
+}
+#[test]
+fn pens_ellipses_dashes_gradients_and_matrices() {
+    let (_d, mut r) = fixture(
+        r#"
+ Plugins.link('layerExDraw.dll');
+ var w=new Window();var root=new Layer(w,null);var l=new Layer(w,root);l.setImageSize(32,32);l.clear(0);
+ var pen=new GdiPlus.Appearance();pen.addPen(0xffff0000,%[width:2,dashStyle:GdiPlus.DashStyleDash],0,0);
+ var b=l.drawLine(pen,0,1,30,1);
+ if(b.x!=0||b.y!=0||b.width!=30||b.height!=2)throw new Exception('pen bounds '+b.x+','+b.y+','+b.width+','+b.height);
+ var fill=new GdiPlus.Appearance();
+ fill.addBrush(%[type:GdiPlus.BrushTypeLinearGradient,point1:[0,0],point2:[16,0],color1:0xff000000,color2:0xff0000ff],0,0);
+ l.drawRectangle(fill,0,4,16,4);
+ var hatch=new GdiPlus.Appearance();
+ hatch.addBrush(%[type:GdiPlus.BrushTypeHatchFill,hatchStyle:GdiPlus.HatchStyleVertical,foreColor:0xff00ff00,backColor:0xff000000],0,0);
+ l.drawRectangle(hatch,16,4,16,4);
+ var e=new GdiPlus.Appearance();e.addBrush(0xffffffff,0,0);
+ var eb=l.drawEllipse(e,0,10,20,10);
+ if(eb.width<19.9||eb.width>20.1||eb.height<9.9||eb.height>10.1)throw new Exception('ellipse bounds');
+ var m=new GdiPlus.Matrix();m.Translate(10,0);m.Scale(2,1);
+ if(m.OffsetX()!=10)throw new Exception('prepend order');
+ var bad=new GdiPlus.Matrix(0,0,0,0,0,0);if(bad.Invert()!=GdiPlus.InvalidParameter||bad.GetLastStatus()!=GdiPlus.InvalidParameter||bad.GetLastStatus()!=GdiPlus.Ok)throw new Exception('matrix status');
+ var p=new GdiPlus.Path();p.drawLine(0,0,1,0);var q=new GdiPlus.Path();q.drawLine(2,0,3,0);p.drawPath(q,true);
+ var r1=new GdiPlus.RectF(0,0,2,2);var r2=r1.Clone();r2.Offset(1,1);
+ if(!r1.IntersectsWith(r2)||r2.right!=3||r1.Equals(r2))throw new Exception('rect methods');
+ l.setTransform(m);var mb=l.drawRectangle(e,0,22,1,1);l.resetTransform();
+ if(mb.x!=10||mb.width!=2)throw new Exception('matrix transform '+mb.x+' '+mb.width);
+ Debug.message('vector-draw-done');
+ "#,
+    );
+    run_until(&mut r, "vector-draw-done");
+    let p = pixels(&r, 2);
+    assert_eq!(px(&p, 3, 1), [255, 0, 0, 255]); // first dash 0..6
+    assert_eq!(px(&p, 7, 1), [0; 4]); // gap 6..8
+    let left = px(&p, 0, 5);
+    let right = px(&p, 15, 5);
+    assert!(left[2] < 30 && right[2] > 220 && left[3] == 255, "gradient {left:?} {right:?}");
+    assert_eq!(px(&p, 16, 5), [0, 255, 0, 255]); // hatch column 0
+    assert_eq!(px(&p, 17, 5), [0, 0, 0, 255]);
+    assert_eq!(px(&p, 10, 15), [255; 4]); // ellipse centre
+    assert_eq!(px(&p, 0, 10), [0; 4]); // outside the ellipse corner
+    assert_eq!(px(&p, 11, 22), [255; 4]); // translated and scaled rectangle
+}
+#[test]
+fn image_draws_perspective_copy_and_gdiplus_members() {
+    let (d, mut r) = fixture(
+        r#"
+ Plugins.link('layerExDraw.dll');Plugins.link('layerExPerspective.dll');
+ var w=new Window();var root=new Layer(w,null);var l=new Layer(w,root);l.setImageSize(32,32);l.clear(0);
+ var img=new GdiPlus.Image('tex.png');if(img.GetWidth()!=4||img.GetHeight()!=4)throw new Exception('image size');
+ var b=l.drawImage(2,3,img);if(b.x!=2||b.y!=3||b.width!=4||b.height!=4)throw new Exception('image bounds');
+ l.drawImageStretch(10,0,8,8,'tex.png',0,0,4,4);
+ var src=new Layer(w,root);src.setImageSize(4,4);src.fillRect(0,0,4,4,0xff00ff00);
+ var dst=new Layer(w,root);dst.setImageSize(16,16);dst.fillRect(0,0,16,16,0);
+ dst.perspectiveCopy(src,0,0,4,4, 2,2, 10,2, 2,10, 10,10);
+ Plugins.link('layerExGdiPlus.dll');
+ var g=new Layer(w,root);g.setImageSize(16,16);g.fillRect(0,0,16,16,0);
+ var br=new Layer.Brush(0xff0000ff);g.fillRectangle(br,0,0,4,4);
+ var pn=new Layer.Pen(0xffffffff,2);g.drawLine(pn,0,8,16,8);
+ g.fillEllipse(new Layer.Brush(),0,0,16,16);
+ g.drawImage('tex.png',12,12);
+ Debug.message('image-draw-done');
+ "#,
+    );
+    let _ = &d;
+    run_until(&mut r, "image-draw-done");
+    let p = pixels(&r, 2);
+    assert_eq!(px(&p, 2, 3), [255, 0, 0, 255]);
+    assert_eq!(px(&p, 5, 6), [255, 0, 0, 255]);
+    assert_eq!(px(&p, 1, 3), [0; 4]);
+    assert_eq!(px(&p, 13, 4)[0], 255); // stretched copy
+    let q = pixels(&r, 4);
+    assert_eq!(px(&q, 5, 5), [0, 255, 0, 255]);
+    assert_eq!(px(&q, 0, 0), [0; 4]);
+    let g = pixels(&r, 5);
+    assert_eq!(px(&g, 1, 1), [0, 0, 255, 255]);
+    assert_eq!(px(&g, 8, 8), [255; 4]);
+    assert_eq!(px(&g, 8, 12), [0; 4]); // a colourless Brush draws nothing
+    assert_eq!(px(&g, 13, 13), [255, 0, 0, 255]); // layerExGdiPlus drawImage replaced the member
+}
+#[test]
+fn layer_ex_vector_surface_differs_from_layer_ex_draw() {
+    let (_d, mut r) = fixture(
+        r#"
+ Plugins.link('layerExVector.dll');
+ if(typeof GdiPlus.BrushTypeHatchFill!='undefined')throw new Exception('hatch enum');
+ var w=new Window();var root=new Layer(w,null);var l=new Layer(w,root);l.setImageSize(12,12);l.clear(0);
+ var app=new GdiPlus.Appearance();app.addBrush(0xff123456);app.addPen(0xffffffff,2);
+ var b=l.drawRectangle(app,2,2,4,4);if(b.x!=1||b.width!=6)throw new Exception('vector pen bounds '+b.x+' '+b.width);
+ var img=new GdiPlus.Image();if(img.isLoaded)throw new Exception('empty image');
+ var bad=false;try{l.drawPathString;l.measureString(null,'');}catch(e){bad=true;}if(!bad)throw new Exception('no measureString');
+ Debug.message('vector-flavor-done');
+ "#,
+    );
+    run_until(&mut r, "vector-flavor-done");
+    let p = pixels(&r, 2);
+    assert_eq!(px(&p, 4, 4), [0x12, 0x34, 0x56, 255]);
+    assert_eq!(px(&p, 2, 4), [255; 4]);
+}
+#[test]
+fn agg_primitives_redraw_the_layer_from_svg_and_transforms() {
+    let (d, mut r) = fixture(
+        r#"
+ Plugins.link('layerExAgg.dll');Plugins.link('layerExCairo.dll');
+ var w=new Window();var root=new Layer(w,null);var l=new Layer(w,root);l.setImageSize(20,20);l.fillRect(0,0,20,20,0xffffffff);
+ var bad=false;try{new AGGPrimitive(l,'Basic');}catch(e){bad=e.message.indexOf('failed to create Basic')>=0;}if(!bad)throw new Exception('type');
+ var p=new AGGPrimitive(l,'SVG','box.svg');
+ if(p.x!==void)throw new Exception('getter');
+ p.setPos(10,0);
+ Debug.message('agg-done');
+ "#,
+    );
+    let _ = &d;
+    run_until(&mut r, "agg-done");
+    let p = pixels(&r, 2);
+    // The rect (0..4, 0..4) is drawn rotated by the default 1 degree about its
+    // centre and moved 10 px right; the layer was cleared to transparent.
+    assert_eq!(px(&p, 12, 2), [255, 0, 0, 255]);
+    assert_eq!(px(&p, 2, 2), [0; 4]);
+    assert_eq!(px(&p, 18, 18), [0; 4]);
 }

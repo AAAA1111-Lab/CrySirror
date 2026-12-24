@@ -444,6 +444,18 @@ pub(crate) fn begin_pair(rt:&mut Rt,target:ObjectHandle,source:ObjectHandle,effe
     rt.host_mut().image_pair=Some(PairPreparation{target:target.0,source:source.0,inputs:[d.image_source,s.image_source],captures:[None,None],effects:effects.into()});
     rt.request_suspend();Ok(Variant::Void)
 }
+/// Queue a two-input effect whose second input is a known image (a decoded
+/// storage asset) rather than a layer, and suspend until it commits.
+pub(crate) fn begin_with_input(rt:&mut Rt,target:ObjectHandle,source:ImageInput,effect:crysirror_image::effects::ImageEffect,what:&str)->Result<Variant>{
+    if !rt.host().can_suspend{return Err(unsupported(what,"a resumable native boundary"));}
+    if rt.host().image_job.is_some()||rt.host().image_pair.is_some(){return Err(TjsError::runtime("native image operation already pending"));}
+    let d=rt.host().layer(target)?.clone();
+    if !d.has_image{return Err(TjsError::runtime(format!("{what} requires a drawable image")));}
+    let effects=serde_json::to_vec(&[effect]).map_err(|e|TjsError::runtime(e.to_string()))?;
+    // usize::MAX never names a layer; the explicit second input is used as is.
+    rt.host_mut().image_pair=Some(PairPreparation{target:target.0,source:usize::MAX,inputs:[d.image_source,Some(source)],captures:[None,None],effects:effects.into()});
+    rt.request_suspend();Ok(Variant::Void)
+}
 
 /// Prepare native mask coverage before consuming an input receipt. The same
 /// shared ImageJob evaluates immutable copy/fill/resize graphs; no Canvas paint
