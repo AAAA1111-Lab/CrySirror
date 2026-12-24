@@ -450,3 +450,27 @@ fn sqlite_thread_dispatches_rows_progress_and_rolls_back_cancelled_batches(){
     "#);
     finish(&mut rt,"thread-complete");
 }
+
+#[test]
+fn tft_save_sorted_callback_and_metric_edit_preserve_coverage() {
+    let (_d,mut rt)=fixture(r#"
+        Plugins.link("tftSave.dll");
+        var path="savedata/test.tft", codes=[66,65], out=[], seen=0;
+        System.savePreRenderedFont(path,codes,function(ch){
+            return %["blackbox_x"=>3,"blackbox_y"=>1,"origin_x"=>-1,"origin_y"=>2,
+                     "inc_x"=>5,"inc_y"=>0,"inc"=>4,"image"=><% 00 20 40 %>];
+        });
+        if(codes[0]!=65) throw new Exception("sort");
+        System.modifyPreRenderedFont(path,function(ch,info){
+            info.inc=8; info.blackbox_x=1; return ch==65;
+        });
+        System.loadPreRenderedFont(path,out,function(ch,info){
+            if(info.inc!=(ch==65?8:4) || info.origin_x!=-1 || info.blackbox_x!=3 ||
+               info.image[1]!=32 || info.image[2]!=64) throw new Exception("metrics or pixels");
+            seen++;
+        });
+        if(out[1]!=66 || seen!=2) throw new Exception("index");
+        Debug.message("tft-ok");
+    "#);
+    finish(&mut rt,"tft-ok");
+}

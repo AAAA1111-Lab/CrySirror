@@ -352,6 +352,9 @@ pub(super) fn nine_patch(rt: &mut Rt, t: Option<ObjectHandle>, a: Vec<Variant>) 
     crate::native_rect::from_bounds(rt, layout.margins)
 }
 pub(super) fn draw_glyph(rt: &mut Rt, t: Option<ObjectHandle>, a: Vec<Variant>) -> Result<Variant> {
+    if a.len() == 1 && rt.host().loaded_plugins.contains("tftsave.dll") {
+        return crate::tft_save::glyph(rt, t, a, "drawGlyph");
+    }
     let h = this_of(rt, t, "Layer.drawGlyph")?;
     check_face(rt, h, "Layer.drawGlyph")?;
     if a.len() < 4 {

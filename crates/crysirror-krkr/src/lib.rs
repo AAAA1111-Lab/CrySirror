@@ -100,6 +100,7 @@ mod ole;
 mod get_sample;
 mod http_plugin;
 mod httpserv;
+mod tft_save;
 mod messenger;
 mod progress;
 mod wrapper_plugins;

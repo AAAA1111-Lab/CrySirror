@@ -191,6 +191,16 @@ pub struct OutlineText {
     pub descent: f32,
     pub line_gap: f32,
 }
+/// Single glyph coverage relative to a pixel baseline.
+#[derive(Clone, Debug)]
+pub struct GlyphCell {
+    pub origin: [i32; 2],
+    pub width: u32,
+    pub height: u32,
+    /// Unquantized outline coverage, in row-major order. Consumers choose their
+    /// alpha rounding after applying opacity. Empty outlines return an empty cell.
+    pub coverage: Vec<f32>,
+}
 /// Bounded font registration capability. Handles cannot cross clients.
 pub trait FontLibrary: Send + Sync {
     /// Actual metadata of the authorized, currently published font catalogue.
@@ -214,6 +224,10 @@ pub trait FontLibrary: Send + Sync {
     /// Bounded immutable character-to-glyph lookup in the authorized face.
     fn glyph_id(&self, _alias: &str, _character: char) -> Result<u32> {
         Err(crate::Error::Unsupported("scoped glyph identifier"))
+    }
+    /// Rasterize one glyph at the origin in an authorized face.
+    fn glyph_cell(&self, _alias: &str, _size: f32, _id: u32) -> Result<GlyphCell> {
+        Err(crate::Error::Unsupported("scoped glyph rasterization"))
     }
     /// Cached actual style; this performs no font parsing or I/O on the owner.
     fn face_style(&self, _alias: &str) -> Result<Option<FontFaceStyle>> {

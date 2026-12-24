@@ -12,15 +12,7 @@ pub struct GlyphRaster {
     /// Exact baseline coordinates in pixels; no fixed-point quantization.
     pub baseline: [f32; 2],
 }
-#[derive(Clone, Debug)]
-pub struct GlyphCell {
-    pub origin: [i32; 2],
-    pub width: u32,
-    pub height: u32,
-    /// Unquantized outline coverage, in row-major order. Consumers choose their
-    /// alpha rounding after applying opacity. Empty outlines return an empty cell.
-    pub coverage: Vec<f32>,
-}
+pub use crysirror_core::service::GlyphCell;
 #[derive(Clone, Copy, Debug)]
 pub struct GlyphMetrics {
     pub ascent: f32,
