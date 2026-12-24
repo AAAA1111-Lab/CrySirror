@@ -21,8 +21,17 @@ than a finite builtin syscall catalogue.
 | Font, text, ruby and message UI | Shared Text and retained UI | KAG/native class layout policy stays separate from generic layout. |
 | `System.confirm(message, caption?)` | Shared modal message dialog | Suspends the calling TJS frame. Yes returns `1`. No or Escape returns `0`. The initial focus is No. |
 | `Rect()` / `Rect(existing)` / `Rect(left, top, right, bottom)` | TJS-owned signed edge value | `width` and `height` derive from edges. The right and bottom edges are exclusive for point tests. `clip` and `union` change the receiver only when the resulting area is positive. `nativeArray` requires native pointer interop. |
+| `Layer.piledCopy` | Shared Canvas subtree capture | A composed copy runs pending paint callbacks in tree order and waits for their image jobs before freezing the scene. `ltPsScreen` uses the retained renderer's alpha-preserving screen blend. |
+| `Layer.modulate(hue, saturation, luminance)` (`layerExImage.dll`) | Shared byte-domain HSL image effect | The effect updates RGB in the current drawing clip in main-image coordinates and preserves alpha. With a full drawing clip it affects the whole image. The TJS call resumes after the shared image result is available. |
+| `Layer.clipAlphaRect` | Shared image processing / Canvas | The operation can suspend its paint callback. The presenter keeps the previous complete picture through the current paint pass, including later callbacks that prepare related layers. |
+| `AlphaMovie.showNextImage` | Shared immutable media frame / Canvas | A layer or snapshot retains the selected picture after the movie advances or releases its decoder. |
 | Sound buffers / movie layers | Shared Audio/Media | Native buffer/layer state, callbacks and waits. |
 | XP3, plug-in facades and structured saves | Scoped resources, Storage and Documents | Declared native facades; original DLL code is not executed. |
+
+The `layerExImage` clip contract follows [LayerExImage.cpp at 3aff625](https://github.com/wamsoft/layerExImage/blob/3aff625dba5c545ba722bb43b0a5ca1ad4f4336d/LayerExImage.cpp#L20-L28).
+
+AJPM Mode A movie frames carry color and a separate compressed alpha plane.
+The shared codec combines them before the retained Canvas receives the frame.
 
 `{name}` in a registration is a parameterized name expression; its loop or
 caller supplies the name. Selector rules show its routing body and guards.
