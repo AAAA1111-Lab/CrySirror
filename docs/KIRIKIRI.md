@@ -189,7 +189,7 @@ before startup scripts, in filename order.
 | `krdstheora.dll` | Ogg Theora playback through VideoOverlay. | Uses the shared decoder. |
 | `layerExAVI.dll` | `openAVI` records DIB. `openCompressedAVI(path, fps)` waits for an engine dialog offering MJPEG (default, quality 90), WMV3 (quality 80 on supported dimensions) or Cancel. An existing stopped WAV interval on the same layer adds explicit PCM mix options with audio starting at zero. Cancel returns false and leaves no new recording. `recordAVI` preserves frame positions. | The chooser offers built-in codecs. The WAV methods require a capture grant and write a single raw PCM interval without a RIFF header. |
 | `videoEncoder.dll` | `open`, `encodeVideoSample` and `close` write [WMV3 in ASF](../crates/crysirror-video/README.md#recording) using the layer dimensions, `videoQuality` and the configured time base. | Video only. Repeated regions use P pictures. `secondPerKey` limits keyframe spacing. The soft target is 1/30 of the source bit rate. |
-| `flashPlayer.dll` | Shared Ruffle player with open, clear, timeline control, layer drawing, frame callbacks, input and PCM output. | Requires the desktop Flash feature. Separate `krflash.dll` objects are unavailable. |
+| `flashPlayer.dll` | Shared Ruffle player with open, clear, timeline control, layer drawing, frame callbacks, input and PCM output. | Requires the desktop Flash feature. `krflash.dll` exposes SWF movies through VideoOverlay with an independent worker, timeline control, pointer input in overlay mode and PCM output. No browser or external ActiveX container. |
 | `krmovie.dll` | `VideoOverlay.prepare` checks AVI video tracks through the shared [AVI reader](../crates/crysirror-video/README.md#riffavi). Segment loops post `perSegLoop` after rewinding. AVI audio ordinals work with `selectAudioStream` and `enabledAudioStream`. | RIFF and AVIX playback includes DivX 3–6, Xvid, PCM, G.711, ADPCM, MPEG audio, AAC-LC, WMA and AC-3. Unknown video codecs fail during preparation. |
 | `extNagano.dll` | `zoomfade` with centered scaling and a byte-domain dissolve. | On the WGSL renderer. `zoom1` defaults to 100% and `zoom2` to 200%. |
 | `krglhwebp.dll` | WebP loading and lossless `saveLayerImage` with mode `webp`. | No lossy encoder. |
@@ -266,8 +266,8 @@ Other launchers use their reported startup capabilities.
 The inspected Prumai Wars install uses the shared rotating Adler-XOR XP3
 reader. The launcher registers its verified archive-only `prmi.tpm` and
 recognizes the reviewed Simplified Chinese patch for host font selection.
-The release links its bundled `krflash.dll` during startup; only that registration
-is accepted, and its Flash objects and playback are unavailable.
+The release links its bundled `krflash.dll` during startup; its reviewed registration
+is accepted even on hosts without SWF playback.
 
 Fonts, save locations, window behaviour and SMB/NFS game paths are described in
 the [desktop guide](DESKTOP_API.md). See [all supported engines](NATIVE_ADAPTERS.md)

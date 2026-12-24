@@ -33,6 +33,7 @@ struct Player {
     dirty: bool,
     refresh: bool,
     looping: bool,
+    overlay_gain: Option<f32>,
 }
 impl Player {
     fn new(size: [u32; 2]) -> Self {
@@ -49,6 +50,7 @@ impl Player {
             dirty: false,
             refresh: false,
             looping: true,
+            overlay_gain: None,
         }
     }
     fn control(&mut self, frame: Option<u16>, play: bool) {
@@ -60,6 +62,98 @@ impl Player {
     }
 }
 impl State {
+    // krkr2 dec49af9 core/visual/win32/krflash exports GetVideoOverlayObject.
+    // The owner is a VideoOverlay, not a second FlashPlayer TJS class.
+    pub(crate) fn start_overlay(
+        &mut self,
+        h: H,
+        session: InlineSwf,
+        looping: bool,
+        gain: f32,
+        start: i64,
+    ) -> anyhow::Result<()> {
+        let mut p = Player::new([1, 1]);
+        p.session = Some(session);
+        p.overlay_gain = Some(gain);
+        p.looping = looping;
+        if start > 0 {
+            p.control(Some(timeline_frame(start)?), true);
+        }
+        self.players.insert(h.0, p);
+        Ok(())
+    }
+    pub(crate) fn transport(
+        &mut self,
+        h: H,
+        frame: Option<i64>,
+        play: Option<bool>,
+    ) -> anyhow::Result<bool> {
+        let Some(p) = self
+            .players
+            .get_mut(&h.0)
+            .filter(|p| p.overlay_gain.is_some())
+        else {
+            return Ok(false);
+        };
+        p.control(
+            frame.map(timeline_frame).transpose()?,
+            play.unwrap_or(p.playing),
+        );
+        Ok(true)
+    }
+    pub(crate) fn is_overlay(&self, h: H) -> bool {
+        self.players
+            .get(&h.0)
+            .is_some_and(|p| p.overlay_gain.is_some())
+    }
+    pub(crate) fn observe_overlay(
+        &mut self,
+        h: H,
+        input: Option<InputFrame>,
+        rect: [i64; 4],
+        gain: f32,
+        looping: bool,
+    ) -> anyhow::Result<Option<(String, i64, bool)>> {
+        let Some(p) = self.players.get_mut(&h.0) else {
+            return Ok(None);
+        };
+        p.overlay_gain = Some(gain);
+        p.looping = looping;
+        let (Some((name, _)), Some(session)) = (&p.frame, &mut p.session) else {
+            return Ok(None);
+        };
+        let [x, y, w, height] = rect;
+        let scale = |v: i32, start: i64, len: i64, n: u32| {
+            ((i128::from(v) - i128::from(start)) * i128::from(n) / i128::from(len.max(1)))
+                .clamp(i32::MIN as i128, i32::MAX as i128) as i32
+        };
+        let mut next = input.unwrap_or_default();
+        next.pointer_x = scale(next.pointer_x, x, w, p.size[0]);
+        next.pointer_y = scale(next.pointer_y, y, height, p.size[1]);
+        if input.is_none()
+            || next.pointer_x < 0
+            || next.pointer_y < 0
+            || next.pointer_x as u32 >= p.size[0]
+            || next.pointer_y as u32 >= p.size[1]
+        {
+            next = InputFrame {
+                pointer_x: -1,
+                pointer_y: -1,
+                ..Default::default()
+            };
+        }
+        if next != p.input || next.buttons_pressed != 0 {
+            session.input(next)?;
+            p.input = next;
+            p.refresh = true;
+        }
+        let pos = session.position.frame;
+        Ok(Some((
+            name.clone(),
+            i64::from(pos.saturating_sub(1)),
+            !looping && !p.playing && session.total_frames() == Some(pos),
+        )))
+    }
     pub(crate) fn roots(&self, out: &mut Vec<H>) {
         out.extend(
             self.players
@@ -79,6 +173,11 @@ impl State {
             .filter_map(|(&id, p)| std::mem::take(&mut p.notify).then_some(H(id)))
             .collect()
     }
+}
+fn timeline_frame(frame: i64) -> anyhow::Result<u16> {
+    Ok(u16::try_from(frame)?
+        .checked_add(1)
+        .ok_or_else(|| anyhow::anyhow!("SWF frame outside timeline"))?)
 }
 fn err(e: impl std::fmt::Display) -> TjsError {
     TjsError::runtime(e.to_string())
@@ -137,8 +236,8 @@ pub(crate) fn poll(rt: &mut Rt, host: &mut dyn HostServices, id: ClientId) -> an
     let now = host.now_ms();
     let state = rt.host_mut();
     for p in state.flash.players.values_mut() {
-        let Some(path) = &p.path else { continue };
         if p.session.is_none() {
+            let Some(path) = &p.path else { continue };
             p.session = Some(InlineSwf::start(
                 host.storage(id)?,
                 path.clone(),
@@ -146,7 +245,13 @@ pub(crate) fn poll(rt: &mut Rt, host: &mut dyn HostServices, id: ClientId) -> an
             )?);
         }
         let session = p.session.as_mut().unwrap();
-        if let Some(f) = session.poll()? {
+        if let Some(mut f) = session.poll()? {
+            if let Some(gain) = p.overlay_gain {
+                p.size = f.size;
+                for sample in f.pcm.iter_mut().flatten() {
+                    *sample *= gain;
+                }
+            }
             if !f.pcm.is_empty() {
                 host.submit_pcm(id, InlineSwf::SAMPLE_RATE, &f.pcm)?;
             }
@@ -173,7 +278,7 @@ pub(crate) fn poll(rt: &mut Rt, host: &mut dyn HostServices, id: ClientId) -> an
             if let Some((previous, _)) = p.frame.replace((name, image)) {
                 state.retired_images.push(previous);
             }
-            p.notify = true;
+            p.notify = p.overlay_gain.is_none();
             p.dirty = true;
             if !p.refresh {
                 p.playing = session.position.playing;
@@ -188,7 +293,7 @@ pub(crate) fn poll(rt: &mut Rt, host: &mut dyn HostServices, id: ClientId) -> an
             p.last = Some(now);
             p.refresh = false;
         }
-        ready &= p.frame.is_some();
+        ready &= p.overlay_gain.is_some() || p.frame.is_some();
     }
     Ok(ready)
 }

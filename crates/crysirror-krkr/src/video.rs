@@ -202,6 +202,10 @@ fn open(rt: &mut Rt, t: Option<ObjectHandle>, a: Vec<Variant>) -> Result<Variant
     Ok(Variant::Void)
 }
 
+fn swf(asset:&str)->bool {
+    cfg!(all(feature="flash",not(any(target_arch="wasm32",target_os="vita",target_os="horizon")))) && asset.to_ascii_lowercase().ends_with(".swf")
+}
+
 fn prepare(rt: &mut Rt, t: Option<ObjectHandle>, _: Vec<Variant>) -> Result<Variant> {
     let h = this_of(rt, t, "VideoOverlay.prepare")?;
     // krkrz Prepare returns without posting a period event once the movie is closed.
@@ -224,7 +228,8 @@ fn prepare(rt: &mut Rt, t: Option<ObjectHandle>, _: Vec<Variant>) -> Result<Vari
             .map_err(|e| TjsError::runtime(format!("{asset}: {e}")))?;
         crysirror_runtime::media::probe::probe_reader(ClientId(rt.host().client), reader)
             .map_err(|e| TjsError::runtime(format!("VideoOverlay.prepare {asset}: {e}")))?;
-    } else if !(head.starts_with(&ASF) || mpeg || head.starts_with(b"OggS")) {
+    } else if !(head.starts_with(&ASF) || mpeg || head.starts_with(b"OggS")
+        || (swf(&asset) && head.len()>=8 && matches!(&head[..3], b"FWS" | b"CWS" | b"ZWS"))) {
         return Err(unsupported(
             "VideoOverlay.prepare",
             "a shared decoder for this video container",
@@ -327,6 +332,7 @@ fn finalize(rt: &mut Rt, t: Option<ObjectHandle>, _: Vec<Variant>) -> Result<Var
 fn stream_count(rt: &mut Rt, h: ObjectHandle) -> Result<usize> {
     let o = overlay(rt, h, "VideoOverlay")?;
     let Some(path) = o.asset.clone() else { return Ok(0); };
+    if swf(&path) { return Ok(0); }
     if let Some(n) = o.streams { return Ok(n); }
     let storage = rt.host().storage()?;
     let header = storage.read_prefix(&path, 16).map_err(|e| TjsError::runtime(e.to_string()))?;
@@ -599,6 +605,14 @@ pub fn drive(rt: &mut Rt, host: &mut dyn HostServices, client: ClientId) -> anyh
                 let gain = (member_int(rt, h, "volume") as f32 / 100_000.).clamp(0., 1.);
                 let mode = member_int(rt, h, "mode");
                 rt.host_mut().log.push(format!("VideoOverlay play {asset} media={media} mode={mode}"));
+                #[cfg(all(feature="flash",not(any(target_arch="wasm32",target_os="vita",target_os="horizon"))))]
+                if swf(&asset) {
+                    let path=crysirror_core::path::VfsPath::new(crysirror_core::path::Mount::Asset,&asset)?;
+                    let session=crysirror_flash::InlineSwf::start(host.storage(client)?,path,true)?;
+                    let start=member_int(rt,h,"__frame");
+                    rt.host_mut().flash.start_overlay(h,session,looping,gain,start)?;
+                    continue;
+                }
                 let texture = host.media_request(
                     client,
                     MediaRequest::Play {
@@ -623,6 +637,8 @@ pub fn drive(rt: &mut Rt, host: &mut dyn HostServices, client: ClientId) -> anyh
                 present(rt, h)?;
             }
             Request::Pause(id) | Request::Resume(id) => {
+                #[cfg(all(feature="flash",not(any(target_arch="wasm32",target_os="vita",target_os="horizon"))))]
+                if rt.host_mut().flash.transport(ObjectHandle(id), None, Some(matches!(request, Request::Resume(_))))? { continue; }
                 let Some(media) = rt.host().videos.overlays.get(&id).map(|o| o.media) else {
                     continue;
                 };
@@ -639,6 +655,8 @@ pub fn drive(rt: &mut Rt, host: &mut dyn HostServices, client: ClientId) -> anyh
                 }
             }
             Request::Seek(id, frame) => {
+                #[cfg(all(feature="flash",not(any(target_arch="wasm32",target_os="vita",target_os="horizon"))))]
+                if rt.host_mut().flash.transport(ObjectHandle(id), Some(frame), None)? { continue; }
                 let Some(media) = rt.host().videos.overlays.get(&id).map(|o| o.media) else {
                     continue;
                 };
@@ -653,6 +671,14 @@ pub fn drive(rt: &mut Rt, host: &mut dyn HostServices, client: ClientId) -> anyh
                 host.media_request(client, MediaRequest::Seek { id: media, position_ms })?;
             }
             Request::Stop(id) => {
+                #[cfg(all(feature="flash",not(any(target_arch="wasm32",target_os="vita",target_os="horizon"))))]
+                if rt.host().flash.is_overlay(ObjectHandle(id)) {
+                    let state=rt.host_mut();
+                    state.flash.invalidate(ObjectHandle(id),&mut state.retired_images);
+                    if let Some(o)=state.videos.overlays.get_mut(&id){o.texture=None;}
+                    present(rt,ObjectHandle(id))?;
+                    continue;
+                }
                 let Some(media) = rt.host().videos.overlays.get(&id).map(|o| o.media) else {
                     continue;
                 };
@@ -682,11 +708,32 @@ pub fn observe(rt: &mut Rt, host: &dyn HostServices, client: ClientId) -> anyhow
         .videos
         .overlays
         .iter()
-        .filter(|(_, o)| active(o) && o.texture.is_some())
+        .filter(|(_, o)| active(o) && (o.texture.is_some() || o.asset.as_deref().is_some_and(swf)))
         .map(|(id, o)| (*id, o.media))
         .collect();
     for (id, media) in playing {
         let h = ObjectHandle(id);
+        #[cfg(all(feature="flash",not(any(target_arch="wasm32",target_os="vita",target_os="horizon"))))]
+        if rt.host().flash.is_overlay(h) {
+            let visible=rt.object_member(h,"visible").is_truthy() && member_int(rt,h,"mode")!=1;
+            let input=visible.then_some(rt.host().input);
+            let mut rect=["left","top","width","height"].map(|key|member_int(rt,h,key));
+            if rect[2]<=0 || rect[3]<=0 { rect[2..].copy_from_slice(&rt.host().canvas.map(i64::from)); }
+            let gain=(member_int(rt,h,"volume") as f32/100_000.).clamp(0.,1.);
+            let looping=rt.object_member(h,"loop").is_truthy();
+            if let Some((texture,frame,ended))=rt.host_mut().flash.observe_overlay(h,input,rect,gain,looping)? {
+                let o=rt.host_mut().videos.overlays.get_mut(&id).unwrap();
+                o.texture=Some(texture);
+                let stop=ended && o.status==Status::Play;
+                rt.set_object_member(h,"__frame",Variant::Integer(frame));
+                present(rt,h)?;
+                if stop {
+                    rt.host_mut().videos.requests.push_back(Request::Stop(id));
+                    set_status_async(rt,h,Status::Stop).map_err(|e|anyhow::anyhow!("{e}"))?;
+                }
+            }
+            continue;
+        }
         let info = host.media_info(client, media).ok();
         if let Some(info) = info.filter(|i| i.frame_ms > 0 && i.published_frames > 0) {
             let frame = (info.position_ms / info.frame_ms) as i64;

@@ -967,6 +967,11 @@ fn flash_player_draws_authored_swf_and_releases_the_session() {
     let swf = vec![70,87,83,7,27,0,0,0,80,0,160,0,10,0,0,24,1,0,67,2,255,0,0,64,0,0,0];
     run(&[("startup.tjs",br#"
         Plugins.link("flashPlayer.dll");
+        Plugins.link("krflash.dll");
+        var overlay=new VideoOverlay(new Window());
+        overlay.open("test.swf");overlay.prepare();
+        if(overlay.numberOfAudioStream!=0)throw "selectable streams";
+        overlay.loop=true;overlay.play();overlay.pause();overlay.rewind();overlay.play();
         var p=new FlashPlayer(16,16);
         var w=new Window(),l=new Layer(w,null);
         l.setImageSize(16,16);
@@ -974,6 +979,7 @@ fn flash_player_draws_authored_swf_and_releases_the_session() {
         if(!p.initMovie("test.swf") || p.readyState!=4 || p.totalFrames!=1)throw "init";
         p.stop();p.draw(l);
         if(p.isPlaying()||l.getMainPixel(2,2)!=0xff0000)throw "frame";
+        overlay.stop();overlay.close();
         p.clearMovie();
         if(p.readyState!=0||p.totalFrames!=0)throw "retirement";
         Debug.message("flash-ok");
