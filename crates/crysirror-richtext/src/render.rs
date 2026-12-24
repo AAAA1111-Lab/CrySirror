@@ -337,122 +337,269 @@ impl GlyphRenderer {
         Ok(())
     }
 
-    fn glyphs_until(glyphs: &[Glyph], max: Option<usize>) -> usize {
-        match max {
-            None => usize::MAX,
-            Some(n) => {
-                let mut v: Vec<usize> = glyphs.iter().map(|g| g.char_index).collect();
-                v.sort_unstable();
-                v.dedup();
-                v.get(n).copied().unwrap_or(usize::MAX)
-            }
-        }
+}
+
+/// A drawing sink: the CPU canvas or a shared vector scene.
+pub trait Target {
+    fn glyph(&mut self, fonts: &Fonts, g: &Glyph, x: f32, y: f32, style: &TextStyle, app: &Appearance) -> Result<()>;
+    fn rect(&mut self, x: f32, y: f32, w: f32, h: f32, argb: u32);
+}
+
+/// GlyphRenderer drawing into a Canvas.
+pub struct CanvasTarget<'r, 'c, 'p> {
+    pub renderer: &'r mut GlyphRenderer,
+    pub canvas: &'c mut Canvas<'p>,
+}
+
+impl Target for CanvasTarget<'_, '_, '_> {
+    fn glyph(&mut self, fonts: &Fonts, g: &Glyph, x: f32, y: f32, style: &TextStyle, app: &Appearance) -> Result<()> {
+        self.renderer.render_glyph(fonts, self.canvas, g, x, y, style, app)
     }
 
-    /// drawLayout: returns [x, y, w, h] of the layout bounds.
-    pub fn draw_layout(&mut self, fonts: &Fonts, c: &mut Canvas, l: &TextLayout, x: f32, y: f32, app: &Appearance, max: Option<usize>) -> Result<[f32; 4]> {
-        let limit = Self::glyphs_until(&l.glyphs, max);
-        for g in l.glyphs.iter().filter(|g| g.char_index < limit) {
-            self.render_glyph(fonts, c, g, x, y, &l.style, app)?;
-        }
-        let b = l.bounds;
-        let (top, bottom) = (y - b[1], y - b[3]);
-        Ok([x + b[0], top, b[2] - b[0], bottom - top])
+    fn rect(&mut self, x: f32, y: f32, w: f32, h: f32, argb: u32) {
+        self.canvas.fill_rect_f(x, y, w, h, argb);
     }
+}
 
-    /// drawParagraphLayout.
-    #[allow(clippy::too_many_arguments)]
-    pub fn draw_paragraph(&mut self, fonts: &Fonts, c: &mut Canvas, p: &Paragraph, rect: [f32; 4], align: (HAlign, VAlign), style: &TextStyle, app: &Appearance, max: Option<usize>) -> Result<[f32; 4]> {
-        let mut total: Option<[f32; 4]> = None;
-        let mut remaining = max;
-        for i in 0..p.lines.len() {
-            if remaining == Some(0) {
-                break;
-            }
-            let pos = p.line_position(i, rect, align.0, align.1);
-            let l = p.line_layout(fonts, i, style)?;
-            let b = self.draw_layout(fonts, c, &l, pos.x, pos.y, app, remaining)?;
-            if let Some(r) = remaining.as_mut() {
-                *r -= (*r).min(l.char_count());
-            }
-            total = Some(match total {
-                None => b,
-                Some(t) => {
-                    let (l0, t0) = (t[0].min(b[0]), t[1].min(b[1]));
-                    let (r0, b0) = ((t[0] + t[2]).max(b[0] + b[2]), (t[1] + t[3]).max(b[1] + b[3]));
-                    [l0, t0, r0 - l0, b0 - t0]
-                }
-            });
-        }
-        Ok(total.unwrap_or_default())
-    }
-
-    /// drawVerticalParagraphLayout.
-    pub fn draw_vertical(&mut self, fonts: &Fonts, c: &mut Canvas, p: &VerticalParagraph, origin: (f32, f32), app: &Appearance, max: Option<usize>) -> Result<[f32; 4]> {
-        let mut remaining = max;
-        let mut ext: Option<(f32, f32, f32)> = None;
-        for (i, line) in p.lines.iter().enumerate() {
-            if remaining == Some(0) {
-                break;
-            }
-            let [px, py] = p.line_position(i, origin.0, origin.1);
-            let limit = Self::glyphs_until(&line.glyphs, remaining);
-            for g in line.glyphs.iter().filter(|g| g.char_index < limit) {
-                self.render_glyph(fonts, c, g, px, py, &p.style, app)?;
-            }
-            if let Some(r) = remaining.as_mut() {
-                let mut v: Vec<usize> = line.glyphs.iter().map(|g| g.char_index).collect();
-                v.sort_unstable();
-                v.dedup();
-                *r -= (*r).min(v.len());
-            }
-            let (l, r) = (px + line.extent_left, px + line.extent_right);
-            ext = Some(ext.map_or((l, r, line.length), |e| (e.0.min(l), e.1.max(r), e.2.max(line.length))));
-        }
-        Ok(ext.map_or([0.; 4], |(l, r, len)| [l, origin.1, r - l, len]))
-    }
-
-    /// drawStyledLayout: per placement, per appearance layer, with the
-    /// glyph's decorations drawn in the same layer.
-    pub fn draw_styled(&mut self, fonts: &Fonts, c: &mut Canvas, sl: &StyledLayout, x: f32, y: f32, max: Option<usize>) -> Result<[f32; 4]> {
-        if !sl.valid {
-            return Ok([0.; 4]);
-        }
-        let mut limit = usize::MAX;
-        if let Some(n) = max {
-            let mut v: Vec<usize> = sl.placements.iter().filter(|p| p.kind == PlacementKind::Base).map(|p| p.char_index).collect();
+fn glyphs_until(glyphs: &[Glyph], max: Option<usize>) -> usize {
+    match max {
+        None => usize::MAX,
+        Some(n) => {
+            let mut v: Vec<usize> = glyphs.iter().map(|g| g.char_index).collect();
             v.sort_unstable();
             v.dedup();
-            limit = v.get(n).copied().unwrap_or(usize::MAX);
+            v.get(n).copied().unwrap_or(usize::MAX)
         }
-        for p in sl.placements.iter().filter(|p| p.char_index < limit) {
-            let style = &sl.placement_styles[p.style];
-            let app = sl.appearance(p);
-            let (px, py) = (x + p.glyph.x, y + p.glyph.y);
-            if p.decorations.is_empty() {
-                self.render_glyph(fonts, c, &p.glyph, x, y, style, app)?;
-                continue;
+    }
+}
+
+/// drawLayout: returns [x, y, w, h] of the layout bounds.
+pub fn draw_layout(t: &mut impl Target, fonts: &Fonts, l: &TextLayout, x: f32, y: f32, app: &Appearance, max: Option<usize>) -> Result<[f32; 4]> {
+    let limit = glyphs_until(&l.glyphs, max);
+    for g in l.glyphs.iter().filter(|g| g.char_index < limit) {
+        t.glyph(fonts, g, x, y, &l.style, app)?;
+    }
+    let b = l.bounds;
+    let (top, bottom) = (y - b[1], y - b[3]);
+    Ok([x + b[0], top, b[2] - b[0], bottom - top])
+}
+
+/// drawParagraphLayout.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_paragraph(t: &mut impl Target, fonts: &Fonts, p: &Paragraph, rect: [f32; 4], align: (HAlign, VAlign), style: &TextStyle, app: &Appearance, max: Option<usize>) -> Result<[f32; 4]> {
+    let mut total: Option<[f32; 4]> = None;
+    let mut remaining = max;
+    for i in 0..p.lines.len() {
+        if remaining == Some(0) {
+            break;
+        }
+        let pos = p.line_position(i, rect, align.0, align.1);
+        let l = p.line_layout(fonts, i, style)?;
+        let b = draw_layout(t, fonts, &l, pos.x, pos.y, app, remaining)?;
+        if let Some(r) = remaining.as_mut() {
+            *r -= (*r).min(l.char_count());
+        }
+        total = Some(match total {
+            None => b,
+            Some(o) => {
+                let (l0, t0) = (o[0].min(b[0]), o[1].min(b[1]));
+                let (r0, b0) = ((o[0] + o[2]).max(b[0] + b[2]), (o[1] + o[3]).max(b[1] + b[3]));
+                [l0, t0, r0 - l0, b0 - t0]
             }
-            if app.is_empty() {
-                self.render_glyph(fonts, c, &p.glyph, x, y, style, app)?;
-                for d in &p.decorations {
-                    c.draw_rect(px + d.x, py + d.y, d.width, d.height, p.decoration_color, 0, 0.);
+        });
+    }
+    Ok(total.unwrap_or_default())
+}
+
+/// drawVerticalParagraphLayout.
+pub fn draw_vertical(t: &mut impl Target, fonts: &Fonts, p: &VerticalParagraph, origin: (f32, f32), app: &Appearance, max: Option<usize>) -> Result<[f32; 4]> {
+    let mut remaining = max;
+    let mut ext: Option<(f32, f32, f32)> = None;
+    for (i, line) in p.lines.iter().enumerate() {
+        if remaining == Some(0) {
+            break;
+        }
+        let [px, py] = p.line_position(i, origin.0, origin.1);
+        let limit = glyphs_until(&line.glyphs, remaining);
+        for g in line.glyphs.iter().filter(|g| g.char_index < limit) {
+            t.glyph(fonts, g, px, py, &p.style, app)?;
+        }
+        if let Some(r) = remaining.as_mut() {
+            let mut v: Vec<usize> = line.glyphs.iter().map(|g| g.char_index).collect();
+            v.sort_unstable();
+            v.dedup();
+            *r -= (*r).min(v.len());
+        }
+        let (l, r) = (px + line.extent_left, px + line.extent_right);
+        ext = Some(ext.map_or((l, r, line.length), |e| (e.0.min(l), e.1.max(r), e.2.max(line.length))));
+    }
+    Ok(ext.map_or([0.; 4], |(l, r, len)| [l, origin.1, r - l, len]))
+}
+
+/// drawStyledLayout: per placement, per appearance layer, with the glyph's
+/// decorations drawn in the same layer.
+pub fn draw_styled(t: &mut impl Target, fonts: &Fonts, sl: &StyledLayout, x: f32, y: f32, max: Option<usize>) -> Result<[f32; 4]> {
+    if !sl.valid {
+        return Ok([0.; 4]);
+    }
+    let mut limit = usize::MAX;
+    if let Some(n) = max {
+        let mut v: Vec<usize> = sl.placements.iter().filter(|p| p.kind == PlacementKind::Base).map(|p| p.char_index).collect();
+        v.sort_unstable();
+        v.dedup();
+        limit = v.get(n).copied().unwrap_or(usize::MAX);
+    }
+    for p in sl.placements.iter().filter(|p| p.char_index < limit) {
+        let style = &sl.placement_styles[p.style];
+        let app = sl.appearance(p);
+        let (px, py) = (x + p.glyph.x, y + p.glyph.y);
+        if p.decorations.is_empty() {
+            t.glyph(fonts, &p.glyph, x, y, style, app)?;
+            continue;
+        }
+        if app.is_empty() {
+            t.glyph(fonts, &p.glyph, x, y, style, app)?;
+            for d in &p.decorations {
+                t.rect(px + d.x, py + d.y, d.width, d.height, p.decoration_color);
+            }
+            continue;
+        }
+        for ds in app.styles() {
+            t.glyph(fonts, &p.glyph, x, y, style, &single(ds))?;
+            for d in &p.decorations {
+                if let Some([rx, ry, rw, rh]) = d.rect(ds) {
+                    t.rect(px + rx, py + ry, rw, rh, ds.argb);
                 }
+            }
+        }
+    }
+    let b = sl.bounds;
+    Ok([x + b[0], y + b[1], b[2], b[3]])
+}
+
+/// Collects shared vector-scene nodes with the same layering as the CPU
+/// renderer. Outlines are pre-transformed so stroke widths stay in device
+/// pixels (the original strokes the transformed outline).
+#[derive(Default)]
+pub struct SceneTarget {
+    pub nodes: Vec<crysirror_core::vector_scene::VectorNode>,
+    /// Union of painted node bounds (x0, y0, x1, y1), approximate.
+    pub bounds: Option<[f32; 4]>,
+}
+
+fn rgba(argb: u32) -> [u8; 4] {
+    [(argb >> 16) as u8, (argb >> 8) as u8, argb as u8, (argb >> 24) as u8]
+}
+
+impl SceneTarget {
+    fn push(&mut self, commands: Vec<PathCommand>, fill: Option<u32>, stroke: Option<(&StrokeParams, u32)>) {
+        use crysirror_core::vector_scene::{VectorBrush, VectorLineCap, VectorLineJoin, VectorNode, VectorStroke};
+        if commands.is_empty() {
+            return;
+        }
+        let grow = stroke.map_or(0., |s| s.0.width / 2. * s.0.miter.max(1.));
+        for c in &commands {
+            let pts: &[[f32; 2]] = match c {
+                PathCommand::Move { to } | PathCommand::Line { to } => std::slice::from_ref(to),
+                PathCommand::Quad { control, to } => &[*control, *to][..],
+                PathCommand::Cubic { control1, control2, to } => &[*control1, *control2, *to][..],
+                PathCommand::Close => &[],
+            };
+            for p in pts.to_vec() {
+                let b = self.bounds.get_or_insert([p[0] - grow, p[1] - grow, p[0] + grow, p[1] + grow]);
+                *b = [b[0].min(p[0] - grow), b[1].min(p[1] - grow), b[2].max(p[0] + grow), b[3].max(p[1] + grow)];
+            }
+        }
+        let stroke = stroke.map(|(s, argb)| VectorStroke {
+            brush: VectorBrush::Solid { color: rgba(argb) },
+            width: s.width,
+            cap: match s.cap {
+                StrokeCap::Butt => VectorLineCap::Butt,
+                StrokeCap::Round => VectorLineCap::Round,
+                StrokeCap::Square => VectorLineCap::Square,
+            },
+            join: match s.join {
+                StrokeJoin::Miter => VectorLineJoin::Miter,
+                StrokeJoin::Round => VectorLineJoin::Round,
+                StrokeJoin::Bevel => VectorLineJoin::Bevel,
+            },
+            miter_limit: s.miter,
+            dash: Vec::new(),
+            dash_offset: 0.,
+            start_cap: None,
+            end_cap: None,
+            inset: false,
+            outset: false,
+            compound: Vec::new(),
+            min_device_width: 0.,
+        });
+        self.nodes.push(VectorNode::Path {
+            commands,
+            transform: [1., 0., 0., 1., 0., 0.],
+            fill: fill.map(|c| VectorBrush::Solid { color: rgba(c) }),
+            stroke,
+            even_odd: false,
+            anti_alias: true,
+        });
+    }
+}
+
+/// Outline commands mapped by `m` then translated.
+pub fn transform_outline(outline: &[PathCommand], m: M2, d: (f32, f32)) -> Vec<PathCommand> {
+    let t = |p: [f32; 2]| [m[0] * p[0] + m[1] * p[1] + d.0, m[2] * p[0] + m[3] * p[1] + d.1];
+    outline
+        .iter()
+        .map(|c| match *c {
+            PathCommand::Move { to } => PathCommand::Move { to: t(to) },
+            PathCommand::Line { to } => PathCommand::Line { to: t(to) },
+            PathCommand::Quad { control, to } => PathCommand::Quad { control: t(control), to: t(to) },
+            PathCommand::Cubic { control1, control2, to } => PathCommand::Cubic { control1: t(control1), control2: t(control2), to: t(to) },
+            PathCommand::Close => PathCommand::Close,
+        })
+        .collect()
+}
+
+impl Target for SceneTarget {
+    fn glyph(&mut self, fonts: &Fonts, g: &Glyph, x: f32, y: f32, style: &TextStyle, app: &Appearance) -> Result<()> {
+        let size = if g.font_size > 0. { g.font_size } else { style.font_size };
+        let (fake_x, _) = Fonts::width_of(&g.face, style.font_width);
+        let fake_bold = if g.fake_bold { size / 24. } else { 0. };
+        let m = glyph_matrix(g, fake_x);
+        let outline = fonts.outline(&g.face, size, g.id, &g.variations())?;
+        for ds in app.styles() {
+            if ds.argb >> 24 == 0 {
                 continue;
             }
-            for ds in app.styles() {
-                let mut one = Appearance::default();
-                one.add_style(ds.clone());
-                self.render_glyph(fonts, c, &p.glyph, x, y, style, &one)?;
-                for d in &p.decorations {
-                    if let Some([rx, ry, rw, rh]) = d.rect(ds) {
-                        c.draw_rect(px + rx, py + ry, rw, rh, ds.argb, 0, 0.);
+            let path = transform_outline(&outline, m, (x + g.x + ds.offset[0], y + g.y + ds.offset[1]));
+            match ds.kind {
+                Kind::Fill => {
+                    self.push(path.clone(), Some(ds.argb), None);
+                    if fake_bold > 0. {
+                        let sp = StrokeParams { width: fake_bold, join: StrokeJoin::Round, cap: StrokeCap::Round, miter: 4. };
+                        self.push(path, None, Some((&sp, ds.argb)));
                     }
                 }
+                Kind::Stroke => {
+                    let sp = StrokeParams { width: ds.stroke_width + fake_bold, join: ds.join, cap: ds.cap, miter: ds.miter_limit };
+                    self.push(path, None, Some((&sp, ds.argb)));
+                }
             }
         }
-        let b = sl.bounds;
-        Ok([x + b[0], y + b[1], b[2], b[3]])
+        Ok(())
+    }
+
+    fn rect(&mut self, x: f32, y: f32, w: f32, h: f32, argb: u32) {
+        if w <= 0. || h <= 0. || argb >> 24 == 0 {
+            return;
+        }
+        let r = vec![
+            PathCommand::Move { to: [x, y] },
+            PathCommand::Line { to: [x + w, y] },
+            PathCommand::Line { to: [x + w, y + h] },
+            PathCommand::Line { to: [x, y + h] },
+            PathCommand::Close,
+        ];
+        self.push(r, Some(argb), None);
     }
 }
 
@@ -469,6 +616,23 @@ mod tests {
     use crate::shape::utf16;
 
     #[test]
+    fn scene_nodes_follow_appearance_layers() {
+        let f = crate::tests::fonts();
+        let style = TextStyle { collection: f.collection("default"), font_size: 20., ..TextStyle::default() };
+        let l = f.layout(&utf16("a"), &style).unwrap();
+        let mut app = Appearance::default();
+        app.add_fill(0xff10_2030, 0., 0.);
+        app.add_outline(0x8000_0000, 2., 0., 0.);
+        let mut t = SceneTarget::default();
+        draw_layout(&mut t, &f, &l, 2., 20., &app, None).unwrap();
+        assert_eq!(t.nodes.len(), 2);
+        let crysirror_core::vector_scene::VectorNode::Path { commands, fill, stroke, .. } = &t.nodes[0] else { panic!() };
+        assert!(fill.is_none() && stroke.as_ref().is_some_and(|s| s.width == 2.));
+        assert!(matches!(t.nodes[1], crysirror_core::vector_scene::VectorNode::Path { fill: Some(crysirror_core::vector_scene::VectorBrush::Solid { color: [0x10, 0x20, 0x30, 0xff] }), .. }));
+        assert!(matches!(commands[0], PathCommand::Move { to: [4., 20.] }));
+    }
+
+    #[test]
     fn glyph_boxes_fill_outline_and_shadow() {
         let f = crate::tests::fonts();
         let style = TextStyle { collection: f.collection("default"), font_size: 20., ..TextStyle::default() };
@@ -479,7 +643,7 @@ mod tests {
         app.add_shadow(0xff00_00ff, 2., 2.);
         app.add_fill(0xffff_0000, 0., 0.);
         let mut r = GlyphRenderer::default();
-        let b = r.draw_layout(&f, &mut c, &l, 2., 20., &app, None).unwrap();
+        let b = draw_layout(&mut CanvasTarget { renderer: &mut r, canvas: &mut c }, &f, &l, 2., 20., &app, None).unwrap();
         // Mock glyph 'a': box x 2..10, y 6..20 at size 20.
         assert_eq!(px[10 * 40 + 6], 0xffff_0000);
         assert_eq!(px[21 * 40 + 6], 0xff00_00ff);
@@ -488,7 +652,7 @@ mod tests {
         // Only the first character with max = 1.
         let mut px2 = vec![0u32; 40 * 30];
         let mut c2 = Canvas { pixels: &mut px2, width: 40, height: 30, stride: 40 };
-        r.draw_layout(&f, &mut c2, &l, 2., 20., &app, Some(1)).unwrap();
+        draw_layout(&mut CanvasTarget { renderer: &mut r, canvas: &mut c2 }, &f, &l, 2., 20., &app, Some(1)).unwrap();
         assert_eq!(px2[10 * 40 + 16], 0);
         assert_eq!(px2[10 * 40 + 6], 0xffff_0000);
     }
