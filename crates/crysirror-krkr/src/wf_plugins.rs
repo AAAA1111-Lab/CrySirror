@@ -43,8 +43,8 @@
 //!   while connected ramp.
 //!
 //! Filters apply when the WaveSoundBuffer opens (`crate::sound`), as the
-//! native chain is rebuilt then. Changes made while the buffer is open take
-//! effect at its next open.
+//! native chain is rebuilt then. Changes prepare a replacement resource at
+//! play or on the next owner step. The native coefficient ramp is not reproduced.
 use crate::natives::{Rt, methods, this_of, unsupported};
 use crysirror_core::service::{IirFamily, IirKind, IirStructure, Oscillator, WaveFilter, iir_default_params, iir_params};
 use crysirror_tjs2::{

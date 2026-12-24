@@ -20,6 +20,7 @@ pub struct Buffer {
     // Reopening the same unfiltered mounted asset can restart this buffer
     // with its existing immutable resource and an independent play cursor.
     prepared_path: Option<VfsPath>,
+    source_path: Option<VfsPath>,
     info: Option<AudioResourceInfo>,
     pub status: &'static str,
     volume: i64,
@@ -58,11 +59,13 @@ pub enum Op {
     Control(AudioRequest),
     Open { object: usize, path: VfsPath },
     Play(usize),
+    Replace(usize),
     Release(usize),
 }
 pub enum Pending {
     Resource { object: usize, ticket: u64, path: Option<VfsPath> },
-    Voice { object: usize, ticket: u64 },
+    Refilter { object: usize, ticket: u64, filters: Vec<WaveFilter>, live: bool },
+    Voice { object: usize, ticket: u64, live: bool },
 }
 #[derive(Default)]
 pub struct Sounds {
@@ -140,19 +143,6 @@ fn notify(rt: &mut Rt, t: Option<ObjectHandle>, name: &str) -> crysirror_tjs2::R
         return Ok(Variant::Void);
     }
     rt.call_object_method(h, name, vec![])
-}
-/// Filters are prepared into the resource at open (the native chain is
-/// rebuilt then). A chain changed after open would play unfiltered.
-fn active_filter_check(rt: &Rt, h: crysirror_tjs2::runtime::ObjectHandle) -> crysirror_tjs2::Result<()> {
-    let chain = crate::wf_plugins::chain(rt, h)?;
-    let b = &rt.host().sounds.buffers[&h.0];
-    if b.opening || chain == b.filtered {
-        return Ok(());
-    }
-    Err(unsupported(
-        "WaveSoundBuffer.filters changed after open",
-        "re-preparing an open sound resource with a new filter chain",
-    ))
 }
 /// `WaveSoundBuffer.PhaseVocoder`: krkrz's built-in WaveFilter parameters.
 fn install_phase_vocoder(rt: &mut Rt, wave: crysirror_tjs2::runtime::ObjectHandle) {
@@ -234,6 +224,7 @@ pub fn install(rt: &mut Rt) {
             channel,
             resource: None,
             prepared_path: None,
+            source_path: None,
             info: None,
             status: "unload",
             volume: 100000,
@@ -350,7 +341,10 @@ pub fn install(rt: &mut Rt) {
                 if b.resource.is_none() && !b.opening {
                     return Err(err("WaveSoundBuffer.play requires open"));
                 }
-                active_filter_check(rt, h)?;
+                let filters = crate::wf_plugins::chain(rt, h)?;
+                if b.multitrack.is_some() && !filters.is_empty() {
+                    return Err(err("WaveSoundBuffer.filters on multi-track music"));
+                }
                 let result = park(rt, Op::Play(h.0))?;
                 crate::multitrack::replay(rt, h.0)?;
                 Ok(result)
@@ -649,11 +643,55 @@ pub fn drive(rt: &mut Rt, h: &mut dyn HostServices, client: ClientId) -> anyhow:
                         }
                     }
                 }
-                Pending::Voice { object, ticket } => {
+                Pending::Refilter { object, ticket, filters, live } => {
+                    let status = h.audio_resource_preparation(client, ticket)?;
+                    if status.phase == AudioPreparePhase::Pending {
+                        rt.host_mut().sounds.pending =
+                            Some(Pending::Refilter { object, ticket, filters, live });
+                        return Ok(false);
+                    }
+                    h.release_audio_resource_preparation(client, ticket)?;
+                    let Some(resource) = status.resource else {
+                        anyhow::bail!("native filter preparation failed: {}", status.error.unwrap_or_default());
+                    };
+                    let info = status.info.ok_or_else(|| anyhow::anyhow!("filtered resource lacks metadata"))?;
+                    let sounds = &mut rt.host_mut().sounds;
+                    let Some(b) = sounds.buffers.get_mut(&object) else {
+                        h.release_audio_resource(client, resource)?;
+                        continue;
+                    };
+                    // The old voice runs while the shared worker processes the
+                    // source. Read the current cursor only once replacement is ready.
+                    let mut start = b.start;
+                    if live {
+                        let current = h.audio_info(client, b.channel)?;
+                        if b.status != "play" || current.as_ref().is_none_or(|i| !i.source_playing) {
+                            h.release_audio_resource(client, resource)?;
+                            continue;
+                        }
+                        start = current.unwrap().position_frames;
+                    }
+                    if let Some(old) = b.resource.replace(resource) {
+                        h.release_audio_resource(client, old)?;
+                    }
+                    b.info = Some(info);
+                    b.filtered = filters;
+                    b.prepared_path = None;
+                    b.start = start;
+                    if live && info.source_frames.is_some_and(|n| n <= start) {
+                        if !b.looping || info.source_frames == Some(0) {
+                            h.submit_audio(client, AudioRequest::Stop { channel: b.channel, fade_ms: 0. })?;
+                            continue;
+                        }
+                        b.start %= info.source_frames.unwrap();
+                    }
+                    sounds.ops.push_front(if live { Op::Replace(object) } else { Op::Play(object) });
+                }
+                Pending::Voice { object, ticket, live } => {
                     let status = h.audio_preparation(client, ticket)?;
                     match status.phase {
                         AudioPreparePhase::Pending => {
-                            rt.host_mut().sounds.pending = Some(Pending::Voice { object, ticket });
+                            rt.host_mut().sounds.pending = Some(Pending::Voice { object, ticket, live });
                             return Ok(false);
                         }
                         AudioPreparePhase::Failed => {
@@ -671,6 +709,7 @@ pub fn drive(rt: &mut Rt, h: &mut dyn HostServices, client: ClientId) -> anyhow:
                                 .get_mut(&object)
                                 .ok_or_else(|| anyhow::anyhow!("native sound owner invalidated"))?
                                 .status = "play";
+                            if live { continue; }
                             let old = rt.host().can_suspend;
                             rt.host_mut().can_suspend = false;
                             let called = rt.call_object_method_during_suspend(
@@ -705,6 +744,7 @@ pub fn drive(rt: &mut Rt, h: &mut dyn HostServices, client: ClientId) -> anyhow:
                         fade_ms: 0.,
                     },
                 )?;
+                b.source_path = Some(path.clone());
                 let reusable = mounted && b.filtered.is_empty() && b.multitrack.is_none();
                 if reusable && b.resource.is_some() && b.prepared_path.as_ref() == Some(&path) {
                     b.opening = false;
@@ -734,7 +774,24 @@ pub fn drive(rt: &mut Rt, h: &mut dyn HostServices, client: ClientId) -> anyhow:
                     object, ticket, path: reusable.then_some(path),
                 });
             }
-            Op::Play(object) => {
+            Op::Play(object) | Op::Replace(object) => {
+                let live = matches!(op, Op::Replace(_));
+                let b = &rt.host().sounds.buffers[&object];
+                if live && b.status != "play" { continue; }
+                let filters = crate::wf_plugins::chain(rt, ObjectHandle(object))?;
+                if filters != b.filtered {
+                    anyhow::ensure!(b.multitrack.is_none(), "filters on multi-track music");
+                    let path = b.source_path.clone().ok_or_else(|| anyhow::anyhow!("filter source missing"))?;
+                    let asset = AudioAsset { path, frame_limit: None };
+                    let ticket = if filters.is_empty() {
+                        h.begin_audio_resource(client, asset, true)?
+                    } else {
+                        h.begin_transformed_audio_resource(client, asset,
+                            AudioResourceTransform::WaveFilters(filters.clone().into()))?
+                    };
+                    rt.host_mut().sounds.pending = Some(Pending::Refilter { object, ticket, filters, live });
+                    continue;
+                }
                 let mut flags = [0; crysirror_resource::sli::MAX_FLAGS];
                 if let Some(f) = rt.object_member(ObjectHandle(object), "flags").object_handle() {
                     for (v, e) in flags.iter_mut().zip(rt.array_elements(f).unwrap_or_default()) {
@@ -783,7 +840,7 @@ pub fn drive(rt: &mut Rt, h: &mut dyn HostServices, client: ClientId) -> anyhow:
                         },
                     },
                 )?;
-                rt.host_mut().sounds.pending = Some(Pending::Voice { object, ticket });
+                rt.host_mut().sounds.pending = Some(Pending::Voice { object, ticket, live });
             }
             Op::Release(object) => {
                 rt.host_mut().multitrack.retire(object);
@@ -834,6 +891,17 @@ pub fn observations(
             }
         }
     }
+    // Compare once per owner step. Multiple edits in the same script pass
+    // become a single transform, with no second status-change notification.
+    let mut changed = vec![];
+    for (&id, b) in &rt.host().sounds.buffers {
+        if b.status == "play" && !b.opening && b.multitrack.is_none()
+            && crate::wf_plugins::chain(rt, ObjectHandle(id))? != b.filtered
+        {
+            changed.push(Op::Replace(id));
+        }
+    }
+    rt.host_mut().sounds.ops.extend(changed);
     Ok(callbacks)
 }
 
@@ -866,11 +934,11 @@ impl Sounds {
         out.extend(self.buffers.keys().map(|k| ObjectHandle(*k)));
         for op in &self.ops {
             match op {
-                Op::Open { object, .. } | Op::Play(object) | Op::Release(object) => out.push(ObjectHandle(*object)),
+                Op::Open { object, .. } | Op::Play(object) | Op::Replace(object) | Op::Release(object) => out.push(ObjectHandle(*object)),
                 Op::Control(_) => {}
             }
         }
-        if let Some(Pending::Resource { object, .. } | Pending::Voice { object, .. }) = &self.pending {
+        if let Some(Pending::Resource { object, .. } | Pending::Refilter { object, .. } | Pending::Voice { object, .. }) = &self.pending {
             out.push(ObjectHandle(*object));
         }
     }

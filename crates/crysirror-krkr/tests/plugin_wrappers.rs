@@ -557,9 +557,8 @@ fn wave_filter_plugins_prepare_filtered_resources() {
                 r.open("voice.wav");
                 if (r.totalSamples != 44100 + 44100) throw "verb tail " + r.totalSamples;
                 r.filters.clear();
-                bad = false;
-                try { r.play(); } catch (x) { bad = true; }
-                if (!bad) throw "filter change after open accepted";
+                r.play();
+                if (r.totalSamples != 44100 || r.status != "play") throw "filter removal before play";
                 var pv = new WaveSoundBuffer.PhaseVocoder();
                 if (pv.window != 4096 || pv.overlap != 0) throw "vocoder defaults";
                 pv.window = 1024;
@@ -1093,4 +1092,27 @@ fn window_messenger_routes_direct_broadcast_and_deferred_messages() {
         a.postUserMessageDirect(b.HWND,"test",2,3);
         calls++;
     "#.to_vec())],json!({}),"messenger-ok");
+}
+
+#[test]
+fn live_wave_filter_replacement_preserves_the_playing_voice() {
+    let samples=vec![200i16;44100];
+    run(&[("voice.wav",wav(&samples,44100)),("startup.tjs",br#"
+        Plugins.link("wfBasicEffect.dll");
+        Plugins.link("wfTypicalDSP.dll");
+        var w=new WaveSoundBuffer(null);
+        var v=new WaveSoundBuffer.StkFreeVerb();
+        var f=new WaveSoundBuffer.WaveDSPFilter("LowPass","Butterworth");
+        w.filters.add(v);w.filters.add(f);
+        w.open("voice.wav");w.looping=true;w.play();
+        if(w.totalSamples!=88200)throw "initial tail";
+        v.extend=500;f.setParams(void,2,3000);
+        var timer=new Timer(function(){
+            if(global.w.totalSamples==66150 && global.w.status=="play"){
+                global.timer.enabled=false;
+                Debug.message("live-parameters");
+            }
+        },"");
+        timer.interval=10;timer.enabled=true;
+    "#.to_vec())],json!({}),"live-parameters");
 }
