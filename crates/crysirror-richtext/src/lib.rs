@@ -6,6 +6,9 @@ pub mod appearance;
 pub mod timing;
 pub mod font;
 pub mod shape;
+pub mod paragraph;
+pub mod styled;
+pub mod vertical;
 pub mod tags;
 
 #[cfg(test)]
@@ -51,6 +54,12 @@ pub(crate) mod tests {
             Ok(if alias == "latin" && (c as u32) >= 0x3000 { 0 } else { c as u32 })
         }
         fn shape(&self, r: &ShapeRequest) -> Result<Vec<ShapedGlyph>> {
+            if r.direction == crysirror_core::service::ShapeDirection::TopToBottom {
+                return Ok(r.text
+                    .char_indices()
+                    .map(|(b, c)| ShapedGlyph { glyph_id: c as u32, cluster: b as u32, x_advance: 0., y_advance: -r.size, x_offset: 0., y_offset: 0. })
+                    .collect());
+            }
             Ok(r.text
                 .char_indices()
                 .map(|(b, c)| ShapedGlyph {
