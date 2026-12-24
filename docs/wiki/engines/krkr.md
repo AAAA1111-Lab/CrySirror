@@ -22,7 +22,7 @@ layerExVector letter spacing and text wrapping.
 
 The [plug-in contract](../../KIRIKIRI.md#plug-in-compatibility) lists the
 supported members. AVI playback uses the [shared video reader](../../../crates/crysirror-video/README.md#riffavi).
-DivX/Xvid and compressed AVI audio are unavailable. Recording still
+Indexed AVI seeking, split-field MJPEG and scalable MPEG-4 layers are unavailable. Recording still
 lacks compressed AVI and WMV3 encoding. Other limitations include
 sample-by-sample DSP parameter ramps, non-flat PSD adjustment stacks,
 PackinOne temporary files, live script object proxies, additional OLE classes,

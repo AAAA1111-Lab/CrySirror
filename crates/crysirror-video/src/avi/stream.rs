@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Bounded RIFF movie reads for the shared Media workers.
 use super::{
-    CinepakRgba,
+    CinepakRgba, audio,
     bitmap::{Bitmap, Encoding},
     is_avi,
+    mpeg4::{Microsoft, MsVersion, Visual},
 };
 use crate::{VideoMetadata, mpeg::VideoFrame};
 use anyhow::{Context, Result, ensure};
@@ -120,6 +121,17 @@ struct Track {
     format: Vec<u8>,
 }
 
+impl Track {
+    fn pts(&self, packet: u64) -> Result<i64> {
+        let rate = u128::from(self.rate);
+        Ok(i64::try_from(
+            ((u128::from(packet) + u128::from(self.start)) * u128::from(self.scale) * 1000
+                + rate / 2)
+                / rate,
+        )?)
+    }
+}
+
 /// Sequential RIFF/AVI reader. Use independent readers for video and PCM
 /// so that each worker controls its own position and cancellation.
 pub struct Movie<R> {
@@ -135,7 +147,6 @@ pub struct Movie<R> {
     limits: Vec<(u64, u64)>,
     pos: u64,
     packets: u64,
-    samples: u64,
 }
 
 /// The byte-backed API uses the same demuxer and reference frames as Media.
@@ -201,6 +212,8 @@ enum Codec {
     Rle4,
     Rle8,
     Mjpeg,
+    Mpeg4,
+    Microsoft(MsVersion),
     Video1,
     Packed(PackedYuv),
     I420,
@@ -223,6 +236,12 @@ impl Codec {
             code
         };
         Ok(match &code.map(|v| v.to_ascii_uppercase()) {
+            b"XVID" | b"DIVX" | b"DX50" | b"MP4V" | b"FMP4" | b"M4S2" | b"MP4S" | b"3IV2"
+            | b"RMP4" | b"XVIX" => Self::Mpeg4,
+            b"MP41" | b"MPG4" => Self::Microsoft(MsVersion::V1),
+            b"MP42" => Self::Microsoft(MsVersion::V2),
+            b"DIV3" | b"DIV4" | b"DIV5" | b"DIV6" | b"MP43" | b"MPG3" | b"DVX3" | b"AP41"
+            | b"COL1" => Self::Microsoft(MsVersion::V3),
             b"WMV2" => Self::Wmv2,
             b"WMV3" => Self::Wmv3,
             b"WVC1" => Self::Wvc1,
@@ -245,6 +264,10 @@ impl Codec {
             Self::Rle4 => "rle4",
             Self::Rle8 => "rle8",
             Self::Mjpeg => "mjpeg",
+            Self::Mpeg4 => "mpeg4",
+            Self::Microsoft(MsVersion::V1) => "msmpeg4v1",
+            Self::Microsoft(MsVersion::V2) => "msmpeg4v2",
+            Self::Microsoft(MsVersion::V3) => "msmpeg4v3",
             Self::Video1 => "msvideo1",
             Self::Packed(PackedYuv::Yuy2) => "yuy2",
             Self::Packed(PackedYuv::Uyvy) => "uyvy",
@@ -262,6 +285,8 @@ enum Pictures {
     Packed(PackedYuv),
     Planar { v_first: bool },
     Mjpeg,
+    Mpeg4(Box<Visual>),
+    Microsoft(Box<Microsoft>),
     Wmv2(Box<wmv_decoder::Wmv2Decoder>),
     Wmv3(Box<wmv_decoder::Wmv3Decoder>),
     Wvc1(Box<wmv_decoder::Wvc1Decoder>),
@@ -280,6 +305,8 @@ impl Pictures {
                 v_first: codec == Codec::Yv12,
             },
             Codec::Mjpeg => Self::Mjpeg,
+            Codec::Microsoft(version) => Self::Microsoft(Box::new(Microsoft::new(version, size)?)),
+            Codec::Mpeg4 => Self::Mpeg4(Box::new(Visual::new(extra, size)?)),
             Codec::Wmv2 => Self::Wmv2(Box::new(wmv_decoder::Wmv2Decoder::new(w, h, extra))),
             Codec::Wmv3 => Self::Wmv3(Box::new(wmv_decoder::Wmv3Decoder::new(w, h, extra)?)),
             Codec::Wvc1 => Self::Wvc1(Box::new(wmv_decoder::Wvc1Decoder::new(w, h, extra)?)),
@@ -314,6 +341,8 @@ impl Pictures {
                 let planes = if *v_first { [luma, b, a] } else { [luma, a, b] };
                 return Ok(Some(crate::i420::rgba(w, h, planes, [width, cw])?));
             }
+            Self::Microsoft(dec) => return Ok(Some(dec.decode(&bytes)?)),
+            Self::Mpeg4(_) => unreachable!("MPEG-4 uses the display queue"),
             Self::Mjpeg => return Ok(Some(mjpeg(bytes, size)?)),
             Self::Cinepak(dec) => {
                 let (width, height, pixels) = dec.decode(&bytes)?;
@@ -437,7 +466,6 @@ impl<R: Read + Seek> Movie<R> {
                         limits: vec![(c.end, c.next)],
                         pos: c.start + 4,
                         packets: 0,
-                        samples: 0,
                     };
                     // Old Cinepak files may omit the stream dimensions. Probe
                     // the first non-empty picture without consuming it.
@@ -469,7 +497,12 @@ impl<R: Read + Seek> Movie<R> {
                     crysirror_image::rgba_len(movie.size[0], movie.size[1])?;
                     if matches!(
                         codec,
-                        Codec::Dib | Codec::Video1 | Codec::Rle4 | Codec::Rle8
+                        Codec::Dib
+                            | Codec::Video1
+                            | Codec::Rle4
+                            | Codec::Rle8
+                            | Codec::Mpeg4
+                            | Codec::Microsoft(_)
                     ) {
                         movie.decoder = Some(Pictures::new(
                             codec,
@@ -523,6 +556,12 @@ impl<R: Read + Seek> Movie<R> {
     }
     pub fn has_audio(&self) -> bool {
         self.audio.is_some()
+    }
+    /// WAVE format of the first audio track, if supported.
+    pub fn audio_codec(&self) -> Option<&'static str> {
+        audio::Format::parse(&self.tracks[self.audio?].format)
+            .ok()
+            .map(|f| f.name())
     }
     /// Video decoder selected from the AVI stream format at open.
     pub fn codec(&self) -> Result<&'static str> {
@@ -582,7 +621,28 @@ impl<R: Read + Seek> Movie<R> {
                 self.size,
             )?);
         }
-        while let Some(c) = self.packet(self.video, &[*b"dc", *b"db", *b"pc"], &mut cancelled)? {
+        let [width, height] = self.size;
+        while !cancelled() {
+            if let Some(Pictures::Mpeg4(decoder)) = &mut self.decoder
+                && let Some((slot, rgba)) = decoder.take()?
+            {
+                return Ok(Some(VideoFrame {
+                    pts_ms: self.tracks[self.video].pts(slot)?,
+                    width,
+                    height,
+                    rgba,
+                }));
+            }
+            let Some(c) = self.packet(self.video, &[*b"dc", *b"db", *b"pc"], &mut cancelled)?
+            else {
+                if !cancelled()
+                    && let Some(Pictures::Mpeg4(decoder)) = &mut self.decoder
+                    && decoder.finish()?
+                {
+                    continue;
+                }
+                break;
+            };
             let decoder = self.decoder.as_mut().unwrap();
             if &c.kind[2..] == b"pc" {
                 let Pictures::Bitmap(bitmap) = decoder else {
@@ -591,28 +651,25 @@ impl<R: Read + Seek> Movie<R> {
                 bitmap.palette_change(&c.data(&mut self.reader, 1028)?)?;
                 continue;
             }
-            let t = &self.tracks[self.video];
-            let rate = u128::from(t.rate);
-            let pts_ms = i64::try_from(
-                ((u128::from(self.packets) + u128::from(t.start)) * u128::from(t.scale) * 1000
-                    + rate / 2)
-                    / rate,
-            )?;
-            self.packets += 1;
-            if c.end == c.start {
+            let bytes = c.data(&mut self.reader, 64 << 20)?;
+            if let Pictures::Mpeg4(visual) = decoder {
+                if visual.push(&bytes, self.packets)? {
+                    self.packets += 1;
+                }
                 continue;
             }
-            let bytes = c.data(&mut self.reader, 64 << 20)?;
-            let Some(rgba) = decoder.decode(bytes, self.size, pts_ms)? else {
-                continue;
-            };
-            let [width, height] = self.size;
-            return Ok(Some(VideoFrame {
-                pts_ms,
-                width,
-                height,
-                rgba,
-            }));
+            let pts_ms = self.tracks[self.video].pts(self.packets)?;
+            self.packets += 1;
+            if !bytes.is_empty()
+                && let Some(rgba) = decoder.decode(bytes, self.size, pts_ms)?
+            {
+                return Ok(Some(VideoFrame {
+                    pts_ms,
+                    width,
+                    height,
+                    rgba,
+                }));
+            }
         }
         Ok(None)
     }
@@ -626,44 +683,26 @@ impl<R: Read + Seek> Movie<R> {
             return Ok(());
         };
         let t = &self.tracks[index];
-        let f = &t.format;
-        ensure!(f.len() >= 16 && f[..2] == [1, 0], "AVI requires PCM audio");
-        let channels = u16::from_le_bytes(f[2..4].try_into()?);
-        let rate = u32_at(f, 4);
-        let bits = u16::from_le_bytes(f[14..16].try_into()?);
-        ensure!(
-            (1..=8).contains(&channels)
-                && (8000..=192000).contains(&rate)
-                && matches!(bits, 8 | 16),
-            "AVI PCM parameters"
-        );
+        let mut decoder = audio::Audio::new(&t.format)?;
         let start = if t.rate == 0 {
             0
         } else {
-            u64::try_from(u128::from(t.start) * u128::from(t.scale) * 1000 / u128::from(t.rate))?
+            u128::from(t.start) * u128::from(t.scale) * 1000 / u128::from(t.rate)
+        };
+        let mut samples = 0u128;
+        let mut emit = |rate, channels, pcm: Vec<i16>| {
+            let pts = i64::try_from(start + samples * 1000 / u128::from(rate))?;
+            samples += (pcm.len() / usize::from(channels)) as u128;
+            publish(pts, rate, channels, pcm)
         };
         while let Some(chunk) = self.packet(index, &[*b"wb"], &mut cancelled)? {
             let bytes = chunk.data(&mut self.reader, 32 << 20)?;
-            ensure!(
-                bytes.len() % (usize::from(channels) * usize::from(bits / 8)) == 0,
-                "misaligned AVI PCM packet"
-            );
-            let pcm: Vec<_> = if bits == 16 {
-                bytes
-                    .chunks_exact(2)
-                    .map(|s| i16::from_le_bytes([s[0], s[1]]))
-                    .collect()
-            } else {
-                bytes
-                    .into_iter()
-                    .map(|v| (i16::from(v) - 128) << 8)
-                    .collect()
-            };
-            let pts = i64::try_from(start + self.samples * 1000 / u64::from(rate))?;
-            self.samples += u64::try_from(pcm.len() / usize::from(channels))?;
-            if !pcm.is_empty() && !publish(pts, rate, channels, pcm)? {
-                break;
+            if !decoder.push(&bytes, &mut cancelled, &mut emit)? {
+                return Ok(());
             }
+        }
+        if !cancelled() {
+            decoder.finish(&mut emit)?;
         }
         Ok(())
     }

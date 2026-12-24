@@ -43,7 +43,7 @@ need no FFmpeg, external assets or device.
 
 `open` and `avi::stream::Movie<R>` share a single RIFF reader for byte buffers
 and seekable sources. The runtime probes the first video track and uses a
-separate cursor for PCM. Stream scale, rate and start determine timestamps.
+separate cursor for audio. Stream scale, rate and start determine timestamps.
 Empty frame chunks advance time. Palette changes apply to later pictures
 without advancing the clock. Rewind resets reference pictures and palettes.
 
@@ -52,14 +52,32 @@ without advancing the clock. Rewind resets reference pictures and palettes.
 | DIB | 1, 4 and 8-bit indexed pixels, RGB555, BGR24, BGRX32 and 16/32-bit bitfields. Rows are DWORD aligned. The unused high byte of BI_RGB is opaque on output. |
 | [Microsoft RLE](https://learn.microsoft.com/en-us/windows/win32/gdi/bitmap-compression) | RLE4 and RLE8 literals, runs and delta frames. |
 | [Microsoft Video 1](https://multimedia.cx/video1.txt) | MSVC, CRAM and WHAM with 8-bit indices or RGB555, including skipped blocks. |
+| [MPEG-4 Visual](https://github.com/OxideAV/oxideav-mpeg4video/tree/a45209db6ed403bf24e0ee6d86c20df18f476896) | Xvid, DivX 4–6 and other Part 2 streams. One 8-bit layer, headers in the stream format or video packets, display-order B pictures and up to four packed pictures per chunk. Reserved uncoded VOPs consume time without duplicating pictures. |
+| [Microsoft MPEG-4](https://github.com/OxideAV/oxideav-msmpeg4/tree/3356db1226546f2bd72fa2b34b5d02e0c4c39e7c) | MP41, MP42, MP43 and DivX 3. The preceding I/P picture stays with the video reader until rewind. |
 | Motion JPEG | One JPEG picture per packet. The JPEG reader supplies default Huffman tables for abbreviated AVI frames. |
 | YUV | YUY2, YUYV, UYVY, I420, IYUV and YV12 with tightly packed planes. |
 | Cinepak, WMV2, WMV3 and WVC1 | The existing packet decoders handle the video payload. |
 
 The reader follows the first `movi` list and [OpenDML](https://www.loc.gov/preservation/digital/formats/fdd/fdd000442.shtml)
-`AVIX` continuations in order, including nested `rec ` lists. It accepts
-8-bit unsigned and 16-bit signed PCM. Indexed random access, MPEG-4 Part 2
-(DivX/Xvid), split-field MJPEG and compressed audio are outside this path.
+`AVIX` continuations in order, including nested `rec ` lists. Indexed random
+access, split-field MJPEG and scalable MPEG-4 layers are unsupported.
+
+`Movie::pcm` delivers the first audio track as interleaved signed 16-bit
+samples. The audio clock starts at the stream offset and advances by decoded
+sample frames. The shared MPEG audio and AC-3 readers and
+[Symphonia](https://github.com/pdeljanov/Symphonia/tree/6d533f26150953a882a6a111ebd13f0abf7129d5)
+preserve decoder state across AVI chunks.
+
+| WAVE format tag | Audio payload |
+| --- | --- |
+| `0001`, `0006`, `0007` | Unsigned 8-bit or signed 16-bit PCM, A-law and μ-law |
+| `0002`, `0011` | 4-bit mono or stereo Microsoft ADPCM with standard coefficients and IMA WAV ADPCM |
+| `0050`, `0055`, `2000` | MPEG Layers I–III and AC-3, including frames split across chunks |
+| `0160`–`0163` | WMA v1, v2, Professional and Lossless through the same packet decoder as ASF |
+| `00ff`, `1600`, `1601` | AAC-LC with AudioSpecificConfig and one raw access unit per chunk, or ADTS with one raw block per frame |
+
+Unsupported audio formats fail when the audio worker opens the track.
+
 The AVG32 `AviMovie` packet API retains its game-specific Cinepak policy.
 
 ## CMV3, CMV5, CMV6, CMV7, CMV8 and CMV9

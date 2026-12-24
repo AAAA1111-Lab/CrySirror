@@ -190,7 +190,7 @@ before startup scripts, in filename order.
 | `layerExAVI.dll` | Uncompressed bottom-up AVI and capture of one raw PCM interval with the WAV methods. | Capture requires a host grant. No RIFF header or compressed AVI codec chooser. |
 | `videoEncoder.dll` | Worker-based `open`, `encodeVideoSample` and `close` to an ASF file. | WMV2 intra frames. Native WMV3 encoding is unavailable. |
 | `flashPlayer.dll` | Shared Ruffle player with open, clear, timeline control, layer drawing, frame callbacks, input and PCM output. | Requires the desktop Flash feature. Separate `krflash.dll` objects are unavailable. |
-| `krmovie.dll` | `VideoOverlay.prepare` checks AVI video tracks through the shared [AVI reader](../crates/crysirror-video/README.md#riffavi). Playback uses the same Media workers as other adapters. | Sequential RIFF and AVIX playback with PCM audio. Unknown video codecs fail during preparation. |
+| `krmovie.dll` | `VideoOverlay.prepare` checks AVI video tracks through the shared [AVI reader](../crates/crysirror-video/README.md#riffavi). Playback uses the same Media workers as other adapters. | Sequential RIFF and AVIX playback includes DivX 3–6, Xvid, PCM, G.711, ADPCM, MPEG audio, AAC-LC, WMA and AC-3. Unknown video codecs fail during preparation. |
 | `extNagano.dll` | `zoomfade` with centered scaling and a byte-domain dissolve. | On the WGSL renderer. `zoom1` defaults to 100% and `zoom2` to 200%. |
 | `krglhwebp.dll` | WebP loading through the shared image decoder. | WebP save modes are unavailable. |
 | `getSample.dll` | Play-cursor amplitude for voice lip sync, including compressed voices supported by the shared audio decoder. | Reads a bounded PCM window on a worker. The first query can return zero while awaiting the decoded samples. |

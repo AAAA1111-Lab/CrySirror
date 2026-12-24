@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version = "1.95"
-description = "Device-free video decoding: OMV/Theora, MPEG-1/2, WMV/VC-1, MP4 AVC/HEVC/AV1, and FLV/Sorenson Spark"
+description = "Device-free video decoding: AVI, OMV/Theora, MPEG-1/2, WMV/VC-1, MP4 AVC/HEVC/AV1, and FLV/Sorenson Spark"
 
 [dependencies]
 crysirror-image.workspace = true
@@ -18,6 +18,9 @@ wmv-decoder = { package = "crysirror-codec-wmv", path = "../crysirror-codec-wmv"
 # Native Rust codecs; exact versions keep the source audit reproducible.
 oxideav-core = "=0.1.42"
 oxideav-mp4 = "=0.0.10"
+oxideav-mpeg4video = "=0.1.12"
+oxideav-msmpeg4 = "=0.0.12"
+symphonia = { version = "=0.5.5", default-features = false, features = ["aac", "adpcm", "pcm"] }
 oxideav-h264 = { git = "https://github.com/OxideAV/oxideav-h264", rev = "f8404d8edfa5a4f4dff500704458da52695c24aa" }
 oxideav-h265 = { git = "https://github.com/OxideAV/oxideav-h265", rev = "276406e4288e5333c6d6d184f2a6d36e72010ba5" }
 oxideav-av1 = { git = "https://github.com/OxideAV/oxideav-av1", rev = "b3c95abe071037bb8ecf06dfc6ec17f1424a380d" }

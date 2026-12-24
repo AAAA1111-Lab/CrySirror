@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Video-for-Windows RIFF/AVI video and optional PCM audio.
+//! Video-for-Windows RIFF/AVI video and optional audio.
 //!
 // Adopted from siglus_rs 256c398 crates/avg32/src/movie.rs (MPL-2.0).
 //! The shared [stream] reader serves both in-memory and seekable playback.
@@ -9,7 +9,9 @@
 //! with the pure-Rust `oxideav-cinepak` decoder into RGBA; audio is returned
 //! as interleaved little-endian PCM for the engine mixer. Nothing here owns
 //! a clock, a VM buffer or a device.
+mod audio;
 mod bitmap;
+mod mpeg4;
 pub mod stream;
 
 use anyhow::{Result, bail, ensure};
@@ -286,6 +288,7 @@ fn expand_to_rgba(frame: &CinepakFrame) -> Result<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
+    mod compressed;
     use super::*;
 
     fn chunk(id: &[u8; 4], body: Vec<u8>) -> Vec<u8> {

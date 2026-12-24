@@ -153,6 +153,7 @@ fn describe(owner: ClientId, reader: Arc<dyn AssetReader>, cancel: &Cancellation
         result.size = info.size;
         result.container = "avi".into();
         result.video_decoder = movie.codec()?.into();
+        result.audio_decoder = movie.audio_codec().map(str::to_owned);
         result.duration_ms = info.duration_ms;
         result.frame_ms = info.frame_ms;
         result.has_audio = Some(movie.has_audio());
