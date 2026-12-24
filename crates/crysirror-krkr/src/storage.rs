@@ -1051,6 +1051,13 @@ impl Storage {
         self.files.write_atomic(&dst, &data).map_err(err)?;
         Ok(true)
     }
+    /// Snapshot an asset mount for a worker that reads a model and its
+    /// relative dependencies. Resolution happens in the owning session.
+    pub(crate) fn model_source(&self, name: &str) -> Result<(Arc<dyn ClientStorage>, String)> {
+        let path = self.resolve(name).with_context(|| format!("model storage {name}"))?;
+        VfsPath::new(Mount::Asset, &path).map_err(err)?;
+        Ok((self.files.clone(), path))
+    }
     pub fn read_named(&self, name: &str) -> Result<Vec<u8>> {
         if let Some(path) = save_path(name)? {
             return self.files.read(&path).map_err(err);

@@ -2788,6 +2788,7 @@ dependencies = [
  "crysirror-kag",
  "crysirror-puppet",
  "crysirror-puppet-eluna",
+ "crysirror-puppet-live2d",
  "crysirror-resource",
  "crysirror-runtime",
  "crysirror-scene",

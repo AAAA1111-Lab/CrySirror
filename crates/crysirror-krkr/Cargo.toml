@@ -29,6 +29,7 @@ crysirror-scene.workspace = true
 crysirror-tasks.workspace = true
 crysirror-puppet.workspace = true
 crysirror-puppet-eluna.workspace = true
+crysirror-puppet-live2d.workspace = true
 crysirror-tjs2.workspace = true
 crysirror-kag.workspace = true
 anyhow.workspace = true

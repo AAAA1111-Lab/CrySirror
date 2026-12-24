@@ -209,6 +209,7 @@ pub struct KrkrHost {
     pub(crate) flash: crate::flash_player::State,
     pub(crate) ole_streams: std::collections::BTreeMap<usize, crate::ole::Stream>,
     pub(crate) progress: crate::progress::State,
+    pub(crate) visuals: crate::visual_plugins::State,
     pub(crate) gles: crate::gles::State,
     pub(crate) resource_files: BTreeMap<usize, crate::resource_rw::File>,
     pub(crate) messenger: crate::messenger::State,
@@ -391,6 +392,7 @@ impl KrkrHost {
             flash: Default::default(),
             ole_streams: Default::default(),
             progress: Default::default(),
+            visuals: Default::default(),
             gles: Default::default(),
             resource_files: Default::default(),
             messenger: Default::default(),
@@ -1165,6 +1167,7 @@ impl TjsHost for KrkrHost {
         #[cfg(not(target_arch = "wasm32"))]
         self.sql.workers.roots(out);
         self.http.roots(out);
+        self.visuals.roots(out);
         self.gles.roots(out);
         self.record.roots(out);
         if let Some(pending)=&self.province_load {out.push(crate::province::target(pending));}
@@ -1208,6 +1211,7 @@ impl TjsHost for KrkrHost {
 
     fn object_collected(&mut self, handle: ObjectHandle) {
         if let Some(widget)=self.pads.remove(handle){self.ui_op(json!({"op":"remove","id":widget}));}
+        self.visuals.invalidate(handle);
         self.gles.invalidate(handle);
         self.resource_files.remove(&handle.0);
         self.layer_instances.remove(&handle.0);

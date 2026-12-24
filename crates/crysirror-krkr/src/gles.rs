@@ -16,6 +16,12 @@ struct Capture {
     owner: H,
     target: H,
     draws: Vec<Draw>,
+    meshes: Vec<(
+        usize,
+        crysirror_puppet::cpu_snapshot::MeshSnapshot,
+        Option<[i32; 4]>,
+    )>,
+    size: [u32; 2],
     clip: Option<[i32; 4]>,
     bytes: usize,
 }
@@ -150,6 +156,8 @@ fn capture(rt: &mut Rt, t: Option<H>, a: Vec<V>) -> Result<V> {
         owner,
         target,
         draws: vec![],
+        meshes: vec![],
+        size: [w, h],
         clip: None,
         bytes: 0,
     });
@@ -186,7 +194,22 @@ fn capture(rt: &mut Rt, t: Option<H>, a: Vec<V>) -> Result<V> {
     let permit = state.pool.as_ref().unwrap().reserve().map_err(err)?;
     let task = permit
         .spawn(move |cancel| {
-            texture_batch::render([w, h], [r, g, b, alpha], &batch.draws, straight, &|| {
+            let mut draws = batch.draws;
+            for (i, mesh, clip) in batch.meshes {
+                let img = mesh.render([w, h], &|| cancel.check())?;
+                draws.insert(
+                    i,
+                    Draw {
+                        size: [w, h],
+                        source: img.rgba.into(),
+                        matrix: [1., 0., 0., 1., 0., 0.],
+                        opacity: 255,
+                        blend: Blend::Alpha,
+                        clip,
+                    },
+                );
+            }
+            texture_batch::render([w, h], [r, g, b, alpha], &draws, straight, &|| {
                 cancel.check()
             })
         })
@@ -336,4 +359,27 @@ pub(crate) fn install(rt: &mut Rt) {
         rt.add_object_class_info(h, name);
         rt.set_global_member(name, V::Object(h));
     }
+}
+
+pub(crate) fn active(rt: &Rt) -> Option<(H, [u32; 2])> {
+    rt.host().gles.active.as_ref().map(|c| (c.owner, c.size))
+}
+pub(crate) fn mesh(
+    rt: &mut Rt,
+    snapshot: crysirror_puppet::cpu_snapshot::MeshSnapshot,
+) -> Result<()> {
+    let c = rt
+        .host_mut()
+        .gles
+        .active
+        .as_mut()
+        .ok_or_else(|| err("no active capture"))?;
+    let bytes = c.size[0] as usize * c.size[1] as usize * 4;
+    let index = c.draws.len() + c.meshes.len();
+    if index >= 1024 || c.meshes.len() >= 64 || c.bytes + bytes > 128 << 20 {
+        return Err(err("mesh capture budget"));
+    }
+    c.bytes += bytes;
+    c.meshes.push((index, snapshot, c.clip));
+    Ok(())
 }
