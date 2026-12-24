@@ -242,11 +242,12 @@ pub(crate) struct LayerImageSave{
     // saveLayerImage call writes it atomically through the Save capability.
     destination:LayerImageDestination,
     format:Option<SaveFormat>,
+    encoding:Option<crysirror_tasks::Task<Vec<u8>>>,
     input:Option<ImageInput>,
     job:Option<crysirror_core::image_processing::ImageJob>,
 }
-#[derive(Clone,Copy,Debug,PartialEq,Eq)]
-enum SaveFormat{Bmp(crysirror_image::bmp_encode::BmpDepth),Png,Jpeg(u8),Gif,Tiff,WebP,Draw(crysirror_image::raster_save::Format,crysirror_image::raster_save::Transform)}
+#[derive(Clone,Copy,Debug,PartialEq)]
+enum SaveFormat{Bmp(crysirror_image::bmp_encode::BmpDepth),Png,Jpeg(u8),Gif,Tiff,WebP(Option<crysirror_image::WebpLossyOptions>),Draw(crysirror_image::raster_save::Format,crysirror_image::raster_save::Transform)}
 enum LayerImageDestination { File(String), Bookmark, ColorRegions(u32) }
 
 /// krkr2 dec49af9 layerExDraw/LayerExDraw.cpp. Both operations consume the
@@ -271,7 +272,7 @@ pub(crate) fn draw_capture(rt:&mut Rt,t:Option<ObjectHandle>,args:Vec<Variant>,o
     let layer=rt.host().layer(h)?;
     if !layer.has_image{return Err(TjsError::runtime("not a drawable layer"))}
     let input=layer.image_source.clone();
-    rt.host_mut().image_save=Some(LayerImageSave{layer:h.0,destination,format,input,job:None});
+    rt.host_mut().image_save=Some(LayerImageSave{encoding:None,layer:h.0,destination,format,input,job:None});
     rt.request_suspend();
     Ok(result)
 }
@@ -296,18 +297,17 @@ pub(crate) fn save_layer_image(rt:&mut Rt,t:Option<ObjectHandle>,args:Vec<Varian
     let name=crate::natives::string(&args,0,M)?;
     let mode=if matches!(args.get(1),None|Some(Variant::Void)){"bmp".to_owned()}else{crate::natives::string(&args,1,M)?};
     // krwic 0825de44 dllmain.cpp registers two additional save handlers.
-    let format=save_format(&mode).or_else(|| {
-        if rt.host().loaded_plugins.contains("krglhwebp.dll")
-            && mode.trim_start_matches('.').eq_ignore_ascii_case("webp") {
-            return Some(SaveFormat::WebP);
-        }
+    let format=if rt.host().loaded_plugins.contains("krglhwebp.dll")
+        && (mode.to_ascii_lowercase().starts_with("webp") || mode.eq_ignore_ascii_case(".webp")) {
+        Some(encoder::webp(rt,args.get(2).and_then(Variant::object_handle))?)
+    }else{save_format(&mode).or_else(|| {
         if !rt.host().loaded_plugins.contains("krwic.dll") { return None; }
         match mode.to_ascii_lowercase().trim_start_matches('.') {
             m if m.starts_with("gif") => Some(SaveFormat::Gif),
             m if m.starts_with("tiff") => Some(SaveFormat::Tiff),
             _ => None,
         }
-    });
+    })};
     let Some(format)=format else{
         return Err(if matches!(mode.to_ascii_lowercase().trim_start_matches('.'),"jpg"|"jpeg"|"tlg"|"tlg5"|"tlg6"){
             unsupported(&format!("{M} type {mode:?}"),"a registered layer-save handler for this mode")
@@ -320,7 +320,7 @@ pub(crate) fn save_layer_image(rt:&mut Rt,t:Option<ObjectHandle>,args:Vec<Varian
     if crate::storage::overlay_path(&name).map_err(|e|TjsError::runtime(e.to_string()))?.is_none(){
         return Err(TjsError::runtime(format!("{M}: {name:?} escapes the sandboxed savedata overlay")));
     }
-    rt.host_mut().image_save=Some(LayerImageSave{layer:h.0,destination:LayerImageDestination::File(name),format:Some(format),input:layer.image_source,job:None});
+    rt.host_mut().image_save=Some(LayerImageSave{encoding:None,layer:h.0,destination:LayerImageDestination::File(name),format:Some(format),input:layer.image_source,job:None});
     rt.request_suspend();Ok(Variant::Void)
 }
 
@@ -364,6 +364,7 @@ pub(crate) fn capture_bookmark_thumbnail(rt: &mut Rt, layer: ObjectHandle, jpeg:
     if !source.has_image { return Ok(Variant::Void); }
     let input = source.image_source.clone();
     rt.host_mut().image_save = Some(LayerImageSave {
+        encoding:None,
         layer: layer.0,
         destination: LayerImageDestination::Bookmark,
         format: Some(if jpeg { SaveFormat::Jpeg(quality) } else { SaveFormat::Png }),
@@ -374,6 +375,21 @@ pub(crate) fn capture_bookmark_thumbnail(rt: &mut Rt, layer: ObjectHandle, jpeg:
 }
 fn poll_save(rt:&mut Rt,host:&mut dyn HostServices,client:ClientId)->anyhow::Result<bool>{
     let Some(mut save)=rt.host_mut().image_save.take() else{return Ok(true)};
+    if let Some(task)=save.encoding.as_mut(){
+        let Some(bytes)=task.try_take()? else{
+            rt.host_mut().image_save=Some(save);
+            return Ok(false)
+        };
+        match save.destination {
+            LayerImageDestination::File(name) => {
+                let job=rt.host().storage().map_err(|e|anyhow::anyhow!("{e}"))?.begin_write(&name,bytes.into()).map_err(|e|anyhow::anyhow!("{e}"))?;
+                rt.host_mut().writes.push_back(job);
+            }
+            LayerImageDestination::ColorRegions(_) => unreachable!(),
+            LayerImageDestination::Bookmark => rt.set_resume_value(Variant::Octet(bytes)),
+        }
+        return Ok(true)
+    }
     if save.job.is_none(){
         save.job=Some(match save.input.take(){
             Some(input)=>rt.host().images.as_ref().ok_or_else(||anyhow::anyhow!("image service absent"))?.begin_process(input,std::sync::Arc::from(&b"[]"[..]))?,
@@ -399,24 +415,31 @@ fn poll_save(rt:&mut Rt,host:&mut dyn HostServices,client:ClientId)->anyhow::Res
                 rt.set_resume_value(Variant::Object(list));
                 return Ok(true)
             }
-            let bytes=match save.format.ok_or_else(||anyhow::anyhow!("missing layer encoder"))?{
-                SaveFormat::Bmp(depth)=>crysirror_image::bmp_encode::encode_bmp(width,height,&image.rgba(),depth)?,
-                SaveFormat::Draw(format,transform)=>crysirror_image::raster_save::encode(crysirror_image::ImageSurface{width,height,rgba:image.rgba().to_vec()},format,transform)?,
-                SaveFormat::WebP=>crysirror_image::encode_webp_lossless(&crysirror_image::ImageSurface{width,height,rgba:image.rgba().to_vec()})?,
-                SaveFormat::Gif=>crysirror_image::encode_gif(&crysirror_image::ImageSurface{width,height,rgba:image.rgba().to_vec()})?,
-                SaveFormat::Tiff=>crysirror_image::encode_tiff(&crysirror_image::ImageSurface{width,height,rgba:image.rgba().to_vec()})?,
-                SaveFormat::Png=>crysirror_image::encode_png(&crysirror_image::ImageSurface{width,height,rgba:image.rgba().to_vec()})?,
-                SaveFormat::Jpeg(quality)=>crysirror_image::encode_jpeg(&crysirror_image::ImageSurface{width,height,rgba:image.rgba().to_vec()},quality)?,
-            };
-            match save.destination {
-                LayerImageDestination::File(name) => {
-                    let job=rt.host().storage().map_err(|e|anyhow::anyhow!("{e}"))?.begin_write(&name,bytes.into()).map_err(|e|anyhow::anyhow!("{e}"))?;
-                    rt.host_mut().writes.push_back(job);
-                }
-                LayerImageDestination::ColorRegions(_) => unreachable!(),
-                LayerImageDestination::Bookmark => rt.set_resume_value(Variant::Octet(bytes)),
+            let format=save.format.ok_or_else(||anyhow::anyhow!("missing layer encoder"))?;
+            // A captured generation is immutable. Only the VM owner publishes
+            // the worker's bytes to the save overlay or the bookmark caller.
+            if rt.host().image_encoders.is_none(){
+                rt.host_mut().image_encoders=Some(crysirror_tasks::TaskPool::new("krkr.encode",1,1)?);
             }
-            Ok(true)
+            save.job=None;
+            save.encoding=Some(rt.host().image_encoders.as_ref().unwrap().spawn(move |cancel|{
+                cancel.check()?;
+                let surface=||crysirror_image::ImageSurface{width,height,rgba:image.rgba().to_vec()};
+                let bytes=match format{
+                    SaveFormat::Bmp(depth)=>crysirror_image::bmp_encode::encode_bmp(width,height,&image.rgba(),depth)?,
+                    SaveFormat::Draw(format,transform)=>crysirror_image::raster_save::encode(surface(),format,transform)?,
+                    SaveFormat::WebP(Some(options))=>crysirror_image::encode_webp_lossy(width,height,&image.rgba(),options)?,
+                    SaveFormat::WebP(None)=>crysirror_image::encode_webp_lossless(&surface())?,
+                    SaveFormat::Gif=>crysirror_image::encode_gif(&surface())?,
+                    SaveFormat::Tiff=>crysirror_image::encode_tiff(&surface())?,
+                    SaveFormat::Png=>crysirror_image::encode_png(&surface())?,
+                    SaveFormat::Jpeg(quality)=>crysirror_image::encode_jpeg(&surface(),quality)?,
+                };
+                cancel.check()?;
+                Ok(bytes)
+            })?);
+            rt.host_mut().image_save=Some(save);
+            Ok(false)
         }
     }
 }

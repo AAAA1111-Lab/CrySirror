@@ -94,3 +94,65 @@ pub(super) fn options(rt: &Rt, mime: &str, options: Option<ObjectHandle>) -> Res
     };
     Ok(SaveFormat::Draw(format, transform))
 }
+
+// uyjulian/krglhwebp 93a814e6, TVPSaveAsWebP reads the third argument
+// as WebPConfig metadata. The drawing preset starts at quality 100.
+pub(super) fn webp(rt: &Rt, meta: Option<ObjectHandle>) -> Result<SaveFormat> {
+    let mut config = crysirror_image::WebpLossyOptions::new(100.);
+    config.sns_strength = 25;
+    config.filter_sharpness = 6;
+    let mut lossless = false;
+    let mut filter = Some(6); // drawing strength 10 scaled from 100 to 63
+    let mut automatic = false;
+    if let Some(h) = meta {
+        for (key, value) in rt.object_members(h) {
+            let invalid = || TjsError::runtime(format!("invalid WebP option {key}"));
+            let byte = |max: u8| -> Result<u8> {
+                let n = u8::try_from(value.to_integer()?).map_err(|_| invalid())?;
+                if n > max {
+                    return Err(invalid());
+                }
+                Ok(n)
+            };
+            match key.as_str() {
+                "lossless" => lossless = byte(1)? != 0,
+                "quality" => {
+                    config.quality = value.to_real()? as f32;
+                    if !(0.0..=100.0).contains(&config.quality) {
+                        return Err(invalid());
+                    }
+                }
+                "method" => config.method = byte(6)?,
+                "target_size" => {
+                    let n = usize::try_from(value.to_integer()?).map_err(|_| invalid())?;
+                    config.target_size = (n != 0).then_some(n);
+                }
+                "target_PSNR" => {
+                    let n = value.to_real()? as f32;
+                    if !n.is_finite() || n < 0. {
+                        return Err(invalid());
+                    }
+                    config.target_psnr = (n != 0.).then_some(n);
+                }
+                "alpha_quality" => config.alpha_quality = byte(100)?,
+                "exact" => config.exact = byte(1)? != 0,
+                "segments" => {
+                    config.segments = byte(4)?;
+                    if config.segments == 0 {
+                        return Err(invalid());
+                    }
+                }
+                "sns_strength" => config.sns_strength = byte(100)?,
+                "filter_type" => config.simple_filter = byte(1)? == 0,
+                "filter_sharpness" => config.filter_sharpness = byte(7)?,
+                "filter_strength" => filter = Some(((u16::from(byte(100)?) * 63 + 50) / 100) as u8),
+                "autofilter" => automatic = byte(1)? != 0,
+                _ => (),
+            }
+        }
+    }
+    if !automatic {
+        config.filter_level = filter
+    }
+    Ok(SaveFormat::WebP((!lossless).then_some(config)))
+}

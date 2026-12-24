@@ -625,7 +625,30 @@ pub mod keyed_over;
 pub mod packed_lanes;
 pub mod byte_mask_patterns;
 
-/// Lossless WebP of an RGBA surface (the bundled encoder has no lossy mode).
+pub use webp_lossy::Config as WebpLossyOptions;
+
+/// Encode a VP8 keyframe and optional alpha plane from straight RGBA8.
+/// The caller owns the encoding task and its source generation.
+pub fn encode_webp_lossy(width: u32, height: u32, rgba: &[u8], options: WebpLossyOptions) -> Result<Vec<u8>> {
+    ensure!(rgba_len(width, height)? == rgba.len(), "WebP RGBA length mismatch");
+    ensure!(rgba.len() <= 64 << 20, "WebP encoding surface limit");
+    Ok(webp_lossy::Encoder::new(options).encode_rgba(width, height, rgba)?)
+}
+
+#[cfg(test)]
+#[test]
+fn lossy_webp_retains_alpha_on_odd_edges() -> Result<()> {
+    let rgba: Vec<u8> = (0..15u8).flat_map(|i| [44, 77, 99, i * 18]).collect();
+    let config = WebpLossyOptions::new(81.);
+    let data = encode_webp_lossy(3, 5, &rgba, config)?;
+    let decoded = image::load_from_memory_with_format(&data, image::ImageFormat::WebP)?.to_rgba8();
+    assert_eq!(decoded.dimensions(), (3, 5));
+    assert!(decoded.pixels().map(|p| p[3]).eq(rgba.iter().skip(3).step_by(4).copied()));
+    assert!(encode_webp_lossy(3, 6, &rgba, config).is_err());
+    Ok(())
+}
+
+/// Lossless WebP of an RGBA surface.
 pub fn encode_webp_lossless(surface: &ImageSurface) -> Result<Vec<u8>> {
     use image::ImageEncoder;
     surface.validate()?;

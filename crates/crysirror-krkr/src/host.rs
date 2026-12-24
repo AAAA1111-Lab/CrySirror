@@ -184,6 +184,7 @@ pub struct KrkrHost {
     pub(crate) piled_copy_completion: Option<[ObjectHandle; 4]>,
     pub(crate) bitmap_redraw_pending: bool,
     pub(crate) image_pair:Option<crate::image_api::PairPreparation>,
+    pub(crate) image_encoders:Option<crysirror_tasks::TaskPool>,
     pub(crate) image_save:Option<crate::image_api::LayerImageSave>,
     /// End publication caller ownership after ordered Canvas edits commit.
     /// Engine retained draws and frozen copies then own the resource lease.
@@ -375,6 +376,7 @@ impl KrkrHost {
             piled_copy_completion: None,
             bitmap_redraw_pending: false,
             image_pair:None,
+            image_encoders:None,
             image_save:None,
             retired_images: Vec::new(),
             draws:Default::default(),
