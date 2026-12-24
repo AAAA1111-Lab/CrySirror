@@ -7,8 +7,9 @@
 //! video.
 
 use crate::{
-    host::{Channel, Frame, Host, Session},
+    host::{Channel, Frame, Host, ProgramSession, Session},
     player::{HEIGHT, Input, Player, Store, WIDTH},
+    program::ProgramPlayer,
     resources::{Files, Game},
     text::Encoding,
     waf::Sound,
@@ -55,6 +56,11 @@ pub struct Config {
     /// Goes on past instructions of unknown meaning, and logs each kind once.
     #[serde(default)]
     pub lenient: bool,
+    /// Runs the program's own presentation ([`ProgramPlayer`]) for games whose program
+    /// routines are read (*Ever17*). The environment variable `CRYSIRROR_KID_NATIVE=1`
+    /// turns it on as well, while it does not yet cover the whole game.
+    #[serde(default)]
+    pub native: bool,
 }
 
 impl Config {
@@ -361,12 +367,94 @@ impl Host for Services<'_> {
     }
 }
 
+/// The semantic player or the program's own presentation.
+enum Running {
+    Player(Session<Game>),
+    Program(ProgramSession<Game>),
+}
+
+impl Running {
+    fn missing(&self) -> &[String] {
+        match self {
+            Self::Player(session) => &session.missing,
+            Self::Program(session) => &session.missing,
+        }
+    }
+
+    fn left_out(&self) -> Box<dyn Iterator<Item = &String> + '_> {
+        match self {
+            Self::Player(session) => Box::new(session.player.machine.left_out.keys()),
+            Self::Program(session) => {
+                Box::new((session.player.machine.left_out.keys()).chain(session.player.left_out()))
+            }
+        }
+    }
+
+    fn profile(&self) -> &'static str {
+        match self {
+            Self::Player(session) => session.player.machine.profile.name,
+            Self::Program(session) => session.player.machine.profile.name,
+        }
+    }
+}
+
+/// The program's button bits (`0x42eec0` with the tables at `0x453c40` and `0x453d40`)
+/// from the host's buttons. Keys the host does not report (X, the numeric pad, F6 to
+/// F8 as menu keys aside) leave their bits to the others of the same entry.
+pub fn program_keys(down: u64) -> u32 {
+    const TABLE: [(u32, u64); 26] = [
+        (0, key::LEFT),
+        (1, key::RIGHT),
+        (2, key::UP),
+        (3, key::DOWN),
+        (4, key::ENTER | key::MOUSE_LEFT | key::KEY_Z),
+        (5, key::SPACE | key::MOUSE_RIGHT | key::ESCAPE),
+        (6, key::CTRL),
+        (7, key::MOUSE_LEFT),
+        (8, key::MOUSE_LEFT | key::ENTER | key::KEY_Z),
+        (9, key::MOUSE_RIGHT | key::SPACE | key::ESCAPE),
+        (10, key::F2),
+        (11, key::F3),
+        (12, key::PAGE_UP | key::WHEEL_UP),
+        (13, key::PAGE_DOWN | key::WHEEL_DOWN),
+        (14, key::HOME),
+        (15, key::END),
+        (16, key::MOUSE_MIDDLE | key::PAGE_UP | key::PAGE_DOWN),
+        (17, key::MOUSE_MIDDLE),
+        (18, key::MOUSE_RIGHT | key::SPACE),
+        (19, key::F6),
+        (20, key::F7),
+        (21, key::F8),
+        (22, key::ENTER | key::SPACE | key::KEY_Z),
+        (23, key::ESCAPE),
+        (24, key::SPACE | key::KEY_Z),
+        (26, key::KEY_C),
+    ];
+    let mut bits = 0;
+    for (bit, buttons) in TABLE {
+        if down & buttons != 0 {
+            bits |= 1 << bit;
+        }
+    }
+    for (bit, buttons) in [
+        (28, key::SHIFT | key::WHEEL_UP),
+        (29, key::WHEEL_DOWN),
+        (30, key::KEY_N),
+        (31, key::KEY_B),
+    ] {
+        if down & buttons != 0 {
+            bits |= 1 << bit;
+        }
+    }
+    bits
+}
+
 pub struct KidVm {
     client: ClientId,
     config: Config,
     /// For the scripts' random numbers.
     seed: Option<Box<dyn SessionSeedQuery>>,
-    session: Option<Session<Game>>,
+    session: Option<Running>,
     output: Output,
     pointer: Option<[i32; 2]>,
     /// Whether the key for skipping is down.
@@ -399,7 +487,7 @@ impl KidVm {
     }
 
     /// Nothing while the seed is not ready.
-    fn boot(&mut self, host: &mut dyn HostServices) -> Result<Option<Session<Game>>> {
+    fn boot(&mut self, host: &mut dyn HostServices) -> Result<Option<Running>> {
         if self.seed.is_none() {
             let source = SessionSeedSource::Os { words: 2 };
             self.seed = Some(host.begin_session_seed(self.client, source)?);
@@ -420,11 +508,18 @@ impl KidVm {
         let game = Game::open(Box::new(assets.clone()))?;
         self.output.assets = Some(assets);
         let profile = game.profile;
+        let native = self.config.native
+            || std::env::var_os("CRYSIRROR_KID_NATIVE").is_some_and(|value| value == "1");
+        if native && !profile.program.is_empty() {
+            let mut player = ProgramPlayer::new(profile, game, seed)?;
+            player.machine.encoding = self.config.encoding;
+            return Ok(Some(Running::Program(ProgramSession::new(player, FIRST))));
+        }
         let mut player = Player::new(profile, game, Box::new(Saves(storage)), seed)?;
         player.machine.encoding = self.config.encoding;
         player.machine.lenient = self.config.lenient;
         let font = self.config.font.clone();
-        Ok(Some(Session::new(player, font, FIRST)))
+        Ok(Some(Running::Player(Session::new(player, font, FIRST))))
     }
 
     fn inputs(&mut self, input: &InputFrame, skipping: bool) -> Vec<Input> {
@@ -470,15 +565,27 @@ impl KidVm {
                 None => return Ok(VmYield::WaitForInput),
             },
         };
-        let inputs = self.inputs(&input, session.player.skip);
+        let inputs = match &session {
+            Running::Player(session) => self.inputs(&input, session.player.skip),
+            Running::Program(_) => Vec::new(),
+        };
         let mut services = Services {
             host,
             client: self.client,
             output: &mut self.output,
         };
-        let frame = services
-            .poll()
-            .and_then(|()| session.frame(&mut services, &inputs));
+        let frame = match &mut session {
+            Running::Player(session) => services
+                .poll()
+                .and_then(|()| session.frame(&mut services, &inputs)),
+            Running::Program(session) => {
+                let keys = program_keys(input.buttons_down | input.buttons_pressed);
+                let mouse = [input.pointer_x, input.pointer_y];
+                services
+                    .poll()
+                    .and_then(|()| session.frame(&mut services, keys, Some(mouse)))
+            }
+        };
         self.session = Some(session);
         self.log();
         Ok(match frame? {
@@ -494,8 +601,8 @@ impl KidVm {
     /// What could not be played or was not understood so far.
     pub fn problems(&self) -> impl Iterator<Item = &String> {
         let session = self.session.iter();
-        let missing = session.clone().flat_map(|session| &session.missing);
-        let left_out = session.flat_map(|session| session.player.machine.left_out.keys());
+        let missing = session.clone().flat_map(|session| session.missing());
+        let left_out = session.flat_map(|session| session.left_out());
         missing.chain(&self.output.broken).chain(left_out)
     }
 
@@ -545,11 +652,10 @@ impl VmAdapter for KidVm {
     }
 
     fn diagnostics(&self) -> Vec<u8> {
-        let player = self.session.as_ref().map(|session| &session.player);
         let value = json!({
             "adapter": ENGINE_ID,
             "mode": "adopt",
-            "profile": player.map(|player| player.machine.profile.name),
+            "profile": self.session.as_ref().map(Running::profile),
             "lenient": self.config.lenient,
             "problems": self.problems().collect::<Vec<_>>(),
             "error": self.error,

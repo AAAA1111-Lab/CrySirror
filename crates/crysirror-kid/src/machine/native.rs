@@ -383,6 +383,22 @@ impl Figure {
 }
 
 /// The program's own state that the routines keep outside the variables.
+
+/// What `0x40e970` keeps between frames; not part of saves.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct Keys {
+    /// `dword_456630`: buttons pressed now or repeating, every fifth frame after four.
+    pub repeat: u32,
+    /// `dword_459d04`, `dword_45a304`, `dword_45a308`: what repeats and its counters.
+    repeating: u32,
+    first: u32,
+    next: u32,
+    /// `Text+88`: where the mouse last was.
+    mouse: Option<[i32; 2]>,
+    /// `dword_45a1cc`: holding the skip button does not skip.
+    no_hold_skip: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Program {
     /// `dword_459d28`, `dword_459d2c`: the surfaces of the background and the one
@@ -645,7 +661,8 @@ impl Machine {
         Ok(())
     }
 
-    /// `0x42c680`: a rectangle of a background picture becomes a surface of its size.
+    /// `0x42c680`: a background picture; of a plain 24-bit one the rectangle is
+    /// stretched over an 800x600 surface, others load whole.
     fn load_part(
         &mut self,
         id: i32,
@@ -653,11 +670,17 @@ impl Machine {
         rect: [i32; 4],
         scripts: &dyn Scripts,
     ) -> Result<()> {
-        scripts
-            .picture_size(1, file)
+        let data = scripts
+            .picture_file(1, file)
             .with_context(|| format!("KID picture {file} of archive 1"))?;
+        let header = crate::prt::header(&data)?;
+        let size = if header.bits == 8 || header.placed.is_some() {
+            [header.width as i32, header.height as i32]
+        } else {
+            [800, 600]
+        };
         let native = &mut self.state.native;
-        native.surfaces.insert(id, Surface::new(rect[2], rect[3]));
+        native.surfaces.insert(id, Surface::new(size[0], size[1]));
         native.sources.remove(&id);
         let name = file.to_owned();
         self.events
@@ -1335,6 +1358,98 @@ impl Machine {
         Ok(None)
     }
 
+    /// What the program's frame does with the buttons before the threads run
+    /// (`0x40de50` up to `0x40e970`, then `0x40e970`): `keys` are the held buttons as
+    /// `0x42eec0` puts them together (the table at `0x453c40` in the low half, the one
+    /// at `0x453d40` in the high half, the wheel as `0x10001000` and `0x20002000`),
+    /// `mouse` the pointer on the screen. Call it once a frame while the window is
+    /// active.
+    ///
+    /// `dword_7c68b0` and its counter, which a held confirm button sets, are not
+    /// ported; neither are the frame's own shortcuts after `0x40e970` (`0x430780` and
+    /// the keys of bits 16 to 21).
+    pub fn input_frame(&mut self, keys: u32, mouse: Option<[i32; 2]>) {
+        // `0x412fb0`: the text in front was read, or there is none.
+        let read = self.state.talk.is_none() || self.page_was_read();
+        if self.var(var::SETTINGS) & 1 == 0 && !read {
+            self.state.native.program.voices_off = false;
+            self.set_var(var::AUTO, 0);
+        }
+        let new = keys & !self.held;
+        self.held = keys;
+        let held = &mut self.keys;
+        if new != 0 {
+            (held.repeat, held.repeating) = (new, new);
+            (held.first, held.next) = (0, 0);
+        } else if keys & held.repeating != 0 {
+            let again = keys & held.repeating;
+            held.repeating &= keys;
+            held.repeat = 0;
+            if held.first < 4 {
+                held.first += 1;
+            } else if held.next < 4 {
+                held.next += 1;
+            } else {
+                held.next = 0;
+                held.repeat = again;
+            }
+        } else {
+            *held = Keys {
+                mouse: held.mouse,
+                no_hold_skip: held.no_hold_skip,
+                ..Keys::default()
+            };
+        }
+        self.buttons = new;
+        if keys & 0xf != 0 {
+            self.pointer = [2000, 2000];
+        } else if let Some(mouse) = mouse
+            && held.mouse != Some(mouse)
+        {
+            held.mouse = Some(mouse);
+            self.pointer = mouse;
+        }
+        let mut hold_skip = !self.keys.no_hold_skip && keys & 0x40 != 0;
+        self.state.native.program.voices_off = hold_skip;
+        if self.var(80) != 0 {
+            hold_skip = false;
+            self.state.native.program.voices_off = false;
+        }
+        self.set_var(var::SKIP, i32::from(hold_skip));
+        self.set_var(var::FAST, i32::from(hold_skip));
+        self.set_var(304, 0);
+        if new & 0x20 != 0 && self.var(var::AUTO) != 0 {
+            self.set_var(var::AUTO, 0);
+            self.set_var(var::SKIP, 0);
+        }
+        if self.var(43) == 0 && self.var(80) == 0 && new & 0x800 != 0 {
+            self.set_var(var::FAST, 1);
+            self.set_var(var::AUTO, self.var(var::AUTO) ^ 1);
+        }
+        if self.var(var::SETTINGS) & 1 != 0 || read {
+            if self.var(var::AUTO) != 0 {
+                if new & 0x200 != 0 {
+                    self.set_var(var::AUTO, 0);
+                } else {
+                    self.state.native.program.voices_off = true;
+                    self.set_var(var::FAST, 1);
+                    self.set_var(var::SKIP, 1);
+                }
+            }
+        } else {
+            self.state.native.program.voices_off = false;
+            self.set_var(var::AUTO, 0);
+        }
+        if self.var(1054) == 0 {
+            self.set_var(var::AUTO, 0);
+            self.state.native.program.voices_off = false;
+            self.set_var(var::SKIP, 0);
+        }
+        if !self.flag(0x200) {
+            self.set_var(var::FAST, 1);
+        }
+    }
+
     /// `0x40de50`, each tick: the sound and voice fades run out and stop the channel.
     pub(super) fn program_tick(&mut self) {
         let program = &mut self.state.native.program;
@@ -1356,6 +1471,7 @@ impl Machine {
 
     /// `0x41d170`
     fn reset(&mut self) {
+        self.keys.no_hold_skip = false;
         self.state.memory[1200..1700].fill(0);
         self.state.memory[522..530].fill(100);
         self.state.memory[503..516].fill(0);
@@ -2516,6 +2632,7 @@ impl Machine {
                 }
             }
             6 => {
+                self.keys.no_hold_skip = true;
                 self.set_var(var::AUTO, 0);
                 self.set_var(var::SKIP, 0);
                 self.state.native.program.voices_off = false;

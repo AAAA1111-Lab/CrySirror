@@ -7,11 +7,16 @@
 //!
 //! `kid_inspect report GAME_DIR` prints which instructions and numbers the scripts of a
 //! game use that are not understood yet, and none of its text.
+//!
+//! `kid_inspect frames GAME_DIR COUNT OUT.ppm` runs the program's own presentation for
+//! that many frames without input, movies left out, and writes the last screen.
 use anyhow::{Context, Result, ensure};
 use crysirror_kid::{
     adx, afs, bip, code, cps, lnd, lnk, lzss,
     machine::{Event, Machine, Scripts, Stop},
+    player::Request,
     profile::{EVER17, NEVER7, Profile},
+    program::ProgramPlayer,
     prt, r11,
     resources::{Folder, Game},
     scr::Script,
@@ -242,8 +247,38 @@ fn report(folder: &Path) -> Result<()> {
     Ok(())
 }
 
+/// The program's screen after some frames.
+fn frames(folder: &Path, count: u32, out: &Path) -> Result<()> {
+    let game = Game::open(Box::new(Folder::open(folder)?))?;
+    let profile = game.profile;
+    let mut player = ProgramPlayer::new(profile, game, 1)?;
+    for frame in 0..count {
+        player.frame(0, None)?;
+        for request in player.take_requests() {
+            if let Request::Movie(name) = request {
+                println!("frame {frame}: movie {name}");
+                player.movie_done();
+            }
+        }
+    }
+    println!("at the end: {}", player.machine.position());
+    for problem in player.left_out() {
+        println!("  {problem}");
+    }
+    let rgba = player.take_picture().unwrap_or_default();
+    fs::write(out, ppm(800, 600, &rgba))?;
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let mut args = std::env::args_os().skip(1).peekable();
+    if args.next_if(|arg| arg == "frames").is_some() {
+        let usage = "usage: kid_inspect frames GAME_DIR COUNT OUT.ppm";
+        let folder = args.next().context(usage)?;
+        let count = args.next().context(usage)?.to_string_lossy().parse()?;
+        let out = args.next().context(usage)?;
+        return frames(Path::new(&folder), count, Path::new(&out));
+    }
     if args.next_if(|arg| arg == "report").is_some() {
         let folder = args.next().context("usage: kid_inspect report GAME_DIR")?;
         return report(Path::new(&folder));

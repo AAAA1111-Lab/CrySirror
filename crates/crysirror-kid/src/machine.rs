@@ -49,16 +49,27 @@ pub trait Scripts {
     /// Reads a scenario file by the name scripts use, without extension.
     fn script(&self, name: &str) -> Result<Vec<u8>>;
 
-    /// Width and height of a picture in one of the program's archives, by its number
-    /// there (see [`SurfaceOp::Load`]).
-    fn picture_size(&self, archive: i32, name: &str) -> Result<[u32; 2]> {
+    /// The `PRT` file of a picture in one of the program's archives, by its number there
+    /// (see [`SurfaceOp::Load`]).
+    fn picture_file(&self, archive: i32, name: &str) -> Result<Vec<u8>> {
         bail!("no pictures of archive {archive} for {name}")
+    }
+
+    /// Width and height of the surface that a picture loads into.
+    fn picture_size(&self, archive: i32, name: &str) -> Result<[u32; 2]> {
+        let header = crate::prt::header(&self.picture_file(archive, name)?)?;
+        Ok([header.width, header.height])
     }
 
     /// A pixel of a picture as the program keeps it, `0xAARRGGBB`; hit tests of
     /// *Ever17*'s title menu read them (`0x42ce00`).
     fn picture_pixel(&self, archive: i32, name: &str, x: u32, y: u32) -> Result<u32> {
-        bail!("no pixel {x}, {y} of {name} in archive {archive}")
+        let picture = crate::prt::words(&self.picture_file(archive, name)?, true)?;
+        ensure!(
+            x < picture.width && y < picture.height,
+            "KID pixel {x}, {y} is outside {name}"
+        );
+        Ok(picture.pixels[(y * picture.width + x) as usize])
     }
 }
 
@@ -232,6 +243,9 @@ struct State {
     guessed: Option<Vec<String>>,
     /// Copy of [`Machine::pressed`] for the input operators.
     pressed: bool,
+    /// What the input operators read when the machine runs the program: the buttons
+    /// pressed this frame, those held, and the pointer as `x + (y << 16)`.
+    keys: Option<[i32; 3]>,
     native: Native,
 }
 
@@ -274,6 +288,7 @@ pub struct Machine {
     pub held: u32,
     /// Whether the sound, voice and music channels play.
     pub playing: [bool; 3],
+    keys: native::Keys,
 }
 
 impl Thread {
@@ -420,6 +435,15 @@ impl Memory for State {
     }
 
     fn input(&mut self, op: u8) -> Result<i32> {
+        // The expression reader's operators `2f` to `32` (`0x4018a0`).
+        if let Some([pressed, held, pointer]) = self.keys {
+            return Ok(match op {
+                0x2f => pressed,
+                0x30 => held,
+                0x31 => pointer,
+                _ => 0,
+            });
+        }
         Ok(match op {
             // Bits 4 and 8 are the confirm buttons (Enter, left button, Z) of the
             // tables at `0x453c40`; the player reports only that something was pressed.
@@ -579,6 +603,7 @@ impl Machine {
                 scene,
                 guessed: None,
                 pressed: false,
+                keys: None,
                 native: Native::default(),
             },
             events: Vec::new(),
@@ -589,6 +614,7 @@ impl Machine {
             buttons: 0,
             held: 0,
             playing: [false; 3],
+            keys: native::Keys::default(),
         })
     }
 
@@ -697,6 +723,7 @@ impl Machine {
     pub fn run(&mut self, scripts: &dyn Scripts, budget: usize) -> Result<Stop> {
         self.state.run.wait = 0;
         self.state.pressed = self.pressed;
+        self.state.keys = self.program_keys();
         let stop = self.steps(scripts, budget);
         self.pressed = false;
         self.state.pressed = false;
@@ -758,6 +785,13 @@ impl Machine {
         Some(std::mem::take(&mut state.run.wait))
     }
 
+    fn program_keys(&self) -> Option<[i32; 3]> {
+        let [x, y] = self.pointer;
+        let pointer = x.wrapping_add(y << 16);
+        self.program
+            .then_some([self.buttons as i32, self.held as i32, pointer])
+    }
+
     /// Whether there are threads behind the front, or a second program in front.
     pub fn has_threads(&self) -> bool {
         !self.state.others.is_empty() || self.state.run.flags() & flag::SECOND != 0
@@ -782,6 +816,7 @@ impl Machine {
     /// while the front waits, but not during a movie.
     pub fn tick(&mut self, scripts: &dyn Scripts) -> Result<bool> {
         let front = self.state.front;
+        self.state.keys = self.program_keys();
         self.state.run.wait = self.state.run.wait.saturating_sub(1).max(0);
         self.state.guessed = self.lenient.then(Vec::new);
         // `0x429960` frees them, `0x429a40` orders the rest by variable 4.
@@ -1768,6 +1803,7 @@ impl Machine {
             scene,
             guessed: None,
             pressed: false,
+            keys: None,
             native,
         };
         self.pending = None;

@@ -16,7 +16,7 @@ use crysirror_core::{
     vm::{VmAdapter, VmYield},
 };
 use crysirror_kid::{
-    adapter::{Config, KidVm},
+    adapter::{Config, KidVm, program_keys},
     text::Encoding,
 };
 use std::{
@@ -441,6 +441,7 @@ impl Desk {
             font: "default".into(),
             encoding: Encoding::Japanese,
             lenient: true,
+            native: false,
         };
         let vm = KidVm::new(CLIENT, config).unwrap();
         Self { host, vm }
@@ -638,4 +639,16 @@ fn a_sound_that_the_host_cannot_prepare_is_an_error() {
 fn a_folder_without_the_game_is_an_error() {
     let mut desk = Desk::new(Computer::default());
     assert!(desk.press(0).is_err());
+}
+
+#[test]
+fn buttons_take_the_program_bits() {
+    assert_eq!(program_keys(0), 0);
+    // Enter is in the entries of bits 4, 8 and 22, the left button in 4, 7 and 8.
+    assert_eq!(program_keys(buttons::ENTER), 1 << 4 | 1 << 8 | 1 << 22);
+    assert_eq!(program_keys(buttons::MOUSE_LEFT), 1 << 4 | 1 << 7 | 1 << 8);
+    assert_eq!(program_keys(buttons::UP | buttons::CTRL), 1 << 2 | 1 << 6);
+    // The wheel adds `0x10001000` and `0x20002000`.
+    assert_eq!(program_keys(buttons::WHEEL_UP), 0x1000_1000);
+    assert_eq!(program_keys(buttons::WHEEL_DOWN), 0x2000_2000);
 }

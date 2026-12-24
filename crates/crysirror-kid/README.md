@@ -26,6 +26,9 @@ crysirror run ever17.json
 Keys: click, Enter or Space to go on; right click or Esc for the menu; Ctrl skips; F1 is
 automatic mode; F2 hides the text box; wheel and arrows move in menus.
 
+`CRYSIRROR_KID_NATIVE=1` (or `native` in the client config) runs *Ever17* with its own
+program's presentation instead, which so far reaches the original title screen.
+
 ## Boundary
 
 This crate owns the script machine, the profiles, the menus and the save format.
@@ -35,7 +38,7 @@ CrySirror owns everything else, through `src/adapter.rs`:
 |---|---|
 | Archives | `ClientStorage::open_read`, read in parts from the asset mount; nothing is unpacked or mounted |
 | Saves | `kid/*.kid` in the save mount, `write_atomic` |
-| Picture | `upload_rgba` and retained layers, 800x600; a blended picture is one `snapshot` layer |
+| Picture | `upload_rgba` and retained layers, 800x600; a blended picture is one `snapshot` layer; the program's presentation uploads its whole screen as one picture |
 | Text | `glyph_run` layers on a half-width grid, `text_measurement` |
 | Sound | `PlayResident` on channels 0 (music), 1 (repeating), 2 (sound), 4 (voice), each on its bus |
 | Movies | `media_reader`; the files' first byte is given as 0, then they are MPEG-1 |
@@ -50,7 +53,7 @@ Framework snapshots are not implemented and are refused, as in other `adopt` ada
 | Feature | State | What is missing, and what it needs |
 |---|---|---|
 | Archives, images, sound (`LNK`, `CPS`/`PRT`, `WAF`) | done | a check on an owned game |
-| Scenario files, conversations, expressions | done | operators `2f` to `32` (buttons pressed, buttons held, pointer, zero) see only the confirm buttons |
+| Scenario files, conversations, expressions | done | operators `2f` to `32` (buttons pressed, buttons held, pointer, zero) see only the confirm buttons in the semantic player; the program's presentation gives them the program's own words (`0x40e970`) |
 | Instruction lengths | done for all scripts but two, by e17p's account | `system.scr` and `startup.scr`: these two files |
 | Instruction meanings | partial: 66 of 96 for *Ever17*, 24 of 68 for *Never7* | for *Ever17*: groups `01` and `10` and four of `00` (restart, timer, backing up groups), read from the handlers of its program; *Never7*: no source |
 | *Ever17*'s own start (`Machine::program`, group `10` table `0x44ccb0`) | partial: all 72 handlers routed; `startup.scr` runs strictly to the title menu loop | ported from the handlers: backgrounds, fills, scrolls, zooms, characters and their slots, text box opening and closing, music, sounds, voices and their fades, effects 0 to 47 but 38 and 39, the calendar, the clock, the title menu, movies, flashes. Not ported, each stops with its address: text log (`10-25`), text box and saved games (`10-26`), choices (`10-1a` to `10-1c`), extras (`10-29`), credits (`10-2d`), the screens of `10-2e` but 200 and 201, `10-2b` 0 to 2, effects 38, 39, 48, 49, `10-3d`, `10-3f 1` |
@@ -66,7 +69,8 @@ Framework snapshots are not implemented and are refused, as in other `adopt` ada
 | Music, sound effects, repeating sounds, voices | done for *Ever17* | music of *Never7*: no source knows its instruction |
 | Movies | done through the shared media path | a check on an owned game |
 | What outlives a playthrough (seen endings of *Ever17*) | done | |
-| Title, saving, settings, album | done, own look | the original screens are drawn by `system.scr` and `startup.scr` through the program's start; their routines in `10-26` and `10-2e` and the drawing of surfaces are not ported |
+| Title, saving, settings, album | done, own look | the original screens are drawn by `system.scr` and `startup.scr` through the program's start; their routines in `10-26` and `10-2e` are not ported |
+| *Ever17*'s own presentation (`ProgramPlayer`, `src/compose.rs`) | partial: the original title screen; opt-in with the adapter's `native` setting or `CRYSIRROR_KID_NATIVE=1` until title, story and menus run | surfaces with the program's picture loading (alpha 0 without a plane, placed pictures, tints, stretched views), the mask routines on surface 67 and its kept copy, every draw mode of `0x4282e0` with the shared kernels `crysirror_image::packed_lanes` and `byte_mask_patterns` (the MMX results), the program's button words (`0x40e970`, `0x42eec0`). Missing: the text of `0x410e00` and `0x410e70`, the frame's shortcuts, the routines listed above; the screen is redrawn whole every frame instead of by changed tiles |
 | Saves | own format | original format: a save file from an owned game |
 | Adapter, registration, game detection | done; tested with constructed files | a run in the player, with a picture |
 

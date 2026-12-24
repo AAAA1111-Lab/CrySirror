@@ -36,8 +36,9 @@ pub mod field {
     pub const PICTURE: i32 = 35;
     pub const PARAMETER: i32 = 36;
     pub const SECOND_PARAMETER: i32 = 37;
-    /// Opacity from 0 to 256 when [`super::flag::ALPHA`] is set.
-    pub const ALPHA: i32 = 38;
+    /// The colour key when [`super::flag::KEYED`] is set: source words equal to it
+    /// (alpha byte included) are left out.
+    pub const KEY: i32 = 38;
     pub const THIRD_PARAMETER: i32 = 39;
 }
 
@@ -58,16 +59,22 @@ pub mod flag {
     /// Drawn over the whole screen width from the top.
     pub const SCREEN: u32 = 0x0080_0000;
     pub const DIRTY: u32 = 0x0040_0000;
-    pub const SCALED: u32 = 0x0008_0000;
-    pub const BLEND_TWO: u32 = 0x0004_0000;
-    pub const ALPHA: u32 = 0x0002_0000;
+    /// Mixed with the same rectangle of surface `field 39 >> 16` by field 36.
+    pub const PAIRED: u32 = 0x0008_0000;
+    /// Mixed toward the colour in field 37 by field 36.
+    pub const TOWARD: u32 = 0x0004_0000;
+    /// Field 38 is a colour key.
+    pub const KEYED: u32 = 0x0002_0000;
+    /// Mixed with the screen by field 36, 0 to 256.
     pub const BLEND: u32 = 0x0001_0000;
-    pub const COPY: u32 = 0x0000_8000;
-    pub const DARKEN: u32 = 0x0000_4000;
+    /// Laid over by its own alpha.
+    pub const ALPHA: u32 = 0x0000_8000;
+    /// Laid over by its own alpha scaled by field 36.
+    pub const FADED: u32 = 0x0000_4000;
     /// Through the mask of surface 67.
     pub const MASKED: u32 = 0x0000_2000;
-    /// Clipped to the screen as a whole.
-    pub const CLIPPED: u32 = 0x0000_1000;
+    /// Row by row, faded by the row table of the mask routines.
+    pub const ROWS: u32 = 0x0000_1000;
 }
 
 /// How a surface is cut into the cells that [`field::PICTURE`] counts.
@@ -192,10 +199,13 @@ pub enum SurfaceOp {
         from: u32,
         to: u32,
     },
-    /// `0x42e1a0` after the kept mask is restored.
+    /// `0x42e1a0` after the kept mask is restored. `randoms` are the 600 pairs of
+    /// numbers below 100 and 1024 that kinds 2 and 3 take from the program's random
+    /// numbers when `second` is `0xffff`, and empty otherwise.
     MaskStep {
         first: i32,
         second: i32,
+        randoms: Vec<(u32, u32)>,
     },
     /// `0x42e5c0`
     MaskSweep(i32),
@@ -213,8 +223,9 @@ pub enum SurfaceOp {
         name: String,
         tint: u32,
     },
-    /// `0x42c680`: the rectangle `x, y, width, height` of a background picture
-    /// (archive 1) becomes the whole surface.
+    /// `0x42c680`: a background picture (archive 1). Of a plain 24-bit one the
+    /// rectangle `x, y, width, height` is stretched over an 800x600 surface; others
+    /// load whole, as [`SurfaceOp::Load`] does.
     LoadPart {
         id: i32,
         name: String,
@@ -253,7 +264,8 @@ pub struct Sprite {
     pub at: [i32; 2],
     /// [`field::FLAGS`].
     pub flags: u32,
-    pub alpha: i32,
+    /// [`field::KEY`]
+    pub key: i32,
     pub parameter: i32,
     pub second_parameter: i32,
     pub third_parameter: i32,

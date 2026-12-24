@@ -5,10 +5,12 @@
 
 use crate::{
     layers::{self, Uploaded},
-    player::{Asset, Draw, FONT, Input, Library, Player, Request, Source},
+    player::{Asset, Draw, FONT, HEIGHT, Input, Library, Player, Request, Source, WIDTH},
+    program::ProgramPlayer,
     waf::Sound,
 };
 use anyhow::{Context, Result};
+use serde_json::json;
 use std::collections::BTreeMap;
 
 /// Sound channels, in the order other engine crates use.
@@ -64,7 +66,7 @@ pub struct Session<L> {
     ascent: Option<f32>,
     /// The last operations, to leave out frames that change nothing.
     submitted: Vec<u8>,
-    track: Option<i32>,
+    output: Output,
     movie: bool,
     /// Sounds and movies that could not be played, for the log.
     pub missing: Vec<String>,
@@ -81,7 +83,7 @@ impl<L: Library> Session<L> {
             uploaded: BTreeMap::new(),
             ascent: None,
             submitted: Vec::new(),
-            track: None,
+            output: Output::default(),
             movie: false,
             missing: Vec::new(),
         }
@@ -105,7 +107,9 @@ impl<L: Library> Session<L> {
         self.player.voice_playing = host.playing(Channel::Voice)?;
         self.player.update(host.now_ms(), inputs)?;
         for request in self.player.take_requests() {
-            if !self.request(host, request)? {
+            let go_on = self.request(host, request)?;
+            self.missing.append(&mut self.output.missing);
+            if !go_on {
                 return Ok(Frame::Quit);
             }
         }
@@ -119,73 +123,17 @@ impl<L: Library> Session<L> {
 
     /// False to leave.
     fn request(&mut self, host: &mut dyn Host, request: Request) -> Result<bool> {
-        match request {
-            Request::Music { track, gain } if self.track == Some(track) => {
-                host.gain(Channel::Music, gain)?;
-            }
-            Request::Music { track, gain } => {
-                self.track = Some(track);
-                self.play(host, Channel::Music, Source::Music(track), gain, true)?;
-            }
-            Request::StopMusic => {
-                self.track = None;
-                host.stop(Channel::Music)?;
-            }
-            Request::Sound {
-                name,
-                gain,
-                looping,
-            } => {
-                let channel = if looping {
-                    Channel::Ambience
-                } else {
-                    Channel::Sound
-                };
-                self.play(host, channel, Source::Sound(name), gain, looping)?;
-            }
-            Request::StopSound => {
-                host.stop(Channel::Sound)?;
-                host.stop(Channel::Ambience)?;
-            }
-            Request::Voice { name, gain } => {
-                self.play(host, Channel::Voice, Source::Voice(name), gain, false)?;
-            }
-            Request::StopVoice => host.stop(Channel::Voice)?,
-            Request::Movie(name) => {
-                self.movie = match self.player.library.movie(&name)? {
-                    Some(file) => host.movie(&file)?,
-                    None => false,
-                };
-                if !self.movie {
-                    self.missing.push(format!("movie {name}"));
+        match self.output.request(host, &self.player.library, request)? {
+            Handled::Done => {}
+            Handled::Movie(started) => {
+                self.movie = started;
+                if !started {
                     self.player.movie_done();
                 }
             }
-            Request::Quit => return Ok(false),
+            Handled::Quit => return Ok(false),
         }
         Ok(true)
-    }
-
-    fn play(
-        &mut self,
-        host: &mut dyn Host,
-        channel: Channel,
-        source: Source,
-        gain: f32,
-        looping: bool,
-    ) -> Result<()> {
-        // A sound that is not there must not end the story.
-        match self.player.library.sound(&source) {
-            Ok(Some(sound)) => host.play(channel, &sound, gain, looping),
-            Ok(None) => {
-                self.missing.push(format!("{source:?}"));
-                host.stop(channel)
-            }
-            Err(error) => {
-                self.missing.push(format!("{source:?}: {error:#}"));
-                host.stop(channel)
-            }
-        }
     }
 
     fn show(&mut self, host: &mut dyn Host) -> Result<()> {
@@ -233,5 +181,198 @@ impl<L: Library> Session<L> {
             keep
         });
         unused.iter().try_for_each(|path| host.release(path))
+    }
+}
+
+/// What a request came to.
+enum Handled {
+    Done,
+    /// Whether the movie started.
+    Movie(bool),
+    Quit,
+}
+
+/// Sound and movie requests on a host.
+#[derive(Default)]
+struct Output {
+    track: Option<i32>,
+    missing: Vec<String>,
+}
+
+impl Output {
+    fn request(
+        &mut self,
+        host: &mut dyn Host,
+        library: &impl Library,
+        request: Request,
+    ) -> Result<Handled> {
+        match request {
+            Request::Music { track, gain } if self.track == Some(track) => {
+                host.gain(Channel::Music, gain)?;
+            }
+            Request::Music { track, gain } => {
+                self.track = Some(track);
+                self.play(
+                    host,
+                    library,
+                    Channel::Music,
+                    Source::Music(track),
+                    gain,
+                    true,
+                )?;
+            }
+            Request::StopMusic => {
+                self.track = None;
+                host.stop(Channel::Music)?;
+            }
+            Request::Sound {
+                name,
+                gain,
+                looping,
+            } => {
+                let channel = if looping {
+                    Channel::Ambience
+                } else {
+                    Channel::Sound
+                };
+                self.play(host, library, channel, Source::Sound(name), gain, looping)?;
+            }
+            Request::StopSound => {
+                host.stop(Channel::Sound)?;
+                host.stop(Channel::Ambience)?;
+            }
+            Request::Voice { name, gain } => {
+                self.play(
+                    host,
+                    library,
+                    Channel::Voice,
+                    Source::Voice(name),
+                    gain,
+                    false,
+                )?;
+            }
+            Request::StopVoice => host.stop(Channel::Voice)?,
+            Request::Movie(name) => {
+                let started = match library.movie(&name)? {
+                    Some(file) => host.movie(&file)?,
+                    None => false,
+                };
+                if !started {
+                    self.missing.push(format!("movie {name}"));
+                }
+                return Ok(Handled::Movie(started));
+            }
+            Request::Quit => return Ok(Handled::Quit),
+        }
+        Ok(Handled::Done)
+    }
+
+    fn play(
+        &mut self,
+        host: &mut dyn Host,
+        library: &impl Library,
+        channel: Channel,
+        source: Source,
+        gain: f32,
+        looping: bool,
+    ) -> Result<()> {
+        // A sound that is not there must not end the story.
+        match library.sound(&source) {
+            Ok(Some(sound)) => host.play(channel, &sound, gain, looping),
+            Ok(None) => {
+                self.missing.push(format!("{source:?}"));
+                host.stop(channel)
+            }
+            Err(error) => {
+                self.missing.push(format!("{source:?}: {error:#}"));
+                host.stop(channel)
+            }
+        }
+    }
+}
+
+/// Runs a [`ProgramPlayer`] frame by frame: its screen goes out as one uploaded
+/// picture in one layer, sound and movies as [`Session`] plays them.
+pub struct ProgramSession<L> {
+    pub player: ProgramPlayer<L>,
+    /// The layer and the two upload numbers that take turns.
+    first: u32,
+    shown: Option<(u32, String)>,
+    output: Output,
+    movie: bool,
+    pub missing: Vec<String>,
+}
+
+impl<L: Library> ProgramSession<L> {
+    pub fn new(player: ProgramPlayer<L>, first: u32) -> Self {
+        Self {
+            player,
+            first,
+            shown: None,
+            output: Output::default(),
+            movie: false,
+            missing: Vec::new(),
+        }
+    }
+
+    /// `keys` are the held buttons in the program's bits, `mouse` the pointer.
+    pub fn frame(
+        &mut self,
+        host: &mut dyn Host,
+        keys: u32,
+        mouse: Option<[i32; 2]>,
+    ) -> Result<Frame> {
+        if self.movie {
+            // Which buttons end a movie belongs to the program's movie routines, which
+            // are not ported; the confirm and cancel bits end it, as in [`Session`].
+            if keys & 0x330 != 0 {
+                host.stop_movie()?;
+            } else if host.movie_playing()? {
+                return Ok(Frame::Waiting);
+            }
+            self.movie = false;
+            self.player.movie_done();
+        }
+        self.player.machine.playing = [
+            host.playing(Channel::Sound)?,
+            host.playing(Channel::Voice)?,
+            host.playing(Channel::Music)?,
+        ];
+        self.player.update(host.now_ms(), keys, mouse)?;
+        for request in self.player.take_requests() {
+            let handled = self.output.request(host, &self.player.library, request)?;
+            self.missing.append(&mut self.output.missing);
+            match handled {
+                Handled::Done => {}
+                Handled::Movie(started) => {
+                    self.movie = started;
+                    if !started {
+                        self.player.movie_done();
+                    }
+                }
+                Handled::Quit => return Ok(Frame::Quit),
+            }
+        }
+        if let Some(rgba) = self.player.take_picture() {
+            self.show(host, &rgba)?;
+        }
+        Ok(Frame::Waiting)
+    }
+
+    fn show(&mut self, host: &mut dyn Host, rgba: &[u8]) -> Result<()> {
+        let slot = match &self.shown {
+            Some((slot, _)) if *slot == self.first + 1 => self.first + 2,
+            _ => self.first + 1,
+        };
+        let path = host.upload(slot, WIDTH as u32, HEIGHT as u32, rgba)?;
+        let layer = json!({"layers": [{"op": "put", "layer": {
+            "id": self.first, "rect": [0, 0, WIDTH, HEIGHT], "order": [0, 0],
+            "paint": {"kind": "image", "asset": path},
+        }}]});
+        host.submit(&serde_json::to_vec(&layer)?)?;
+        if let Some((_, old)) = self.shown.replace((slot, path)) {
+            host.release(&old)?;
+        }
+        Ok(())
     }
 }

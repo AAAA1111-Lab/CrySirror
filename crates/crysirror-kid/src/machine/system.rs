@@ -418,7 +418,20 @@ impl Machine {
             }
             System::MaskStep => {
                 let (first, second) = (value(self, 0)?, value(self, 1)?);
-                self.surface_op(SurfaceOp::MaskStep { first, second });
+                // `0x42e1a0` takes two random numbers a row for kinds 2 and 3.
+                let mut randoms = Vec::new();
+                if second == 0xffff && matches!(first, 2 | 3) {
+                    for _ in 0..600 {
+                        let lag = self.state.random(100)? as u32;
+                        let growth = self.state.random(1024)? as u32;
+                        randoms.push((lag, growth));
+                    }
+                }
+                self.surface_op(SurfaceOp::MaskStep {
+                    first,
+                    second,
+                    randoms,
+                });
             }
             System::MaskSweep => {
                 value(self, 0)?;
@@ -437,7 +450,8 @@ impl Machine {
     }
 
     /// The pictures of visible threads, in drawing order (`0x429810`, `0x4298e0`).
-    /// `late` asks for the groups with [`flag::LATE`].
+    /// `late` asks for the groups with [`flag::LATE`]; *Ever17*'s program builds only
+    /// the other list (`0x429810(0)` is its one call) and so never draws those groups.
     pub fn sprites(&self, late: bool) -> Vec<Sprite> {
         let state = &self.state;
         let shown = |thread: &&Thread| {
@@ -453,7 +467,15 @@ impl Machine {
                 && thread.field(field::PICTURE) != -1
         };
         let mut threads: Vec<_> = state.by_group().into_iter().filter(shown).collect();
-        threads.sort_by_key(|thread| thread.field(field::ORDER));
+        // `0x4298e0` swaps each place with every later one that draws before it, which
+        // does not keep the order of equal ones.
+        for at in 0..threads.len() {
+            for later in at..threads.len() {
+                if threads[later].field(field::ORDER) < threads[at].field(field::ORDER) {
+                    threads.swap(at, later);
+                }
+            }
+        }
         let sprite = |thread: &Thread| {
             let picture = thread.field(field::PICTURE);
             let surface = state.surface(picture)?;
@@ -462,7 +484,7 @@ impl Machine {
                 source: surface.cell(picture as u16),
                 at: [thread.field(field::X) >> 16, thread.field(field::Y) >> 16],
                 flags: thread.flags(),
-                alpha: thread.field(field::ALPHA),
+                key: thread.field(field::KEY),
                 parameter: thread.field(field::PARAMETER),
                 second_parameter: thread.field(field::SECOND_PARAMETER),
                 third_parameter: thread.field(field::THIRD_PARAMETER),

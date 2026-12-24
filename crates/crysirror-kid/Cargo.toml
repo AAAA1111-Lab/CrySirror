@@ -18,4 +18,5 @@ log = "0.4"
 serde.workspace = true
 serde_json.workspace = true
 crysirror-core.workspace = true
+crysirror-image.workspace = true
 crysirror-runtime = { workspace = true, optional = true }

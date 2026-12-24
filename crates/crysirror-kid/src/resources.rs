@@ -204,6 +204,25 @@ impl Game {
         }
     }
 
+    /// The `PRT` file of a picture as the program finds it (`0x40d860`): by its exact
+    /// name in archive 0 `chara`, 1 `bg` or 3 `system`, `.cps` optional.
+    pub fn picture_file(&self, archive: i32, name: &str) -> Result<Vec<u8>> {
+        let lower = name.to_ascii_lowercase();
+        let name = match lower.rsplit_once('.') {
+            None => name,
+            Some((stem, "cps")) => &name[..stem.len()],
+            Some((_, extension)) => bail!("KID picture {name}: .{extension} is not read"),
+        };
+        let found = match archive {
+            0 => &self.characters,
+            1 => &self.backgrounds,
+            3 => self.system.as_ref().context("system.dat is missing")?,
+            _ => bail!("KID archive {archive} has no pictures"),
+        };
+        let data = found.read(&*self.files, &format!("{name}.cps"))?;
+        cps::unpack(&data).with_context(|| name.to_owned())
+    }
+
     pub fn background(&self, name: &str) -> Result<prt::Image> {
         self.image(&self.backgrounds, name)
     }
@@ -279,21 +298,7 @@ impl Scripts for Game {
         self.scripts.read(&*self.files, &format!("{name}.scr"))
     }
 
-    fn picture_size(&self, archive: i32, name: &str) -> Result<[u32; 2]> {
-        let image = self.picture(archive, name)?;
-        Ok([image.width, image.height])
-    }
-
-    fn picture_pixel(&self, archive: i32, name: &str, x: u32, y: u32) -> Result<u32> {
-        let image = self.picture(archive, name)?;
-        ensure!(
-            x < image.width && y < image.height,
-            "KID pixel {x}, {y} is outside {name}"
-        );
-        let at = 4 * (y as usize * image.width as usize + x as usize);
-        let [r, g, b, a] = image.rgba[at..at + 4] else {
-            bail!("KID picture {name} is short")
-        };
-        Ok(u32::from_be_bytes([a, r, g, b]))
+    fn picture_file(&self, archive: i32, name: &str) -> Result<Vec<u8>> {
+        Game::picture_file(self, archive, name)
     }
 }

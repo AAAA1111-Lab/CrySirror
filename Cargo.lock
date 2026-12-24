@@ -2741,6 +2741,7 @@ version = "0.2.0"
 dependencies = [
  "anyhow",
  "crysirror-core",
+ "crysirror-image",
  "crysirror-runtime",
  "encoding_rs",
  "log",
