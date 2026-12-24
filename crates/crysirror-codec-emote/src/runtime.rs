@@ -6,6 +6,7 @@
 //! variable tracks from `metadata/timelineControl` are evaluated every frame and
 //! feed the same variable map used by the renderer-side mesh deformation path.
 
+mod checkpoint;
 use crate::api::{transform_order_mask, EmotePlayerControl, TimelinePlayMode, VariableWrite};
 use crate::{
     load_emote_static_scene, EmoteSceneBounds, EmoteSchemaError, EmoteStaticScene,
@@ -3363,18 +3364,7 @@ pub fn collect_emote_runtime_pipeline(psb: &PsbFile) -> EmoteRuntimePipeline {
     pipeline.mirror_control = parse_mirror_control(metadata.field("mirrorControl"));
     pipeline.stereovision_control = parse_stereovision_control(metadata.field("stereovisionControl"));
     pipeline.transition_controls = parse_transition_controls(metadata.field("transitionControl"));
-    pipeline.physics_controls.extend(parse_physics_controls(
-        metadata.field("bustControl"),
-        PhysicsControlKind::Bust,
-    ));
-    pipeline.physics_controls.extend(parse_physics_controls(
-        metadata.field("hairControl"),
-        PhysicsControlKind::Hair,
-    ));
-    pipeline.physics_controls.extend(parse_physics_controls(
-        metadata.field("partsControl"),
-        PhysicsControlKind::Parts,
-    ));
+    pipeline.physics_controls = checkpoint::physics(metadata);
     pipeline.parts_controls = parse_opaque_controls(metadata.field("partsControl"));
     pipeline.eye_controls = parse_eye_controls(metadata.field("eyeControl"));
     pipeline.eyebrow_controls = parse_eyebrow_controls(metadata.field("eyebrowControl"));

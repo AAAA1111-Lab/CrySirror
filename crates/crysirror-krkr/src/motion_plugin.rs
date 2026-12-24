@@ -10,6 +10,7 @@
 //! used.
 //!
 //! Member names and constant values are those the reference DLL registers.
+mod state;
 use crate::natives::{int, object_arg, read_only};
 use crate::natives::{methods, string, this_of, unsupported, Rt};
 use crysirror_core::{service::HostServices, state::ClientId};
@@ -170,6 +171,8 @@ struct Player {
     written: BTreeSet<String>,
     /// `PlayFlagStealth` request recorded without loading.
     stealth_motion: String,
+    outline: String,
+    speed_ratio: Option<f64>,
     mask_mode: i64,
     affine: [f32; 6],
     opacity: f32,
@@ -365,43 +368,12 @@ pub fn install(rt: &mut Rt) {
     );
 
     for name in ["Player", "EmotePlayer"] {
-        let c = class(rt, motion, name, |rt, t, a| {
-            let h = this_of(rt, t, "Motion.Player")?;
-            let manager = a
-                .first()
-                .and_then(object_arg)
-                .map(|v| rt.bound_this(v).unwrap_or(v))
-                .map(|v| v.0)
-                .unwrap_or(0);
-            rt.host_mut().motion.players.insert(
-                h.0,
-                Player {
-                    manager,
-                    object: String::new(),
-                    animation: String::new(),
-                    resource: None,
-                    clock: MotionClock {
-                        tick: 0.,
-                        speed: 1.,
-                        playing: false,
-                        timing: MotionTiming {
-                            duration: 0.,
-                            loop_start: None,
-                        },
-                    },
-                    control: MotionControl::new(),
-                    written: BTreeSet::new(),
-                    stealth_motion: String::new(),
-                    mask_mode: MASK_ALPHA,
-                    affine: [1., 0., 0., 1., 0., 0.],
-                    opacity: 1.,
-                    visible: true,
-                    completion: 0,
-                    step: None,
-                },
-            );
-            Ok(Variant::Void)
-        });
+        let init: crate::natives::Native=if name=="EmotePlayer"{
+            |rt,t,a|construct_player(rt,t,a,true)
+        }else{
+            |rt,t,a|construct_player(rt,t,a,false)
+        };
+        let c=class(rt,motion,name,init);
         for m in PLAYER_METHODS {
             rt.register_object_native(c, *m, move |_: &mut Rt, _, _| {
                 Err(unsupported(
@@ -519,6 +491,54 @@ fn real(args: &[Variant], i: usize, default: f64) -> Result<f64> {
         None | Some(Variant::Void) => Ok(default),
         Some(v) => v.to_real(),
     }
+}
+fn construct_player(rt:&mut Rt,t:Option<ObjectHandle>,a:Vec<Variant>,emote:bool)->Result<Variant>{
+    let h = this_of(rt, t, "Motion.Player")?;
+    let manager = a
+        .first()
+        .and_then(object_arg)
+        .map(|v| rt.bound_this(v).unwrap_or(v))
+        .map(|v| v.0)
+        .unwrap_or(0);
+    rt.host_mut().motion.players.insert(
+        h.0,
+        Player {
+            manager,
+            object: String::new(),
+            animation: String::new(),
+            resource: None,
+            clock: MotionClock {
+                tick: 0.,
+                speed: 1.,
+                playing: false,
+                timing: MotionTiming {
+                    duration: 0.,
+                    loop_start: None,
+                },
+            },
+            control: MotionControl::new(),
+            written: BTreeSet::new(),
+            stealth_motion: String::new(),
+            outline: String::new(),
+            speed_ratio: emote.then_some(state::DEFAULT_RATIO),
+            mask_mode: MASK_ALPHA,
+            affine: [1., 0., 0., 1., 0., 0.],
+            opacity: 1.,
+            visible: true,
+            completion: 0,
+            step: None,
+        },
+    );
+    Ok(Variant::Void)
+}
+
+fn resolve_motion(rt:&Rt,manager:usize,object:&str,animation:&str)->Result<Arc<Resource>> {
+    rt.host().motion.managers.get(&manager).and_then(|m|{
+        m.values().find(|l|{
+            let chara=if object.is_empty(){l.resource.model.base_object()}else{object};
+            l.resource.model.timing(chara,animation).is_ok()
+        })
+    }).map(|l|l.resource.clone()).ok_or_else(||err(format!("motion {object}/{animation} not loaded")))
 }
 fn install_player(rt: &mut Rt, c: ObjectHandle, emote: bool) {
     for key in ["chara", "motion"] {
@@ -658,16 +678,14 @@ fn install_player(rt: &mut Rt, c: ObjectHandle, emote: bool) {
     rt.register_object_native_property(
         c,
         "outline",
-        |_, _| Ok(Variant::Void),
-        |_, _, v| {
-            if matches!(v, Variant::Void | Variant::Null) {
-                Ok(())
-            } else {
-                Err(unsupported(
-                    "Motion.Player.outline",
-                    "shared puppet outline effect",
-                ))
-            }
+        |rt,t| {
+            let h=this_of(rt,t,"outline")?;
+            Ok(Variant::String(player(rt,h)?.outline.clone()))
+        },
+        |rt,t,v| {
+            let h=this_of(rt,t,"outline")?;
+            player_mut(rt,h)?.outline=if matches!(v,Variant::Void|Variant::Null){String::new()}else{v.to_tjs_string()?};
+            Ok(())
         },
     );
     methods(
@@ -678,13 +696,7 @@ fn install_player(rt: &mut Rt, c: ObjectHandle, emote: bool) {
                 let h = this_of(rt, t, "Motion.Player.play")?;
                 let animation = string(&a, 0, "play")?;
                 let flags = int(&a, 1, PLAY_FORCE)?;
-                if flags & PLAY_JOIN != 0 {
-                    return Err(unsupported(
-                        "Motion.Player.play PlayFlagJoin",
-                        "joined motion playback",
-                    ));
-                }
-                if flags & !(PLAY_FORCE | PLAY_CHAIN | PLAY_AS_CAN | PLAY_STEALTH) != 0 {
+                if flags & !(PLAY_FORCE | PLAY_JOIN | PLAY_CHAIN | PLAY_AS_CAN | PLAY_STEALTH) != 0 {
                     return Err(err(format!("unknown play flags {flags:#x}")));
                 }
                 // A stealth request only records the motion (no load, no
@@ -696,23 +708,7 @@ fn install_player(rt: &mut Rt, c: ObjectHandle, emote: bool) {
                 let p = player(rt, h)?;
                 let manager = p.manager;
                 let object = p.object.clone();
-                let resource = rt
-                    .host()
-                    .motion
-                    .managers
-                    .get(&manager)
-                    .and_then(|m| {
-                        m.values().find(|l| {
-                            let chara = if object.is_empty() {
-                                l.resource.model.base_object()
-                            } else {
-                                &object
-                            };
-                            l.resource.model.timing(chara, &animation).is_ok()
-                        })
-                    })
-                    .map(|l| l.resource.clone())
-                    .ok_or_else(|| err(format!("motion {object}/{animation} not loaded")))?;
+                let resource = resolve_motion(rt,manager,&object,&animation)?;
                 let object = if object.is_empty() {
                     resource.model.base_object().to_owned()
                 } else {
@@ -732,6 +728,12 @@ fn install_player(rt: &mut Rt, c: ObjectHandle, emote: bool) {
                     && flags & (PLAY_FORCE | PLAY_AS_CAN) == 0
                 {
                     return Ok(Variant::Void);
+                }
+                // PlayerMotionLoad.cpp (krkr2-k2 7149e207) reuses the
+                // active motion for a non-forced same-key request. Only this
+                // case is known for the Join flag on the target profile.
+                if flags & PLAY_JOIN != 0 {
+                    return Err(unsupported("Motion.Player.play PlayFlagJoin","cross-motion join"));
                 }
                 if !same_model {
                     // A new model brings its own timelines, variables and
@@ -844,6 +846,11 @@ fn progress(rt: &mut Rt, t: Option<ObjectHandle>, a: Vec<Variant>) -> Result<Var
     let h = this_of(rt, t, "Motion.Player.progress")?;
     let ms = real(&a, 0, 0.)?;
     let p = player_mut(rt, h)?;
+    let ms=match p.speed_ratio {
+        Some(ratio) if ratio>0. => ms*state::DEFAULT_RATIO/ratio,
+        Some(_) => 0.,
+        None => ms,
+    };
     let finished = p.clock.advance_ms(ms).map_err(err)?;
     // Timelines, variable transitions and controllers run on the player's
     // speed whether or not the main motion still plays.
@@ -1327,15 +1334,8 @@ fn install_control(rt: &mut Rt, c: ObjectHandle, emote: bool) {
                 Ok(Variant::String(v.unwrap_or_default()))
             }),
             ("getPlayingTimelineInfoList", |rt, t, _| {
-                let info = control(rt, t, "getPlayingTimelineInfoList")?.playing_timeline_info();
-                let mut items = Vec::new();
-                for (label, flags) in info {
-                    let d = rt.alloc_dictionary_object();
-                    rt.set_object_member(d, "label", Variant::String(label));
-                    rt.set_object_member(d, "flags", Variant::Integer(i64::from(flags)));
-                    items.push(Variant::Object(d));
-                }
-                Ok(Variant::Object(rt.alloc_array_object(items)))
+                let entries=control(rt,t,"getPlayingTimelineInfoList")?.timeline_info(false);
+                Ok(value(rt,&PsbValue::List(entries)))
             }),
             ("countPlayingTimelines", |rt, t, _| {
                 Ok(Variant::Integer(control(rt, t, "countPlayingTimelines")?.playing_timeline_info().len() as i64))
@@ -1418,19 +1418,9 @@ fn install_control(rt: &mut Rt, c: ObjectHandle, emote: bool) {
                     .variables().values().nth(i).and_then(|v| v.info.frames.get(j)).map(|f| f.value);
                 Ok(Variant::Real(f64::from(v.unwrap_or(0.))))
             }),
-            ("initPhysics", |rt, t, a| {
-                if !matches!(a.first(), None | Some(Variant::Void | Variant::Null)) {
-                    return Err(unsupported(
-                        "Motion.Player.initPhysics rule",
-                        "script-supplied physics metadata",
-                    ));
-                }
-                // Restart the model's authored physics controllers.
-                let p = control_mut(rt, t, "initPhysics")?;
-                p.set_physics_enabled(true);
-                p.reset_physics();
-                Ok(Variant::Void)
-            }),
+            ("initPhysics", state::physics),
+            ("serialize", state::serialize),
+            ("unserialize", state::unserialize),
             ("startWind", |rt, t, a| {
                 let mut v = [0f32; 5];
                 for (i, slot) in v.iter_mut().enumerate() {

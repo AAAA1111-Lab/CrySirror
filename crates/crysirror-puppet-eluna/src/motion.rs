@@ -860,6 +860,7 @@ impl MotionWorkers {
 /// difference, with blend-ratio transitions and fades), timed variable
 /// writes and the physics/wind controllers. Its evaluated variables are the
 /// variables a [`MotionSample`] is sampled with; nothing here draws.
+#[derive(Clone)]
 pub struct MotionControl {
     player: eluna::ElunaPlayer,
     /// Ticks progressed since the last published pose, for the physics pass.
@@ -912,6 +913,13 @@ impl MotionControl {
         let cap = eluna::milliseconds_to_emote_ticks(eluna::EMOTE_UPDATE_MS_CAP);
         self.physics_ticks = (self.physics_ticks + ticks).min(cap);
         Ok(())
+    }
+    /// Keep pose scheduling in sync with replacement physics rules.
+    pub fn reset_physics_rules(&mut self, script: Option<&PsbValue>, model: Option<&MotionModel>) {
+        let authored = model.and_then(|m| m.psb().root.field("metadata"));
+        self.player.reset_physics_rules(script, authored);
+        self.has_physics = !self.player.runtime_pipeline().physics_controls.is_empty();
+        self.physics_ticks = 0.;
     }
     /// Variable values the next sample uses (mirror and clamp applied).
     pub fn variables(&self) -> BTreeMap<String, f32> {
