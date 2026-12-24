@@ -20,10 +20,10 @@ styles and line breaks can differ from the native rasterizer.
 
 The [plug-in contract](../../KIRIKIRI.md#plug-in-compatibility) lists the
 supported members. AVI playback uses the [shared video reader](../../../crates/crysirror-video/README.md#riffavi).
-OpenDML two-field indexes use sequential playback. Scalable MPEG-4 layers are unavailable.
+Scalable MPEG-4 layers are unavailable.
 [Recording](../../../crates/crysirror-video/README.md#recording) uses built-in DIB, MJPEG and
-WMV3 codecs. Remaining gaps include motion search, capture beyond one WAV interval,
-ASF audio and system codec configuration. Other limitations include
+WMV3 codecs. Remaining gaps include motion search and system codec configuration. The original
+videoEncoder exposes video samples only and layerExAVI queues a single WAV buffer. Other limitations include
 late publication of live DSP ramps, PSD smart objects, effects and some adjustment types,
 JS debugger and automatic inherited class registration, Squirrel waits on non-thread objects and VM snapshots, additional OLE classes,
 Steam and DMM online services, non-client window hooks, arbitrary dialog templates,

@@ -554,9 +554,15 @@ mod tests {
 
     #[test]
     fn open_dml_seek_checks_avix_offsets_before_changing_cursor() -> Result<()> {
+        check_segment_seek(false)?;
+        check_segment_seek(true)
+    }
+
+    fn check_segment_seek(fields: bool) -> Result<()> {
         let mut stream_list = strl(b"vids", format(1, 1, 24, [0; 4]));
         let mut index = vec![0; 56];
         index[..12].copy_from_slice(b"\x04\0\0\0\x02\0\0\x0000db");
+        index[2] = u8::from(fields);
         stream_list.extend(chunk(b"indx", index));
         let size = (stream_list.len() - 8) as u32;
         stream_list[4..8].copy_from_slice(&size.to_le_bytes());
@@ -576,6 +582,11 @@ mod tests {
             table[12..20].copy_from_slice(&(base as u64).to_le_bytes());
             table[24..28].copy_from_slice(&8u32.to_le_bytes());
             table[28..32].copy_from_slice(&4u32.to_le_bytes());
+            if fields {
+                table[0] = 3;
+                table[2] = 1;
+                table.extend(10u32.to_le_bytes());
+            }
             offsets.push(file.len() + 8 + riff.len());
             riff.extend(chunk(b"ix00", table));
             file.extend(chunk(b"RIFF", riff));
@@ -584,12 +595,16 @@ mod tests {
         for (i, &offset) in offsets.iter().enumerate() {
             let slot = at + i * 16;
             file[slot..slot + 8].copy_from_slice(&(offset as u64).to_le_bytes());
-            file[slot + 8..slot + 12].copy_from_slice(&40u32.to_le_bytes());
+            file[slot + 8..slot + 12].copy_from_slice(&(if fields { 44u32 } else { 40 }).to_le_bytes());
             file[slot + 12..slot + 16].copy_from_slice(&1u32.to_le_bytes());
         }
         for valid in [true, false] {
             if !valid {
-                file[offsets[1] + 32] = 7;
+                if fields {
+                    file[offsets[1] + 40] = 12; // first byte past the payload
+                } else {
+                    file[offsets[1] + 32] = 7;
+                }
             }
             let mut m = stream::Movie::open(std::io::Cursor::new(&file))?;
             assert_eq!(m.next_picture(|| false)?.unwrap().pts_ms, 0);

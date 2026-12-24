@@ -31,7 +31,7 @@ impl<R: Read + Seek> Movie<R> {
         let mut frames = 0u64;
         let mut budget = 64u64 << 20;
         let target = u64::from(target);
-        if h[..4] == [4, 0, 0, 0] {
+        if matches!(h[..4], [4, 0 | 1, 0, 0]) {
             let count = u64::from(u32_at(&h, 4));
             ensure!(
                 count <= 4096 && count * 16 <= size - 24,
@@ -59,7 +59,9 @@ impl<R: Read + Seek> Movie<R> {
                 let mut header = [0; 24];
                 self.reader.read_exact(&mut header)?;
                 ensure!(
-                    header[8..12] == h[8..12] && u64::from(u32_at(&header, 4)) == duration,
+                    header[2] == h[2]
+                        && header[8..12] == h[8..12]
+                        && u64::from(u32_at(&header, 4)) == duration,
                     "AVI standard index duration"
                 );
                 tables.push((frames, c.start, length - 8, header));
@@ -72,21 +74,32 @@ impl<R: Read + Seek> Movie<R> {
             tables.push((0, start, size, h));
         }
         for (base, at, len, header) in tables.into_iter().rev() {
-            ensure!(header[..4] == [2, 0, 0, 1], "unsupported AVI index type");
+            // OpenDML 1.02, AVIFIELDINDEX. The pair is still a single
+            // video sample. Both field offsets use the table's qwBaseOffset.
+            let stride = match header[..4] {
+                [2, 0, 0, 1] => 8u64,
+                [3, 0, 1, 1] => 12,
+                _ => anyhow::bail!("unsupported AVI index type"),
+            };
             let entries = u64::from(u32_at(&header, 4));
-            ensure!(entries * 8 <= len - 24, "short AVI standard index");
+            ensure!(entries * stride <= len - 24, "short AVI standard index");
             let mut stop = entries.min(target - base + 1);
             let mut page = [0; 16384];
             while stop > 0 {
                 if cancel() {
                     return Ok(false);
                 }
-                let first = stop.saturating_sub((page.len() / 8) as u64);
-                let bytes = (stop - first) * 8;
+                let first = stop.saturating_sub(page.len() as u64 / stride);
+                let bytes = (stop - first) * stride;
                 budget = budget.checked_sub(bytes).context("AVI index scan limit")?;
-                self.reader.seek(SeekFrom::Start(at + 24 + first * 8))?;
+                self.reader
+                    .seek(SeekFrom::Start(at + 24 + first * stride))?;
                 self.reader.read_exact(&mut page[..bytes as usize])?;
-                for (i, row) in page[..bytes as usize].chunks_exact(8).enumerate().rev() {
+                for (i, row) in page[..bytes as usize]
+                    .chunks_exact(stride as usize)
+                    .enumerate()
+                    .rev()
+                {
                     let flags = u32_at(row, 4);
                     if flags == 0 || flags & 0x80000000 != 0 {
                         continue;
@@ -111,6 +124,15 @@ impl<R: Read + Seek> Movie<R> {
                             && actual.end - actual.start == u64::from(flags),
                         "AVI keyframe mismatch"
                     );
+                    if stride == 12 {
+                        let second = wide(&header[12..])
+                            .checked_add(u64::from(u32_at(row, 8)))
+                            .context("AVI field offset overflow")?;
+                        ensure!(
+                            actual.start < second && second < actual.end,
+                            "AVI second field outside frame"
+                        );
+                    }
                     self.reset_cursor();
                     if segment > 0 {
                         self.continuation = segment;
