@@ -288,6 +288,8 @@ impl PcmCaptureBuffer {
         }
         self.written == self.data.len()
     }
+    /// Complete captured frames, excluding the unused tail of the interval.
+    pub fn captured(&self) -> &[u8] { &self.data[..self.written] }
     pub fn bytes(&self) -> &[u8] { &self.data }
 }
 
@@ -296,6 +298,7 @@ fn converts_pcm_capture_frames_without_crossing_the_interval() {
     let mut mono = PcmCaptureBuffer::new(1, 8, 2).unwrap();
     assert!(!mono.append(&[[-1., -1.]]));
     assert_eq!(mono.bytes(), &[0, 128]);
+    assert_eq!(mono.captured(), &[0]);
     assert!(mono.append(&[[1., 1.], [0., 0.]]));
     assert_eq!(mono.bytes(), &[0, 255]);
     for bits in [16, 24, 32] {

@@ -34,7 +34,7 @@ struct AviChoice {
     name: String,
     mjpeg: AviWriter,
     wmv3: Option<AviWriter>,
-    pcm: Option<(u32,u16,u16,Vec<u8>)>,
+    pcm: bool,
 }
 
 enum Recording {
@@ -78,7 +78,7 @@ impl State {
     }
     /// Convert a compressor button to the native boolean result. Ordinary
     /// message boxes retain their original button numbers.
-    pub(crate) fn dialog_result(&mut self, id: u32, button: i64) -> i64 {
+    pub(crate) fn dialog_result(&mut self, id: u32, button: i64, now: u64) -> i64 {
         if !self.choice.as_ref().is_some_and(|c| c.id == id) {
             return button;
         }
@@ -90,14 +90,38 @@ impl State {
         };
         if let Some(mut writer) = writer {
             if matches!(button, 3 | 4) {
-                let Some((rate, channels, bits, samples)) = choice.pcm else { return 0; };
-                if writer.attach_pcm(rate, channels, bits, samples).is_err() { return 0; }
+                if !choice.pcm { return 0; }
+                let Some(c)=self.wav.get_mut(&choice.layer.0) else { return 0; };
+                if c.running {
+                    // Drain frames captured while the user was choosing a codec.
+                    // Audio time zero begins at acceptance, never before.
+                    if c.read(now).is_err() || !c.running { return 0; }
+                    c.mux_start=Some(c.pcm.captured().len());
+                } else {
+                    let (rate,channels,bits,samples)=c.avi_pcm(c.bytes());
+                    if writer.attach_pcm(rate,channels,bits,samples).is_err(){return 0;}
+                }
             }
             self.avi.insert(choice.layer.0, (choice.name, writer, -1));
             1
         } else {
             0
         }
+    }
+    // End the shared interval on whichever stream closes first. Keep the
+    // original WAV buffer intact even when it outlives the AVI.
+    fn finish_mix(&mut self,handle:usize,now:Option<u64>)->anyhow::Result<()>{
+        let Some(c)=self.wav.get_mut(&handle) else{return Ok(())};
+        let Some(begin)=c.mux_start else{return Ok(())};
+        if let Some(ms)=now {c.read(ms)?;}
+        let (_,writer,_)=self.avi.get_mut(&handle).ok_or_else(||anyhow::anyhow!("AVI mix writer unavailable"))?;
+        let data=&c.pcm.captured()[begin..];
+        if !data.is_empty(){
+            let (rate,channels,bits,samples)=c.avi_pcm(data);
+            writer.attach_pcm(rate,channels,bits,samples)?;
+        }
+        c.mux_start=None;
+        Ok(())
     }
     /// The native destructor closes the file; write what was recorded.
     pub(crate) fn invalidate(
@@ -107,6 +131,7 @@ impl State {
         writes: &mut std::collections::VecDeque<Box<dyn crysirror_core::service::StorageWrite>>,
         log: &mut Vec<String>,
     ) {
+        if let Err(e)=self.finish_mix(handle,None){log.push(format!("recording: PCM mux failed: {e:#}"));}
         if let Some(wav) = self.wav.remove(&handle) {
             let job = storage
                 .filter(|_| writes.len() < 64)
@@ -140,6 +165,8 @@ fn err(e: impl std::fmt::Display) -> TjsError {
 }
 
 fn close_avi(rt: &mut Rt, h: ObjectHandle) -> Result<()> {
+    let now=rt.host().now;
+    rt.host_mut().record.finish_mix(h.0,Some(now)).map_err(err)?;
     let Some((name, writer, _)) = rt.host().record.avi.get(&h.0) else {
         return Ok(());
     };
@@ -212,12 +239,10 @@ fn open_avi(
             label: "WMV3".into(),
         });
     }
-    // Only offer an existing, completed capture on this layer. Selecting a
-    // compressor must never open a device or opt the user into recording.
-    let pcm = rt.host().record.wav.get(&h.0)
-        .filter(|c| c.started && !c.running && c.rate >= fps)
-        .map(Capture::avi_pcm);
-    if pcm.is_some() {
+    // Mixer choices require an already started, granted capture on this
+    // layer. Selecting an encoder never opens an input device.
+    let pcm=rt.host().record.wav.get(&h.0).is_some_and(|c|c.started && c.rate>=fps);
+    if pcm {
         buttons.push(DialogButton { id: 3, label: "MJPEG + PCM".into() });
         if wmv3.is_some() {
             buttons.push(DialogButton { id: 4, label: "WMV3 + PCM".into() });
@@ -566,14 +591,15 @@ struct Capture {
     running: bool,
     stream: Option<Box<dyn crysirror_core::service::AudioCaptureStream>>,
     pcm: crysirror_audio::capture::PcmCaptureBuffer,
+    mux_start:Option<usize>,
 }
 impl Capture {
-    fn avi_pcm(&self) -> (u32, u16, u16, Vec<u8>) {
+    fn avi_pcm(&self, samples:&[u8]) -> (u32, u16, u16, Vec<u8>) {
         let width = usize::from(self.bits / 8);
         let data = if width <= 2 {
-            self.bytes().to_vec()
+            samples.to_vec()
         } else {
-            self.bytes().chunks_exact(width)
+            samples.chunks_exact(width)
                 .flat_map(|v| [v[width - 2], v[width - 1]]).collect()
         };
         (self.rate, self.channels.into(), self.bits.min(16).into(), data)
@@ -652,6 +678,7 @@ fn open_wav(rt: &mut Rt, t: Option<ObjectHandle>, a: Vec<Variant>) -> Result<Var
             bits,
             started: false,
             running: false,
+            mux_start:None,
             stream: None,
             pcm,
         },
@@ -664,6 +691,7 @@ fn close_wav(rt: &mut Rt, h: ObjectHandle) -> Result<()> {
         return Ok(());
     };
     c.stop(now).map_err(err)?;
+    rt.host_mut().record.finish_mix(h.0,None).map_err(err)?;
     if rt.host().writes.len() >= 64 {
         return Err(err("capture write budget"));
     }
@@ -678,5 +706,35 @@ fn close_wav(rt: &mut Rt, h: ObjectHandle) -> Result<()> {
     if rt.host().can_suspend {
         rt.request_suspend();
     }
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn live_mix_excludes_earlier_samples_and_unfilled_capture_tail() -> anyhow::Result<()> {
+    let mut state = State::default();
+    let mut pcm = crysirror_audio::capture::PcmCaptureBuffer::new(2, 24, 128)?;
+    pcm.append(&[[0.; 2]; 3]);
+    let start = pcm.captured().len();
+    pcm.append(&[[0.; 2]; 8]);
+    state.wav.insert(1, Capture {
+        path: "savedata/interval.pcm".into(), rate: 8000, channels: 2, bits: 24,
+        running: false, started: true, stream: None, pcm, mux_start: Some(start),
+    });
+    let mut writer = AviWriter::mjpeg(16, 16, 25, None, 90)?;
+    writer.push_rgba(0, [0, 0, 0, 255].repeat(256))?;
+    state.avi.insert(1, ("savedata/test.avi".into(), writer, 0));
+    state.finish_mix(1, None)?;
+    state.finish_mix(1, None)?;
+    assert_eq!(state.wav[&1].bytes().len(), 128 * 6);
+    let file = state.avi[&1].1.finish();
+    let mut reader = crysirror_video::avi::stream::Movie::open(std::io::Cursor::new(file))?;
+    let mut count = 0;
+    reader.pcm(|| false, |_, rate, channels, data| {
+        assert_eq!((rate, channels), (8000, 2));
+        count += data.len();
+        Ok(true)
+    })?;
+    assert_eq!(count, 16);
     Ok(())
 }
