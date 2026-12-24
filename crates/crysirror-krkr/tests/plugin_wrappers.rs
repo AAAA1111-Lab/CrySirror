@@ -355,7 +355,7 @@ fn http_request_reaches_only_authorized_origins() {
 
 /// A 4x2 RGB document: folder "Chara" (id 9) holding "Face" (id 7, 2x2 at
 /// x=1, multiply, opacity 200) and its closing divider, one vertical guide.
-fn psd_fixture() -> Vec<u8> {
+fn psd_fixture(adjust: bool) -> Vec<u8> {
     fn be16(v: &mut Vec<u8>, x: u16) {
         v.extend(x.to_be_bytes());
     }
@@ -423,25 +423,33 @@ fn psd_fixture() -> Vec<u8> {
     let face: Vec<Vec<u8>> = vec![raw([255, 255, 255, 128]), raw([10, 20, 30, 40]), raw([50, 60, 70, 80]), raw([90, 100, 110, 120])];
     let empty = vec![0u8, 0];
     let mut info = Vec::new();
-    be16(&mut info, 3);
-    let mut divider = Vec::new();
-    divider.extend(block(b"lsct", &3u32.to_be_bytes()));
-    record(&mut info, [0; 4], &[(-1, 2), (0, 2), (1, 2), (2, 2)], b"norm", 255, "</Layer group>", &divider);
-    let mut face_extra = block(b"lyid", &7u32.to_be_bytes());
-    face_extra.extend(block(b"luni", &[0, 0, 0, 4, 0, b'F', 0, b'a', 0, b'c', 0, b'e']));
-    let ids: Vec<(i16, usize)> = [-1i16, 0, 1, 2].iter().zip(&face).map(|(id, d)| (*id, d.len())).collect();
-    record(&mut info, [0, 1, 2, 3], &ids, b"mul ", 200, "face", &face_extra);
-    let mut folder = block(b"lsct", &1u32.to_be_bytes());
-    folder.extend(block(b"lyid", &9u32.to_be_bytes()));
-    record(&mut info, [0; 4], &[(-1, 2), (0, 2), (1, 2), (2, 2)], b"norm", 255, "Chara", &folder);
-    for _ in 0..4 {
-        info.extend(&empty);
-    }
-    for d in &face {
-        info.extend(d);
-    }
-    for _ in 0..4 {
-        info.extend(&empty);
+    if adjust {
+        be16(&mut info, 2);
+        let ids: Vec<_> = [-1i16,0,1,2].into_iter().zip(&face).map(|(id,d)|(id,d.len())).collect();
+        record(&mut info, [0,1,2,3], &ids, b"norm", 255, "face", &[]);
+        record(&mut info, [0;4], &[], b"norm", 255, "invert", &block(b"nvrt",&[]));
+        for data in &face {info.extend(data);}
+    } else {
+        be16(&mut info, 3);
+        let mut divider = Vec::new();
+        divider.extend(block(b"lsct", &3u32.to_be_bytes()));
+        record(&mut info, [0; 4], &[(-1, 2), (0, 2), (1, 2), (2, 2)], b"norm", 255, "</Layer group>", &divider);
+        let mut face_extra = block(b"lyid", &7u32.to_be_bytes());
+        face_extra.extend(block(b"luni", &[0, 0, 0, 4, 0, b'F', 0, b'a', 0, b'c', 0, b'e']));
+        let ids: Vec<(i16, usize)> = [-1i16, 0, 1, 2].iter().zip(&face).map(|(id, d)| (*id, d.len())).collect();
+        record(&mut info, [0, 1, 2, 3], &ids, b"mul ", 200, "face", &face_extra);
+        let mut folder = block(b"lsct", &1u32.to_be_bytes());
+        folder.extend(block(b"lyid", &9u32.to_be_bytes()));
+        record(&mut info, [0; 4], &[(-1, 2), (0, 2), (1, 2), (2, 2)], b"norm", 255, "Chara", &folder);
+        for _ in 0..4 {
+            info.extend(&empty);
+        }
+        for d in &face {
+            info.extend(d);
+        }
+        for _ in 0..4 {
+            info.extend(&empty);
+        }
     }
     let mut section = Vec::new();
     be32(&mut section, info.len() as u32);
@@ -449,6 +457,7 @@ fn psd_fixture() -> Vec<u8> {
     be32(&mut section, 0);
     be32(&mut f, section.len() as u32);
     f.extend(section);
+    if adjust {return f;}
     be16(&mut f, 0);
     for c in 0..3u8 {
         f.extend([c * 10 + 1; 8]);
@@ -460,7 +469,7 @@ fn psd_fixture() -> Vec<u8> {
 fn psd_class_reads_layers_into_krkr_layers_and_serves_psd_media() {
     run(
         &[
-            ("art.psd", psd_fixture()),
+            ("art.psd", psd_fixture(false)),
             (
                 "startup.tjs",
                 br#"
@@ -1135,4 +1144,17 @@ fn progress_window_runs_across_owner_steps_and_releases_its_widgets(){
         w.endProgress();
         Debug.message("progress-ok");
     "#.to_vec())],json!({}),"progress-ok");
+}
+
+#[test]
+fn psd_adjustments_compose_without_a_stored_preview_and_crop(){
+    run(&[("art.psd",psd_fixture(true)),("startup.tjs",br#"
+        Plugins.link("psd.dll");
+        var doc=new PSD();doc.load("art.psd");
+        if(!doc.getLayerInfo(1).adjustment_valid)throw "missing adjustment";
+        var w=new Window(),root=new Layer(w,null),l=new Layer(w,root);
+        if(!doc.getBlend(l,1,0,2,2)||l.imageWidth!=2)throw "crop";
+        if(l.getMainPixel(0,0)!=0xf5cda5 || l.getMaskPixel(1,1)!=128)throw "adjustment";
+        Debug.message("psd-adjust-ok");
+    "#.to_vec())],json!({}),"psd-adjust-ok");
 }

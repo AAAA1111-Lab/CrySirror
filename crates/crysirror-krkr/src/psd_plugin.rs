@@ -333,6 +333,7 @@ fn layer_info(rt: &mut Rt, index: &PsdIndex, no: usize) -> Variant {
     e.extend([
         ("type".into(), i(krkr_type(layer.blend_mode))),
         ("layer_type".into(), i(layer.layer_type as i64)),
+        ("adjustment_valid".into(), b(layer.layer_type == LayerType::Adjust)),
         ("blend_mode".into(), i(layer.blend_mode as i64)),
         ("blend_mode_key".into(), s(&String::from_utf8_lossy(&layer.blend_key))),
         ("visible".into(), b(layer.visible())),
@@ -500,8 +501,15 @@ fn members(rt: &mut Rt, h: ObjectHandle) {
     rt.register_object_native_with_arg_count(h, "getBlend", NativeArgCount::AtLeast(1), |rt: &mut Rt, this, a: Vec<Variant>| {
         let target = layer_target(rt, a.first())?;
         let index = loaded(rt, this, "PSD.getBlend")?;
-        let Some(rgba) = index.doc.merged_rgba().map_err(err)? else { return Ok(b(false)) };
-        let (w, h) = (i64::from(index.doc.width), i64::from(index.doc.height));
+        let mut rect = [0, 0, index.doc.width, index.doc.height];
+        if a.len() > 1 {
+            if a.len() < 5 { return Err(TjsError::bad_param_count()); }
+            for (dst, v) in rect.iter_mut().zip(&a[1..]) {
+                *dst = u32::try_from(v.to_integer()?).map_err(err)?;
+            }
+        }
+        let Some(rgba) = index.doc.composite_region(rect).map_err(err)? else { return Ok(b(false)) };
+        let (w, h) = (i64::from(rect[2]), i64::from(rect[3]));
         assign(rt, target, vec![
             ("width", i(w)),
             ("height", i(h)),

@@ -27,6 +27,7 @@ pub const MODE_RGB: u16 = 3;
 pub const MODE_CMYK: u16 = 4;
 
 /// Bound on one decoded plane and on the whole document's pixel count.
+mod adjust;
 const MAX_SIDE: u32 = 300_000;
 const MAX_PIXELS: u64 = 1 << 28;
 
@@ -129,10 +130,10 @@ pub struct Rect {
 }
 impl Rect {
     pub fn width(&self) -> i32 {
-        (self.right - self.left).max(0)
+        self.right.saturating_sub(self.left).max(0)
     }
     pub fn height(&self) -> i32 {
-        (self.bottom - self.top).max(0)
+        self.bottom.saturating_sub(self.top).max(0)
     }
 }
 
@@ -190,6 +191,7 @@ pub struct Layer {
     pub name: String,
     pub unicode_name: Option<String>,
     pub layer_type: LayerType,
+    adjustment: Option<adjust::Adjustment>,
     pub layer_id: i32,
     /// Index of the enclosing folder layer.
     pub parent: Option<usize>,
@@ -596,6 +598,7 @@ impl Document {
             name: String::new(),
             unicode_name: None,
             layer_type: LayerType::Normal,
+            adjustment: None,
             layer_id: -1,
             parent: None,
             comps: BTreeMap::new(),
@@ -997,6 +1000,7 @@ fn layer_info(layer: &mut Layer, key: &[u8; 4], body: &[u8]) -> Result<()> {
         | b"clrL" | b"nvrt" | b"post" | b"thrs" | b"grdm" | b"selc" => {
             if layer.layer_type == LayerType::Normal {
                 layer.layer_type = LayerType::Adjust;
+                layer.adjustment = adjust::Adjustment::parse(key, body)?;
             }
         }
         b"shmd" => {
