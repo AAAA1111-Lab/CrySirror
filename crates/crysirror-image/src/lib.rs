@@ -24,6 +24,7 @@ pub mod pna;
 #[cfg(all(feature="rusqlite",not(target_arch="wasm32")))]
 pub mod clip;
 pub mod psd;
+mod layer_blend;
 pub mod pvr;
 pub mod nine_slice;
 pub mod ymv;

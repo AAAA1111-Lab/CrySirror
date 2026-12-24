@@ -428,52 +428,117 @@ impl Document {
         }
         Ok(image)
     }
-    /// Composite visible normal raster layers in document order.
+    /// Render postorder sibling lists. A pass-through folder starts from the
+    /// parent backdrop, while isolated folders start with transparent pixels.
     pub fn merged(&self, check: &dyn Fn() -> Result<()>) -> Result<ImageSurface> {
-        check()?;
+        let [width, height] = self.size;
+        let mut rgba = vec![0; rgba_len(width, height)?];
+        let mut budget = 1usize << 30;
+        self.merge_children(&self.roots, &mut rgba, check, &mut budget)?;
+        Ok(ImageSurface {
+            width,
+            height,
+            rgba,
+        })
+    }
+    fn merge_children(
+        &self,
+        indices: &[usize],
+        out: &mut [u8],
+        check: &dyn Fn() -> Result<()>,
+        budget: &mut usize,
+    ) -> Result<()> {
+        use crate::{layer_blend, psd::BlendMode as B};
         let [w, h] = self.size;
-        let mut out = ImageSurface {
-            width: w,
-            height: h,
-            rgba: vec![0; rgba_len(w, h)?],
-        };
-        for (i, l) in self.layers.iter().enumerate() {
+        let rect = [0, 0, w as i32, h as i32];
+        let mut base = Vec::new();
+        for (j, &i) in indices.iter().enumerate() {
             check()?;
-            if !l.visible || l.folder & 1 != 0 || l.opacity == 0 {
+            let l = &self.layers[i];
+            if !l.clipping {
+                base.clear();
+            }
+            if !l.visible || l.opacity == 0 || (l.clipping && base.is_empty()) {
                 continue;
             }
-            let mut parent = l.parent;
-            let mut visible = true;
-            while let Some(j) = parent {
-                let g = &self.layers[j];
-                visible &= g.visible && g.opacity > 0;
-                ensure!(g.opacity == 256 || !visible, "CLIP group opacity");
-                parent = g.parent;
-            }
-            if !visible {
+            ensure!(l.kind & 4096 == 0, "unsupported CLIP adjustment");
+            let mode = match l.composite {
+                0 => B::Normal,
+                1 => B::Darken,
+                2 => B::Multiply,
+                3 => B::ColorBurn,
+                4 => B::LinearBurn,
+                5 => B::Subtract,
+                6 => B::DarkerColor,
+                7 => B::Lighten,
+                8 => B::Screen,
+                9 => B::ColorDodge,
+                11 => B::LinearDodge,
+                13 => B::LighterColor,
+                14 => B::Overlay,
+                15 => B::SoftLight,
+                16 => B::HardLight,
+                17 => B::VividLight,
+                18 => B::LinearLight,
+                19 => B::PinLight,
+                20 => B::HardMix,
+                21 => B::Difference,
+                22 => B::Exclusion,
+                23 => B::Hue,
+                24 => B::Saturation,
+                25 => B::Color,
+                26 => B::Luminosity,
+                30 if l.folder & 1 != 0 => B::PassThrough,
+                36 => B::Divide,
+                _ => bail!("unsupported CLIP blend {}", l.composite),
+            };
+            let capture =
+                !l.clipping && indices.get(j + 1).is_some_and(|&k| self.layers[k].clipping);
+            let pass = mode == B::PassThrough;
+            let folder = l.folder & 1 != 0;
+            let masked = folder && l.kind & 2 != 0 && l.mask.is_some();
+            if pass && l.opacity == 256 && !masked && !l.clipping && !capture {
+                self.merge_children(&l.children, out, check, budget)?;
                 continue;
             }
-            ensure!(
-                l.kind & 4096 == 0 && l.composite == 0 && !l.clipping,
-                "unsupported CLIP adjustment or blend"
-            );
-            let pixels = self.region(i, [0, 0, w as i32, h as i32], 2, check)?;
-            for (d, s) in out
-                .rgba
-                .chunks_exact_mut(4)
-                .zip(pixels.rgba.chunks_exact(4))
-            {
-                let a = s[3] as u32 * l.opacity as u32 / 256;
-                let b = d[3] as u32 * (255 - a) / 255;
-                if a + b > 0 {
-                    for k in 0..3 {
-                        d[k] = ((a * s[k] as u32 + b * d[k] as u32) / (a + b)) as u8;
-                    }
-                    d[3] = (a + b) as u8;
+            ensure!(!pass || !capture, "CLIP pass-through clipping base");
+            *budget = budget
+                .checked_sub(out.len())
+                .context("CLIP composite budget")?;
+            let src = if folder {
+                let mut layer = if pass {
+                    out.to_vec()
+                } else {
+                    vec![0; out.len()]
+                };
+                self.merge_children(&l.children, &mut layer, check, budget)?;
+                layer
+            } else {
+                self.region(i, rect, 2, check)?.rgba
+            };
+            let mask = masked.then(|| self.region(i, rect, 1, check)).transpose()?;
+            for (index, (d, s)) in out.chunks_exact_mut(4).zip(src.chunks_exact(4)).enumerate() {
+                if index % 65536 == 0 {
+                    check()?
+                }
+                let mut a = if pass { 255 } else { u32::from(s[3]) } * u32::from(l.opacity) / 256;
+                if let Some(m) = &mask {
+                    a = (a * u32::from(m.rgba[index * 4]) + 127) / 255;
+                }
+                if capture {
+                    base.push(a as u8)
+                }
+                if l.clipping {
+                    a = (a * u32::from(base[index]) + 127) / 255;
+                }
+                if pass {
+                    layer_blend::pass(d, s, a)
+                } else {
+                    layer_blend::over(d, s, a, mode)
                 }
             }
         }
-        Ok(out)
+        Ok(())
     }
     /// Edit an isolated copy of the metadata database and retain pixel chunks.
     pub fn edit(

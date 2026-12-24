@@ -6,6 +6,13 @@ use super::*;
 #[derive(Clone, Debug)]
 pub(super) enum Adjustment {
     Invert,
+    Mixer([[i16; 5]; 3]),
+    Hue {
+        colorize: bool,
+        settings: [i16; 3],
+        bands: Box<[[i16; 7]; 6]>,
+    },
+    Balance(Box<[[u8; 256]; 3]>, bool),
     Threshold(u8),
     Posterize(u16),
     Levels(Box<[[u8; 256]; 3]>),
@@ -23,6 +30,106 @@ impl Adjustment {
                 Self::Posterize(n)
             }
             b"brit" => Self::Brightness(c.i16()?, c.i16()?),
+            b"mixr" => {
+                if c.u16()? != 1 {
+                    return Ok(None);
+                }
+                let mono = c.u16()? != 0;
+                let mut matrix = [[0i16; 5]; 3];
+                for chan in matrix.iter_mut().take(if mono { 1 } else { 3 }) {
+                    for n in chan {
+                        *n = c.i16()?
+                    }
+                }
+                if mono {
+                    matrix = [matrix[0]; 3]
+                }
+                Self::Mixer(matrix)
+            }
+            b"curv" => {
+                let mapped = c.u8()?;
+                if mapped > 1 || !matches!(c.u16()?, 1 | 4) {
+                    return Ok(None);
+                }
+                let mask = c.u32()?;
+                if mask & !15 != 0 {
+                    return Ok(None);
+                }
+                let mut curves = [std::array::from_fn::<_, 256, _>(|i| i as u8); 4];
+                for (i, lut) in curves.iter_mut().enumerate() {
+                    if mask & (1 << i) == 0 {
+                        continue;
+                    }
+                    if mapped == 1 {
+                        lut.copy_from_slice(c.take(256)?);
+                        continue;
+                    }
+                    let n = c.u16()?;
+                    if !(2..=256).contains(&n) {
+                        return Ok(None);
+                    }
+                    let mut points = Vec::new();
+                    for _ in 0..n {
+                        let (y, x) = (c.u16()?, c.u16()?);
+                        if x > 255 || y > 255 || points.last().is_some_and(|&(p, _)| p >= x) {
+                            return Ok(None);
+                        }
+                        points.push((x, y));
+                    }
+                    *lut = curve_lut(&points);
+                }
+                let [master, r, g, b] = curves;
+                Self::Levels(Box::new(
+                    [r, g, b].map(|channel| channel.map(|v| master[v as usize])),
+                ))
+            }
+            b"blnc" => {
+                let mut shifts = [[0i16; 3]; 3];
+                for v in shifts.iter_mut().flatten() {
+                    *v = c.i16()?;
+                }
+                let keep = c.take(c.rest().min(2))?.iter().any(|v| *v != 0);
+                let lut = std::array::from_fn(|i| {
+                    std::array::from_fn(|x| {
+                        let mut v = x as f32;
+                        for (band, row) in shifts.iter().enumerate() {
+                            let shift = row[i] as f32;
+                            let mid = 0.667 * (1. - ((v - 127.) / 127.).powi(2));
+                            let gain = match band {
+                                0 if shift < 0. => 1.075 - 16. / (271. - v),
+                                2 if shift > 0. => 1.075 - 16. / (16. + v),
+                                _ => mid,
+                            };
+                            v = (v + (gain * shift).trunc()).clamp(0., 255.);
+                        }
+                        v as u8
+                    })
+                });
+                Self::Balance(Box::new(lut), keep)
+            }
+            b"hue2" => {
+                if c.u16()? != 2 {
+                    return Ok(None);
+                }
+                let colorize = c.u8()? != 0;
+                c.skip(1)?;
+                let color = [c.i16()?, c.i16()?, c.i16()?];
+                let master = [c.i16()?, c.i16()?, c.i16()?];
+                let mut bands = [[0i16; 7]; 6];
+                for band in &mut bands {
+                    if c.rest() == 0 {
+                        break;
+                    }
+                    for v in band {
+                        *v = c.i16()?
+                    }
+                }
+                Self::Hue {
+                    colorize,
+                    settings: if colorize { color } else { master },
+                    bands: Box::new(bands),
+                }
+            }
             b"levl" => {
                 ensure!(c.u16()? == 2, "PSD levels version");
                 let mut curve = || -> Result<[u8; 256]> {
@@ -50,6 +157,61 @@ impl Adjustment {
     }
     fn apply(&self, rgb: [u8; 3]) -> [u8; 3] {
         match self {
+            Self::Mixer(rows) => rows.map(|row| {
+                let sum = row
+                    .iter()
+                    .zip(rgb)
+                    .map(|(&scale, v)| i32::from(scale) * i32::from(v))
+                    .sum::<i32>();
+                ((sum + i32::from(row[4]) * 255) / 100).clamp(0, 255) as u8
+            }),
+            Self::Balance(t, keep) => {
+                let v = std::array::from_fn(|i| t[i][rgb[i] as usize]);
+                if *keep {
+                    crate::layer_blend::color(BlendMode::Color, rgb, v)
+                } else {
+                    v
+                }
+            }
+            Self::Hue {
+                colorize,
+                settings,
+                bands,
+            } => {
+                let (h, s, l) = crate::cximage::rgb_to_hsl(rgb[0], rgb[1], rgb[2]);
+                let angle = h as f32 * 360. / 255.;
+                let [mut hue, mut saturation, mut lightness] = settings.map(f32::from);
+                if !*colorize {
+                    for band in bands.iter() {
+                        let [lo, start, end, hi, dh, ds, dl] = band.map(f32::from);
+                        let rel = |x: f32| (x - lo).rem_euclid(360.);
+                        let (x, a, b, c) = (rel(angle), rel(start), rel(end), rel(hi));
+                        if c == 0. || x > c {
+                            continue;
+                        }
+                        let weight = if x < a {
+                            x / a
+                        } else if x <= b {
+                            1.
+                        } else {
+                            (c - x) / (c - b)
+                        };
+                        hue += dh * weight;
+                        saturation += ds * weight;
+                        lightness += dl * weight;
+                    }
+                    hue += angle;
+                    saturation = (s as f32 / 255.) * (100. + saturation);
+                }
+                let l = l as f32;
+                let l = l + lightness * (if lightness < 0. { l } else { 255. - l }) / 100.;
+                let (r, g, b) = crate::cximage::hsl_to_rgb(
+                    (hue.rem_euclid(360.) * 255. / 360.).round() as u8,
+                    (saturation * 2.55).round() as u8,
+                    l.round() as u8,
+                );
+                [r, g, b]
+            }
             Self::Invert => rgb.map(|v| 255 - v),
             Self::Threshold(n) => {
                 let [r, g, b] = rgb.map(u32::from);
@@ -78,7 +240,7 @@ impl Adjustment {
     }
 }
 impl Document {
-    /// Crop the author's composite, or render a flat RGB layer stack when
+    /// Crop the author's composite, or render a nested RGB layer stack when
     /// no preview was saved. Never apply an adjustment to the preview twice.
     pub fn composite_region(&self, [x, y, w, h]: [u32; 4]) -> Result<Option<Vec<u8>>> {
         ensure!(
@@ -105,90 +267,210 @@ impl Document {
         ensure!(self.color_mode == MODE_RGB, "PSD fallback requires RGB");
         check_size(w, h)?;
         let mut dst = vec![0u8; (w * h * 4) as usize];
+        let mut children = vec![vec![]; self.layers.len() + 1];
+        let root = self.layers.len();
+        for (i, l) in self.layers.iter().enumerate() {
+            if l.layer_type != LayerType::Hidden {
+                children[l.parent.unwrap_or(root)].push(i)
+            }
+        }
         let mut budget = MAX_PIXELS;
-        for (index, l) in self.layers.iter().enumerate() {
-            if !l.visible() || l.opacity == 0 {
+        self.render_stack(&children, root, [x, y, w, h], &mut dst, &mut budget, 0)?;
+        Ok(Some(dst))
+    }
+    fn render_stack(
+        &self,
+        children: &[Vec<usize>],
+        parent: usize,
+        area: [u32; 4],
+        dst: &mut [u8],
+        budget: &mut u64,
+        depth: u32,
+    ) -> Result<()> {
+        use crate::layer_blend;
+        ensure!(depth <= 64, "PSD nesting limit");
+        let [x, y, w, h] = area;
+        let ids = &children[parent];
+        let mut base = Vec::<u8>::new();
+        for (j, &index) in ids.iter().enumerate() {
+            let l = &self.layers[index];
+            if l.clipping == 0 {
+                base.clear()
+            }
+            if !l.visible() || l.opacity == 0 || (l.clipping != 0 && base.is_empty()) {
+                continue;
+            }
+            let capture = l.clipping == 0
+                && ids
+                    .get(j + 1)
+                    .is_some_and(|&k| self.layers[k].clipping != 0);
+            let mode = l.blend_mode;
+            let pass = mode == BlendMode::PassThrough;
+            ensure!(
+                !matches!(mode, BlendMode::Dissolve | BlendMode::Invalid)
+                    && (!pass || l.layer_type == LayerType::Folder),
+                "unsupported PSD blend"
+            );
+            let opacity = (u32::from(l.opacity) * u32::from(l.fill_opacity) + 127) / 255;
+            let mask_enabled = l.mask.present && !l.mask.disabled() && l.has_mask_channel();
+            if pass && opacity == 255 && !mask_enabled && l.clipping == 0 && !capture {
+                self.render_stack(children, index, area, dst, budget, depth + 1)?;
                 continue;
             }
             ensure!(
-                l.clipping == 0 && l.blend_mode == BlendMode::Normal && l.parent.is_none(),
-                "unsupported PSD fallback blend or group"
+                !capture || (!pass && l.layer_type != LayerType::Adjust),
+                "unsupported PSD clipping base"
             );
-            let alpha = (u32::from(l.opacity) * u32::from(l.fill_opacity) + 127) / 255;
-            match l.layer_type {
-                LayerType::Adjust => {
-                    budget = budget
-                        .checked_sub(u64::from(w) * u64::from(h))
-                        .context("PSD adjustment budget")?;
-                    let op = l
-                        .adjustment
+            let pixels = u64::from(w) * u64::from(h);
+            let cost = if l.layer_type == LayerType::Normal {
+                l.rect.width() as u64 * l.rect.height() as u64
+            } else {
+                pixels
+            };
+            *budget = budget.checked_sub(cost).context("PSD composite budget")?;
+            let mask = if mask_enabled && l.layer_type != LayerType::Normal {
+                let r = &l.mask.rect;
+                *budget = budget
+                    .checked_sub(r.width() as u64 * r.height() as u64)
+                    .context("PSD mask budget")?;
+                Some(self.layer_rgba(index, ImageMode::Mask)?)
+            } else {
+                None
+            };
+            let (rect, source) = match l.layer_type {
+                LayerType::Normal => self.layer_rgba(index, ImageMode::MaskedImage)?,
+                LayerType::Folder | LayerType::Adjust => {
+                    let mut data = vec![];
+                    if l.layer_type == LayerType::Folder {
+                        data = if pass {
+                            dst.to_vec()
+                        } else {
+                            vec![0; dst.len()]
+                        };
+                        self.render_stack(children, index, area, &mut data, budget, depth + 1)?;
+                    }
+                    (
+                        Rect {
+                            left: x as i32,
+                            top: y as i32,
+                            right: (x + w) as i32,
+                            bottom: (y + h) as i32,
+                        },
+                        data,
+                    )
+                }
+                _ => bail!("unsupported PSD fallback layer type"),
+            };
+            if capture {
+                *budget = budget.checked_sub(pixels).context("PSD clipping budget")?;
+                base.resize(pixels as usize, 0);
+            }
+            let adjustment = if l.layer_type == LayerType::Adjust {
+                Some(
+                    l.adjustment
                         .as_ref()
-                        .context("unsupported PSD adjustment")?;
-                    let mask = if l.mask.present && !l.mask.disabled() && l.has_mask_channel() {
-                        Some(self.layer_rgba(index, ImageMode::Mask)?)
-                    } else {
-                        None
-                    };
-                    for (i, px) in dst.chunks_exact_mut(4).enumerate() {
+                        .context("unsupported PSD adjustment")?,
+                )
+            } else {
+                None
+            };
+            for row in rect.top.max(y as i32)..rect.bottom.min((y + h) as i32) {
+                for col in rect.left.max(x as i32)..rect.right.min((x + w) as i32) {
+                    let i = ((row as u32 - y) * w + col as u32 - x) as usize;
+                    let px = &mut dst[i * 4..i * 4 + 4];
+                    let mut weight = opacity;
+                    if let Some((r, data)) = &mask {
+                        let m = if col >= r.left && col < r.right && row >= r.top && row < r.bottom
+                        {
+                            data[(((row - r.top) * r.width() + col - r.left) * 4) as usize]
+                        } else {
+                            l.mask.default_color
+                        };
+                        weight = (weight * u32::from(m) + 127) / 255;
+                    }
+                    if l.clipping != 0 {
+                        weight = (weight * u32::from(base[i]) + 127) / 255;
+                    }
+                    if let Some(op) = adjustment {
                         if px[3] == 0 {
                             continue;
                         }
-                        let weight = if let Some((rect, data)) = &mask {
-                            let mx = i64::from(x + i as u32 % w) - i64::from(rect.left);
-                            let my = i64::from(y + i as u32 / w) - i64::from(rect.top);
-                            let m = if mx >= 0
-                                && mx < i64::from(rect.width())
-                                && my >= 0
-                                && my < i64::from(rect.height())
-                            {
-                                data[((my * rect.width() as i64 + mx) * 4) as usize]
-                            } else {
-                                l.mask.default_color
-                            };
-                            (alpha * u32::from(m) + 127) / 255
-                        } else {
-                            alpha
-                        };
-                        let color = op.apply([px[0], px[1], px[2]]);
+                        let rgb = [px[0], px[1], px[2]];
+                        let color = layer_blend::color(mode, rgb, op.apply(rgb));
                         for (d, v) in px.iter_mut().zip(color) {
                             *d = ((u32::from(*d) * (255 - weight) + u32::from(v) * weight + 127)
-                                / 255) as u8
+                                / 255) as u8;
                         }
-                    }
-                }
-                LayerType::Normal => {
-                    budget = budget
-                        .checked_sub(l.rect.width() as u64 * l.rect.height() as u64)
-                        .context("PSD layer budget")?;
-                    let (r, src) = self.layer_rgba(index, ImageMode::MaskedImage)?;
-                    for row in r.top.max(y as i32)..r.bottom.min((y + h) as i32) {
-                        for col in r.left.max(x as i32)..r.right.min((x + w) as i32) {
-                            let s = (((row - r.top) * r.width() + col - r.left) * 4) as usize;
-                            let d = (((row as u32 - y) * w + col as u32 - x) * 4) as usize;
-                            let a = (u32::from(src[s + 3]) * alpha + 127) / 255;
-                            let b = (u32::from(dst[d + 3]) * (255 - a) + 127) / 255;
-                            if a > 0 {
-                                for j in 0..3 {
-                                    dst[d + j] = ((u32::from(src[s + j]) * a
-                                        + u32::from(dst[d + j]) * b
-                                        + (a + b) / 2)
-                                        / (a + b))
-                                        as u8;
-                                }
-                                dst[d + 3] = (a + b) as u8;
+                    } else {
+                        let s =
+                            (((row - rect.top) * rect.width() + (col - rect.left)) * 4) as usize;
+                        let src = &source[s..s + 4];
+                        if pass {
+                            layer_blend::pass(px, src, weight)
+                        } else {
+                            let alpha = (weight * u32::from(src[3]) + 127) / 255;
+                            if capture {
+                                base[i] = alpha as u8;
                             }
+                            layer_blend::over(px, src, alpha, mode);
                         }
                     }
                 }
-                _ => anyhow::bail!("unsupported PSD fallback layer type"),
             }
         }
-        Ok(Some(dst))
+        Ok(())
     }
+}
+// Natural cubic spline through the authored input/output pairs.
+fn curve_lut(points: &[(u16, u16)]) -> [u8; 256] {
+    let n = points.len();
+    let mut second = vec![0.; n];
+    let mut rhs = vec![0.; n];
+    let x = |i: usize| f64::from(points[i].0);
+    let y = |i: usize| f64::from(points[i].1);
+    for i in 1..n - 1 {
+        let a = x(i) - x(i - 1);
+        let b = x(i + 1) - x(i);
+        let factor = a / (a + b);
+        let pivot = 2. + factor * second[i - 1];
+        second[i] = (factor - 1.) / pivot;
+        let slope = (y(i + 1) - y(i)) / b - (y(i) - y(i - 1)) / a;
+        rhs[i] = (6. * slope / (a + b) - factor * rhs[i - 1]) / pivot;
+    }
+    for i in (0..n - 1).rev() {
+        second[i] = rhs[i] + second[i] * second[i + 1];
+    }
+    std::array::from_fn(|v| {
+        let i = points.partition_point(|p| p.0 < v as u16);
+        if i == 0 {
+            return points[0].1 as u8;
+        }
+        if i == n {
+            return points[n - 1].1 as u8;
+        }
+        let dx = x(i) - x(i - 1);
+        let t = (v as f64 - x(i - 1)) / dx;
+        let u = 1. - t;
+        (u * y(i - 1)
+            + t * y(i)
+            + ((u * u * u - u) * second[i - 1] + (t * t * t - t) * second[i]) * dx * dx / 6.)
+            .round() as u8
+    })
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn rgb_curves_and_mixer() {
+        let points = [0, 0, 1, 0, 0, 0, 1, 0, 2, 0, 255, 0, 0, 0, 0, 0, 255];
+        let curve = Adjustment::parse(b"curv", &points).unwrap().unwrap();
+        assert_eq!(curve.apply([12, 80, 255]), [243, 175, 0]);
+        let mono = [0, 1, 0, 1, 0, 0, 0, 100, 0, 0, 0, 0, 0, 0];
+        let mixer = Adjustment::parse(b"mixr", &mono).unwrap().unwrap();
+        assert_eq!(mixer.apply([250, 63, 0]), [63; 3]);
+        assert!(Adjustment::parse(b"mixr", &mono[..7]).is_err());
+        assert_eq!(curve_lut(&[(0, 0), (100, 235), (255, 255)])[100], 235);
+    }
     #[test]
     fn adjustment_tables() {
         for (key, data, expected) in [

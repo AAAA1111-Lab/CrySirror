@@ -24,7 +24,7 @@ OpenDML index seeking and scalable MPEG-4 layers are unavailable.
 [Recording](../../../crates/crysirror-video/README.md#recording) uses built-in DIB, MJPEG and
 WMV3 codecs. Remaining gaps include motion search, live audio multiplexing,
 ASF audio and system codec configuration. Other limitations include
-late publication of live DSP ramps, non-flat PSD adjustment stacks,
+late publication of live DSP ramps, PSD smart objects, effects and some adjustment types,
 PackinOne temporary files, TJS callbacks into JS, JS property enumeration, Squirrel thread snapshots, additional OLE classes,
 Steam and DMM online services, native window hooks, arbitrary dialog templates,
 system menu bitmaps and growth of the PE resource section.
@@ -36,7 +36,7 @@ rigs or spring chains. `krkreffekseer` lacks custom materials, distortion,
 lighting, scene depth sampling and sound. `krkrthreepp` has primitive meshes
 and diffuse lighting without VRM, skinning or physically based shading.
 `clipfile` requires SQLite and lacks structural edits, pixel
-replacement and complex blends.
+replacement, glow blends and adjustment filters.
 
 <!-- vndb:begin -->
 
