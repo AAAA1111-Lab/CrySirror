@@ -233,6 +233,142 @@ pub enum System {
     KeepScreen,
     /// `0x41d110`: the delay counter (variable 6); gives up the tick.
     Wait,
+    /// `0x41d470`: slot, script; called like a block, the call stack holds eight.
+    CallScript,
+    /// `0x41d170`: the program's state for a new story (group 10 table `0x44ccb0`).
+    Reset,
+    /// `0x41d590`: track, volume in hundredths.
+    Music,
+    /// `0x41d6d0`: the music fades out over 24 ticks and stops.
+    MusicFade,
+    /// `0x41d7c0`: name, repeat (1 never repeats), volume.
+    Sound,
+    /// `0x41d9b0`: the sound fades out over eight ticks.
+    SoundFade,
+    /// `0x41da30`: waits until the sound ends; skipping or a confirm press stops it.
+    SoundWait,
+    /// `0x41dac0`: plays a voice and gives up the tick.
+    Voice,
+    /// `0x41dce0`: waits until the voice ends.
+    VoiceWait,
+    /// `0x41dd90`: background, scroll edges, look, time; characters stay.
+    ScrolledBackground,
+    /// `0x41dfe0`: edges to scroll towards, speed.
+    Scroll,
+    /// `0x41e170`: background picture, look, time.
+    Background,
+    /// `0x41e550`: background colour 0 black, 1 white, else red; look, time.
+    Fill,
+    /// `0x41e780`: what the background thread does next.
+    BackgroundStep,
+    /// `0x41eb90`: slot, picture, position, look.
+    Character,
+    /// `0x41f150`: slot, look.
+    RemoveCharacter,
+    /// `0x41f4a0`: waits until the characters have changed.
+    CharacterWait,
+    /// `0x41f4c0`: two slots, two pictures, two positions, look.
+    TwoCharacters,
+    /// `0x41f9c0`: slots as bits, look.
+    RemoveCharacters,
+    /// `0x41fc10`: the slots from front to back.
+    Order,
+    /// `0x41fcb0`: brightness of slots in fifteenths, above 15 the tint.
+    Brightness,
+    /// `0x41fd70`: three pictures, three positions, look.
+    ThreeCharacters,
+    /// `0x420210`: the text box closes.
+    CloseTextBox,
+    /// `0x4202e0`: the text box opens.
+    OpenTextBox,
+    /// `0x420400`: the options of a choice open; result variable, first option.
+    Choice,
+    /// `0x420850`: the choice follows the reader (0) or its cursor moves (1).
+    ChoiceStep,
+    /// `0x420e50`: four sparks along the cursor's way.
+    ChoiceSparks,
+    /// `0x421200`: a page of the calendar.
+    Calendar,
+    /// `0x421540`: waits, counting the delay counter; skipping ends it.
+    Delay,
+    /// `0x4215c0`: month and day on the clock surface.
+    Clock,
+    /// `0x4217c0`: starts an effect from the table at `0x44d378`.
+    EffectStart,
+    /// `0x4217f0`: stops effects through the table at `0x44d328`.
+    EffectStop,
+    /// `0x421820`: gives up every tick without going on.
+    Stall,
+    /// `0x421830`: how a particle thread moves.
+    Particle,
+    /// `0x421c10`: the scene number whose flag (550 on) is set when the next begins.
+    Scene,
+    /// `0x421c60`: system data: 0 read, 1 write, 2 set up, 10 the thread's, 100 save.
+    SystemData,
+    /// `0x421d40`: the text box, its log and the saved game routines.
+    TextWindow,
+    /// `0x4223a0`: background picture, look, time; the text box stays.
+    QueuedBackground,
+    /// `0x422cf0`: the characters that a load brought back.
+    ShowQueuedCharacters,
+    /// `0x4230b0`: unlocks of the extras.
+    Unlocks,
+    /// `0x4230c0`: the title menu.
+    TitleMenu,
+    /// `0x4236e0`: the text box's look.
+    TextBoxLook,
+    /// `0x423a10`: music: 0 play, 1 stop, 2 load, 3 resume.
+    MusicControl,
+    /// `0x423c80`: the closing credits.
+    Credits,
+    /// `0x423d00`: the program's own screens.
+    Screen,
+    /// `0x424290`: 0 whether music plays, 1 the disc's drive, in variable 7.
+    Query,
+    /// `0x424310`: the fourth character's picture.
+    FourthCharacter,
+    /// `0x424470`: a text colour: number, low byte, high byte.
+    TextColor,
+    /// `0x4244d0`: slot, position.
+    CharacterX,
+    /// `0x424540`: a variable becomes 0.
+    Clear,
+    /// `0x424570`: slots as bits, value of variables 547 to 550.
+    CharacterParameter,
+    /// `0x4245d0`: slot, x, y.
+    CharacterPosition,
+    /// `0x424690`: track, loop start and end.
+    MusicLoop,
+    /// `0x4247b0`: marks a picture as seen.
+    Seen,
+    /// `0x4247f0`: the name of the scene on the clock surface.
+    SceneName,
+    /// `0x424e90`: a movie starts.
+    Movie,
+    /// `0x424fa0`: the movie closes and the music starts again.
+    MovieClose,
+    /// `0x425130`: the movie is shown (1) or hidden (0).
+    MovieShow,
+    /// `0x4251d0`: whether the movie still plays, in variable 7.
+    MovieDone,
+    /// `0x4252b0`: whether the movie is before a hundredth of a second, in variable 7.
+    MovieBefore,
+    /// `0x4252f0`: two data blocks for the movie screens.
+    MovieData,
+    /// `0x4239e0`: clears the drawing surface 68.
+    ClearDrawing,
+    /// `0x4226c0`: part of a background picture, look, time, rectangle.
+    BackgroundPart,
+    /// `0x424810`: the background view moves to a rectangle in ticks.
+    Zoom,
+    /// `0x424c50`: music volume in hundredths of the setting.
+    MusicVolume,
+    /// `0x422b00`: the background that a load brought back.
+    ShowQueuedBackground,
+    /// `0x424ca0`: a flash: ticks, white.
+    Flash,
+    /// `0x424dc0`: text box colour 0 to 3.
+    TextBoxColor,
 }
 
 /// The part of an image that fills the screen.
@@ -363,6 +499,11 @@ pub struct Profile {
     pub unconfirmed: &'static [&'static [u16]],
     /// Lengths borrowed from another game; meanings are not taken over.
     pub borrowed: &'static [&'static [Instruction]],
+    /// What the program's own routines do, from its handler tables. A machine that
+    /// starts with the program's own first script ([`crate::machine::Machine::program`])
+    /// looks here before [`Profile::instructions`]; empty where the program has not
+    /// been read.
+    pub program: &'static [Instruction],
     pub tokens: &'static [(u8, TokenKind)],
     /// Colours of [`Op::Fill`].
     pub colors: &'static [(i32, [u8; 3])],
@@ -703,6 +844,84 @@ const EVER17_GROUPS: &[Instruction] = &[
     (0x103d, "a", None),
 ];
 
+/// *Ever17*'s group 10 by its handler table at `0x44ccb0`, for the program's own start.
+/// The three empty slots (`0x426f60`) never go on.
+const EVER17_PROGRAM: &[Instruction] = &[
+    (0x1000, "", Some(Op::System(System::Reset))),
+    // `0x41d3b0` loads into the thread's slot and goes to its start.
+    (0x1001, "s.", Some(Op::Script(0))),
+    (0x1002, "as.", Some(Op::System(System::CallScript))),
+    (0x1003, "aa", Some(Op::System(System::Music))),
+    (0x1004, "", Some(Op::System(System::MusicFade))),
+    (0x1005, "saa", Some(Op::System(System::Sound))),
+    (0x1006, "", Some(Op::System(System::SoundFade))),
+    (0x1007, "", Some(Op::System(System::SoundWait))),
+    (0x1008, "s", Some(Op::System(System::Voice))),
+    (0x1009, "", Some(Op::System(System::VoiceWait))),
+    (0x100a, "faaa", Some(Op::System(System::ScrolledBackground))),
+    (0x100b, "aa", Some(Op::System(System::Scroll))),
+    (0x100c, "faa", Some(Op::System(System::Background))),
+    (0x100d, "aaa", Some(Op::System(System::Fill))),
+    (0x100e, "a", Some(Op::System(System::BackgroundStep))),
+    (0x100f, "afaa", Some(Op::System(System::Character))),
+    (0x1010, "aa", Some(Op::System(System::RemoveCharacter))),
+    (0x1011, "", Some(Op::System(System::CharacterWait))),
+    (0x1012, "aaffaaa", Some(Op::System(System::TwoCharacters))),
+    (0x1013, "aa", Some(Op::System(System::RemoveCharacters))),
+    (0x1014, "aaa", Some(Op::System(System::Order))),
+    (0x1015, "aa", Some(Op::System(System::Brightness))),
+    (0x1016, "fffaaaa", Some(Op::System(System::ThreeCharacters))),
+    (0x1017, "", None),
+    (0x1018, "", Some(Op::System(System::CloseTextBox))),
+    (0x1019, "", Some(Op::System(System::OpenTextBox))),
+    (0x101a, "aa", Some(Op::System(System::Choice))),
+    (0x101b, "a", Some(Op::System(System::ChoiceStep))),
+    (0x101c, "aad", Some(Op::System(System::ChoiceSparks))),
+    (0x101d, "f", Some(Op::System(System::Calendar))),
+    (0x101e, "a", Some(Op::System(System::Delay))),
+    (0x101f, "aa", Some(Op::System(System::Clock))),
+    (0x1020, "a", Some(Op::System(System::EffectStart))),
+    (0x1021, "a", Some(Op::System(System::EffectStop))),
+    (0x1022, "", Some(Op::System(System::Stall))),
+    (0x1023, "a", Some(Op::System(System::Particle))),
+    (0x1024, "a", Some(Op::System(System::Scene))),
+    (0x1025, "a", Some(Op::System(System::SystemData))),
+    (0x1026, "a", Some(Op::System(System::TextWindow))),
+    (0x1027, "faa", Some(Op::System(System::QueuedBackground))),
+    (0x1028, "", Some(Op::System(System::ShowQueuedCharacters))),
+    (0x1029, "", Some(Op::System(System::Unlocks))),
+    (0x102a, "a", Some(Op::System(System::TitleMenu))),
+    (0x102b, "a", Some(Op::System(System::TextBoxLook))),
+    (0x102c, "c", Some(Op::System(System::MusicControl))),
+    (0x102d, "a", Some(Op::System(System::Credits))),
+    (0x102e, "aa", Some(Op::System(System::Screen))),
+    (0x102f, "a", Some(Op::System(System::Query))),
+    (0x1030, "f", Some(Op::System(System::FourthCharacter))),
+    (0x1031, "aaa", Some(Op::System(System::TextColor))),
+    (0x1032, "aa", Some(Op::System(System::CharacterX))),
+    (0x1033, "a", Some(Op::System(System::Clear))),
+    (0x1034, "aa", Some(Op::System(System::CharacterParameter))),
+    (0x1035, "aaa", Some(Op::System(System::CharacterPosition))),
+    (0x1036, "aaa", Some(Op::System(System::MusicLoop))),
+    (0x1037, "f", Some(Op::System(System::Seen))),
+    (0x1038, "", Some(Op::System(System::SceneName))),
+    (0x1039, "s", Some(Op::System(System::Movie))),
+    (0x103a, "", Some(Op::System(System::MovieClose))),
+    (0x103b, "a", Some(Op::System(System::MovieShow))),
+    (0x103c, "", Some(Op::System(System::MovieDone))),
+    (0x103d, "a", Some(Op::System(System::MovieBefore))),
+    (0x103e, "dd", Some(Op::System(System::MovieData))),
+    (0x103f, "a", Some(Op::System(System::ClearDrawing))),
+    (0x1040, "faaaaaa", Some(Op::System(System::BackgroundPart))),
+    (0x1041, "aaaaa", Some(Op::System(System::Zoom))),
+    (0x1042, "", None),
+    (0x1043, "a", Some(Op::System(System::MusicVolume))),
+    (0x1044, "", Some(Op::System(System::ShowQueuedBackground))),
+    (0x1045, "aa", Some(Op::System(System::Flash))),
+    (0x1046, "a", Some(Op::System(System::TextBoxColor))),
+    (0x1047, "", None),
+];
+
 /// Meanings that the descendant engine shows, with the same numbers and operands.
 /// *Ever17*'s program confirms them (its handler tables are at `0x44dac4` for group 00
 /// and `0x44db8c` for group 80, which is group 00 with plain numbers in place of
@@ -728,6 +947,7 @@ pub static EVER17: Profile = Profile {
     // Ever17PC.exe's handler tables confirm these (group 00 `0x44dac4`, 80 `0x44db8c`).
     unconfirmed: &[],
     borrowed: &[],
+    program: EVER17_PROGRAM,
     tokens: &[
         (0x00, TokenKind::Other("")),
         (0x01, TokenKind::NewLine),
@@ -933,6 +1153,7 @@ pub static NEVER7: Profile = Profile {
     instructions: &[COMMON, NEVER7_INSTRUCTIONS],
     unconfirmed: &[DESCENT, NEVER7_DESCENT],
     borrowed: &[EVER17_GROUPS],
+    program: &[],
     tokens: &[
         (0x00, TokenKind::Other("")),
         (0x01, TokenKind::NewLine),
@@ -969,6 +1190,15 @@ pub static PROFILES: &[&Profile] = &[&EVER17, &NEVER7];
 impl Profile {
     /// The layout and meaning of an instruction.
     pub fn instruction(&self, code: u16) -> Option<(&'static str, Option<Op>)> {
+        self.instruction_in(code, false)
+    }
+
+    /// The layout and meaning of an instruction, with [`Profile::program`] first when
+    /// `program` is set.
+    pub fn instruction_in(&self, code: u16, program: bool) -> Option<(&'static str, Option<Op>)> {
+        if program && let Some(row) = self.program.iter().find(|row| row.0 == code) {
+            return Some((row.1, row.2));
+        }
         let search = |tables: &[&'static [Instruction]]| {
             tables
                 .iter()

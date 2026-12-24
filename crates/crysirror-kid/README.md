@@ -53,6 +53,7 @@ Framework snapshots are not implemented and are refused, as in other `adopt` ada
 | Scenario files, conversations, expressions | done | operators `2f` to `32` (buttons pressed, buttons held, pointer, zero) see only the confirm buttons |
 | Instruction lengths | done for all scripts but two, by e17p's account | `system.scr` and `startup.scr`: these two files |
 | Instruction meanings | partial: 66 of 96 for *Ever17*, 24 of 68 for *Never7* | for *Ever17*: groups `01` and `10` and four of `00` (restart, timer, backing up groups), read from the handlers of its program; *Never7*: no source |
+| *Ever17*'s own start (`Machine::program`, group `10` table `0x44ccb0`) | partial: all 72 handlers routed; `startup.scr` runs strictly to the title menu loop | ported from the handlers: backgrounds, fills, scrolls, zooms, characters and their slots, text box opening and closing, music, sounds, voices and their fades, effects 0 to 47 but 38 and 39, the calendar, the clock, the title menu, movies, flashes. Not ported, each stops with its address: text log (`10-25`), text box and saved games (`10-26`), choices (`10-1a` to `10-1c`), extras (`10-29`), credits (`10-2d`), the screens of `10-2e` but 200 and 201, `10-2b` 0 to 2, effects 38, 39, 48, 49, `10-3d`, `10-3f 1` |
 | Branches, calls, choices, switches | done | |
 | Loops, setting and testing flags (`00-0f` to `00-13`, `80-11` to `80-13`) | done for *Ever17* | *Never7*: only runs when lenient |
 | Jumps between loaded scripts (`00-04`, `00-0c`, `00-0d`) | done for *Ever17* | *Never7*: only runs when lenient |
@@ -65,7 +66,7 @@ Framework snapshots are not implemented and are refused, as in other `adopt` ada
 | Music, sound effects, repeating sounds, voices | done for *Ever17* | music of *Never7*: no source knows its instruction |
 | Movies | done through the shared media path | a check on an owned game |
 | What outlives a playthrough (seen endings of *Ever17*) | done | |
-| Title, saving, settings, album | done, own look | the original screens are drawn by `system.scr` and `startup.scr` with the unknown instructions of groups 01 and 10 |
+| Title, saving, settings, album | done, own look | the original screens are drawn by `system.scr` and `startup.scr` through the program's start; their routines in `10-26` and `10-2e` and the drawing of surfaces are not ported |
 | Saves | own format | original format: a save file from an owned game |
 | Adapter, registration, game detection | done; tested with constructed files | a run in the player, with a picture |
 
@@ -78,8 +79,9 @@ The machine stops with an error at an instruction of unknown or unconfirmed mean
 routes of *Ever17* while it ignores the ones it does not know, so a lenient run should
 reach the endings; that has not been tried here.
 
-`report` also runs the game's own start, `startup.scr`, for ten seconds as far as it is
-understood, and says where it stops. The games start there; this crate starts with the
+`report` also runs the game's own start, `startup.scr`, for ten seconds and says where
+it stops: strictly through the program's routines where they were read
+(`Machine::program`, *Ever17*), leniently otherwise. The player still starts with the
 first story script and its own title.
 
 ## Unconfirmed

@@ -67,6 +67,12 @@ fn name(input: &mut Cursor) -> Result<String> {
 
 /// Decodes one instruction; the cursor moves behind it.
 pub fn instruction(profile: &Profile, input: &mut Cursor) -> Result<Instruction> {
+    instruction_in(profile, input, false)
+}
+
+/// [`instruction`], reading [`Profile::program`] first when the machine runs the
+/// program's own first script.
+pub fn instruction_in(profile: &Profile, input: &mut Cursor, program: bool) -> Result<Instruction> {
     let group = input.u8()?;
     let code = u16::from(group) << 8
         | if group >= 0xfe {
@@ -75,7 +81,7 @@ pub fn instruction(profile: &Profile, input: &mut Cursor) -> Result<Instruction>
             u16::from(input.u8()?)
         };
     let (layout, op) = profile
-        .instruction(code)
+        .instruction_in(code, program)
         .with_context(|| format!("KID instruction {code:04x} is unknown for {}", profile.name))?;
     let mut args = Vec::new();
     let mut ends = false;

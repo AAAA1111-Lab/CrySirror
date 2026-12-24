@@ -13,14 +13,22 @@ Chinese and English releases.
 
 | Game or project | Status and evidence | What the test reached |
 | --- | --- | --- |
-| Ever17 (PC) | Plays | The real player, headless and strict, goes from the title into the story with choices (20,000 frames); every script but three unreferenced data blocks decodes, and `startup.scr` runs to its title loop. |
+| Ever17 (PC) | Plays | The real player, headless and strict, goes from the title into the story with choices (20,000 frames); every script but three unreferenced data blocks decodes. `Machine::program` runs `startup.scr` strictly through the program's own group `10` routines to the title menu loop (`startup` block 21). |
 | Never7 (PC) | Unverified | Only constructed files were tested. Its music instruction is unknown. |
 
 Known gaps: pictures, timings and saves are unchecked against the original program;
-the title, save, settings and album screens, effects and transitions use their own look:
-the original ones are `system.scr` and `startup.scr` threads, which now decode, but group
-`01` (off-screen surfaces) and the system routines of `10-2e` have no meaning yet; the map
-effects 48 and 49 stop the game;
+the player still shows the title, save, settings and album screens, effects and
+transitions in its own look. The program's start (`Machine::program`) gives all 72
+group `10` handlers of table `0x44ccb0` their routines, but these are not ported yet
+and stop with their address: the text log (`10-25`), the text box and saved game
+routines (`10-26`), the choice layout and cursor (`10-1a`, `10-1b`, `10-1c`, which need
+the conversation text routines at `0x413640`), the extras overlay (`10-29`), the
+closing credits (`10-2d`), the screens of `10-2e` other than 200 and 201, the message
+window routines `10-2b` 0 to 2, the sparks of effects 38 and 39 (`0x425e80`), the map
+effects 48 and 49, the drawing mask of `10-3f 1` and the movie position of `10-3d`.
+Pixel operations (`SurfaceOp`) are queued but not drawn yet, and the titles of music
+tracks and scene names stay in the program; volume fades of sounds and voices stop at
+their end without the steps between;
 *Never7*'s music instruction is unknown; the PS2/PSP generation is read but not played.
 Some script instructions have no known meaning yet. The game stops there with the
 instruction's number; the adapter guide says how to go on past them.

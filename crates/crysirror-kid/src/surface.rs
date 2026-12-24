@@ -157,25 +157,90 @@ impl Surface {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SurfaceOp {
     /// Cleared to black with alpha 0.
-    Create { id: i32, width: i32, height: i32 },
+    Create {
+        id: i32,
+        width: i32,
+        height: i32,
+    },
     Free(i32),
     /// `0xRRGGBB`; alpha becomes 0.
-    Fill { id: i32, color: u32 },
+    Fill {
+        id: i32,
+        color: u32,
+    },
     /// A picture from one of the program's archives, by its number there: 0 `chara`,
     /// 1 `bg`, 3 `system`.
-    Load { id: i32, archive: i32, name: String },
-    Move { from: i32, to: i32 },
+    Load {
+        id: i32,
+        archive: i32,
+        name: String,
+    },
+    Move {
+        from: i32,
+        to: i32,
+    },
     /// The screen as it is now goes to [`KEPT_SCREEN`].
     KeepScreen,
     /// `0x42dfd0`: two sine waves over the mask.
-    MaskWaves { phase: i32, wave: i32 },
+    MaskWaves {
+        phase: i32,
+        wave: i32,
+    },
     /// `0x42de30` after the kept mask is restored: values up to `from` become 0, from
     /// `to` on 255, a ramp between.
-    MaskRamp { from: u32, to: u32 },
+    MaskRamp {
+        from: u32,
+        to: u32,
+    },
     /// `0x42e1a0` after the kept mask is restored.
-    MaskStep { first: i32, second: i32 },
+    MaskStep {
+        first: i32,
+        second: i32,
+    },
     /// `0x42e5c0`
     MaskSweep(i32),
+    /// `0x42d6c0` with a rectangle `x, y, width, height`: `0xRRGGBB`, alpha 0.
+    FillRect {
+        id: i32,
+        rect: [i32; 4],
+        color: u32,
+    },
+    /// `0x42ce40`: a character picture of archive 0 with a colour laid over it. `tint` is
+    /// `0xWWRRGGBB`; every pixel whose alpha is not 0 becomes
+    /// `(picture · W + colour · (256 − W)) >> 8` per channel and keeps its alpha.
+    LoadTinted {
+        id: i32,
+        name: String,
+        tint: u32,
+    },
+    /// `0x42c680`: the rectangle `x, y, width, height` of a background picture
+    /// (archive 1) becomes the whole surface.
+    LoadPart {
+        id: i32,
+        name: String,
+        rect: [i32; 4],
+    },
+    /// `0x42dc00`: the rectangle `x, y, width, height` of `from` is drawn over `to`
+    /// at `at` by its alpha.
+    Blend {
+        from: i32,
+        rect: [i32; 4],
+        to: i32,
+        at: [i32; 2],
+    },
+    /// `0x410e00`: the title of a music track, from the program's table at `0x4468e8`,
+    /// in style `0x11` at the top left of the surface.
+    TrackTitle {
+        id: i32,
+        track: i32,
+    },
+    /// `0x410e70`: the name of a scene, from the program's table at `0x44b0a4`, between
+    /// the two halves of `byte_4495c4`, ending at x 750 on the second row, in `style`.
+    SceneName {
+        id: i32,
+        scene: i32,
+        style: i32,
+    },
 }
 
 /// One thread's picture as `0x4282e0` draws it.
@@ -248,7 +313,9 @@ mod tests {
         let mut surface = Surface::new(300, 100);
         surface.set_cells(1, &[100, 0, 50, 0]).unwrap();
         assert_eq!(surface.cell(4), [100, 50, 100, 50]);
-        surface.set_cells(2, &[1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0, 4, 0, 0, 0]).unwrap();
+        surface
+            .set_cells(2, &[1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0, 4, 0, 0, 0])
+            .unwrap();
         assert_eq!(surface.cell(0), [1, 2, 3, 4]);
         assert_eq!(surface.cell(1), [0; 4]);
     }

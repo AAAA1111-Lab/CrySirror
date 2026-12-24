@@ -27,6 +27,8 @@ pub(super) struct Native {
     pub sources: BTreeMap<i32, (i32, String)>,
     /// `dword_456f90`
     pub screen_mode: i32,
+    /// What the program's own routines keep outside the variables.
+    pub program: super::native::Program,
 }
 
 impl Default for Native {
@@ -38,12 +40,13 @@ impl Default for Native {
             surfaces: BTreeMap::new(),
             sources: BTreeMap::new(),
             screen_mode: 0,
+            program: super::native::Program::default(),
         }
     }
 }
 
 impl Thread {
-    fn field(&self, index: i32) -> i32 {
+    pub(super) fn field(&self, index: i32) -> i32 {
         self.vars.get(&index).copied().unwrap_or(0)
     }
 
@@ -51,7 +54,7 @@ impl Thread {
         self.field(field::FLAGS) as u32
     }
 
-    fn set(&mut self, index: i32, value: i32) {
+    pub(super) fn set(&mut self, index: i32, value: i32) {
         self.vars.insert(index, value);
     }
 }
@@ -83,10 +86,7 @@ impl State {
 
     /// `0x4293b0`: the rectangle that hit tests use.
     fn hit_rect(&self, thread: &Thread) -> [i32; 4] {
-        let at = [
-            thread.field(field::X) >> 16,
-            thread.field(field::Y) >> 16,
-        ];
+        let at = [thread.field(field::X) >> 16, thread.field(field::Y) >> 16];
         if thread.field(97) != 0 && thread.field(98) != 0 {
             return [
                 thread.field(95) + at[0],
@@ -96,7 +96,9 @@ impl State {
             ];
         }
         let picture = thread.field(field::PICTURE);
-        let cell = self.surface(picture).map_or([0; 4], |surface| surface.cell(picture as u16));
+        let cell = self
+            .surface(picture)
+            .map_or([0; 4], |surface| surface.cell(picture as u16));
         [at[0], at[1], cell[2], cell[3]]
     }
 
@@ -147,8 +149,14 @@ fn motion(thread: &mut Thread, kind: i32, axes: i32) {
     let before = thread.clone();
     let f = |index| before.field(index);
     let (x, y) = (f(field::X), f(field::Y));
-    let (sx, sy) = (|| f(89).wrapping_mul(surface::sin(f(87))), || f(90).wrapping_mul(surface::sin(f(88))));
-    let (cx, cy) = (|| f(89).wrapping_mul(surface::cos(f(87))), || f(90).wrapping_mul(surface::cos(f(88))));
+    let (sx, sy) = (
+        || f(89).wrapping_mul(surface::sin(f(87))),
+        || f(90).wrapping_mul(surface::sin(f(88))),
+    );
+    let (cx, cy) = (
+        || f(89).wrapping_mul(surface::cos(f(87))),
+        || f(90).wrapping_mul(surface::cos(f(88))),
+    );
     let (mut nx, mut ny) = (None, None);
     let (do_x, do_y) = (axes & 1 != 0, axes & 2 != 0);
     match kind {
@@ -274,8 +282,12 @@ impl Machine {
                 return yield_tick;
             }
             System::CreateSurface => {
-                let (id, width, height, kind) =
-                    (value(self, 0)?, value(self, 1)?, value(self, 2)?, value(self, 3)?);
+                let (id, width, height, kind) = (
+                    value(self, 0)?,
+                    value(self, 1)?,
+                    value(self, 2)?,
+                    value(self, 3)?,
+                );
                 ensure!((0..SURFACES).contains(&id), "KID surface {id}");
                 ensure!(
                     (1..=4096).contains(&width) && (1..=4096).contains(&height),
@@ -284,7 +296,10 @@ impl Machine {
                 let data = self.data(args, 4)?.to_vec();
                 let native = &mut self.state.native;
                 // The same size keeps its cells (`0x42bc70`).
-                let surface = native.surfaces.entry(id).or_insert_with(|| Surface::new(width, height));
+                let surface = native
+                    .surfaces
+                    .entry(id)
+                    .or_insert_with(|| Surface::new(width, height));
                 if (surface.width, surface.height) != (width, height) {
                     *surface = Surface::new(width, height);
                 }
@@ -384,7 +399,10 @@ impl Machine {
                 let mut surface = Surface::new(width as i32, height as i32);
                 surface.set_cells(kind, &data)?;
                 self.state.native.surfaces.insert(id, surface);
-                self.state.native.sources.insert(id, (archive, name.clone()));
+                self.state
+                    .native
+                    .sources
+                    .insert(id, (archive, name.clone()));
                 self.surface_op(SurfaceOp::Load { id, archive, name });
             }
             System::MaskWaves => {
@@ -413,6 +431,7 @@ impl Machine {
                 self.state.native.sources.remove(&KEPT_SCREEN);
                 self.surface_op(SurfaceOp::KeepScreen);
             }
+            routine => anyhow::bail!("KID routine {routine:?} runs only from the program's start"),
         }
         Ok(None)
     }
@@ -511,7 +530,10 @@ impl Machine {
 
 impl Native {
     pub(super) fn save(&self, out: &mut super::Writer) {
-        self.groups.iter().chain(&self.kept).for_each(|word| out.number(*word as i32));
+        self.groups
+            .iter()
+            .chain(&self.kept)
+            .for_each(|word| out.number(*word as i32));
         out.0.extend(self.timer.to_le_bytes());
         out.number(self.screen_mode);
         out.number(self.surfaces.len() as i32);
@@ -526,7 +548,9 @@ impl Native {
                     columns,
                 } => {
                     out.0.push(0);
-                    [*width, *height, *columns].iter().for_each(|v| out.number(*v));
+                    [*width, *height, *columns]
+                        .iter()
+                        .for_each(|v| out.number(*v));
                 }
                 surface::Cells::Rects(rects) => {
                     out.0.push(1);
@@ -539,6 +563,7 @@ impl Native {
                 out.text(name);
             });
         }
+        self.program.save(out);
     }
 
     pub(super) fn load(input: &mut super::Reader) -> Result<Self> {
@@ -560,15 +585,28 @@ impl Native {
                     columns: input.number()?,
                 },
                 1 => surface::Cells::Rects(input.list(4096, |input| {
-                    Ok([input.number()?, input.number()?, input.number()?, input.number()?])
+                    Ok([
+                        input.number()?,
+                        input.number()?,
+                        input.number()?,
+                        input.number()?,
+                    ])
                 })?),
                 kind => anyhow::bail!("KID save cell kind {kind}"),
             };
-            surfaces.insert(id, Surface { width, height, cells });
+            surfaces.insert(
+                id,
+                Surface {
+                    width,
+                    height,
+                    cells,
+                },
+            );
             if let Some(source) = input.option(|input| Ok((input.number()?, input.text()?)))? {
                 sources.insert(id, source);
             }
         }
+        let program = super::native::Program::load(input)?;
         let (groups, kept) = words.split_at(GROUPS);
         Ok(Self {
             groups: groups.try_into()?,
@@ -577,6 +615,7 @@ impl Native {
             surfaces,
             sources,
             screen_mode,
+            program,
         })
     }
 

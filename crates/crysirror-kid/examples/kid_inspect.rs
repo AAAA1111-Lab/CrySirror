@@ -189,7 +189,10 @@ fn run_startup(machine: &mut Machine, game: &Game) -> Result<()> {
     }
     println!("surface changes: {surface_ops}");
     for (id, surface) in machine.surfaces() {
-        println!("  surface {id}: {}x{} {:?}", surface.width, surface.height, surface.cells);
+        println!(
+            "  surface {id}: {}x{} {:?}",
+            surface.width, surface.height, surface.cells
+        );
     }
     for sprite in machine.sprites(false) {
         println!("  sprite {sprite:?}");
@@ -211,10 +214,21 @@ fn report(folder: &Path) -> Result<()> {
     }
     print!("{survey}");
     // How far the game's own start gets, which brings up the original title screen.
-    println!("# startup");
-    match Machine::starting(game.profile, "startup", &game, 1) {
+    // With the program's routines read it runs strictly; otherwise it leaves out what
+    // it does not know.
+    let program = !game.profile.program.is_empty();
+    println!(
+        "# startup{}",
+        if program { " (program)" } else { " (lenient)" }
+    );
+    let machine = if program {
+        Machine::program(game.profile, &game, 1)
+    } else {
+        Machine::starting(game.profile, "startup", &game, 1)
+    };
+    match machine {
         Ok(mut machine) => {
-            machine.lenient = true;
+            machine.lenient = !program;
             if let Err(error) = run_startup(&mut machine, &game) {
                 println!("stopped: {error:#}");
             }

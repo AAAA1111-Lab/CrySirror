@@ -20,13 +20,14 @@ use crate::{
     text::{self, Encoding},
 };
 
+mod native;
 mod system;
-use system::Native;
 use anyhow::{Context, Result, bail, ensure};
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
 };
+use system::Native;
 
 pub const MEMORY: usize = 2048;
 /// Not known for this engine; its descendant has 6400 flags.
@@ -40,7 +41,7 @@ const MAX_THREADS: usize = 8192;
 const TURN: usize = 10_000;
 /// Which script slot an address belongs to is kept above its offset.
 const SLOT_SHIFT: u32 = 24;
-const SAVE: &[u8; 8] = b"KIDSAVE\x06";
+const SAVE: &[u8; 8] = b"KIDSAVE\x07";
 const PROGRESS: &[u8; 8] = b"KIDPROG\x03";
 
 /// Where scenario files come from.
@@ -52,6 +53,12 @@ pub trait Scripts {
     /// there (see [`SurfaceOp::Load`]).
     fn picture_size(&self, archive: i32, name: &str) -> Result<[u32; 2]> {
         bail!("no pictures of archive {archive} for {name}")
+    }
+
+    /// A pixel of a picture as the program keeps it, `0xAARRGGBB`; hit tests of
+    /// *Ever17*'s title menu read them (`0x42ce00`).
+    fn picture_pixel(&self, archive: i32, name: &str, x: u32, y: u32) -> Result<u32> {
+        bail!("no pixel {x}, {y} of {name} in archive {archive}")
     }
 }
 
@@ -98,6 +105,7 @@ pub enum Event {
     },
     SoundStop,
     Voice(String),
+    VoiceStop,
     Wallpaper(String),
     /// The number of an effect that starts.
     Effect(i32),
@@ -254,6 +262,18 @@ pub struct Machine {
     pending: Option<Stop>,
     /// Milliseconds from any start, for the timer of `00-21`.
     pub now: u64,
+    /// Started with [`Machine::program`]: group 10 runs the program's own routines.
+    program: bool,
+    /// Where the pointer is on the 800 by 600 screen (`dword_4593d0`); 2000, 2000 while
+    /// the keyboard is used.
+    pub pointer: [i32; 2],
+    /// Buttons pressed since the last tick, as `dword_4565b0` has them: 4 up, 8 down,
+    /// 0x10 skip, 0x100 confirm.
+    pub buttons: u32,
+    /// Buttons held, as `dword_456748` has them: 0x40 skip, 0x100 confirm.
+    pub held: u32,
+    /// Whether the sound, voice and music channels play.
+    pub playing: [bool; 3],
 }
 
 impl Thread {
@@ -564,7 +584,27 @@ impl Machine {
             events: Vec::new(),
             pending: None,
             now: 0,
+            program: false,
+            pointer: [2000; 2],
+            buttons: 0,
+            held: 0,
+            playing: [false; 3],
         })
+    }
+
+    /// Starts with the program's own first script, `startup`, as *Ever17*'s program
+    /// does (`0x42f330`): group 10 runs the routines of [`Profile::program`], with the
+    /// settings that `0x416ce0` makes without `save_sys.dat`.
+    pub fn program(profile: &'static Profile, scripts: &dyn Scripts, seed: u64) -> Result<Self> {
+        ensure!(
+            !profile.program.is_empty(),
+            "the program's routines of {} have not been read",
+            profile.name
+        );
+        let mut machine = Self::starting(profile, "startup", scripts, seed)?;
+        machine.program = true;
+        machine.program_boot();
+        Ok(machine)
     }
 
     /// Takes over what outlives a playthrough.
@@ -728,6 +768,9 @@ impl Machine {
     fn restart(&mut self, scripts: &dyn Scripts) -> Result<()> {
         let fresh = Self::starting(self.profile, "startup", scripts, self.state.random)?;
         self.state = fresh.state;
+        if self.program {
+            self.program_boot();
+        }
         self.pending = None;
         self.events
             .extend([Event::MusicStop, Event::SoundStop, Event::EffectStop]);
@@ -748,6 +791,9 @@ impl Machine {
         let priority = |thread: &Thread| thread.vars.get(&field::PRIORITY).copied().unwrap_or(0);
         order.sort_by_key(|thread| (priority(thread), thread.group, thread.id));
         let order: Vec<_> = order.iter().map(|thread| thread.id).collect();
+        if self.program {
+            self.program_tick();
+        }
         let mut result = order.into_iter().try_for_each(|id| self.turn(id, scripts));
         if result.is_ok() && self.state.ready(&self.state.run) {
             result = self.second_program(scripts);
@@ -772,7 +818,11 @@ impl Machine {
         }
         std::mem::swap(&mut state.run, &mut state.others[place]);
         let back = state.others[place].id;
-        let mut result = if waits { Ok(()) } else { self.turn_steps(id, scripts) };
+        let mut result = if waits {
+            Ok(())
+        } else {
+            self.turn_steps(id, scripts)
+        };
         if result.is_ok() && self.state.run.id == id {
             result = self.second_program(scripts);
         }
@@ -1010,7 +1060,7 @@ impl Machine {
             self.jump(at.block + 1)?;
             return Ok(None);
         }
-        let op = code::instruction(self.profile, &mut input)?;
+        let op = code::instruction_in(self.profile, &mut input, self.program)?;
         self.state.run.at.pc = u32::try_from(input.at)?;
         let number = op.code;
         let id = self.state.run.id;
@@ -1132,7 +1182,8 @@ impl Machine {
                 .with_context(|| format!("operands {:?}", step.args))?;
             return Ok(None);
         };
-        if self.profile.is_unconfirmed(step.code) {
+        let routine = self.is_routine(step.code);
+        if !routine && self.profile.is_unconfirmed(step.code) {
             self.unknown(format!("meaning of instruction {:04x}", step.code))?;
         }
         let state = &mut self.state;
@@ -1447,10 +1498,15 @@ impl Machine {
             Op::Delay(ticks) => {
                 let ticks = args.value(ticks, state)?;
                 let counter = state.run.load(field::DELAY).unwrap_or(0);
-                let left = if counter <= 0 { ticks & 0x3ff } else { counter - 1 };
+                let left = if counter <= 0 {
+                    ticks & 0x3ff
+                } else {
+                    counter - 1
+                };
                 state.run.vars.insert(field::DELAY, 0);
                 return Ok(Some(Stop::Delay(left)));
             }
+            Op::System(op) if routine => return self.routine(op, &args, begin, scripts),
             Op::System(op) => return self.system(op, &args, scripts),
             Op::Movie(name) => {
                 let name = args.name(name)?.to_owned();

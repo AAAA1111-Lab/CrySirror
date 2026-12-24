@@ -283,4 +283,17 @@ impl Scripts for Game {
         let image = self.picture(archive, name)?;
         Ok([image.width, image.height])
     }
+
+    fn picture_pixel(&self, archive: i32, name: &str, x: u32, y: u32) -> Result<u32> {
+        let image = self.picture(archive, name)?;
+        ensure!(
+            x < image.width && y < image.height,
+            "KID pixel {x}, {y} is outside {name}"
+        );
+        let at = 4 * (y as usize * image.width as usize + x as usize);
+        let [r, g, b, a] = image.rgba[at..at + 4] else {
+            bail!("KID picture {name} is short")
+        };
+        Ok(u32::from_be_bytes([a, r, g, b]))
+    }
 }

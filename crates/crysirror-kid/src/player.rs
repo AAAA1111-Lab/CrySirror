@@ -573,6 +573,7 @@ impl<L: Library> Player<L> {
                     looping,
                 },
                 Event::SoundStop => Request::StopSound,
+                Event::VoiceStop => Request::StopVoice,
                 Event::Voice(_) if self.skip => continue,
                 Event::Voice(name) => Request::Voice {
                     name,

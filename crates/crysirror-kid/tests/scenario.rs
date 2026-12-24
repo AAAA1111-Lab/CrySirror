@@ -844,6 +844,7 @@ fn another_game_only_needs_a_profile() {
         },
         unconfirmed: &[],
         borrowed: &[],
+        program: &[],
         tokens: &[(0x02, TokenKind::Wait)],
         colors: &[],
         tints: &[],

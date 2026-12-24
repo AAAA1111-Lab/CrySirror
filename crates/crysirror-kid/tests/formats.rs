@@ -465,3 +465,36 @@ fn tile_images_are_put_together() {
         assert!(tiles::decode(&data).is_err());
     }
 }
+
+/// *Ever17*'s own start runs strictly through its routines to the title menu, which
+/// waits for the reader in `startup` block 21.
+#[test]
+#[ignore = "needs an owned KID PC game"]
+fn installed_game_starts_with_its_program() {
+    let folder = std::env::var_os("CRYSIRROR_KID_GAME").expect("CRYSIRROR_KID_GAME");
+    let game = Game::open(Box::new(Folder::open(folder).unwrap())).unwrap();
+    if game.profile.program.is_empty() {
+        return;
+    }
+    let mut machine = Machine::program(game.profile, &game, 1).unwrap();
+    let mut wait = 0;
+    for tick in 0..600u64 {
+        machine.now = tick * 1000 / 60;
+        machine.take_events();
+        machine
+            .tick(&game)
+            .unwrap_or_else(|e| panic!("tick {tick}: {e:#}"));
+        wait -= 1;
+        while wait <= 0 {
+            match machine
+                .run(&game, 10_000)
+                .unwrap_or_else(|e| panic!("tick {tick}: {e:#}"))
+            {
+                Stop::Delay(ticks) => wait = ticks,
+                _ => wait = 1,
+            }
+        }
+    }
+    assert_eq!(machine.position(), "startup block 21 at 0x5");
+    assert!(machine.left_out.is_empty(), "{:?}", machine.left_out);
+}
