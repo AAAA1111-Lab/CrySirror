@@ -3,6 +3,7 @@
 //! rendering loop or replacing the scripts' ParameterOverride objects.
 //! Unity.Postprocessing.Runtime, 2018.2: PostProcessManager.UpdateSettings,
 //! PostProcessLayer.OverrideSettings and PostProcessVolume.get_profileRef.
+pub(crate) mod universal;
 use super::{Engine, Kind, Result, Runtime, Value, json, project_color};
 use crate::native::bind::{extras::get_field, physics};
 use crysirror_dotnet::clr::{ObjectRef, Value as Managed};
@@ -35,6 +36,14 @@ impl Registry {
         env: &mut Value,
     ) -> Result<()> {
         self.lut = None;
+        let post = e.gfx()?.srp.submitted.post.get(&camera).cloned();
+        if let Some(post) = post {
+            for (key, value) in post.env {
+                env[key] = value;
+            }
+            self.lut = post.lut;
+            return Ok(());
+        }
         let w = e.world()?;
         let mut layer = None;
         for &id in &w.go(w.owner(camera)?)?.components {

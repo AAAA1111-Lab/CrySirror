@@ -8142,6 +8142,12 @@
           "doc": "Photoshop-like colour blend (krkr `tvpps.c` tables); `hold_alpha` keeps the destination alpha, otherwise alpha is written as zero.",
           "name": "Ps",
           "rust_type": "blend: PsBlend, hold_alpha: bool"
+        },
+        {
+          "default": null,
+          "doc": "Byte-table operation at its own 0..=256 opacity (see `image_blend::ByteTableBlend`); the layer opacity only gates it.",
+          "name": "ByteTable",
+          "rust_type": "blend: crate::image_blend::ByteTableBlend, opacity: u16, alpha_channel: bool"
         }
       ],
       "name": "ImageCompositeMath",
@@ -21826,6 +21832,12 @@
           "doc": "Premultiplied RGB + byte mask: src + floor((256-mask)*dst/256), saturating; mask zero skips, destination alpha is retained. Only opacity=255 is supported; native fade parameters need a separate operation.",
           "name": "premultiplied_mask256",
           "rust_type": ""
+        },
+        {
+          "default": null,
+          "doc": "Byte-table operation (`rgb_lut::byte_table::pixel`) at its own 0..=256 opacity; the blit opacity only gates the draw.",
+          "name": "byte_table",
+          "rust_type": "blend: crysirror_core::image_blend::ByteTableBlend, opacity: u16, alpha_channel: bool"
         }
       ],
       "name": "PixelMath",
@@ -30390,6 +30402,12 @@
         },
         {
           "default": null,
+          "doc": "Replace the words of existing constant blocks of a program draw, by index into its `uniforms`. Each block keeps its binding and size; per-frame constants change without resending the whole program.",
+          "name": "set_program_uniforms",
+          "rust_type": "id: u32, blocks: Vec<(u32, Vec<u32>)>"
+        },
+        {
+          "default": null,
           "doc": "",
           "name": "set_diffuse_probe",
           "rust_type": "id: u32, probe: Option<Box<[[f32; 3]; 9]>>"
@@ -31930,7 +31948,7 @@
       "used_by": "UiEvent.widget client/local identity"
     }
   ],
-  "fingerprint": "1d8963fc89ed6403",
+  "fingerprint": "32b175564969b808",
   "generated_by": "crysirror-engine api_doc (tests/api_docs.rs)",
   "globals": [
     {

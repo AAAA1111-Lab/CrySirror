@@ -125,6 +125,9 @@ fn original_release_probe() -> anyhow::Result<()> {
                 let g = engine.gfx()?;
                 let lit = g.srp.submitted.lights.values().flat_map(|l| l.values()).any(|l| !l.is_empty());
                 let count = g.global_vectors.get("_AdditionalLightsCount").copied();
+                let post = &g.srp.submitted.post.values().next().context("no post effects")?.env;
+                eprintln!("post effects {post:?}");
+                ensure!(post["tonemap"] == "aces_fitted" && post["exposure"] == 1.5 && post["glow"]["gain"][0].as_f64().is_some_and(|g| (g - 2.).abs() < 1e-3) && !post.contains_key("vignette"), "{name} on {version}: post effects {post:?}");
                 ensure!(lit, "{name} on {version}: no additional light reaches a renderer; count {count:?}, drawn {:?}", g.srp.submitted.order);
             }
             let result = vm.invoke_static(probe, "Probe", "Finish", &[]).with_context(|| format!("{name} on {version}"))?;

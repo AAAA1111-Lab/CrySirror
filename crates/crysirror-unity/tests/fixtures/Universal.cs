@@ -47,7 +47,13 @@ public static class Probe {
 
     public static int Run() {
         var camera = new GameObject("camera").AddComponent<Camera>();
-        camera.gameObject.AddComponent<UniversalAdditionalCameraData>();
+        camera.gameObject.AddComponent<UniversalAdditionalCameraData>().renderPostProcessing = true;
+        var volume = new GameObject("volume").AddComponent<Volume>();
+        volume.isGlobal = true;
+        volume.profile = ScriptableObject.CreateInstance<VolumeProfile>();
+        volume.profile.Add<Bloom>().intensity.Override(2);
+        volume.profile.Add<Tonemapping>().mode.Override(TonemappingMode.ACES);
+        volume.profile.Add<ColorAdjustments>().postExposure.Override(1.5f);
         camera.transform.position = new Vector3(0, 0, -5);
         var light = new GameObject("light").AddComponent<Light>();
         light.type = LightType.Directional;
@@ -79,6 +85,13 @@ public static class Probe {
     }
 
 #if R6000_0 || R6000_1 || R6000_2 || R6000_3 || R6000_4 || R6000_5 || R6000_6 || R6000_7
+    static VolumeProfile Defaults() {
+        var profile = ScriptableObject.CreateInstance<VolumeProfile>();
+        foreach (var type in typeof(UniversalRenderPipelineAsset).Assembly.GetTypes())
+            if (!type.IsAbstract && typeof(VolumeComponent).IsAssignableFrom(type)) profile.Add(type);
+        return profile;
+    }
+
     // Unity 6 keeps the pipeline's resources in one settings asset.
     static void Settings() {
         const BindingFlags Any = BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
@@ -90,6 +103,9 @@ public static class Probe {
                 if (type.IsAbstract || type.IsGenericTypeDefinition || !typeof(IRenderPipelineGraphicsSettings).IsAssignableFrom(type)) continue;
                 var row = (IRenderPipelineGraphicsSettings)Activator.CreateInstance(type, true);
                 Fill(row);
+                // A build's default profile holds every volume component.
+                foreach (var field in type.GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic))
+                    if (field.FieldType == typeof(VolumeProfile)) field.SetValue(row, Defaults());
                 list.Add(row);
             }
         }

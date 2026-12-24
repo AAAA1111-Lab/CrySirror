@@ -951,6 +951,8 @@ pub struct PbrRenderer {
     nd_title_glow: Option<crate::nd_title_glow::Passes>,
     nd_title_sdr_lut: Option<wgpu::TextureView>,
     bloom_up: wgpu::RenderPipeline,
+    /// Upsampling that mixes levels by the blend constant.
+    bloom_mix: wgpu::RenderPipeline,
     tonemap: wgpu::RenderPipeline,
     output_format: wgpu::TextureFormat,
     smaa: Option<smaa::Smaa>,
@@ -1948,6 +1950,21 @@ impl PbrRenderer {
             HDR,
             Some(additive),
         );
+        let bloom_mix = fullscreen(
+            "bloom mix",
+            &bloom_sh,
+            "fs_bloom_up",
+            &step_bgl,
+            HDR,
+            Some(wgpu::BlendState {
+                color: wgpu::BlendComponent {
+                    src_factor: wgpu::BlendFactor::Constant,
+                    dst_factor: wgpu::BlendFactor::OneMinusConstant,
+                    operation: wgpu::BlendOperation::Add,
+                },
+                alpha: wgpu::BlendComponent::REPLACE,
+            }),
+        );
         let tonemap = fullscreen("tonemap", &tone_sh, "fs_tonemap", &post_bgl, output, None);
         let exposure_sh = shader(
             d,
@@ -2306,6 +2323,7 @@ impl PbrRenderer {
             nd_title_glow: None,
             nd_title_sdr_lut: None,
             bloom_up,
+            bloom_mix,
             tonemap,
             output_format: output,
             smaa: None,
@@ -7115,6 +7133,9 @@ impl PbrRenderer {
                 ],
             })
         };
+        let scatter = env.glow.and_then(|g| g.scatter);
+        let up = if scatter.is_some() { &self.bloom_mix } else { &self.bloom_up };
+        let scatter = f64::from(scatter.unwrap_or(0.));
         let run = |enc: &mut wgpu::CommandEncoder,
                    dst: &wgpu::TextureView,
                    pipe: &wgpu::RenderPipeline,
@@ -7138,6 +7159,7 @@ impl PbrRenderer {
             });
             pass.set_pipeline(pipe);
             pass.set_bind_group(0, bind, &[]);
+            pass.set_blend_constant(wgpu::Color { r: scatter, g: scatter, b: scatter, a: scatter });
             pass.draw(0..3, 0..1);
         };
         let mut src_size = canvas;
@@ -7164,7 +7186,7 @@ impl PbrRenderer {
             run(
                 encoder,
                 &t.bloom[i - 1].0,
-                &self.bloom_up,
+                up,
                 &b,
                 wgpu::LoadOp::Load,
             );

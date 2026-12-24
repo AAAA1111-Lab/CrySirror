@@ -822,6 +822,10 @@ pub struct Glow {
     pub knee: f32,
     pub clamp: f32,
     pub gain: [f32; 3],
+    /// Share of the wider blur mixed into each level on the way up, 0 to 1.
+    /// Without it the levels add up.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scatter: Option<f32>,
 }
 
 /// Source contract of the original ordinary title's HDR RGB halo.
@@ -934,7 +938,8 @@ impl Environment {
         }
         if let Some(b) = self.glow {
             ensure!([b.threshold, b.knee, b.clamp].iter().chain(&b.gain)
-                .all(|x| (0.0..=65504.0).contains(x)), "invalid glow");
+                .all(|x| (0.0..=65504.0).contains(x))
+                && b.scatter.is_none_or(|s| (0.0..=1.).contains(&s)), "invalid glow");
         }
         if let Some(v) = self.vignette {
             ensure!(v.center.iter().all(|x| x.is_finite())

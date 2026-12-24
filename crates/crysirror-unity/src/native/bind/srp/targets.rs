@@ -82,7 +82,7 @@ fn of_texture(e: &Engine, id: i32) -> R<Output> {
 
 /// The output a `RenderTargetIdentifier` names.
 fn output(e: &Engine, vm: &mut Runtime, v: &Value) -> R<Output> {
-    if let Value::Object(_) = v {
+    if matches!(v, Value::Object(_) | Value::Null) {
         let id = e.world()?.try_id(v);
         return id.map_or(Ok(Output::Internal), |id| of_texture(e, id));
     }

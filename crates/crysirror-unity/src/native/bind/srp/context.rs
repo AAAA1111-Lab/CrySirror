@@ -10,6 +10,8 @@ pub(crate) struct Commands {
     pub(crate) modes: BTreeMap<i32, std::collections::HashMap<i32, Vec<std::sync::Arc<Vec<String>>>>>,
     /// Light indices of a camera's renderers, through the cull's index map.
     pub(crate) lights: BTreeMap<i32, std::collections::HashMap<i32, std::sync::Arc<[i32]>>>,
+    /// Post effects of each camera that renders with them.
+    pub(crate) post: BTreeMap<i32, static_world::volumes::universal::Post>,
 }
 impl Commands {
     /// The modes of one renderer, in draw order without repeats.
@@ -552,12 +554,23 @@ pub(super) fn call(e: &Engine, vm: &mut Runtime, a: &[Value], name: &str) -> R<O
             commandbuffer::execute(e, vm, &a[1])?;
         }
         "Submit_Internal" => {
+            let commands = {
+                let mut g = e.gfx()?;
+                if g.srp.pass.is_some() {
+                    return Err(host("render pass open at Submit"));
+                }
+                std::mem::take(&mut g.srp.draws)
+            };
+            let cameras: BTreeSet<i32> = commands.sky.iter().chain(commands.order.keys()).copied().collect();
+            let mut post = Vec::new();
+            for camera in cameras {
+                if let Some(p) = static_world::volumes::universal::capture(e, vm, camera).map_err(anyhow_err)? {
+                    post.push((camera, p));
+                }
+            }
             let mut g = e.gfx()?;
             let p = &mut g.srp;
-            if p.pass.is_some() {
-                return Err(host("render pass open at Submit"));
-            }
-            let commands = std::mem::take(&mut p.draws);
+            p.submitted.post.extend(post);
             p.submitted.sky.extend(commands.sky);
             for (cam, drawn) in commands.modes {
                 let all = p.submitted.modes.entry(cam).or_default();
