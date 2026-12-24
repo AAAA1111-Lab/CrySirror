@@ -1,0 +1,609 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Local, read-only MSXML DOM dispatch. Native WIN32OLE hands member names to
+//! IDispatch. This subset keeps each parse immutable so old node and list
+//! handles survive document reload without borrowing the parser or TJS heap.
+use super::*;
+use std::{collections::BTreeMap, ops::Range, sync::Arc};
+const MAX_SOURCE: usize = 4 << 20;
+const MAX_NODES: usize = 32768;
+pub(super) const METHODS: &[&str] = &[
+    "loadXML",
+    "load",
+    "selectSingleNode",
+    "selectNodes",
+    "getElementsByTagName",
+    "hasChildNodes",
+];
+pub(super) const PROPS: &[&str] = &[
+    "async",
+    "validateOnParse",
+    "resolveExternals",
+    "preserveWhiteSpace",
+    "parseError",
+    "readyState",
+    "documentElement",
+    "childNodes",
+    "firstChild",
+    "lastChild",
+    "xml",
+    "text",
+    "nodeName",
+    "nodeType",
+];
+#[derive(Default)]
+pub(crate) struct DomState {
+    docs: BTreeMap<usize, Doc>,
+    retained: Vec<(std::sync::Weak<Tree>, usize)>,
+    nodes: BTreeMap<usize, (Arc<Tree>, usize)>,
+    lists: BTreeMap<usize, List>,
+}
+impl DomState {
+    pub(super) fn attach(&mut self, h: H) -> Result<()> {
+        if self.docs.len() >= 64 {
+            return Err(error("XML document limit"));
+        }
+        self.docs.insert(h.0, Doc::default());
+        Ok(())
+    }
+    fn retain(&mut self, tree: Tree) -> Result<Arc<Tree>> {
+        // Lists and individual nodes can outlive their document.
+        self.retained.retain(|(t, _)| t.strong_count() != 0);
+        let cost = tree.source.capacity()
+            + tree.nodes.capacity() * std::mem::size_of::<Node>()
+            + tree
+                .nodes
+                .iter()
+                .map(|n| {
+                    n.name.capacity()
+                        + n.value.capacity()
+                        + (n.children.capacity() + n.attrs.capacity())
+                            * std::mem::size_of::<usize>()
+                })
+                .sum::<usize>();
+        if self.retained.iter().map(|(_, c)| *c).sum::<usize>() + cost > 64 << 20 {
+            return Err(error("XML retained data budget"));
+        }
+        let tree = Arc::new(tree);
+        self.retained.push((Arc::downgrade(&tree), cost));
+        Ok(tree)
+    }
+    pub(crate) fn remove(&mut self, id: usize) {
+        self.docs.remove(&id);
+        self.nodes.remove(&id);
+        self.lists.remove(&id);
+    }
+}
+#[derive(Default)]
+struct Doc {
+    tree: Option<Arc<Tree>>,
+    failure: Option<Failure>,
+    preserve: bool,
+}
+struct List {
+    tree: Arc<Tree>,
+    ids: Vec<usize>,
+    pos: usize,
+}
+struct Failure {
+    reason: String,
+    line: i64,
+    column: i64,
+}
+impl Failure {
+    fn message(reason: impl Into<String>) -> Self {
+        Self {
+            reason: reason.into(),
+            line: 0,
+            column: 0,
+        }
+    }
+}
+struct Tree {
+    source: String,
+    nodes: Vec<Node>,
+}
+struct Node {
+    name: String,
+    ty: i64,
+    value: String,
+    span: Range<usize>,
+    parent: Option<usize>,
+    children: Vec<usize>,
+    attrs: Vec<usize>,
+    end: usize,
+}
+impl Tree {
+    fn parse(source: String, preserve: bool) -> std::result::Result<Self, Failure> {
+        if source.len() > MAX_SOURCE {
+            return Err(Failure::message("XML input too large"));
+        }
+        let doc = roxmltree::Document::parse_with_options(
+            &source,
+            roxmltree::ParsingOptions {
+                nodes_limit: MAX_NODES as u32,
+                allow_dtd: false,
+                entity_resolver: None,
+            },
+        )
+        .map_err(|e| Failure {
+            reason: e.to_string(),
+            line: e.pos().row.into(),
+            column: e.pos().col.into(),
+        })?;
+        let mut nodes = Vec::new();
+        Self::visit(&source, &mut nodes, doc.root(), None, 0, preserve, preserve)?;
+        drop(doc);
+        Ok(Self { source, nodes })
+    }
+    fn visit(
+        source: &str,
+        nodes: &mut Vec<Node>,
+        n: roxmltree::Node<'_, '_>,
+        parent: Option<usize>,
+        depth: usize,
+        preserve: bool,
+        default_space: bool,
+    ) -> std::result::Result<usize, Failure> {
+        if depth > 128 || nodes.len() >= MAX_NODES {
+            return Err(Failure::message("XML tree limit"));
+        }
+        let span = if n.is_root() {
+            0..source.len()
+        } else {
+            n.range()
+        };
+        let (ty, name, value) = if n.is_root() {
+            (9, "#document", "")
+        } else if n.is_element() {
+            let tag = source[span.start + 1..span.end]
+                .split([' ', '\t', '\n', '\r', '/', '>'])
+                .next()
+                .unwrap_or_default();
+            (1, tag, "")
+        } else if n.is_comment() {
+            (8, "#comment", n.text().unwrap_or_default())
+        } else if let Some(pi) = n.pi() {
+            (7, pi.target, pi.value.unwrap_or_default())
+        } else if source[span.clone()].starts_with("<![CDATA[") {
+            (4, "#cdata-section", n.text().unwrap_or_default())
+        } else {
+            (3, "#text", n.text().unwrap_or_default())
+        };
+        let id = nodes.len();
+        nodes.push(Node {
+            name: name.into(),
+            ty,
+            value: value.into(),
+            span,
+            parent,
+            children: vec![],
+            attrs: vec![],
+            end: id + 1,
+        });
+        for a in n.attributes() {
+            let i = nodes.len();
+            if i >= MAX_NODES {
+                return Err(Failure::message("XML attribute limit"));
+            }
+            nodes.push(Node {
+                name: source[a.range_qname()].into(),
+                ty: 2,
+                value: a.value().into(),
+                span: a.range(),
+                parent: Some(id),
+                children: vec![],
+                attrs: vec![],
+                end: i + 1,
+            });
+            nodes[id].attrs.push(i);
+        }
+        let preserve = match n.attribute(("http://www.w3.org/XML/1998/namespace", "space")) {
+            Some("preserve") => true,
+            Some("default") => default_space,
+            _ => preserve,
+        };
+        for child in n.children() {
+            if !preserve
+                && child.is_text()
+                && child
+                    .text()
+                    .is_some_and(|s| s.trim_matches([' ', '\t', '\r', '\n']).is_empty())
+                && !source[child.range()].starts_with("<![CDATA[")
+            {
+                continue;
+            }
+            let next = Self::visit(
+                source,
+                nodes,
+                child,
+                Some(id),
+                depth + 1,
+                preserve,
+                default_space,
+            )?;
+            nodes[id].children.push(next);
+        }
+        nodes[id].end = nodes.len();
+        Ok(id)
+    }
+    fn text(&self, id: usize) -> String {
+        let node = &self.nodes[id];
+        if !matches!(node.ty, 1 | 9) {
+            return node.value.clone();
+        }
+        self.nodes[id + 1..node.end]
+            .iter()
+            .filter(|n| matches!(n.ty, 3 | 4))
+            .map(|n| n.value.as_str())
+            .collect()
+    }
+    fn attribute(&self, id: usize, key: &str) -> Option<&str> {
+        self.nodes[id]
+            .attrs
+            .iter()
+            .map(|&i| &self.nodes[i])
+            .find(|n| n.name == key)
+            .map(|n| n.value.as_str())
+    }
+    fn query(&self, id: usize, op: &str, query: &str) -> Result<Vec<usize>> {
+        if query.is_empty() || query.len() > 2048 {
+            return Err(error("invalid XML selector"));
+        }
+        if op == "getelementsbytagname" {
+            return Ok((id + 1..self.nodes[id].end)
+                .filter(|&i| {
+                    let n = &self.nodes[i];
+                    n.ty == 1 && (query == "*" || n.name == query)
+                })
+                .collect());
+        }
+        let mut scope = vec![if query.starts_with('/') { 0 } else { id }];
+        let mut path = query
+            .strip_prefix('.')
+            .filter(|s| s.starts_with('/') || s.is_empty())
+            .unwrap_or(query);
+        let mut budget = 1_000_000usize;
+        while !path.is_empty() {
+            let descendants = path.starts_with("//");
+            path = if descendants {
+                &path[2..]
+            } else {
+                path.strip_prefix('/').unwrap_or(path)
+            };
+            let (step, rest) = path.split_at(path.find('/').unwrap_or(path.len()));
+            path = rest;
+            let (token, pred) = step
+                .split_once('[')
+                .map_or((step, None), |(s, p)| (s, Some(p)));
+            let mut index = None;
+            let mut attribute = None;
+            if let Some(p) = pred {
+                let p = p
+                    .strip_suffix(']')
+                    .ok_or_else(|| error("invalid XML predicate"))?
+                    .trim();
+                if let Some(a) = p.strip_prefix('@') {
+                    let (key, value) = a
+                        .split_once('=')
+                        .ok_or_else(|| error("expected attribute equality"))?;
+                    let value = value.trim();
+                    let quote = value
+                        .chars()
+                        .next()
+                        .filter(|c| matches!(*c, '\'' | '"'))
+                        .ok_or_else(|| error("expected quoted attribute"))?;
+                    attribute = Some((
+                        key.trim(),
+                        value[1..]
+                            .strip_suffix(quote)
+                            .ok_or_else(|| error("invalid attribute literal"))?,
+                    ));
+                } else {
+                    index = Some(
+                        p.parse::<usize>()
+                            .map_err(|_| error("unsupported XML predicate"))?,
+                    );
+                }
+            }
+            let attr = token.starts_with('@');
+            let tag = token.strip_prefix('@').unwrap_or(token);
+            if tag.is_empty()
+                || tag == ".."
+                || (tag != "text()"
+                    && tag != "*"
+                    && tag.contains(['(', ')', '*', '|', ' ', ']', '@']))
+            {
+                return Err(error("unsupported XML path step"));
+            }
+            let mut out = std::collections::BTreeSet::new();
+            for parent in scope {
+                let end = if descendants {
+                    self.nodes[parent].end
+                } else {
+                    parent + 1
+                };
+                for base in parent..end {
+                    let mut matched = 0;
+                    budget = budget
+                        .checked_sub(1)
+                        .ok_or_else(|| error("XML query budget"))?;
+                    let n = &self.nodes[base];
+                    for &i in if attr { &n.attrs } else { &n.children } {
+                        let child = &self.nodes[i];
+                        budget = budget
+                            .checked_sub(1 + child.attrs.len())
+                            .ok_or_else(|| error("XML query budget"))?;
+                        let fits = if tag == "text()" {
+                            matches!(child.ty, 3 | 4)
+                        } else {
+                            child.ty == if attr { 2 } else { 1 }
+                                && (tag == "*" || child.name == tag)
+                        };
+                        if !fits || attribute.is_some_and(|(k, v)| self.attribute(i, k) != Some(v))
+                        {
+                            continue;
+                        }
+                        matched += 1;
+                        if index.is_none_or(|p| p == matched) {
+                            out.insert(i);
+                        }
+                    }
+                }
+            }
+            scope = out.into_iter().collect();
+        }
+        Ok(scope)
+    }
+}
+
+fn node(rt: &mut Rt, tree: Arc<Tree>, id: Option<usize>) -> Result<V> {
+    let Some(id) = id else { return Ok(V::Null) };
+    if rt.host().ole_dom.nodes.len() >= 8192 {
+        return Err(error("XML node handle limit"));
+    }
+    let h = rt.alloc_ordinary_object();
+    rt.add_object_class_info(h, "IXMLDOMNode");
+    rt.host_mut().ole_dom.nodes.insert(h.0, (tree, id));
+    for op in [
+        "selectSingleNode",
+        "selectNodes",
+        "getElementsByTagName",
+        "getAttribute",
+        "hasChildNodes",
+    ] {
+        rt.register_object_native(h, op, move |rt: &mut Rt, t, a: Vec<V>| {
+            let h = this_of(rt, t, op)?;
+            let (tree, id) = rt
+                .host()
+                .ole_dom
+                .nodes
+                .get(&h.0)
+                .cloned()
+                .ok_or_else(|| error("released XML node"))?;
+            member(rt, tree, id, &op.to_ascii_lowercase(), &a)
+        });
+    }
+    for prop in [
+        "nodeName",
+        "tagName",
+        "nodeType",
+        "nodeValue",
+        "text",
+        "xml",
+        "childNodes",
+        "firstChild",
+        "lastChild",
+        "parentNode",
+        "attributes",
+        "nextSibling",
+        "previousSibling",
+    ] {
+        rt.register_object_native_property(
+            h,
+            prop,
+            move |rt, t| {
+                let h = this_of(rt, t, prop)?;
+                let (tree, id) = rt
+                    .host()
+                    .ole_dom
+                    .nodes
+                    .get(&h.0)
+                    .cloned()
+                    .ok_or_else(|| error("released XML node"))?;
+                member(rt, tree, id, &prop.to_ascii_lowercase(), &[])
+            },
+            crate::natives::read_only,
+        );
+    }
+    Ok(V::Object(h))
+}
+fn list(rt: &mut Rt, tree: Arc<Tree>, ids: Vec<usize>) -> Result<V> {
+    let lists = &rt.host().ole_dom.lists;
+    if lists.len() >= 1024
+        || lists.values().map(|l| l.ids.len()).sum::<usize>() + ids.len() > 262144
+    {
+        return Err(error("XML list limit"));
+    }
+    let h = rt.alloc_ordinary_object();
+    rt.set_object_member(h, "length", V::Integer(ids.len() as i64));
+    rt.host_mut()
+        .ole_dom
+        .lists
+        .insert(h.0, List { tree, ids, pos: 0 });
+    for op in ["item", "nextNode", "reset", "getNamedItem"] {
+        rt.register_object_native(h, op, move |rt: &mut Rt, t, a: Vec<V>| {
+            let h = this_of(rt, t, op)?;
+            let l = rt
+                .host_mut()
+                .ole_dom
+                .lists
+                .get_mut(&h.0)
+                .ok_or_else(|| error("released XML list"))?;
+            let id = match op {
+                "reset" => {
+                    l.pos = 0;
+                    return Ok(V::Void);
+                }
+                "nextNode" => {
+                    let id = l.ids.get(l.pos).copied();
+                    l.pos += usize::from(id.is_some());
+                    id
+                }
+                "getNamedItem" => {
+                    let key = arg(&a, 0)?.to_tjs_string()?;
+                    l.ids.iter().copied().find(|&i| l.tree.nodes[i].name == key)
+                }
+                _ => usize::try_from(arg(&a, 0)?.to_integer()?)
+                    .ok()
+                    .and_then(|j| l.ids.get(j).copied()),
+            };
+            let tree = l.tree.clone();
+            node(rt, tree, id)
+        });
+    }
+    Ok(V::Object(h))
+}
+fn member(rt: &mut Rt, tree: Arc<Tree>, id: usize, op: &str, a: &[V]) -> Result<V> {
+    let n = &tree.nodes[id];
+    Ok(match op {
+        "nodename" | "tagname" => V::String(n.name.clone()),
+        "nodetype" => V::Integer(n.ty),
+        "nodevalue" if matches!(n.ty, 1 | 9) => V::Null,
+        "nodevalue" => V::String(n.value.clone()),
+        "text" => V::String(tree.text(id)),
+        "xml" => V::String(tree.source[n.span.clone()].into()),
+        "haschildnodes" => V::Integer((!n.children.is_empty()).into()),
+        "getattribute" => tree
+            .attribute(id, &arg(a, 0)?.to_tjs_string()?)
+            .map_or(V::Null, |s| V::String(s.into())),
+        "attributes" => list(rt, tree.clone(), n.attrs.clone())?,
+        "childnodes" => list(rt, tree.clone(), n.children.clone())?,
+        "firstchild" => node(rt, tree.clone(), n.children.first().copied())?,
+        "lastchild" => node(rt, tree.clone(), n.children.last().copied())?,
+        "parentnode" => node(rt, tree.clone(), n.parent)?,
+        "nextsibling" | "previoussibling" => {
+            let sibling = n.parent.and_then(|p| {
+                let siblings = &tree.nodes[p].children;
+                let pos = siblings.binary_search(&id).ok()?;
+                let pos = if op == "nextsibling" {
+                    pos + 1
+                } else {
+                    pos.checked_sub(1)?
+                };
+                siblings.get(pos).copied()
+            });
+            node(rt, tree, sibling)?
+        }
+        "documentelement" => node(
+            rt,
+            tree.clone(),
+            n.children.iter().copied().find(|&i| tree.nodes[i].ty == 1),
+        )?,
+        "selectsinglenode" | "selectnodes" | "getelementsbytagname" => {
+            let ids = tree.query(id, op, &arg(a, 0)?.to_tjs_string()?)?;
+            if op == "selectsinglenode" {
+                node(rt, tree, ids.first().copied())?
+            } else {
+                list(rt, tree, ids)?
+            }
+        }
+        _ => return Err(error("unknown DOM member")),
+    })
+}
+pub(super) fn dispatch(rt: &mut Rt, h: H, op: &str, set: bool, a: &[V]) -> Result<V> {
+    let doc = rt
+        .host_mut()
+        .ole_dom
+        .docs
+        .get_mut(&h.0)
+        .ok_or_else(|| error("released XML document"))?;
+    if set {
+        let flag = arg(a, 0)?.is_truthy();
+        match op {
+            "preservewhitespace" => doc.preserve = flag,
+            "async" | "validateonparse" | "resolveexternals" if !flag => (),
+            _ => return Err(error("unsupported DOM setting")),
+        }
+        return Ok(V::Void);
+    }
+    match op {
+        "load" | "loadxml" => {
+            let preserve = doc.preserve;
+            let input = arg(a, 0)?.to_tjs_string()?;
+            let source = if op == "load" {
+                if input.contains(':') || input.starts_with(['/', '\\']) {
+                    return Err(error("expected local XML path"));
+                }
+                match rt.read_storage_text(&input, "") {
+                    Err(e) if e.kind == crysirror_tjs2::TjsErrorKind::ResourcePending => {
+                        return Err(e);
+                    }
+                    result => result.map_err(|e| Failure::message(e.to_string())),
+                }
+            } else {
+                Ok(input)
+            };
+            let parsed = match source.and_then(|s| Tree::parse(s, preserve)) {
+                Ok(tree) => Ok(rt.host_mut().ole_dom.retain(tree)?),
+                Err(e) => Err(e),
+            };
+            let doc = rt
+                .host_mut()
+                .ole_dom
+                .docs
+                .get_mut(&h.0)
+                .ok_or_else(|| error("released XML document"))?;
+            match parsed {
+                Ok(tree) => {
+                    doc.tree = Some(tree);
+                    doc.failure = None;
+                    Ok(V::Integer(1))
+                }
+                Err(e) => {
+                    doc.tree = None;
+                    doc.failure = Some(e);
+                    Ok(V::Integer(0))
+                }
+            }
+        }
+        "async" | "validateonparse" | "resolveexternals" => Ok(V::Integer(0)),
+        "preservewhitespace" => Ok(V::Integer(doc.preserve.into())),
+        "readystate" => Ok(V::Integer(if doc.tree.is_some() || doc.failure.is_some() {
+            4
+        } else {
+            0
+        })),
+        "parseerror" => {
+            let (reason, line, col) = doc
+                .failure
+                .as_ref()
+                .map(|e| (e.reason.clone(), e.line, e.column))
+                .unwrap_or_default();
+            let code = if doc.failure.is_some() { -1 } else { 0 };
+            let h = rt.alloc_ordinary_object();
+            rt.set_object_member(h, "errorCode", V::Integer(code));
+            rt.set_object_member(h, "reason", V::String(reason));
+            rt.set_object_member(h, "line", V::Integer(line));
+            rt.set_object_member(h, "linepos", V::Integer(col));
+            Ok(V::Object(h))
+        }
+        _ => {
+            let tree = doc.tree.clone().unwrap_or_else(|| {
+                Arc::new(Tree {
+                    source: String::new(),
+                    nodes: vec![Node {
+                        name: "#document".into(),
+                        ty: 9,
+                        value: String::new(),
+                        span: 0..0,
+                        parent: None,
+                        children: vec![],
+                        attrs: vec![],
+                        end: 1,
+                    }],
+                })
+            });
+            member(rt, tree, 0, op, a)
+        }
+    }
+}

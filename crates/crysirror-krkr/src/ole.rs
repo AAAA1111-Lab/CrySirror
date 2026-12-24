@@ -3,6 +3,8 @@
 //! factories described in krkr2_extra_plugin a2b1f666 oleclass/manual.tjs.
 //! No registry, native automation objects, process launch or arbitrary paths.
 mod ado;
+mod dom;
+pub(crate) use dom::DomState;
 mod text;
 use crate::natives::{Rt, this_of};
 use crysirror_tjs2::{
@@ -17,6 +19,7 @@ enum Kind {
     RegExp,
     Dictionary,
     Stream,
+    Dom,
     Http,
 }
 fn kind(name: &str) -> Option<Kind> {
@@ -25,6 +28,10 @@ fn kind(name: &str) -> Option<Kind> {
         "vbscript.regexp" | "vbscript.regexp.55" => Kind::RegExp,
         "scripting.dictionary" | "{ee09b103-97e0-11cf-978f-00a02463e06f}" => Kind::Dictionary,
         "adodb.stream" | "{00000566-0000-0010-8000-00aa006d2ea4}" => Kind::Stream,
+        "microsoft.xmldom"
+        | "msxml2.domdocument"
+        | "msxml2.domdocument.3.0"
+        | "msxml2.domdocument.6.0" => Kind::Dom,
         "microsoft.xmlhttp" | "msxml2.xmlhttp" | "msxml2.xmlhttp.3.0" | "msxml2.xmlhttp.6.0" => {
             Kind::Http
         }
@@ -143,6 +150,10 @@ pub(crate) fn bind(rt: &mut Rt, h: H, prog: &str) -> Result<bool> {
                 ],
             )
         }
+        Kind::Dom => {
+            rt.host_mut().ole_dom.attach(h)?;
+            (dom::METHODS, dom::PROPS)
+        }
         Kind::Http => {
             crate::http_plugin::xhr::attach(rt, h, true);
             (
@@ -209,6 +220,9 @@ pub(crate) fn bind(rt: &mut Rt, h: H, prog: &str) -> Result<bool> {
 }
 fn dispatch(rt: &mut Rt, h: H, k: Kind, name: &str, set: bool, a: &[V]) -> Result<V> {
     let n = name.to_ascii_lowercase();
+    if matches!(k, Kind::Dom) {
+        return dom::dispatch(rt, h, &n, set, a);
+    }
     if matches!(k, Kind::FileSystem) && !set {
         return filesystem(rt, &n, a);
     }

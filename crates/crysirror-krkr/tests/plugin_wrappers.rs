@@ -1091,6 +1091,28 @@ fn flash_player_draws_authored_swf_and_releases_the_session() {
 }
 
 #[test]
+fn ole_xml_local_load_navigation_and_retained_nodes() {
+    run(&[("startup.tjs",br#"
+        Plugins.link("win32ole.dll");
+        var dom = new WIN32OLE("Msxml2.DOMDocument.6.0");
+        dom.set("async", false);
+        if(!dom.load("books.xml") || dom.parseError.errorCode)throw "load";
+        var root = dom.documentElement;
+        var all = root.getElementsByTagName("book");
+        if(all.length!=2 || all.nextNode().text!="A&B")throw "list";
+        if(all.item(1).getAttribute("id")!="b" || all.item(2)!=null)throw "attributes";
+        if(dom.selectSingleNode("/books/book[2]/@id").nodeValue!="b")throw "attr";
+        if(dom.selectNodes("//book[@id='b']").item(0).text!="Title")throw "filter";
+        if(dom.loadXML("<a>") || !dom.parseError.errorCode || !dom.parseError.line)throw "bad xml";
+        if(dom.loadXML("<!DOCTYPE x><x/>"))throw "DTD";
+        if(!dom.invoke("loadXML","<new/>") || dom.documentElement.nodeName!="new")throw "reload";
+        all.reset();
+        if(all.nextNode().nextSibling.text!="Title" || root.childNodes.length!=2)throw "retention";
+        Debug.message("xml-ok");
+    "#.to_vec()),("books.xml",br#"<books> <book id="a">A&amp;B</book><book id="b"><t>Title</t></book></books>"#.to_vec())],json!({}),"xml-ok");
+}
+
+#[test]
 fn portable_ole_dispatch_handles_objects_streams_and_unknown_ids() {
     run(&[("startup.tjs",br#"
         Plugins.link("win32ole.dll");

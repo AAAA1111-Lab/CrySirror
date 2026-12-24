@@ -207,6 +207,7 @@ pub struct KrkrHost {
     pub(crate) clipboard: crate::clipboard::State,
     #[cfg(all(feature="flash",not(any(target_arch="wasm32",target_os="vita",target_os="horizon"))))]
     pub(crate) flash: crate::flash_player::State,
+    pub(crate) ole_dom: crate::ole::DomState,
     pub(crate) ole_text: std::collections::BTreeMap<usize, crate::ole::TextFile>,
     pub(crate) ole_streams: std::collections::BTreeMap<usize, crate::ole::Stream>,
     pub(crate) progress: crate::progress::State,
@@ -392,6 +393,7 @@ impl KrkrHost {
             clipboard: Default::default(),
             #[cfg(all(feature="flash",not(any(target_arch="wasm32",target_os="vita",target_os="horizon"))))]
             flash: Default::default(),
+            ole_dom: Default::default(),
             ole_text: Default::default(),
             ole_streams: Default::default(),
             progress: Default::default(),
@@ -1244,6 +1246,7 @@ impl TjsHost for KrkrHost {
         self.csv.invalidate(handle.0);
         self.line_parser.invalidate(handle.0);
         self.binary_stream.invalidate(handle.0);
+        self.ole_dom.remove(handle.0);
         self.ole_streams.remove(&handle.0);
         if let Some(file) = self.ole_text.remove(&handle.0) {
             let flush = file.pending().and_then(|pending| {
