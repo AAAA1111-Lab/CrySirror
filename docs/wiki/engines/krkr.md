@@ -25,7 +25,7 @@ OpenDML index seeking and scalable MPEG-4 layers are unavailable.
 WMV3 codecs. Remaining gaps include motion search, live audio multiplexing,
 ASF audio and system codec configuration. Other limitations include
 late publication of live DSP ramps, non-flat PSD adjustment stacks,
-PackinOne temporary files, live script object proxies, additional OLE classes,
+PackinOne temporary files, TJS callbacks into JS, JS property enumeration, Squirrel thread snapshots, additional OLE classes,
 Steam and DMM online services, native window hooks, arbitrary dialog templates,
 system menu bitmaps and growth of the PE resource section.
 

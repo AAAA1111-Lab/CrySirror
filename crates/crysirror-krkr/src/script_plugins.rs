@@ -2,25 +2,26 @@
 //! krkr2_extra_plugin a2b1f666, javascript and squirrel Main.cpp.
 //! Contexts live on their TJS owner, never in global/static VM slots.
 use crate::natives::Rt;
-use boa_engine::{Context, JsString, JsValue, Source, object::JsObject, property::PropertyKey};
+use boa_engine::{Context, JsString, JsValue, Source, object::JsObject};
 use crysirror_squirrel::{Callable, Interpreter};
 use crysirror_tjs2::{
     Result, TjsError,
-    runtime::Variant as V,
+    runtime::{ObjectHandle as H, Variant as V},
 };
 use serde_json::Value;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 #[derive(Default)]
 pub(crate) struct State {
     js: Option<Context>,
-    callbacks: BTreeMap<usize, JsObject>,
-    builtins: BTreeSet<String>,
+    callbacks: BTreeMap<usize, (JsObject, Option<JsObject>)>,
+    objects: BTreeMap<usize, JsObject>,
     sq: Option<Interpreter>,
 }
 impl State {
     pub(crate) fn invalidate(&mut self, id: usize) {
         self.callbacks.remove(&id);
+        self.objects.remove(&id);
     }
 }
 fn err(e: impl std::fmt::Display) -> TjsError {
@@ -185,65 +186,117 @@ fn context(rt: &mut Rt) -> &mut Context {
         .as_mut()
         .expect("installed JS context")
 }
-fn js_value(rt: &mut Rt, v: JsValue, depth: u32, nodes: &mut usize) -> Result<V> {
-    *nodes += 1;
-    if depth > 24 || *nodes > 16384 {
-        return Err(err("cyclic or oversized JavaScript result"));
+// TJS missing-member dispatch supplies a value property as the out/in
+// parameter. Keep Boa handles on the owner, never in Send native callbacks.
+fn proxy(rt: &mut Rt, object: JsObject) -> Result<V> {
+    if let Some((&id, _)) = rt
+        .host()
+        .scripts
+        .objects
+        .iter()
+        .find(|(_, o)| JsObject::equals(o, &object))
+    {
+        return Ok(V::Object(H(id)));
     }
+    if rt.host().scripts.objects.len() >= 4096 {
+        return Err(err("live JavaScript object budget"));
+    }
+    let h = rt.alloc_ordinary_object();
+    rt.host_mut().scripts.objects.insert(h.0, object);
+    rt.register_object_native(h, "__js_missing", |rt: &mut Rt, t, a: Vec<V>| {
+        let h = crate::natives::this_of(rt, t, "JavaScript object")?;
+        let [write, key, slot] = a.as_slice() else {
+            return Err(TjsError::bad_param_count());
+        };
+        let o = rt
+            .host()
+            .scripts
+            .objects
+            .get(&h.0)
+            .cloned()
+            .ok_or_else(|| err("expired JavaScript object"))?;
+        let mut name = key.to_tjs_string()?;
+        if o.is_array() && name == "count" {
+            name = "length".into()
+        }
+        let key = JsString::from(name.as_str());
+        let temp = rt.alloc_ordinary_object();
+        rt.set_object_member(temp, "result", slot.clone());
+        if write.is_truthy() {
+            let value = rt.resolve_object_member(temp, "result")?;
+            let value = js_arg(rt, &value)?;
+            o.set(key, value, true, context(rt)).map_err(err)?;
+        } else {
+            let value = o.get(key, context(rt)).map_err(err)?;
+            let value = js_value(rt, value, Some(o))?;
+            rt.put_object_member(temp, "result", value)?;
+        }
+        Ok(V::Integer(1))
+    });
+    rt.set_object_call_missing(h, "__js_missing");
+    Ok(V::Object(h))
+}
+fn js_arg(rt: &mut Rt, v: &V) -> Result<JsValue> {
+    if matches!(v, V::Void) {
+        return Ok(JsValue::undefined());
+    }
+    if let Some(h) = v.object_handle() {
+        let state = &rt.host().scripts;
+        if let Some(obj) = state.objects.get(&h.0) {
+            return Ok(obj.clone().into());
+        }
+        if let Some((f, _)) = state.callbacks.get(&h.0) {
+            return Ok(f.clone().into());
+        }
+    }
+    let value = args(rt, std::slice::from_ref(v))?;
+    JsValue::from_json(&value[0], context(rt)).map_err(err)
+}
+fn js_value(rt: &mut Rt, v: JsValue, receiver: Option<JsObject>) -> Result<V> {
     if let Some(f) = v.as_callable() {
-        if rt.host().scripts.callbacks.len() >= 4096 {
+        let state = &rt.host().scripts;
+        if let Some((&id, _)) = state.callbacks.iter().find(|(_, (fun, owner))| {
+            JsObject::equals(fun, &f)
+                && match (owner.as_ref(), receiver.as_ref()) {
+                    (Some(a), Some(b)) => JsObject::equals(a, b),
+                    (None, None) => true,
+                    _ => false,
+                }
+        }) {
+            return Ok(V::Object(H(id)));
+        }
+        if state.callbacks.len() >= 4096 {
             return Err(err("JavaScript callback budget"));
         }
         let id = std::sync::Arc::new(std::sync::OnceLock::new());
         let key = id.clone();
         let h = rt.alloc_native_function(move |rt: &mut Rt, _, a: Vec<V>| {
-            let f = rt
+            if a.len() > 64 {
+                return Err(err("script argument limit"));
+            }
+            let (f, receiver) = rt
                 .host()
                 .scripts
                 .callbacks
                 .get(key.get().unwrap())
                 .cloned()
                 .ok_or_else(|| err("expired JS callback"))?;
-            let values = args(rt, &a)?;
-            let cx = context(rt);
-            let a = values
+            let this = receiver
+                .map(JsValue::from)
+                .unwrap_or_else(JsValue::undefined);
+            let args = a
                 .iter()
-                .map(|x| JsValue::from_json(x, cx).map_err(err))
+                .map(|v| js_arg(rt, v))
                 .collect::<Result<Vec<_>>>()?;
-            let v = f.call(&JsValue::undefined(), &a, cx).map_err(err)?;
-            js_value(rt, v, 0, &mut 0)
+            let v = f.call(&this, &args, context(rt)).map_err(err)?;
+            js_value(rt, v, None)
         });
         id.set(h.0).unwrap();
-        rt.host_mut().scripts.callbacks.insert(h.0, f);
+        rt.host_mut().scripts.callbacks.insert(h.0, (f, receiver));
         return Ok(V::Object(h));
     }
     if let Some(o) = v.as_object() {
-        if o.is_array() {
-            let n = o
-                .get(boa_engine::js_string!("length"), context(rt))
-                .map_err(err)?
-                .as_number()
-                .unwrap_or_default() as usize;
-            if n > 16384 {
-                return Err(err("JavaScript array limit"));
-            }
-            let mut a = Vec::with_capacity(n);
-            for i in 0..n {
-                let v = o.get(i as u32, context(rt)).map_err(err)?;
-                a.push(js_value(rt, v, depth + 1, nodes)?);
-            }
-            return Ok(V::Object(rt.alloc_array_object(a)));
-        }
-        let h = rt.alloc_dictionary_object();
-        for key in o.own_property_keys(context(rt)).map_err(err)? {
-            if matches!(key, PropertyKey::Symbol(_)) {
-                continue;
-            }
-            let v = o.get(key.clone(), context(rt)).map_err(err)?;
-            let v = js_value(rt, v, depth + 1, nodes)?;
-            rt.set_object_member(h, key.to_string(), v);
-        }
-        return Ok(V::Object(h));
+        return proxy(rt, o);
     }
     Ok(if v.is_undefined() {
         V::Void
@@ -263,45 +316,6 @@ fn js_value(rt: &mut Rt, v: JsValue, depth: u32, nodes: &mut usize) -> Result<V>
         return Err(err("unsupported JavaScript value"));
     })
 }
-fn expose_globals(rt: &mut Rt) -> Result<()> {
-    let Some(h) = rt.global_member("jsglobal").object_handle() else {
-        return Ok(());
-    };
-    let o = context(rt).global_object();
-    for key in o.own_property_keys(context(rt)).map_err(err)? {
-        let PropertyKey::String(key) = key else {
-            continue;
-        };
-        let name = key.to_std_string_escaped();
-        if rt.host().scripts.builtins.contains(&name) || rt.has_object_member(h, &name) {
-            continue;
-        }
-        let get = name.clone();
-        let set = name.clone();
-        rt.register_object_native_property(
-            h,
-            name,
-            move |rt, _| {
-                let cx = context(rt);
-                let v = cx
-                    .global_object()
-                    .get(JsString::from(get.as_str()), cx)
-                    .map_err(err)?;
-                js_value(rt, v, 0, &mut 0)
-            },
-            move |rt, _, value| {
-                let v = args(rt, &[value])?;
-                let cx = context(rt);
-                let v = JsValue::from_json(&v[0], cx).map_err(err)?;
-                cx.global_object()
-                    .set(JsString::from(set.as_str()), v, true, cx)
-                    .map_err(err)?;
-                Ok(())
-            },
-        );
-    }
-    Ok(())
-}
 pub(crate) fn javascript(rt: &mut Rt) -> Result<()> {
     if rt.host().scripts.js.is_some() {
         return Ok(());
@@ -314,16 +328,10 @@ pub(crate) fn javascript(rt: &mut Rt) -> Result<()> {
     cx.runtime_limits_mut().set_loop_iteration_limit(1_000_000);
     cx.runtime_limits_mut().set_recursion_limit(128);
     cx.runtime_limits_mut().set_stack_size_limit(8192);
-    rt.host_mut().scripts.builtins = cx
-        .global_object()
-        .own_property_keys(&mut cx)
-        .map_err(err)?
-        .into_iter()
-        .map(|k| k.to_string())
-        .collect();
+    let obj = cx.global_object();
     rt.host_mut().scripts.js = Some(cx);
-    let global = rt.alloc_ordinary_object();
-    rt.set_global_member("jsglobal", V::Object(global));
+    let global = proxy(rt, obj)?;
+    rt.set_global_member("jsglobal", global);
     for name in ["execJS", "execStorageJS"] {
         rt.register_object_native(scripts, name, move |rt: &mut Rt, _, a: Vec<V>| {
             let text = input(rt, &a, name == "execStorageJS")?;
@@ -331,8 +339,7 @@ pub(crate) fn javascript(rt: &mut Rt) -> Result<()> {
                 return Err(err("JavaScript source limit"));
             }
             let v = context(rt).eval(Source::from_bytes(&text)).map_err(err)?;
-            expose_globals(rt)?;
-            js_value(rt, v, 0, &mut 0)
+            js_value(rt, v, None)
         });
     }
     Ok(())

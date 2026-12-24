@@ -917,6 +917,14 @@ fn javascript_context_returns_values_functions_and_scoped_storage() {
         if(x.list[0]!=42||x.list[1]!="ok"||!x.good)throw "JS value";
         jsglobal.base=29;
         if(Scripts.execJS("base+1")!=30||jsglobal.plus(13)!=42)throw "JS global";
+        var obj=Scripts.execJS("var o={v:1,inner:[3],inc(n){this.v+=n;return this}};o.self=o;o");
+        if(obj.self!==obj||obj.inc(4)!==obj||obj.v!=5)throw "receiver";
+        obj.inner[0]=9;obj.more=obj;
+        if(!Scripts.execJS("o.inner[0]===9 && o.more===o"))throw "proxy write";
+        Scripts.execJS("o.newKey=42");
+        if(obj.newKey!=42||obj.inner.count!=1)throw "live read";
+        var same=Scripts.execJS("(v=>v===o)");
+        if(!same(obj))throw "proxy argument";
         var twice=Scripts.execJS("(x=>2*x)");
         if(twice(7)!=14)throw "JS callback";
         var caught=false;try{Scripts.execJS("throw new Error('guest')");}catch(e){caught=true;}
