@@ -910,6 +910,42 @@ fn multitrack_descriptions_open_register_and_mask() {
 }
 
 #[test]
+fn javascript_inherited_tjs_members_override_and_identity() {
+    run(&[("startup.tjs",br#"
+        Plugins.link("javascript.dll");
+        class BridgeParent {
+            var value=0;
+            function BridgeParent(n) { value=n; }
+            function readValue() { return value; }
+        }
+        class BridgeChild extends BridgeParent {
+            function BridgeChild(n) { super.BridgeParent(n); }
+            function onChange(n) { return n; }
+        }
+        var obj=Scripts.execStorageJS("derived.js");
+        if(obj.value!=40 || obj.readValue()!=40)throw "base field";
+        if(obj.onChange(2)!=42 || obj.extra()!=80)throw "JS override and missing";
+        obj.value=12;
+        if(!Scripts.execJS("derived.readValue()===12 && derived.extra()===24 && derived.tjsIsValid()"))throw "prototype forwarding";
+        if(!Scripts.execJS("o=>o===derived")(obj))throw "receiver identity";
+        invalidate obj;
+        if(Scripts.execJS("derived.tjsIsValid()"))throw "stale TJS instance";
+        Debug.message("derived-ok");
+    "#.to_vec()),("derived.js",br#"
+        const Base=createTJSClass("BridgeChild","BridgeParent");
+        function Derived(n) {
+            Base.call(this,n);
+            this.tjsOverride("onChange");
+        }
+        Derived.prototype=Object.create(Base.prototype);
+        Derived.prototype.onChange=function(n){return this.readValue()+n};
+        Derived.prototype.extra=function(){return 2*this.value};
+        const derived=new Derived(40);
+        derived
+    "#.to_vec())],json!({}),"derived-ok");
+}
+
+#[test]
 fn javascript_context_returns_values_functions_and_scoped_storage() {
     run(&[("startup.tjs",br#"
         Plugins.link("javascript.dll");

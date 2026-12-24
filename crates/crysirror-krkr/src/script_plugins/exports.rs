@@ -190,6 +190,57 @@ fn dispatch(rt: &mut Rt, ticket: u64, a: &[JsValue]) -> Result<JsValue> {
         return Err(err("invalidated TJS reference"));
     }
     match op.as_str() {
+        "members" => {
+            let entries = rt.object_members(h);
+            if entries.len() > 16384 {
+                return Err(err("TJS class member limit"));
+            }
+            let mut members = Vec::with_capacity(entries.len());
+            for (key, v) in entries {
+                let kind = if rt.variant_is_property(&v) {
+                    "property"
+                } else if v.object_handle().is_some_and(|m| rt.object_is_callable(m)) {
+                    "method"
+                } else {
+                    "field"
+                };
+                members.push(serde_json::json!([key, kind]));
+            }
+            enter(rt, |cx| JsValue::from_json(&Value::Array(members), cx))
+        }
+        "bind" => {
+            let receiver = a
+                .get(1)
+                .and_then(JsValue::as_object)
+                .ok_or_else(|| err("TJS class receiver"))?;
+            if rt.host().scripts.instances.contains_key(&h.0) || h == rt.global_handle() {
+                return Err(err("duplicate TJS receiver"));
+            }
+            rt.host_mut().scripts.instances.insert(h.0, receiver);
+            install_missing(rt, h);
+            Ok(JsValue::undefined())
+        }
+        "invoke" => {
+            if !(3..=67).contains(&a.len()) {
+                return Err(err("TJS method argument limit"));
+            }
+            let key = string(1)?;
+            let receiver = js_value(rt, a[2].clone(), None)?
+                .object_handle()
+                .ok_or_else(|| err("TJS method receiver"))?;
+            let method = rt
+                .object_member(h, &key)
+                .object_handle()
+                .filter(|m| rt.object_is_callable(*m))
+                .ok_or_else(|| err("TJS class method missing"))?;
+            let args = a[3..]
+                .iter()
+                .map(|v| js_value(rt, v.clone(), None))
+                .collect::<Result<Vec<_>>>()?;
+            let result =
+                rt.call_function(V::Closure(Closure::new(method, Some(receiver))), args)?;
+            js_arg(rt, &result)
+        }
         "call" | "new" => {
             if a.len() < 2 || a.len() > 66 {
                 return Err(err("TJS callback argument limit"));
@@ -259,13 +310,7 @@ fn dispatch(rt: &mut Rt, ticket: u64, a: &[JsValue]) -> Result<JsValue> {
             Ok(JsValue::from(index || rt.has_object_member(h, &k)))
         }
         "keys" => {
-            let mut keys: Vec<_> = rt.object_members(h).into_iter().map(|(k, _)| k).collect();
-            if let Some(values) = rt.array_elements(h) {
-                if values.len() > 16384 {
-                    return Err(err("TJS enumeration budget"));
-                }
-                keys.extend((0..values.len()).map(|i| i.to_string()));
-            }
+            let keys: Vec<_> = rt.object_members(h).into_iter().map(|(k, _)| k).collect();
             if keys.len() > 16384 {
                 return Err(err("TJS enumeration budget"));
             }

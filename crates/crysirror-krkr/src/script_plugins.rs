@@ -20,6 +20,7 @@ pub(crate) struct State {
     exports: exports::Exports,
     callbacks: BTreeMap<usize, (JsObject, Option<JsObject>)>,
     objects: BTreeMap<usize, JsObject>,
+    instances: BTreeMap<usize, JsObject>,
     sq: Option<Interpreter>,
     jobs: Vec<threads::Job>,
     next_thread: i64,
@@ -34,6 +35,7 @@ impl State {
         self.exports.invalidate(id);
         self.callbacks.remove(&id);
         self.objects.remove(&id);
+        self.instances.remove(&id);
         if let Some(i) = self.jobs.iter().position(|job| job.owner == id) {
             let slot = self.finish_job(i);
             if let Some(vm) = self.sq.as_mut() {
@@ -216,6 +218,11 @@ fn proxy(rt: &mut Rt, object: JsObject) -> Result<V> {
     }
     let h = rt.alloc_ordinary_object();
     rt.host_mut().scripts.objects.insert(h.0, object);
+    install_missing(rt, h);
+    Ok(V::Object(h))
+}
+
+fn install_missing(rt: &mut Rt, h: H) {
     rt.register_object_native(h, "__js_missing", |rt: &mut Rt, t, a: Vec<V>| {
         let h = crate::natives::this_of(rt, t, "JavaScript object")?;
         let [write, key, slot] = a.as_slice() else {
@@ -226,6 +233,7 @@ fn proxy(rt: &mut Rt, object: JsObject) -> Result<V> {
             .scripts
             .objects
             .get(&h.0)
+            .or_else(|| rt.host().scripts.instances.get(&h.0))
             .cloned()
             .ok_or_else(|| err("expired JavaScript object"))?;
         let mut name = key.to_tjs_string()?;
@@ -247,7 +255,6 @@ fn proxy(rt: &mut Rt, object: JsObject) -> Result<V> {
         Ok(V::Integer(1))
     });
     rt.set_object_call_missing(h, "__js_missing");
-    Ok(V::Object(h))
 }
 fn js_arg(rt: &mut Rt, v: &V) -> Result<JsValue> {
     if matches!(v, V::Void) {
@@ -255,7 +262,11 @@ fn js_arg(rt: &mut Rt, v: &V) -> Result<JsValue> {
     }
     if let Some(h) = v.object_handle() {
         let state = &rt.host().scripts;
-        if let Some(obj) = state.objects.get(&h.0) {
+        if let Some(obj) = state
+            .objects
+            .get(&h.0)
+            .or_else(|| state.instances.get(&h.0))
+        {
             return Ok(obj.clone().into());
         }
         if let Some((f, _)) = state.callbacks.get(&h.0) {
@@ -271,6 +282,16 @@ fn js_value(rt: &mut Rt, v: JsValue, receiver: Option<JsObject>) -> Result<V> {
         && let Some(value) = rt.host().scripts.exports.original(&o)
     {
         return Ok(value);
+    }
+    if let Some(o) = v.as_object()
+        && let Some((&id, _)) = rt
+            .host()
+            .scripts
+            .instances
+            .iter()
+            .find(|(_, obj)| JsObject::equals(obj, &o))
+    {
+        return Ok(V::Object(H(id)));
     }
     if let Some(f) = v.as_callable() {
         let state = &rt.host().scripts;
