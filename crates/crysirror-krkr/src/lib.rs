@@ -78,6 +78,7 @@ mod media;
 mod minizip_plugin;
 mod sigcheck_plugin;
 mod host_plugins;
+mod expat_plugin;
 mod wv_decoder;
 mod multitrack;
 mod msdf_plugin;

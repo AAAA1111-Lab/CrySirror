@@ -124,6 +124,7 @@ const FACADES: &[Facade] = &[
     facade!("minizip.dll", "Zip/Unzip and read-only zip:// media over the shared crysirror_resource::zip reader/writer", |rt, _| crate::minizip_plugin::install(rt)),
     facade!("layerexareaaverage.dll", "Layer.stretchCopyAA over the shared StretchCopyAa image pair", |rt, _| { crate::layer_ex::install_area_average(rt); Ok(()) }),
     facade!("layerexlongexposure.dll", "Layer exposure accumulation over the shared crysirror_image::exposure sums", |rt, _| { crate::layer_ex::install_long_exposure(rt); Ok(()) }),
+    facade!("expat.dll", "XMLParser over the shared expat-shaped crysirror_resource::xml_sax events", |rt, _| { crate::expat_plugin::install(rt); Ok(()) }),
     facade!("fpslimit.dll", "System.fpslimit gating the start of each event-loop pass", |rt, _| { crate::host_plugins::install_fps_limit(rt); Ok(()) }),
     facade!("stdio.dll", "System stdout/stderr into the engine log; no console input", |rt, _| { crate::host_plugins::install_stdio(rt); Ok(()) }),
     facade!("console.dll", "No parent console: logs the native attach failure", |rt, _| { crate::host_plugins::install_console(rt); Ok(()) }),

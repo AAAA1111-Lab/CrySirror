@@ -398,3 +398,43 @@ fn host_boundary_plugins_answer_native_failure_values_and_gate_passes() {
     let tail = runtime.inspect()["sessions"][0]["native"]["log_tail"].to_string();
     assert!(tail.contains("passes:3"), "{tail}");
 }
+
+#[test]
+fn expat_parser_calls_back_with_expat_granularity() {
+    let (_dir, mut runtime) = fixture_with(
+        r#"
+        function check(ok, what) { if(!ok) throw new Exception(what); }
+        Plugins.link("expat.dll");
+        class Collect extends XMLParser {
+            var log = [];
+            function Collect() { super.XMLParser(); }
+            function startElement(name, attrs) { log.add("<" + name + (attrs.k === void ? "" : " k=" + attrs.k)); }
+            function endElement(name) { log.add("/" + name); }
+            function characterData(text) { log.add("t:" + (text == "\n" ? "NL" : text)); }
+            function defaultHandler(text) { log.add("d:" + text.length); }
+        }
+        var p = new Collect();
+        check(p.errorCode == 0 && p.errorString == "" && p.currentByteIndex == -1, "fresh");
+        check(p.parse("<?xml version='1.0'?><r k='a&amp;b'>x\ny<!--c--></r>"), "parse");
+        check(p.log.join(",") == "d:21,<r k=a&b,t:x,t:NL,t:y,d:8,/r", p.log.join(","));
+        var sink = %[ items: [] ];
+        sink.startElement = function(name, attrs) { items.add(name); } incontextof sink;
+        var q = new XMLParser(sink);
+        check(!q.parse("<a>\n<b></c></a>"), "mismatch fails");
+        check(q.errorCode == 7 && q.errorString == "mismatched tag" && q.currentLineNumber == 2, "error " + q.errorCode + q.errorString + q.currentLineNumber);
+        check(sink.items.join(",") == "a,b", "events before the error");
+        check(q.parseStorage("doc.xml") && sink.items.join(",") == "a,b,root,leaf", "storage " + sink.items.join(","));
+        var thrown = false;
+        // A Dictionary context answers void for absent names (krkrz
+        // tjsDictionary.cpp PropGet), so the callback names global explicitly.
+        var thrower = %[];
+        thrower.startElement = function() { throw new global.Exception("stop"); } incontextof thrower;
+        var r = new XMLParser(thrower);
+        try { r.parse("<a/>"); } catch(e) { thrown = e.message == "stop"; }
+        check(thrown, "callback exception propagates");
+        Debug.message("expat-complete");
+    "#,
+        &[("doc.xml", "\u{feff}<root><leaf/></root>".as_bytes())],
+    );
+    finish(&mut runtime, "expat-complete");
+}
