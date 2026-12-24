@@ -9,6 +9,8 @@ use tiny_skia::{
     Point, Shader, SpreadMode, Transform,
 };
 mod filters;
+mod paint;
+pub use paint::painted_bounds;
 const IDENTITY: [f32; 6] = [1., 0., 0., 1., 0., 0.];
 fn transform(m: [f32; 6]) -> Transform {
     Transform::from_row(m[0], m[1], m[2], m[3], m[4], m[5])
@@ -125,6 +127,9 @@ fn paint<'a>(brush: &VectorBrush, bitmaps: &'a BTreeMap<u32, Pixmap>) -> Result<
             1.,
             transform(*m),
         ),
+        VectorBrush::Hatch { .. } | VectorBrush::Texture { .. } | VectorBrush::PathGradient { .. } => {
+            anyhow::bail!("vector brush requires the masked painter")
+        }
     };
     Ok(Paint {
         shader,
@@ -218,44 +223,23 @@ impl Painter<'_> {
                     fill,
                     stroke,
                     even_odd,
+                    anti_alias,
                 } => {
-                    let path = crate::vector_geometry::build_path(commands)?;
-                    let m = transform(concat(parent, *m)?);
+                    let m = concat(parent, *m)?;
                     if let Some(brush) = fill {
-                        target.fill_path(
-                            &path,
-                            &paint(brush, &self.bitmaps)?,
-                            if *even_odd {
-                                tiny_skia::FillRule::EvenOdd
-                            } else {
-                                tiny_skia::FillRule::Winding
-                            },
-                            m,
-                            None,
-                        );
+                        if let Some(mask) =
+                            paint::coverage(self.size, commands, m, Some(*even_odd), None, *anti_alias)?
+                        {
+                            paint::paint_masked(target, brush, m, &mask, &self.bitmaps, self.check)?;
+                        }
                     }
+                    (self.check)()?;
                     if let Some(stroke) = stroke {
-                        target.stroke_path(
-                            &path,
-                            &paint(&stroke.brush, &self.bitmaps)?,
-                            &tiny_skia::Stroke {
-                                width: stroke.width,
-                                miter_limit: stroke.miter_limit,
-                                line_cap: match stroke.cap {
-                                    VectorLineCap::Butt => tiny_skia::LineCap::Butt,
-                                    VectorLineCap::Round => tiny_skia::LineCap::Round,
-                                    VectorLineCap::Square => tiny_skia::LineCap::Square,
-                                },
-                                line_join: match stroke.join {
-                                    VectorLineJoin::Miter => tiny_skia::LineJoin::Miter,
-                                    VectorLineJoin::Round => tiny_skia::LineJoin::Round,
-                                    VectorLineJoin::Bevel => tiny_skia::LineJoin::Bevel,
-                                },
-                                dash: None,
-                            },
-                            m,
-                            None,
-                        );
+                        if let Some(mask) =
+                            paint::coverage(self.size, commands, m, None, Some(stroke), *anti_alias)?
+                        {
+                            paint::paint_masked(target, &stroke.brush, m, &mask, &self.bitmaps, self.check)?;
+                        }
                     }
                 }
                 VectorNode::Bitmap {
@@ -366,4 +350,142 @@ pub fn render(spec: &VectorSceneSpec, check: &dyn Fn() -> Result<()>) -> Result<
         height: spec.size[1],
         rgba: target.take_demultiplied(),
     })
+}
+
+/// Draw nodes over an existing straight-RGBA image with source-over
+/// composition. Pixels no node touches keep their exact original bytes.
+/// `bitmaps` supplies the images bitmap/texture brushes reference by id.
+pub fn draw_onto(
+    image: &ImageSurface,
+    nodes: &[VectorNode],
+    bitmaps: &BTreeMap<u32, &ImageSurface>,
+    check: &dyn Fn() -> Result<()>,
+) -> Result<ImageSurface> {
+    image.validate()?;
+    ensure!(
+        u64::from(image.width) * u64::from(image.height) <= crate::effects::MAX_EFFECT_PIXELS,
+        "vector pixel budget"
+    );
+    let sizes = bitmaps
+        .iter()
+        .map(|(id, b)| (*id, [b.width, b.height]))
+        .collect();
+    crysirror_core::vector_scene::validate_nodes(nodes, &sizes)
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let mut pixmaps = BTreeMap::new();
+    for (&id, b) in bitmaps {
+        pixmaps.insert(id, premultiply([b.width, b.height], b.rgba.clone(), check)?);
+    }
+    let size = [image.width, image.height];
+    let painter = Painter {
+        size,
+        bitmaps: pixmaps,
+        check,
+    };
+    let mut target = premultiply(size, image.rgba.clone(), check)?;
+    painter.draw(&mut target, nodes, IDENTITY)?;
+    check()?;
+    let mut rgba = target.take();
+    let row = image.width as usize * 4;
+    for (out, original) in rgba.chunks_mut(row).zip(image.rgba.chunks(row)) {
+        check()?;
+        for (p, o) in out.chunks_exact_mut(4).zip(original.chunks_exact(4)) {
+            let untouched = p[3] == o[3]
+                && (0..3).all(|c| p[c] == ((u16::from(o[c]) * u16::from(o[3]) + 127) / 255) as u8);
+            if untouched {
+                p.copy_from_slice(o);
+                continue;
+            }
+            for c in 0..3 {
+                p[c] = if p[3] == 0 {
+                    0
+                } else {
+                    ((u32::from(p[c]) * 255 + u32::from(p[3]) / 2) / u32::from(p[3])).min(255) as u8
+                };
+            }
+        }
+    }
+    Ok(ImageSurface {
+        width: image.width,
+        height: image.height,
+        rgba,
+    })
+}
+#[cfg(test)]
+mod gdi_tests {
+    use super::*;
+    use crate::vector_geometry as g;
+    fn path(commands: Vec<PathCommand>, fill: Option<VectorBrush>, stroke: Option<VectorStroke>) -> VectorNode {
+        VectorNode::Path { commands, transform: IDENTITY, fill, stroke, even_odd: false, anti_alias: false }
+    }
+    fn pen(width: f32) -> VectorStroke {
+        VectorStroke {
+            brush: VectorBrush::Solid { color: [255, 0, 0, 255] },
+            width,
+            cap: VectorLineCap::Butt,
+            join: VectorLineJoin::Miter,
+            miter_limit: 10.,
+            dash: vec![],
+            dash_offset: 0.,
+            start_cap: None,
+            end_cap: None,
+            inset: false,
+            min_device_width: 0.,
+        }
+    }
+    fn at(img: &ImageSurface, x: u32, y: u32) -> [u8; 4] {
+        let i = ((y * img.width + x) * 4) as usize;
+        img.rgba[i..i + 4].try_into().unwrap()
+    }
+    #[test]
+    fn dashes_caps_and_inset_pens() {
+        let base = ImageSurface::filled(40, 20, [0; 4]).unwrap();
+        let line = g::gdi_lines(&[[5., 10.], [35., 10.]]);
+        let mut dashed = pen(2.);
+        dashed.dash = vec![6., 2.];
+        let out = draw_onto(&base, &[path(line.clone(), None, Some(dashed))], &BTreeMap::new(), &|| Ok(())).unwrap();
+        assert_eq!(at(&out, 7, 10), [255, 0, 0, 255]);
+        assert_eq!(at(&out, 12, 10), [0; 4]); // gap 11..13
+        let mut capped = pen(4.);
+        capped.end_cap = Some(VectorEndCap::RoundAnchor);
+        let out = draw_onto(&base, &[path(line.clone(), None, Some(capped))], &BTreeMap::new(), &|| Ok(())).unwrap();
+        assert_eq!(at(&out, 35, 7), [255, 0, 0, 255]); // anchor radius 4 above the end
+        assert_eq!(at(&out, 5, 7), [0; 4]);
+        let mut inset = pen(4.);
+        inset.inset = true;
+        let rect = g::gdi_rectangle([10., 5., 20., 10.]);
+        let out = draw_onto(&base, &[path(rect, None, Some(inset))], &BTreeMap::new(), &|| Ok(())).unwrap();
+        assert_eq!(at(&out, 9, 10), [0; 4]);
+        assert_eq!(at(&out, 13, 10), [255, 0, 0, 255]);
+        let b = painted_bounds(&line, IDENTITY, Some(&pen(2.))).unwrap().unwrap();
+        assert_eq!(b.map(|v| v.round()), [5., 9., 30., 2.]);
+    }
+    #[test]
+    fn hatch_texture_and_path_gradient_brushes() {
+        let base = ImageSurface::filled(16, 16, [0; 4]).unwrap();
+        let hatch = VectorBrush::Hatch { style: VectorHatch::Horizontal, fore: [0, 0, 255, 255], back: [0, 255, 0, 255] };
+        let out = draw_onto(&base, &[path(g::gdi_rectangle([0., 0., 16., 16.]), Some(hatch), None)], &BTreeMap::new(), &|| Ok(())).unwrap();
+        assert_eq!(at(&out, 3, 7), [0, 0, 255, 255]);
+        assert_eq!(at(&out, 3, 6), [0, 255, 0, 255]);
+        let tex = ImageSurface { width: 2, height: 1, rgba: vec![255, 0, 0, 255, 0, 0, 255, 255] };
+        let brush = VectorBrush::Texture { id: 0, source: [0., 0., 2., 1.], wrap: VectorWrap::TileFlipX, transform: IDENTITY, smoothing: false };
+        let out = draw_onto(&base, &[path(g::gdi_rectangle([0., 0., 16., 16.]), Some(brush), None)], &BTreeMap::from([(0, &tex)]), &|| Ok(())).unwrap();
+        // Tile [R B][B R] repeats every four pixels.
+        assert_eq!([at(&out, 0, 0)[0], at(&out, 1, 0)[0], at(&out, 2, 0)[0], at(&out, 3, 0)[0], at(&out, 4, 0)[0]], [255, 0, 0, 255, 255]);
+        let pg = VectorBrush::PathGradient {
+            points: vec![[0., 0.], [16., 0.], [16., 16.], [0., 16.]],
+            center: [8., 8.],
+            center_color: [255, 255, 255, 255],
+            surround: vec![[0, 0, 0, 255]],
+            focus: 0.,
+            blend: vec![],
+            preset: vec![],
+            wrap: VectorWrap::Clamp,
+            transform: IDENTITY,
+        };
+        let out = draw_onto(&base, &[path(g::gdi_rectangle([0., 0., 16., 16.]), Some(pg), None)], &BTreeMap::new(), &|| Ok(())).unwrap();
+        assert!(at(&out, 8, 8)[0] > 230);
+        assert!(at(&out, 0, 8)[0] < 20);
+        assert_eq!(at(&out, 4, 8)[3], 255);
+    }
 }
