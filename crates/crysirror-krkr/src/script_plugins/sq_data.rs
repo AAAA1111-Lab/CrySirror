@@ -72,7 +72,10 @@ pub(super) fn install(rt: &mut Rt, h: H) {
         rt.register_object_native(h, op, move |rt: &mut Rt, _, a: Vec<V>| {
             let key = input(rt, &a, false)?;
             if key.is_empty()
-                || matches!(key.as_str(), "__host" | "suspend" | "wait" | "getroottable")
+                || matches!(
+                    key.as_str(),
+                    "__host" | "suspend" | "wait" | "notify" | "Object" | "getroottable"
+                )
             {
                 return Err(err("reserved Squirrel binding"));
             }

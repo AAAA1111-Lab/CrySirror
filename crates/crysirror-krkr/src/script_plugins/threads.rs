@@ -10,6 +10,8 @@ pub(super) struct Job {
     ticket: i64,
     dependencies: Vec<i64>,
     targets: Vec<i64>,
+    objects: Vec<i64>,
+    wait_order: u64,
     tick: i64,
     stopped: bool,
     timeout: Option<(i64, Value)>,
@@ -18,12 +20,16 @@ pub(super) struct Job {
 }
 impl Job {
     fn waiting(&self) -> bool {
-        self.timeout.is_some() || !self.triggers.is_empty() || !self.targets.is_empty()
+        self.timeout.is_some()
+            || !self.triggers.is_empty()
+            || !self.targets.is_empty()
+            || !self.objects.is_empty()
     }
     fn release(&mut self, v: Value) {
         self.timeout = None;
         self.triggers.clear();
         self.targets.clear();
+        self.objects.clear();
         self.wake = v;
     }
     fn wait(&mut self, args: &[Value], live: &[i64]) -> Result<()> {
@@ -48,6 +54,8 @@ impl Job {
                     break;
                 }
                 self.targets.push(ticket);
+            } else if let Some(key) = v.get("__krkr_object").and_then(Value::as_i64) {
+                self.objects.push(key);
             }
         }
         Ok(())
@@ -65,6 +73,62 @@ impl Job {
     }
 }
 impl State {
+    fn notify_object(&mut self, key: i64, all: bool, exclude: Option<i64>) {
+        let waiting = self
+            .jobs
+            .iter_mut()
+            .filter(|j| Some(j.ticket) != exclude && j.objects.contains(&key));
+        let wake = |j: &mut Job| j.release(serde_json::json!({"__krkr_object":key}));
+        if all {
+            waiting.for_each(wake);
+        } else if let Some(first) = waiting.min_by_key(|j| j.wait_order) {
+            wake(first);
+        }
+    }
+
+    // Drain at every guest boundary, before another child is resumed.
+    // A notification emitted before the current suspension cannot wake
+    // the wait just installed by that same slice.
+    pub(super) fn drain_notifications(&mut self, exclude: Option<i64>) -> Result<()> {
+        let Some(id) = self.notifications else {
+            return Ok(());
+        };
+        let active: std::collections::BTreeSet<_> = self
+            .jobs
+            .iter()
+            .flat_map(|j| j.objects.iter().copied())
+            .collect();
+        let events = self
+            .sq
+            .as_mut()
+            .unwrap()
+            .invoke(Callable::Closure(id), &[serde_json::json!(active)], 200_000)
+            .map_err(err)?;
+        let queued = events[0]
+            .as_array()
+            .ok_or_else(|| err("invalid Squirrel events"))?;
+        for event in queued {
+            if let Some(trigger) = event.as_str() {
+                for job in &mut self.jobs {
+                    if Some(job.ticket) != exclude && job.triggers.iter().any(|v| v == trigger) {
+                        job.release(event.clone());
+                    }
+                }
+            } else if let Some(key) = event["key"].as_i64() {
+                self.notify_object(key, event["all"].as_bool() == Some(true), exclude);
+            }
+        }
+        for key in events[1]
+            .as_array()
+            .ok_or_else(|| err("invalid Squirrel weak set"))?
+        {
+            if let Some(key) = key.as_i64() {
+                self.notify_object(key, true, None);
+            }
+        }
+        Ok(())
+    }
+
     // VM slots and TJS object handles may be reused. Only logical, session-local
     // tickets cross the data bridge. Waiting does not retain the target VM.
     pub(super) fn finish_job(&mut self, index: usize) -> u32 {
@@ -217,13 +281,16 @@ fn drive(rt: &mut Rt, dt: i64, callback: Option<V>) -> Result<V> {
             continue;
         }
         let id = job.id;
+        let ticket = job.ticket;
         let wake = job.wake.take();
         let outcome = state.sq.as_mut().unwrap().step(id, &wake, 100_000);
         let (suspended, result) = match outcome {
             Ok(v) => v,
             Err(e) => {
+                let pending = state.drain_notifications(None);
                 state.finish_job(i);
                 rt.set_object_member(h, "__sq_status", V::Integer(0));
+                pending?;
                 return Err(err(e));
             }
         };
@@ -231,8 +298,9 @@ fn drive(rt: &mut Rt, dt: i64, callback: Option<V>) -> Result<V> {
         let mut exit = result;
         if !suspended {
             status = 0;
-            state.finish_job(i);
         } else if let Some(items) = exit.get("__krkr_wait").and_then(Value::as_array) {
+            state.next_wait = state.next_wait.saturating_add(1);
+            job.wait_order = state.next_wait;
             if let Err(e) = job.wait(items, &live) {
                 state.finish_job(i);
                 state.sq.as_mut().unwrap().cancel(id).map_err(err)?;
@@ -244,7 +312,12 @@ fn drive(rt: &mut Rt, dt: i64, callback: Option<V>) -> Result<V> {
             }
             exit = Value::Null;
         }
+        let pending = state.drain_notifications(Some(ticket));
+        if !suspended {
+            state.finish_job(i);
+        }
         rt.set_object_member(h, "__sq_tick", V::Integer(tick));
+        pending?;
         rt.set_object_member(h, "__sq_status", V::Integer(status));
         let value = sq_value(rt, exit)?;
         rt.set_object_member(h, "__sq_result", value);
@@ -255,25 +328,21 @@ fn drive(rt: &mut Rt, dt: i64, callback: Option<V>) -> Result<V> {
     Ok(V::Integer(rt.host().scripts.jobs.len() as i64))
 }
 pub(super) fn install(rt: &mut Rt, scripts: H) -> Result<()> {
-    rt.host_mut()
-        .scripts
+    let state = &mut rt.host_mut().scripts;
+    let drain = state
         .sq
         .as_mut()
         .unwrap()
-        .eval(
-            r#"function wait(...) {
-                local wake = suspend({__krkr_wait=vargv});
-                if (typeof wake=="table" && "__krkr_thread" in wake) {
-                    foreach (v in vargv) {
-                        if (typeof v=="table" && "__krkr_thread" in v && v.__krkr_thread==wake.__krkr_thread)
-                            return v;
-                    }
-                }
-                return wake;
-            }"#,
-            10000,
-        )
+        .invoke(Callable::Source(include_str!("threads.nut")), &[], 10_000)
         .map_err(err)?;
+    state.notifications = Some(
+        drain
+            .get("$function")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| err("Squirrel notification closure missing"))?
+            .try_into()
+            .map_err(err)?,
+    );
     for name in ["forkSQ", "forkStorageSQ"] {
         rt.register_object_native(scripts, name, move |rt: &mut Rt, _, a: Vec<V>| {
             let src = input(rt, &a, name == "forkStorageSQ")?;

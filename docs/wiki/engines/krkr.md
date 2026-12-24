@@ -23,7 +23,7 @@ Scalable MPEG-4 layers are unavailable.
 WMV3 codecs. Remaining gaps include motion search and system codec configuration. The original
 videoEncoder exposes video samples only and layerExAVI queues a single WAV buffer. Other limitations include
 late publication of live DSP ramps, PSD smart objects, effects and some adjustment types,
-JS debugger, Squirrel waits on non-thread objects and VM snapshots, additional OLE classes,
+JS debugger, Squirrel VM snapshots and live TJS callbacks, additional OLE classes,
 Steam and DMM online services, non-client window hooks, arbitrary dialog templates,
 system menu bitmaps and growth of the PE resource section.
 

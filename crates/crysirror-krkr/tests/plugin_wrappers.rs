@@ -1024,6 +1024,21 @@ fn squirrel_context_compiles_calls_and_returns_arrays() {
         blocker.exit();
         Scripts.driveSQ(0);
         if(queued.getExitCode()!=12 || Scripts.threadCountSQ)throw "explicit exit";
+        Scripts.execSQ("::signal <- Object();");
+        var later=Scripts.forkSQ("wait(1);return wait(signal,50)==signal ? 1 : 0;");
+        var first=Scripts.forkSQ("return wait(signal,50)==signal ? 2 : 0;");
+        Scripts.driveSQ(0);
+        Scripts.driveSQ(2);
+        Scripts.execSQ("signal.notify();");
+        if(first.getStatus()!=4||later.getStatus()!=5)throw "notify order";
+        Scripts.driveSQ(0);
+        if(first.getExitCode()!=2)throw "notify identity";
+        var both=Scripts.forkSQ("return wait(signal,50)==signal ? 3 : 0;");
+        var named=Scripts.forkSQ("return wait(\"ready\");");
+        var sender=Scripts.forkSQ("signal.notifyAll();notify(\"ready\");");
+        Scripts.driveSQ(0);
+        Scripts.driveSQ(0);
+        if(later.getExitCode()!=1||both.getExitCode()!=3||named.getExitCode()!="ready"||Scripts.threadCountSQ)throw "broadcast";
         Debug.message("sq-ok");
     "#.to_vec()),("script.nut",br#"function sum(a,b){return [a+b,"ok"];}"#.to_vec())],json!({}),"sq-ok");
 }

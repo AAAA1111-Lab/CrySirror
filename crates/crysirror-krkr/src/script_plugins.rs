@@ -24,6 +24,8 @@ pub(crate) struct State {
     sq: Option<Interpreter>,
     jobs: Vec<threads::Job>,
     next_thread: i64,
+    next_wait: u64,
+    notifications: Option<u32>,
     driving: bool,
 }
 impl State {
@@ -120,15 +122,14 @@ fn sq_value(rt: &mut Rt, v: Value) -> Result<V> {
 }
 fn sq_invoke(rt: &mut Rt, target: Callable<'_>, a: &[V]) -> Result<V> {
     let args = args(rt, a)?;
-    let value = rt
-        .host_mut()
-        .scripts
+    let state = &mut rt.host_mut().scripts;
+    let value = state
         .sq
         .as_mut()
         .ok_or_else(|| err("Squirrel not linked"))?
-        .invoke(target, &args, 1_000_000)
-        .map_err(err)?;
-    sq_value(rt, value)
+        .invoke(target, &args, 1_000_000);
+    state.drain_notifications(None)?;
+    sq_value(rt, value.map_err(err)?)
 }
 fn sq_function(rt: &mut Rt, id: u32) -> V {
     V::Object(rt.alloc_native_function(move |rt: &mut Rt, _, a: Vec<V>| {
@@ -158,7 +159,10 @@ pub(crate) fn squirrel(rt: &mut Rt) -> Result<()> {
         Interpreter::new(|_| anyhow::bail!("no host syscall on this Squirrel session"))
             .map_err(err)?,
     );
-    threads::install(rt, scripts)?;
+    if let Err(error) = threads::install(rt, scripts) {
+        rt.host_mut().scripts.sq = None;
+        return Err(error);
+    }
     sq_data::install(rt, scripts);
     for name in [
         "execSQ",
