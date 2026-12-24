@@ -102,6 +102,7 @@ const FACADES: &[Facade] = &[
     facade!("scriptsex.dll", "Scripts reflection/struct helpers", |rt, _| crate::plugin_ports::scripts_ex::install_scripts_ex(rt)),
     facade!("addfont.dll", "System.addFont asynchronous shared client font registration, portable outline measurement and rendering", |rt, _| { crate::natives::install_add_font(rt); Ok(()) }),
     facade!("krkrlive2d.dll", "Cubism models, motions and capture through shared puppets", |rt, _| {crate::visual_plugins::live::install(rt); Ok(())}),
+    facade!("krkreffekseer.dll", "Effekseer devices, assets and particle players", |rt, _| {crate::visual_plugins::efk::install(rt); Ok(())}),
     facade!("krkrgles.dll", "Offscreen layer and texture capture through shared image workers", |rt, _| {crate::gles::install(rt); Ok(())}),
     facade!("resourcerw.dll", "PE resource snapshots and bounded data-only edits", |rt, _| {crate::resource_rw::install(rt); Ok(())}),
     facade!("tftsave.dll", "TFT glyph export, lookup and metric edits", |rt, _| crate::tft_save::install(rt)),

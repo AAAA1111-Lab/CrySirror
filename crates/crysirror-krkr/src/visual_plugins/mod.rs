@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Client-local model loading and offscreen presentation. Jobs only receive
 //! scoped storage and immutable parameters. The VM publishes the completed asset.
+pub(crate) mod efk;
 pub(crate) mod live;
 use crate::natives::{Rt, object_arg, this_of};
 use anyhow::{Context, ensure};
@@ -24,10 +25,12 @@ type Publish = Box<dyn FnOnce(&mut Rt, H) -> Result<()> + Send>;
 pub(crate) struct State {
     pool: Option<TaskPool>,
     pending: Option<(H, Task<Publish>)>,
+    efk: efk::Effects,
     live: BTreeMap<usize, live::Player>,
 }
 impl State {
     pub(crate) fn invalidate(&mut self, h: H) {
+        self.efk.remove(h);
         self.live.remove(&h.0);
         if self.pending.as_ref().is_some_and(|p| p.0 == h) {
             self.pending = None;
@@ -56,8 +59,7 @@ fn text(a: &[V], i: usize) -> Result<String> {
     arg(a, i)?.to_tjs_string()
 }
 fn obj(a: &[V], i: usize) -> Result<H> {
-    object_arg(arg(a, i)?)
-        .ok_or_else(|| err("expected object"))
+    object_arg(arg(a, i)?).ok_or_else(|| err("expected object"))
 }
 fn instance(rt: &mut Rt, t: Option<H>, name: &str) -> H {
     let h = t
@@ -103,6 +105,7 @@ fn device(rt: &mut Rt, h: H, a: &[V]) -> Result<()> {
         {
             return Err(err("scene target mismatch"));
         }
+        rt.host_mut().visuals.efk.reset_stats(h);
         rt.set_object_member(h, "__scene", V::Integer(1));
         for (k, n) in ["surfaceWidth", "surfaceHeight"].into_iter().zip(size) {
             rt.set_object_member(h, k, V::Integer(n.into()));

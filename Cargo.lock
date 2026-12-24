@@ -2782,6 +2782,7 @@ dependencies = [
  "crysirror-audio",
  "crysirror-codec-emote",
  "crysirror-core",
+ "crysirror-effekseer",
  "crysirror-flash",
  "crysirror-formats-arc",
  "crysirror-image",
