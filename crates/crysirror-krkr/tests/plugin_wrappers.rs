@@ -1015,6 +1015,17 @@ fn portable_ole_dispatch_handles_objects_streams_and_unknown_ids() {
         s.LoadFromFile("savedata/stream.dat");
         if(s.ReadText()!="abc")throw "save";
         s.Close();
+        var fs=new WIN32OLE("Scripting.FileSystemObject");
+        var dst=fs.BuildPath("savedata","copy.bin");
+        fs.CopyFile("savedata/stream.dat",dst,false);
+        if(!fs.FileExists(dst)||fs.GetBaseName(dst)!="copy")throw "copy";
+        fs.DeleteFile(dst);
+        if(fs.FileExists(dst))throw "delete";
+        var re=new WIN32OLE("VBScript.RegExp");
+        re.Pattern="(ab)";re.Global=true;re.IgnoreCase=true;
+        var found=re.Execute("xABab");
+        if(found.Count!=2||found.Item(1).FirstIndex!=3||found.Item(0).SubMatches.Item(0)!="AB")throw "matches";
+        if(re.Replace("abAB","[$1]")!="[ab][AB]")throw "replace";
         var xhr=new WIN32OLE("Msxml2.XMLHTTP.6.0");
         if(xhr.get("readystate")!=0)throw "xmlhttp";
         Debug.message("portable-ole-ok");

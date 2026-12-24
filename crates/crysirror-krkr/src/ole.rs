@@ -10,12 +10,16 @@ use crysirror_tjs2::{
 
 #[derive(Clone, Copy)]
 enum Kind {
+    FileSystem,
+    RegExp,
     Dictionary,
     Stream,
     Http,
 }
 fn kind(name: &str) -> Option<Kind> {
     Some(match name.to_ascii_lowercase().as_str() {
+        "scripting.filesystemobject" => Kind::FileSystem,
+        "vbscript.regexp" | "vbscript.regexp.55" => Kind::RegExp,
         "scripting.dictionary" | "{ee09b103-97e0-11cf-978f-00a02463e06f}" => Kind::Dictionary,
         "adodb.stream" | "{00000566-0000-0010-8000-00aa006d2ea4}" => Kind::Stream,
         "microsoft.xmlhttp" | "msxml2.xmlhttp" | "msxml2.xmlhttp.3.0" | "msxml2.xmlhttp.6.0" => {
@@ -59,6 +63,24 @@ pub(crate) fn bind(rt: &mut Rt, h: H, prog: &str) -> Result<bool> {
         return Ok(false);
     };
     let (methods, props): (&[&'static str], &[&'static str]) = match k {
+        Kind::FileSystem => (
+            &[
+                "BuildPath",
+                "GetFileName",
+                "GetBaseName",
+                "GetExtensionName",
+                "GetParentFolderName",
+                "FileExists",
+                "CopyFile",
+                "MoveFile",
+                "DeleteFile",
+            ],
+            &[],
+        ),
+        Kind::RegExp => (
+            &["Test", "Replace", "Execute"],
+            &["Pattern", "Global", "IgnoreCase", "Multiline"],
+        ),
         Kind::Dictionary => {
             let entries = rt.alloc_array_object(vec![]);
             rt.set_object_member(h, "__ole_entries", V::Object(entries));
@@ -171,6 +193,12 @@ pub(crate) fn bind(rt: &mut Rt, h: H, prog: &str) -> Result<bool> {
 }
 fn dispatch(rt: &mut Rt, h: H, k: Kind, name: &str, set: bool, a: &[V]) -> Result<V> {
     let n = name.to_ascii_lowercase();
+    if matches!(k, Kind::FileSystem) && !set {
+        return filesystem(rt, &n, a);
+    }
+    if matches!(k, Kind::RegExp) {
+        return regexp(rt, h, &n, set, a);
+    }
     if matches!(k, Kind::Stream) {
         return stream(rt, h, &n, set, a);
     }
@@ -422,4 +450,192 @@ fn stream(rt: &mut Rt, h: H, n: &str, set: bool, a: &[V]) -> Result<V> {
         _ => return Err(error("invalid Stream operation")),
     }
     Ok(V::Void)
+}
+
+fn filesystem(rt: &mut Rt, n: &str, a: &[V]) -> Result<V> {
+    let path = arg(a, 0)?.to_tjs_string()?.replace('/', "\\");
+    let leaf = path.rsplit('\\').next().unwrap_or_default();
+    let parts = leaf.rsplit_once('.');
+    let s = rt.host().storage()?;
+    let exists = |p: &str| s.save_exists(p) || s.exists_exact(p);
+    let io = |e: anyhow::Error| error(&e.to_string());
+    match n {
+        "buildpath" => {
+            let child = arg(a, 1)?.to_tjs_string()?.replace('/', "\\");
+            Ok(V::String(if path.is_empty() {
+                child
+            } else if child.is_empty() {
+                path
+            } else {
+                format!(
+                    "{}\\{}",
+                    path.trim_end_matches('\\'),
+                    child.trim_start_matches('\\')
+                )
+            }))
+        }
+        "getfilename" => Ok(V::String(leaf.into())),
+        "getbasename" => Ok(V::String(parts.map_or(leaf, |p| p.0).into())),
+        "getextensionname" => Ok(V::String(parts.map_or("", |p| p.1).into())),
+        "getparentfoldername" => Ok(V::String(
+            path.rsplit_once('\\').map_or("", |(p, _)| p).into(),
+        )),
+        "fileexists" => Ok(V::Integer(exists(&path).into())),
+        "deletefile" | "copyfile" | "movefile" => {
+            if path.contains(['*', '?']) {
+                return Err(error("wildcard file operation unavailable"));
+            }
+            let ok = if n == "deletefile" {
+                s.delete_save(&path).map_err(io)?
+            } else {
+                let dst = arg(a, 1)?.to_tjs_string()?.replace('/', "\\");
+                let dst = if dst.ends_with('\\') {
+                    format!("{dst}{leaf}")
+                } else {
+                    dst
+                };
+                if dst.contains(['*', '?'])
+                    || (exists(&dst)
+                        && (n == "movefile" || a.get(2).is_some_and(|v| !v.is_truthy())))
+                {
+                    return Err(error("invalid or occupied destination"));
+                }
+                if n == "copyfile" {
+                    s.copy_to_save(&path, &dst).map_err(io)?
+                } else {
+                    s.move_save(&path, &dst).map_err(io)?
+                }
+            };
+            if !ok {
+                return Err(error("file absent or outside writable storage"));
+            }
+            Ok(V::Void)
+        }
+        _ => Err(error("unknown FileSystemObject member")),
+    }
+}
+fn collection(rt: &mut Rt, items: Vec<V>) -> V {
+    let count = items.len();
+    let h = rt.alloc_array_object(items);
+    rt.set_object_member(h, "Count", V::Integer(count as i64));
+    rt.register_object_native(h, "Item", |rt: &mut Rt, t, a: Vec<V>| {
+        let h = this_of(rt, t, "Item")?;
+        let i = arg(&a, 0)?.to_integer()? as usize;
+        rt.array_elements(h)
+            .and_then(|items| items.get(i).cloned())
+            .ok_or_else(|| error("collection index"))
+    });
+    V::Object(h)
+}
+fn regexp(rt: &mut Rt, h: H, n: &str, set: bool, a: &[V]) -> Result<V> {
+    if matches!(n, "pattern" | "ignorecase" | "multiline" | "global") {
+        let key = format!("__re_{n}");
+        if set {
+            let x = arg(a, 0)?;
+            let v = if n == "pattern" {
+                V::String(x.to_tjs_string()?)
+            } else {
+                V::Integer(x.is_truthy().into())
+            };
+            rt.set_object_member(h, &key, v);
+            return Ok(V::Void);
+        }
+        return Ok(match rt.object_member(h, &key) {
+            V::Void if n == "pattern" => V::String(String::new()),
+            V::Void => V::Integer(0),
+            v => v,
+        });
+    }
+    if set || !matches!(n, "test" | "execute" | "replace") {
+        return Err(error("unknown RegExp member"));
+    }
+    let pattern = rt.object_member(h, "__re_pattern");
+    let pattern = if let V::String(s) = pattern {
+        s
+    } else {
+        String::new()
+    };
+    let text = arg(a, 0)?.to_tjs_string()?;
+    if pattern.len() > 65536 || text.len() > 4 * 1024 * 1024 {
+        return Err(error("regexp input limit"));
+    }
+    let re = regex::RegexBuilder::new(&pattern)
+        .case_insensitive(rt.object_member(h, "__re_ignorecase").is_truthy())
+        .multi_line(rt.object_member(h, "__re_multiline").is_truthy())
+        .size_limit(2 * 1024 * 1024)
+        .build()
+        .map_err(|e| error(&e.to_string()))?;
+    if n == "test" {
+        return Ok(V::Integer(re.is_match(&text).into()));
+    }
+    let global = rt.object_member(h, "__re_global").is_truthy();
+    let mut out = vec![];
+    let mut replaced = String::new();
+    let replacement = if n == "replace" {
+        arg(a, 1)?.to_tjs_string()?
+    } else {
+        String::new()
+    };
+    let mut end = 0;
+    let mut units = 0;
+    let mut budget = 16 * 1024 * 1024usize;
+    for (i, c) in re.captures_iter(&text).enumerate() {
+        let m = c.get(0).unwrap();
+        if i >= 65536 || c.len() > 256 {
+            return Err(error("regexp match limit"));
+        }
+        if n == "replace" {
+            replaced.push_str(&text[end..m.start()]);
+            let mut chars = replacement.chars().peekable();
+            while let Some(ch) = chars.next() {
+                if ch == '$'
+                    && let Some(next) = chars.peek().copied()
+                    && matches!(next, '$' | '&' | '1'..='9')
+                {
+                    chars.next();
+                    if next == '$' {
+                        replaced.push('$')
+                    } else if let Some(part) = c.get(next.to_digit(10).unwrap_or(0) as usize) {
+                        replaced.push_str(part.as_str())
+                    }
+                } else {
+                    replaced.push(ch)
+                }
+                if replaced.len() > 16 * 1024 * 1024 {
+                    return Err(error("regexp output limit"));
+                }
+            }
+        } else {
+            units += text[end..m.start()].encode_utf16().count();
+            let len = m.as_str().encode_utf16().count();
+            let mut subs = vec![];
+            for (index, sub) in c.iter().enumerate() {
+                let part = sub.map_or("", |s| s.as_str());
+                budget = budget
+                    .checked_sub(part.len() + 64)
+                    .ok_or_else(|| error("regexp output limit"))?;
+                if index > 0 {
+                    subs.push(V::String(part.to_owned()))
+                }
+            }
+            let sub = collection(rt, subs);
+            let obj = rt.alloc_ordinary_object();
+            rt.set_object_member(obj, "Value", V::String(m.as_str().into()));
+            rt.set_object_member(obj, "FirstIndex", V::Integer(units as i64));
+            rt.set_object_member(obj, "Length", V::Integer(len as i64));
+            rt.set_object_member(obj, "SubMatches", sub);
+            out.push(V::Object(obj));
+            units += len;
+        }
+        end = m.end();
+        if !global {
+            break;
+        }
+    }
+    if n == "replace" {
+        replaced.push_str(&text[end..]);
+        Ok(V::String(replaced))
+    } else {
+        Ok(collection(rt, out))
+    }
 }

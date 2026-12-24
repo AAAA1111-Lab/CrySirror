@@ -2803,6 +2803,7 @@ dependencies = [
  "flate2",
  "image 0.24.9",
  "lz4_flex",
+ "regex",
  "rusqlite",
  "serde",
  "serde_json",
