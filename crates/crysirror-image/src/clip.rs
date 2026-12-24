@@ -2,6 +2,7 @@
 //! CLIP Studio data-only document reader. Layout reference: wamsoft/clipparse
 //! 322a273c0e059d1dee9132af78289efa12a59522 (clipfile.cpp, CLIP_FORMAT.md).
 //! Layer indices are bottom-up postorder and the synthetic root is excluded.
+mod adjust;
 use crate::{ImageSurface, rgba_len};
 use anyhow::{Context, Result, bail, ensure};
 use rusqlite::{Connection, MAIN_DB, OptionalExtension, limits::Limit};
@@ -34,6 +35,7 @@ pub struct Layer {
     pub children: Vec<usize>,
     pub image: Option<Arc<Plane>>,
     pub mask: Option<Arc<Plane>>,
+    filter: Vec<u8>,
     first: i64,
     next: i64,
 }
@@ -242,10 +244,19 @@ impl Document {
             let n = |i: usize| r.get::<_, Option<i64>>(i).map(|n| n.unwrap_or(0));
             let name = r.get::<_, Option<String>>(1)?.unwrap_or_default();
             ensure!(name.len() <= 4096, "CLIP name limit");
+            let kind = n(2)?;
+            let filter = if kind & 4096 != 0 {
+                let bytes: Vec<u8> = c.query_row(
+                    "SELECT FilterLayerInfo FROM Layer WHERE MainId=?1", [n(0)?], |r| r.get(0)
+                )?;
+                budget = budget.checked_sub(bytes.len()).context("CLIP filter budget")?;
+                bytes
+            } else { Vec::new() };
             let l = Layer {
                 id: n(0)?,
                 name,
-                kind: n(2)?,
+                kind,
+                filter,
                 folder: n(3)?,
                 visible: n(4)? != 0,
                 opacity: n(5)?.clamp(0, 256) as u16,
@@ -455,13 +466,19 @@ impl Document {
         for (j, &i) in indices.iter().enumerate() {
             check()?;
             let l = &self.layers[i];
+            if l.kind & 4096 != 0 {
+                if l.visible {
+                    *budget = budget.checked_sub(out.len().max(65536)).context("CLIP filter budget")?;
+                    adjust::apply(&l.filter, out, check)?;
+                }
+                continue;
+            }
             if !l.clipping {
                 base.clear();
             }
             if !l.visible || l.opacity == 0 || (l.clipping && base.is_empty()) {
                 continue;
             }
-            ensure!(l.kind & 4096 == 0, "unsupported CLIP adjustment");
             let mode = match l.composite {
                 0 => B::Normal,
                 1 => B::Darken,
@@ -472,8 +489,8 @@ impl Document {
                 6 => B::DarkerColor,
                 7 => B::Lighten,
                 8 => B::Screen,
-                9 => B::ColorDodge,
-                11 => B::LinearDodge,
+                9 | 10 => B::ColorDodge,
+                11 | 12 => B::LinearDodge,
                 13 => B::LighterColor,
                 14 => B::Overlay,
                 15 => B::SoftLight,
@@ -533,6 +550,8 @@ impl Document {
                 }
                 if pass {
                     layer_blend::pass(d, s, a)
+                } else if matches!(l.composite, 10 | 12) {
+                    adjust::glow(d, s, a, l.composite == 10)
                 } else {
                     layer_blend::over(d, s, a, mode)
                 }

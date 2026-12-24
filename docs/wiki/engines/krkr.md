@@ -36,7 +36,7 @@ rigs or spring chains. `krkreffekseer` lacks custom materials, distortion,
 lighting, scene depth sampling and sound. `krkrthreepp` has primitive meshes
 and direct lighting without VRM, skinning or environment maps.
 `clipfile` requires SQLite and lacks structural edits, pixel
-replacement, glow blends and adjustment filters.
+replacement and filters beyond brightness, tone curves, hue, invert and threshold.
 
 <!-- vndb:begin -->
 
