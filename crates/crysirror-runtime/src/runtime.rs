@@ -1443,6 +1443,7 @@ impl HostServices for SharedHost {
             return Err(Error::NotFound);
         }
         let packed_alpha = matches!(&request, MediaRequest::PlayAlpha { .. });
+        let side_alpha = matches!(&request, MediaRequest::PlaySideAlpha { .. });
         let id = request.id();
         if id >= 1024 {
             return Err(Error::Limit("media identity"));
@@ -1450,7 +1451,8 @@ impl HostServices for SharedHost {
         let slot = 0x7100_0000 + id;
         match request {
             MediaRequest::Play { asset, looping, audio, gain, .. }
-            | MediaRequest::PlayAlpha { asset, looping, audio, gain, .. } => {
+            | MediaRequest::PlayAlpha { asset, looping, audio, gain, .. }
+            | MediaRequest::PlaySideAlpha { asset, looping, audio, gain, .. } => {
                 let path = VfsPath::new(Mount::Asset, &asset)?;
                 let storage = self.fs.storage(client)?;
                 self.media
@@ -1461,6 +1463,7 @@ impl HostServices for SharedHost {
                         &path,
                         crate::media::MediaOptions {
                             packed_alpha,
+                            side_alpha,
                             looping,
                             audio,
                             gain,

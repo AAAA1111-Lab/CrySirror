@@ -13,6 +13,7 @@ pub mod lens;
 pub mod radial_phase;
 pub mod rotational_blur;
 pub mod scanline_wave;
+pub mod scanline_transition;
 pub mod row_shift;
 pub mod streak_field;
 pub mod tile_compose;
@@ -473,6 +474,7 @@ pub mod reallive_wipe;
 pub mod cbg;
 
 pub mod vector_geometry;
+pub mod agg_svg;
 
 /// Engine image backing types. Native adapters share the established image
 /// library rather than retaining a private implementation of pixel storage.

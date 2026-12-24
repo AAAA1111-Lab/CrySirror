@@ -20,7 +20,7 @@ mod viewport_clip;
 use crate::projection;
 use anyhow::{Context, Result, bail, ensure};
 pub use crossfade::{CompositeFrame, RuleWipe, SubtreeCrossfade};
-pub use crossfade_effect::{GlitchFrame, GlitchParams, GlitchTransition, MAX_TRANSITION_BLUR_RADIUS, ScrollEdge, ScrollInput, SubtreeTransitionEffect};
+pub use crossfade_effect::{GlitchFrame, GlitchParams, GlitchTransition, LayerBlend, MAX_TRANSITION_BLUR_RADIUS, ScanlineFrame, ScanlineProgram, ScrollEdge, ScrollInput, SubtreeTransitionEffect};
 use crysirror_core::{
     path::{Mount, VfsPath},
     state::ClientId,

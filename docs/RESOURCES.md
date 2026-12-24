@@ -52,6 +52,12 @@ Fresh mounts start with an empty cache. Local Windows XP3 readers try a handle
 that allows file replacement while excluding in-place writes. A source without
 that guarantee, including ordinary remote readers, still verifies on open.
 
+Legacy XP3 `hnfn` and `eliF` tables can associate multiple names with the
+same content Adler value. When the original `info` name matches the logical
+filename's token, that token selects the entry and remains usable for explicit
+reads. A token-verified entry takes precedence over an unverified entry with
+the same logical path. Shared mounts still reject ambiguous paths.
+
 KiriKiri installations with a locally supplied Nana profile can place
 `crysirror-nana.local.json` beside the XP3 archives. The file uses
 [xp3-brute's Nana profile schema](https://github.com/xmoezzz/xp3-brute/blob/7b5fdeec318de4977787359399370927946e9795/README.md#use-a-recovered-nana-profile-for-a-dls-archive).

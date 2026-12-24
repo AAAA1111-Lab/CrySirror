@@ -54,6 +54,9 @@ pub struct MediaOptions {
     /// Top colour/bottom green-channel alpha packed pictures. Disabled by
     /// default; applies before publication and survives seek/loop/restart.
     pub packed_alpha: bool,
+    /// Left colour/right blue-channel alpha pictures; exclusive with
+    /// `packed_alpha`.
+    pub side_alpha: bool,
     pub looping: bool,
     pub audio: bool,
     pub gain: f32,
@@ -68,6 +71,7 @@ impl Default for MediaOptions {
     fn default() -> Self {
         Self {
             packed_alpha: false,
+            side_alpha: false,
             looping: false,
             audio: true,
             gain: 1.,
@@ -79,6 +83,7 @@ impl Default for MediaOptions {
 impl MediaOptions {
     fn display_size(&self, mut size: [u32; 2]) -> [u32; 2] {
         if self.packed_alpha { size[1] /= 2; }
+        if self.side_alpha { size[0] /= 2; }
         size
     }
     fn validate(&self) -> Result<()> {
@@ -86,6 +91,7 @@ impl MediaOptions {
             self.gain.is_finite() && (0. ..=4.).contains(&self.gain),
             "media gain must be finite and 0..4"
         );
+        ensure!(!(self.packed_alpha && self.side_alpha), "one alpha picture layout per stream");
         Ok(())
     }
 }
@@ -137,6 +143,27 @@ pub struct MediaUpdates {
 /// N2 trial 472B80/473AB0: colour is the top half of a top-down decoded
 /// picture; the lower half's green component supplies straight alpha. The
 /// original DirectShow DIB is bottom-up; shared decoder frames are top-down.
+/// Left half colour, alpha from the blue byte of the right half's pixel on
+/// the same row (layerExMovie `alpha=true`).
+fn unpack_side_alpha_picture(frame: &mut VideoFrame) -> Result<()> {
+    ensure!(frame.width >= 2 && frame.width % 2 == 0, "side-alpha video width must be positive and even");
+    let pixels = (frame.width as usize).checked_mul(frame.height as usize)
+        .context("side-alpha video dimensions")?;
+    ensure!(pixels.checked_mul(4) == Some(frame.rgba.len()), "side-alpha video pixel extent");
+    let (w, half) = (frame.width as usize, frame.width as usize / 2);
+    for y in 0..frame.height as usize {
+        for x in 0..half {
+            let (src, alpha) = ((y * w + x) * 4, (y * w + half + x) * 4 + 2);
+            let dst = (y * half + x) * 4;
+            let a = frame.rgba[alpha];
+            frame.rgba.copy_within(src..src + 3, dst);
+            frame.rgba[dst + 3] = a;
+        }
+    }
+    frame.rgba.truncate(pixels * 2);
+    frame.width /= 2;
+    Ok(())
+}
 fn unpack_alpha_picture(frame: &mut VideoFrame) -> Result<()> {
     ensure!(frame.height >= 2 && frame.height % 2 == 0, "packed-alpha video height must be positive and even");
     let pixels = (frame.width as usize).checked_mul(frame.height as usize)
@@ -456,6 +483,7 @@ impl Workers {
         source: Arc<MediaInput>,
         audio: bool,
         packed_alpha: bool,
+        side_alpha: bool,
         video_budget: Arc<ByteBudget>,
         audio_budget: Arc<ByteBudget>,
         worker_budget: Arc<ByteBudget>,
@@ -511,6 +539,7 @@ impl Workers {
                     let publish_metadata = |info: crysirror_video::VideoMetadata| -> Result<()> {
                         crysirror_image::rgba_len(info.size[0], info.size[1])?;
                         ensure!(!packed_alpha || (info.size[1] >= 2 && info.size[1] % 2 == 0), "packed-alpha video height must be positive and even");
+                        ensure!(!side_alpha || (info.size[0] >= 2 && info.size[0] % 2 == 0), "side-alpha video width must be positive and even");
                         if let Some(ms) = info.frame_ms {
                             ensure!(ms.is_finite() && ms > 0. && ms <= 10000., "media header frame duration");
                             frame_duration.store(ms.round().max(1.) as u64, Ordering::Release);
@@ -526,12 +555,12 @@ impl Workers {
                         // backpressure when concurrent streams fill the shared
                         // video queue budget rather than failing the stream.
                         let needed = frame.rgba.capacity()
-                            + if packed_alpha { frame.rgba.len() / 2 } else { 0 };
+                            + if packed_alpha || side_alpha { frame.rgba.len() / 2 } else { 0 };
                         let Some(mut reservation) = video_budget.reserve_wait(needed, &stop)? else {
                             return Ok(false);
                         };
-                        if packed_alpha {
-                            unpack_alpha_picture(&mut frame)?;
+                        if packed_alpha || side_alpha {
+                            if packed_alpha { unpack_alpha_picture(&mut frame)?; } else { unpack_side_alpha_picture(&mut frame)?; }
                             frame.rgba.shrink_to_fit();
                             reservation.shrink_to(frame.rgba.capacity());
                         }
@@ -994,6 +1023,7 @@ impl MediaManager {
             reader.clone(),
             options.audio,
             options.packed_alpha,
+            options.side_alpha,
             self.video_budget.clone(),
             self.audio_budget.clone(),
             self.worker_budget.clone(),
@@ -1162,6 +1192,7 @@ impl MediaManager {
             slot.source.clone(),
             slot.options.audio,
             slot.options.packed_alpha,
+            slot.options.side_alpha,
             self.video_budget.clone(),
             self.audio_budget.clone(),
             self.worker_budget.clone(),
@@ -1522,6 +1553,7 @@ impl MediaManager {
                         slot.source.clone(),
                         slot.options.audio,
                         slot.options.packed_alpha,
+                        slot.options.side_alpha,
                         self.video_budget.clone(),
                         self.audio_budget.clone(),
                         self.worker_budget.clone(),
@@ -2265,6 +2297,24 @@ mod tests {
                 .iter()
                 .any(|u| matches!(u.request, AudioRequest::PlayPcm { .. }))
         );
+    }
+    #[test]
+    fn side_alpha_pictures_take_alpha_from_the_right_half_blue_byte() {
+        // 4x2: left pixels colour, right pixels carry alpha in blue.
+        let mut frame = VideoFrame {
+            pts_ms: 0,
+            width: 4,
+            height: 2,
+            rgba: vec![
+                1, 2, 3, 255, 4, 5, 6, 255, 0, 0, 10, 255, 0, 0, 20, 255, //
+                7, 8, 9, 255, 10, 11, 12, 255, 9, 9, 30, 255, 9, 9, 40, 255,
+            ],
+        };
+        unpack_side_alpha_picture(&mut frame).unwrap();
+        assert_eq!((frame.width, frame.height), (2, 2));
+        assert_eq!(frame.rgba, vec![1, 2, 3, 10, 4, 5, 6, 20, 7, 8, 9, 30, 10, 11, 12, 40]);
+        let mut odd = VideoFrame { pts_ms: 0, width: 3, height: 1, rgba: vec![0; 12] };
+        assert!(unpack_side_alpha_picture(&mut odd).is_err());
     }
     #[test]
     fn prepared_pcm_preserves_pts_lead_delay_and_late_owner_sample_skips() {

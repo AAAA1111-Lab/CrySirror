@@ -80,7 +80,12 @@ pub enum SubtreeTransitionEffect {
         /// New image's initial scale in percent.
         incoming_percent: u32,
     },
+    /// A divisible scanline program (wave, mosaic, turn, rotate, ripple,
+    /// row slide, channel fade, column spin) evaluated into a per-frame
+    /// integer table over the destination root rectangle.
+    Scanline { program: ScanlineProgram },
 }
+pub use crysirror_image::scanline_transition::{Frame as ScanlineFrame, LayerBlend, Program as ScanlineProgram};
 fn default_acceleration() -> f64 {
     1.
 }
@@ -88,6 +93,8 @@ impl SubtreeTransitionEffect {
     pub fn validate(&self) -> Result<()> {
         let radius = match self {
             Self::Scroll { .. } => return Ok(()),
+            // Options are checked against the root size when a frame is built.
+            Self::Scanline { program } => return program.validate_options(),
             Self::Blur { before, after, .. } => {
                 ensure!(
                     before
@@ -150,7 +157,7 @@ impl SubtreeTransitionEffect {
                 after.map(|n| (f64::from(n) * (1. - t)).floor() as u32),
             ),
             Self::Dim { blur, .. } => (*blur, [0, 0]),
-            Self::Glitch { .. } | Self::ZoomFade { .. } | Self::Scroll { .. } => ([0, 0], [0, 0]),
+            Self::Glitch { .. } | Self::ZoomFade { .. } | Self::Scroll { .. } | Self::Scanline { .. } => ([0, 0], [0, 0]),
         }
     }
     /// Integer blend phase and inverse endpoint scales for centered sampling.
@@ -162,6 +169,11 @@ impl SubtreeTransitionEffect {
         let before = 1.0 + (f64::from(*outgoing_percent) / 100.0 - 1.0) * t;
         let after = 1.0 + (f64::from(*incoming_percent) / 100.0 - 1.0) * (1.0 - t);
         Some((phase, [(1.0 / before) as f32, (1.0 / after) as f32]))
+    }
+    /// The table of a scanline program frame over a `size` root.
+    pub fn scanline_frame(&self, elapsed_ms: u64, duration_ms: u64, size: [u32; 2]) -> Option<Result<ScanlineFrame>> {
+        let Self::Scanline { program } = self else { return None };
+        Some(program.frame(elapsed_ms, duration_ms, size))
     }
     /// A transition of one subtree (no exchange input) is allowed to name its
     /// destination as source; only an old-image fade can.

@@ -29,6 +29,21 @@ SHA-256 in-process. An indirect Special descriptor (16-byte `offset, original,
 stored` root record) without this profile, or a profile whose modules show no
 generator evidence, fails the archive open.
 
+## Nana startup input
+
+The Nana `$` bootstrap obtains the first line of the executable's sibling
+`.key` through `Array.load` and passes that string to `Storages.setupArchiveData`.
+The observed initializer takes the exact UTF-16LE units, derives a 4,096-byte
+SHAKE256 table, and hashes the same input with SipHash-2-4 keyed by the first
+16 bytes of that table. The low digest word determines the filter mask and
+offset. The first six words of the table are XORed alternately with the low
+and high digest words to populate the name-stream state. The numeric
+procedure differs from the legacy BLAKE2s derivation above. The adapter's
+startup callback still accepts the single verified string and completes
+without an external wait. The format reader checks the supplied startup input
+against the mounted archive profile before publishing that callback contract
+(`crates/crysirror-formats-arc/src/xp3/cxdec/nana_profile.rs`).
+
 ## Unsupported
 
 Modules needing runtime initialization (Unicorn path upstream), packed

@@ -4,7 +4,8 @@
 //! Native semantics and engine-owned motion resources; never a legacy framebuffer.
 use crysirror_core::{service::InputFrame, state::ClientId};
 use crysirror_runtime::{AdapterRegistry, Runtime};
-use serde_json::json;
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
 fn fixture(script: &str, motion: Option<&[u8]>) -> (tempfile::TempDir, Runtime) {
     let d = tempfile::tempdir().unwrap();
     std::fs::create_dir(d.path().join("assets")).unwrap();
@@ -36,7 +37,7 @@ p.setVariable('test',3);if(p.getVariable('test')!=3||p.variableKeys[0]!='test')t
 if(p.varibleKeys.count!=1||p.varibleKeys[0]!='test')throw new Exception('legacy parameter keys');
 p.setVariable('alpha',2);if(p.varibleKeys.count!=2||p.variableKeys.count!=2)throw new Exception('live parameter keys');
 var bad=false;try{p.play('missing',Motion.PlayFlagJoin);}catch(e){bad=true;}if(!bad)throw new Exception('unsupported join accepted');
-bad=false;try{p.setVariable('test',4,60);}catch(e){bad=true;}if(!bad)throw new Exception('unsupported tween accepted');
+bad=false;try{p.setVariable('test',4,60);}catch(e){bad=true;}if(!bad)throw new Exception('unsupported write mode accepted');
 var w=new Window();var base=new Layer(w,null);var child=new Layer(w,base);child.setSize(320,200);child.visible=true;
 var a=new Motion.SeparateLayerAdaptor(child incontextof global.Layer);
 if(!(a instanceof 'Layer')||a.getSubImageLayers()!==void)throw new Exception('adaptor owner closure');
@@ -118,4 +119,245 @@ rm.unload('motion.mtn');Debug.message('motion-native-complete');w.visible=true;
         );
         std::thread::yield_now();
     }
+}
+
+// An entirely authored plaintext PSB (the packer of the YU-RIS authored
+// E-mote test); no vendor PSB bytes or sample model data are used.
+fn unsigned_array(items: &[u32]) -> Vec<u8> {
+    let mut bytes = vec![0x10];
+    bytes.extend((items.len() as u32).to_le_bytes());
+    bytes.push(0x10);
+    bytes.extend(items.iter().flat_map(|n| n.to_le_bytes()));
+    bytes
+}
+
+#[derive(Default)]
+struct PlainFixture {
+    names: BTreeMap<String, u32>,
+    strings: BTreeMap<String, u32>,
+}
+impl PlainFixture {
+    fn value(&mut self, value: &Value) -> Vec<u8> {
+        match value {
+            Value::Null => vec![1],
+            Value::Bool(b) => vec![if *b { 3 } else { 2 }],
+            Value::Number(n) => {
+                [vec![8], (n.as_i64().unwrap() as i32).to_le_bytes().to_vec()].concat()
+            }
+            Value::String(s) => {
+                let len = self.strings.len() as u32;
+                let index = *self.strings.entry(s.clone()).or_insert(len);
+                [vec![0x18], index.to_le_bytes().to_vec()].concat()
+            }
+            Value::Array(items) => {
+                let mut data = Vec::new();
+                let mut offsets = Vec::new();
+                for item in items {
+                    offsets.push(data.len() as u32);
+                    data.extend(self.value(item));
+                }
+                [vec![0x20], unsigned_array(&offsets), data].concat()
+            }
+            Value::Object(fields) => {
+                let (mut ids, mut offsets, mut data) = (Vec::new(), Vec::new(), Vec::new());
+                for (key, item) in fields {
+                    let index = self.names.len() as u32;
+                    ids.push(*self.names.entry(key.clone()).or_insert(index));
+                    offsets.push(data.len() as u32);
+                    data.extend(self.value(item));
+                }
+                [
+                    vec![0x21],
+                    unsigned_array(&ids),
+                    unsigned_array(&offsets),
+                    data,
+                ]
+                .concat()
+            }
+        }
+    }
+    fn pack(mut self, root: Value, rgba: Vec<u8>) -> Vec<u8> {
+        let body = self.value(&root);
+        let mut names = self.names.into_iter().collect::<Vec<_>>();
+        names.sort_by_key(|(_, id)| *id);
+        // Tiny uncompressed trie for the test keys only.
+        let (mut base, mut parent, mut ids) = (vec![0u32; 257], vec![0u32; 257], Vec::new());
+        base[0] = 1;
+        fn branch(base: &mut Vec<u32>, parent: &mut Vec<u32>, at: usize) -> usize {
+            if base[at] == 0 {
+                base[at] = base.len() as u32;
+                base.resize(base.len() + 256, 0);
+                parent.resize(base.len(), 0);
+            }
+            base[at] as usize
+        }
+        for (name, _) in names {
+            let mut at = 0;
+            for b in name.bytes() {
+                let node = branch(&mut base, &mut parent, at) + b as usize;
+                parent[node] = at as u32;
+                at = node;
+            }
+            let terminal = branch(&mut base, &mut parent, at);
+            parent[terminal] = at as u32;
+            ids.push(terminal as u32);
+        }
+        let mut strings = self.strings.into_iter().collect::<Vec<_>>();
+        strings.sort_by_key(|(_, id)| *id);
+        let (mut string_offsets, mut string_pool) = (Vec::new(), Vec::new());
+        for (string, _) in strings {
+            string_offsets.push(string_pool.len() as u32);
+            string_pool.extend(string.as_bytes());
+            string_pool.push(0);
+        }
+        let mut output = b"PSB\0\x02\0\0\0".to_vec();
+        output.extend(40u32.to_le_bytes());
+        let parts = [
+            [
+                unsigned_array(&base),
+                unsigned_array(&parent),
+                unsigned_array(&ids),
+            ]
+            .concat(),
+            unsigned_array(&string_offsets),
+            string_pool,
+            unsigned_array(&[0]),
+            unsigned_array(&[rgba.len() as u32]),
+            rgba,
+            body,
+        ];
+        let mut offset = 40u32;
+        for piece in &parts {
+            output.extend(offset.to_le_bytes());
+            offset += piece.len() as u32;
+        }
+        for piece in parts {
+            output.extend(piece);
+        }
+        output
+    }
+}
+/// One textured layer whose x position follows `handmadeSlide` (0..100 over
+/// 60 frames), a main and a difference timeline writing that variable, and
+/// a hair controller writing `hairSwing`.
+fn timeline_model() -> Vec<u8> {
+    let geom = |t, x| json!({"time":t,"type":3,"content":{"src":"tileAtlas","icon":"tileIcon","coord":[x,0,0],"opa":255}});
+    let control = |t, value| json!({"time":t,"type":1,"content":{"value":value}});
+    let track = |name, end, on| {
+        json!({"label":name,"lastTime":60,"loopBegin":if on {0}else{-1},"loopEnd":if on {60}else{-1},"diff":on,
+        "variableList":[{"label":"handmadeSlide","frameList":[control(0,0),control(1,end),control(60,end)]}]} )
+    };
+    PlainFixture::default().pack(json!({
+        "object":{"handmadeActor":{"motion":{"rest":{"lastTime":60,"layer":[{"label":"tile","type":0,"parameterize":0,"frameList":[geom(0,0),geom(60,120)]}]}}}},
+        "source":{"tileAtlas":{"texture":{"pixel":0,"width":32,"height":32,"type":"BERGBA8"},"icon":{"tileIcon":{"left":0,"top":0,"width":32,"height":32}}}},
+        "parameter":[{"id":"handmadeSlide","rangeBegin":0,"rangeEnd":100,"division":60}],
+        "metadata":{
+            "timelineControl":[track("handmade-motion",60,false),track("handmade-overlay",20,true)],
+            "hairControl":[{"label":"handmadeHair","baseLayer":"tile","var_lr":"hairSwing","gravity":1,"b_rate":1,"v_bound":1,"length":[20,20],"scale_x":[1,1],"scale_y":[1,1]}]
+        }
+    }), [48,192,224,255].repeat(32*32))
+}
+fn log(r: &Runtime) -> String {
+    r.inspect()["sessions"][0]["native"]["log_tail"].to_string()
+}
+/// Left edge of the published tile and whether masks use alpha coverage.
+fn tile_x(r: &Runtime) -> Option<(f32, bool)> {
+    let frame = r.host.engine.layers.frame([1920, 1080]).ok()?;
+    let p = frame.iter().find_map(|p| p.puppet.as_ref().filter(|f| f.parts.iter().any(|p| p.visible)))?;
+    p.validate().unwrap();
+    let x = p.parts.iter().find(|p| p.visible)?.positions.iter().map(|v| v[0]).fold(f32::INFINITY, f32::min);
+    Some((x, p.coverage_masks))
+}
+fn run_until(r: &mut Runtime, marker: &str) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !log(r).contains(marker) {
+        r.tick(1, InputFrame::default()).unwrap();
+        assert!(std::time::Instant::now() < deadline, "{marker} not reached: {}", log(r));
+        std::thread::yield_now();
+    }
+}
+
+#[test]
+fn emote_player_runs_parallel_timelines_blends_tweens_and_physics() {
+    let (_d, mut r) = fixture(
+        r#"
+Plugins.link('motionplayer.dll');
+var w=new Window();var base=new Layer(w,null);var target=new Layer(w,base);
+target.setImageSize(1920,1080);target.setSizeToImageSize();target.visible=true;
+var a=new Motion.SeparateLayerAdaptor(target incontextof global.Layer);target.type=ltBinder;
+var rm=new Motion.ResourceManager();rm.load('motion.mtn');
+var p=new Motion.EmotePlayer(rm);
+p.play('rest',Motion.PlayFlagForce);
+function check(c,m){if(!c)throw new Exception(m);}
+check(p.getMainTimelineLabelList().count==1&&p.getMainTimelineLabelList()[0]=='handmade-motion','main labels');
+check(p.getDiffTimelineLabelList().count==1&&p.getDiffTimelineLabelList()[0]=='handmade-overlay','diff labels');
+check(!p.getLoopTimeline('handmade-motion')&&p.getLoopTimeline('handmade-overlay'),'loop flags');
+check(p.getTimelineTotalFrameCount('handmade-motion')==60,'total frames');
+var E=Motion.EmotePlayer;
+p.playTimeline('handmade-motion');
+p.playTimeline('handmade-overlay',E.TimelinePlayFlagParallel|E.TimelinePlayFlagDifference);
+check(p.getTimelinePlaying('handmade-motion')&&p.getTimelinePlaying('handmade-overlay')&&p.getTimelinePlaying(),'both playing');
+check(p.countPlayingTimelines()==2&&p.getPlayingTimelineInfoList().count==2,'playing list');
+check(p.allplaying,'allplaying');
+check(p.getPlayingTimelineFlagsAt(0)+p.getPlayingTimelineFlagsAt(1)==3,'playing flags');
+// Each frame is a command: frame 1 moves toward its value until frame 60.
+for(var i=0;i<30;i++)p.progress(1000/60);
+var mid=p.getVariable('handmadeSlide');
+Debug.message('mid='+mid);
+check(mid>25&&mid<50,'main plus difference at 30 frames: '+mid);
+p.fadeOutTimeline('handmade-overlay',30,0);
+p.progress(250);
+var ratio=p.getTimelineBlendRatio('handmade-overlay');
+check(ratio>0&&ratio<1,'fading ratio '+ratio);
+p.progress(1000);
+check(!p.getTimelinePlaying('handmade-overlay'),'faded timeline stops');
+check(!p.getTimelinePlaying('handmade-motion'),'one-shot timeline ends');
+p.setTimelineBlendRatio('handmade-motion',0.5);
+p.setVariable('handmadeSlide',0);
+p.setVariable('handmadeSlide',100,60,0);
+p.progress(500);
+var tween=p.getVariable('handmadeSlide');
+check(tween>45&&tween<55,'linear tween midpoint '+tween);
+check(p.animating,'tween animates');
+p.progress(1000);
+check(p.getVariable('handmadeSlide')==100,'tween end');
+var tk=p.frameTickCount;
+p.play('rest',0);check(p.frameTickCount==tk,'replay without force keeps its time');
+p.play('rest',Motion.PlayFlagForce|Motion.PlayFlagChain);check(p.frameTickCount==tk,'chained play keeps its time');
+p.play('rest',Motion.PlayFlagForce);check(p.frameTickCount==0,'forced play restarts');
+p.play('other',Motion.PlayFlagStealth);check(p.stealthMotion=='other'&&p.motion=='rest','stealth play only records');
+check(p.getVariable('handmadeSlide')==100,'variables survive a replay of the same model');
+check(p.maskMode==Motion.MaskModeAlpha,'alpha mask mode by default');
+p.draw(a);w.visible=true;
+Debug.message('timelines-ok');
+// Physics: the hair controller follows the published poses while the
+// anchor layer slides back.
+var steps=0,swing=0;
+function step(){
+    steps++;
+    if(steps<40)return;
+    if(steps==40){p.setVariable('handmadeSlide',0,20,0);p.maskMode=Motion.MaskModeStencil;}
+    p.progress(16);p.draw(a);
+    var v=p.getVariable('hairSwing');if(v<0)v=-v;if(v>swing)swing=v;
+    if(steps==140){Debug.message('swing='+swing);check(swing>0,'hair physics did not move');Debug.message('physics-ok');}
+}
+var timer=new Timer(step,'');timer.interval=1;timer.enabled=true;
+"#,
+        Some(&timeline_model()),
+    );
+    run_until(&mut r, "timelines-ok");
+    // The script's draw at slide 100 puts the tile 120 px right.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let x = loop {
+        if let Some(x) = tile_x(&r) {
+            break x;
+        }
+        r.tick(1, InputFrame::default()).unwrap();
+        assert!(std::time::Instant::now() < deadline, "no motion frame: {}", log(&r));
+        std::thread::yield_now();
+    };
+    assert!((x.0 - 120.).abs() < 1. && x.1, "variable-driven tile x and alpha masks {x:?}");
+    run_until(&mut r, "physics-ok");
+    let x = tile_x(&r).unwrap();
+    assert!(x.0 < 120. && !x.1, "slid tile x and stencil masks {x:?}");
 }

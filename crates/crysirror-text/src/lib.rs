@@ -325,6 +325,65 @@ impl TextSystem {
             })
             .collect())
     }
+    /// Shaped glyph outlines of one run (no variations), for vector drawing
+    /// of text as paths. Contours are closed; units are pixels at `size`.
+    pub fn outline_text(
+        &self,
+        request: &crysirror_core::service::ShapeRequest,
+    ) -> Result<crysirror_core::service::OutlineText> {
+        use ab_glyph::{Font, OutlineCurve};
+        use crysirror_core::vector_scene::PathCommand as C;
+        ensure!(request.variations.is_empty(), "outline text with font variations");
+        ensure!(self.precomputed_face(&request.font)?.is_none(), "bitmap font has no outlines");
+        let glyphs = self.shape(request)?;
+        let font = self.font(&request.font)?;
+        let upem = font.units_per_em().context("font units per em")?;
+        let k = request.size / upem;
+        let mut out = crysirror_core::service::OutlineText {
+            ascent: font.ascent_unscaled() * k,
+            descent: -font.descent_unscaled() * k,
+            line_gap: font.line_gap_unscaled() * k,
+            ..Default::default()
+        };
+        let (mut pen_x, mut pen_y) = (0f32, 0f32);
+        for g in glyphs {
+            let (ox, oy) = (pen_x + g.x_offset, pen_y - g.y_offset);
+            if let Some(outline) = font.outline(ab_glyph::GlyphId(g.glyph_id as u16)) {
+                let map = |p: ab_glyph::Point| [ox + p.x * k, oy - p.y * k];
+                let mut last: Option<[f32; 2]> = None;
+                for curve in &outline.curves {
+                    let (start, cmd) = match *curve {
+                        OutlineCurve::Line(a, b) => (map(a), C::Line { to: map(b) }),
+                        OutlineCurve::Quad(a, c, b) => (map(a), C::Quad { control: map(c), to: map(b) }),
+                        OutlineCurve::Cubic(a, c1, c2, b) => (
+                            map(a),
+                            C::Cubic { control1: map(c1), control2: map(c2), to: map(b) },
+                        ),
+                    };
+                    let joined = last.is_some_and(|l| (l[0] - start[0]).abs() < 1e-4 && (l[1] - start[1]).abs() < 1e-4);
+                    if !joined {
+                        if last.is_some() {
+                            out.commands.push(C::Close);
+                        }
+                        out.commands.push(C::Move { to: start });
+                    }
+                    last = Some(match &cmd {
+                        C::Line { to } | C::Quad { to, .. } | C::Cubic { to, .. } => *to,
+                        _ => start,
+                    });
+                    out.commands.push(cmd);
+                }
+                if last.is_some() {
+                    out.commands.push(C::Close);
+                }
+                ensure!(out.commands.len() <= 262_144, "outline text command budget");
+            }
+            pen_x += g.x_advance;
+            pen_y -= g.y_advance;
+        }
+        out.advance = pen_x;
+        Ok(out)
+    }
     /// `fvar` axes and named instances, with names from the `name` table.
     pub fn variations(&self, alias: &str) -> Result<crysirror_core::service::FontVariations> {
         use rustybuzz::ttf_parser::{self, Tag};

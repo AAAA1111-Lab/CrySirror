@@ -582,7 +582,7 @@ an archive's own startup. This static path executes no EXE/DLL.
 
 Shared JSON document parsing/writing lives in Runtime; vector shape construction,
 affine Append math and bounds live in Image and its Runtime facade. json.dll and
-the solid-fill profile of layerExDraw.dll translate native values/lifetimes onto
+the layerExDraw-family plug-ins translate native values/lifetimes onto
 those APIs and shared image/atomic-write workers. Their presence does not mean
 all shipped native DLLs or every JSON/GDI convention is supported. Source pins,
 bounded native profiles and validation are recorded by ADR 0092/0093. Current

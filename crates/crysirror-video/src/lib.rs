@@ -7,6 +7,7 @@
 #![forbid(unsafe_code)]
 pub mod amv;
 pub mod avi;
+pub mod avi_writer;
 pub mod cmv;
 pub mod mgv;
 pub mod imoavi;

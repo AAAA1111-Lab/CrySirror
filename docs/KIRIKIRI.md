@@ -149,7 +149,12 @@ before startup scripts, in filename order.
 | --- | --- | --- |
 | `layerExImage.dll` | Brightness/contrast, colorization, HSL adjustment, noise, white noise and Gaussian blur. | Only these image operations are available. |
 | `layerExRaster.dll` | Sine-wave row copying with `copyRaster`. | Overlapping in-place self-copy is unavailable. |
-| `layerExDraw.dll` | Solid-colour paths, rectangles, polygons and connected lines, with transforms. | Pens, gradients, curves, ellipses, GDI text and metafiles are unavailable. |
+| `layerExDraw.dll` | `GdiPlus` Appearance pens (width, alignment, dashes, caps, adjustable arrows, joins) and brushes (solid, six hatches, texture, linear and path gradients with blends and preset colours), every `Path`/Layer figure, `Matrix`, `PointF`, `RectF`, `Image`, `Font`, `drawString`/`drawPathString`/measurement, image draws from images, files or layers, transforms and smoothing modes. | Bold, italic, underline and strikeout font styles; compound pens; outset alignment; hatch styles after `DiagonalCross`; unequal path-gradient focus scales; more than one texture image per draw; `Image.RotateFlip`, resolution and pixel-format queries; `Font.ascentLeading`/`descentLeading`; metafile recording, `saveImage` and `getColorRegionRects`. |
+| `layerExVector.dll` | The same `GdiPlus` classes with layerExVector's members and defaults, `drawStringArea` without wrapping, `GdiPlus.loadFont`/`unloadFont`. | `letterSpacing` other than 1, text wrapping and `getRecordImage`. |
+| `layerExGdiPlus.dll` | `Layer.Pen`/`Brush`/`Font` and `drawEllipse`, `fillEllipse`, `drawLine`, `drawRectangle`, `fillRectangle`, `drawBezier`, `drawBeziers`, `drawString`, `drawImage`. | Images are drawn at pixel size. |
+| `layerExAgg.dll` | `AGGPrimitive` SVG primitives (the AGG 2.3 SVG subset) with layer and primitive position, scale and rotation. | SVG elements and attributes outside that subset are ignored, as natively. |
+| `layerExPerspective.dll` | `perspectiveCopy`. | — |
+| `layerExCairo.dll` | Loads; the plug-in has no script members. | — |
 | `layerExBTOA.dll` | `clipAlphaRect`, `copyRightBlueToLeftAlpha`, `copyBottomBlueToTopAlpha`, `fillAlpha`, `overwrapRect`, `copyAlphaToProvince`, `fillByProvince` and `fillToProvince`. | — |
 | `shrinkCopy.dll` | `shrinkCopy` area-average reduction and `shrinkCopyFast` integer reduction. | — |
 | `layerStwCopy.dll` | `stitchWrappedCopy` wrapped row copies. | — |
@@ -174,7 +179,7 @@ before startup scripts, in filename order.
 | `DrawDeviceForSteam.dll` | `DrawDeviceForSteam` presents through the shared retained-layer renderer. | Steam API state is handled separately by `krkrsteam.dll`. |
 | `AlphaMovie.dll` | AJPM alpha-video playback. | Other alpha-video layouts are not implied. |
 | `layerExMovie.dll` | RGB movies rendered into layers, looping and playback status. | Side-by-side alpha and resized-image modes are unavailable. |
-| `motionplayer.dll`, `motionplayer_nod3d.dll`, `emoteplayer.dll` (M2 Motion) | M2 motion resources, timeline playback and layer attachment. | Single-timeline playback; advanced masks, actions and physics are unavailable. |
+| `motionplayer.dll`, `motionplayer_nod3d.dll`, `emoteplayer.dll` (M2 Motion) | M2 motion resources and layer attachment; `play` with `PlayFlagForce`, `PlayFlagChain`, `PlayFlagAsCan` and `PlayFlagStealth`; several `metadata.timelineControl` timelines at once (main and difference, `TimelinePlayFlagParallel`/`TimelinePlayFlagDifference`), `setTimelineBlendRatio`, `fadeInTimeline`/`fadeOutTimeline` and the timeline and variable queries; `EmotePlayer.setVariable` transitions (time in 1/60 s frames, E-mote easing); hair, bust and parts physics with `startWind`/`stopWind`, `setOuterForce` and the physics scales; `maskMode` alpha (continuous mask coverage) or stencil (0.5 cutoff). | `PlayFlagJoin`, the `outline` edge, nested or mixed inside/outside mask chains, stencil wipes, `initPhysics` rules, `serialize`/`unserialize` and per-layer action tags are unavailable. |
 | `wuvorbis.dll` | Vorbis playback and seeking. | Native gain, ReplayGain and PCM-format command-line overrides are unavailable. |
 | `wumsadp.dll` | Microsoft ADPCM WAVE playback through the shared decoder. | Other ADPCM formats are not implied. |
 | `kropus.dll` | Opus playback and seeking. | Native gain and PCM-format command-line overrides are unavailable. |

@@ -51,7 +51,14 @@ const FACADES: &[Facade] = &[
     facade!("kagparser.dll", "native KAG scenario VM", |rt, _| { crate::kag::install(rt); Ok(()) }),
     facade!("layerexraster.dll", "shared ImageEffect sine row copy (full clip/source-resource profile)", |rt, _| { crate::image_api::install_raster(rt); Ok(()) }),
     facade!("json.dll", "shared structured_text (bounded Japanese JSON profile)", |rt, _| { crate::json_plugin::install(rt); Ok(()) }),
-    facade!("layerexdraw.dll", "shared VectorPath solid-brush path profile", |rt, _| { crate::draw_plugin::install(rt); Ok(()) }),
+    facade!("layerexdraw.dll", "GDI+ paths, pens, brushes, text and images over the shared vector scene", |rt, _| { crate::draw_plugin::install(rt); Ok(()) }),
+    facade!("layerexvector.dll", "ThorVG-style GdiPlus classes over the shared vector scene", |rt, _| { crate::draw_plugin::install_vector(rt); Ok(()) }),
+    facade!("layerexgdiplus.dll", "Layer.Pen/Brush/Font immediate draws over the shared vector scene", |rt, _| { crate::draw_plugin::install_gdiplus(rt); Ok(()) }),
+    facade!("layerexperspective.dll", "Layer.perspectiveCopy over the shared PerspectiveCopy image pair", |rt, _| { crate::layer_ex::install_perspective(rt); Ok(()) }),
+    facade!("layerexagg.dll", "AGGPrimitive SVG (AGG 2.3 subset) over the shared vector scene", |rt, _| { crate::draw_plugin::install_agg(rt); Ok(()) }),
+    // layerExCairo attaches its native instance to Layer and registers no
+    // TJS members (NCB_ATTACH_CLASS_WITH_HOOK with an empty body).
+    facade!("layerexcairo.dll", "no script members"),
     // krmovie.dll is VideoOverlay's decoder module and exports no TJS
     // members; the core VideoOverlay class maps onto engine video.
     facade!("krmovie.dll", "VideoOverlay decoder module (engine video service)"),
@@ -60,7 +67,12 @@ const FACADES: &[Facade] = &[
     facade!("alphamovie.dll", "AlphaMovie (AJPM) through the shared media service", |rt, _| { crate::alpha_movie::install(rt); Ok(()) }),
     facade!("layereximage.dll", "shared ImageEffect CxImage colour/noise/blur profile", |rt, _| { crate::image_api::install_ex_image(rt); Ok(()) }),
     facade!("layerexbtoa.dll", "clipAlphaRect via shared AlphaClipRect and Canvas preparation"),
-    facade!("layerexmovie.dll", "plain RGB layer movies through shared Media metadata/frame/loop services", |rt, _| { crate::layer_movie::install(rt); Ok(()) }),
+    facade!("layerexmovie.dll", "RGB and side-by-side alpha layer movies through shared Media metadata/frame/loop services", |rt, _| { crate::layer_movie::install(rt); Ok(()) }),
+    // krdstheora registers .ogg/.ogv as a DirectShow codec of VideoOverlay
+    // and exports no TJS members; Ogg Theora decodes in crysirror-video.
+    facade!("krdstheora.dll", "VideoOverlay Ogg Theora codec (crysirror-video theora)"),
+    facade!("layerexavi.dll", "uncompressed AVI recording through crysirror-video avi_writer and the savedata overlay", |rt, _| { crate::record_plugins::install_layer_ex_avi(rt); Ok(()) }),
+    facade!("videoencoder.dll", "videoEncoder class; WMV encoding is declined", |rt, _| { crate::record_plugins::install_video_encoder(rt); Ok(()) }),
     facade!("kagparserex.dll", "native KAG scenario VM, KAGParserEx taglist profile", |rt, _| { crate::kag::install_ex(rt); Ok(()) }),
     facade!("kagparserexb.dll", "native KAG scenario VM, Exb multiline and parameter macro profile", |rt, _| { crate::kag::install_exb(rt); Ok(()) }),
     facade!("extkagparser.dll", "native ExtKAGParser VM while/local dictionary/multiline/parameter macro profile", |rt, _| { crate::kag::install_ext(rt); Ok(()) }),
@@ -88,8 +100,11 @@ const FACADES: &[Facade] = &[
     facade!("win32dialog.dll", "WIN32Dialog template/state profile", |rt, _| { crate::plugin_ports::win32_dialog::install(rt); Ok(()) }),
     // Transition providers: no TJS members; beginTransition validates
     // the requested method and rejects unimplemented ones.
-    facade!("extrans.dll", "shared transition providers"),
-    facade!("extnagano.dll", "shared transition providers"),
+    // Transition providers: wave/mosaic/turn/rotate*/ripple (extrans) and
+    // scanline/rgbfade/spin/zoomfade (extNagano) are shared scanline
+    // programs selected by Layer.beginTransition once the plug-in is linked.
+    facade!("extrans.dll", "shared scanline transition programs"),
+    facade!("extnagano.dll", "shared scanline transition programs and zoomfade"),
     // Resource-only: GetOptionDesc descriptors. The chosen values reach the
     // game as `-name=value` options from `<exe>.cf` / `<datapath>/<exe>.cfu`.
     facade!("kagexopt.dll", "option descriptors; values through the .cf/.cfu argument stock"),

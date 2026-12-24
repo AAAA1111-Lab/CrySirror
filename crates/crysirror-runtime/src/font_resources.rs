@@ -441,6 +441,9 @@ impl FontLibrary for ClientFonts {
     fn kerning(&self, alias: &str, size: f32, left: char, right: char) -> crysirror_core::Result<f32> {
         self.text.kerning(alias, size, left, right).map_err(err)
     }
+    fn outline_text(&self, request: &crysirror_core::service::ShapeRequest) -> crysirror_core::Result<crysirror_core::service::OutlineText> {
+        self.text.outline_text(request).map_err(err)
+    }
     fn shape(&self, request: &crysirror_core::service::ShapeRequest) -> crysirror_core::Result<Vec<crysirror_core::service::ShapedGlyph>> {
         self.text.shape(request).map_err(err)
     }

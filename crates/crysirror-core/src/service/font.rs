@@ -180,6 +180,17 @@ pub struct ShapedGlyph {
     pub y_offset: f32,
 }
 
+/// Shaped glyph outlines of one run in pixels: the pen starts at the origin,
+/// the baseline is y = 0 and y grows downwards. Metrics are the face's
+/// horizontal-header values at the same em size.
+#[derive(Clone, Debug, Default)]
+pub struct OutlineText {
+    pub commands: Vec<crate::vector_scene::PathCommand>,
+    pub advance: f32,
+    pub ascent: f32,
+    pub descent: f32,
+    pub line_gap: f32,
+}
 /// Bounded font registration capability. Handles cannot cross clients.
 pub trait FontLibrary: Send + Sync {
     /// Actual metadata of the authorized, currently published font catalogue.
@@ -235,6 +246,10 @@ pub trait FontLibrary: Send + Sync {
     /// OpenType shaping (GSUB/GPOS, variations, features) of one run.
     fn shape(&self, _request: &ShapeRequest) -> Result<Vec<ShapedGlyph>> {
         Err(crate::Error::Unsupported("scoped text shaping"))
+    }
+    /// Shape one run and return its glyph outlines (vector text drawing).
+    fn outline_text(&self, _request: &ShapeRequest) -> Result<OutlineText> {
+        Err(crate::Error::Unsupported("scoped glyph outlines"))
     }
     /// Variable-font axes and named instances of an authorized face.
     fn variations(&self, _alias: &str) -> Result<FontVariations> {
