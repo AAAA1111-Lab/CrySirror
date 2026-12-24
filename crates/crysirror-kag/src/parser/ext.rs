@@ -11,6 +11,7 @@ pub(super) struct ExtState {
     pub multi_line: bool,
     pub numeric_arguments: bool,
     pub ignore_cr: bool,
+    pub enable_np: bool,
     pub while_stack: Vec<WhileFrame>,
     pub local_depth: usize,
     pub parameter_macros: BTreeMap<String, Vec<Attribute>>,
@@ -21,6 +22,7 @@ impl Default for ExtState {
             multi_line: false,
             numeric_arguments: false,
             ignore_cr: false,
+            enable_np: false,
             while_stack: Vec::new(),
             local_depth: 1,
             parameter_macros: BTreeMap::new(),
@@ -56,6 +58,17 @@ impl KagParser {
     }
     pub fn is_exb(&self) -> bool {
         self.exb
+    }
+    /// ExtKAGParser inserts a normal, expandable [np] at paragraph breaks.
+    pub fn enable_np(&self) -> bool {
+        self.ext.as_ref().is_some_and(|e| e.enable_np) && !self.exb
+    }
+    pub fn set_enable_np(&mut self, value: bool) -> Result<()> {
+        if self.exb {
+            return Err(KagError::host("ExtKAGParser dialect required"));
+        }
+        self.ext.as_mut().ok_or_else(|| KagError::host("ExtKAGParser dialect required"))?.enable_np = value;
+        Ok(())
     }
     pub fn fuzzy_return(&self) -> bool {
         self.is_ext_kag() && self.fuzzy_return
@@ -574,6 +587,7 @@ impl SnapshotReader<'_> {
             multi_line: self.bool()?,
             numeric_arguments: self.bool()?,
             ignore_cr: self.bool()?,
+            enable_np: false,
             local_depth: self.usize()?,
             while_stack: self.while_frames()?,
             parameter_macros: BTreeMap::new(),
@@ -789,6 +803,21 @@ mod tests {
         p.set_ignore_cr(true);
         p.load_scenario_text("authored.ks", source).unwrap();
         p
+    }
+    #[test]
+    fn paragraph_breaks_expand_macros_and_survive_snapshot_restore() {
+        let mut p = parser("[macro name=np][page][endmacro][macro name=body]A\r\n\r\nB[endmacro][body]\n\nC[p]\n\nD");
+        p.set_ignore_cr(false);
+        p.set_enable_np(true).unwrap();
+        assert_eq!(p.next_tag().unwrap().unwrap().literal_attr("text"), Some("A"));
+        let saved = p.store().to_persistent_string();
+        p.set_enable_np(false).unwrap();
+        p.restore(ParserSnapshot::from_persistent_string(&saved).unwrap()).unwrap();
+        assert!(p.enable_np());
+        for name in ["page","ch","page","ch","p","r","ch"] {
+            assert_eq!(p.next_tag().unwrap().unwrap().tagname, name);
+        }
+        assert!(p.next_tag().unwrap().is_none());
     }
     #[test]
     fn recorded_inline_script_expands_as_a_single_eval() {

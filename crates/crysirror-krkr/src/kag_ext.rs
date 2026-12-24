@@ -451,7 +451,7 @@ pub(super) fn install(rt: &mut Rt) {
                     })?),
                     "localVariables" => Variant::Object(member(rt, h, "__kag_locals")?),
                     "pmacros" | "paramMacros" => Variant::Object(member(rt, h, "__kag_pmacros")?),
-                    "enableNP" => Variant::Integer(0),
+                    "enableNP" => Variant::Integer(p.enable_np() as i64),
                     "fuzzyReturn" => Variant::Integer(p.fuzzy_return() as i64),
                     "returnErrorStorage" => Variant::String(String::new()),
                     _ => return Err(error("unknown ExtKAGParser property")),
@@ -472,13 +472,11 @@ pub(super) fn install(rt: &mut Rt) {
                     Ok(Variant::Void)
                 })
                 .map(|_| ()),
-                "enableNP" => {
-                    if !v.is_truthy() {
-                        Ok(())
-                    } else {
-                        Err(unsupported("ExtKAGParser property", name))
-                    }
-                }
+                "enableNP" => operate(rt, t, |p, _| {
+                    p.set_enable_np(v.is_truthy())?;
+                    Ok(Variant::Void)
+                })
+                .map(|_| ()),
                 "returnErrorStorage" => {
                     if v.to_tjs_string()?.is_empty() {
                         Ok(())
@@ -512,7 +510,7 @@ pub(super) fn capture(rt: &mut Rt, owner: ObjectHandle, p: &KagParser) -> Result
     let a = copy_array_struct(rt, member(rt, owner, "__kag_locals")?)?;
     rt.set_object_member(h, "LocalVariables", Variant::Object(a));
     rt.set_object_member(h, "IgnoreCR", Variant::Integer(p.ignore_cr() as i64));
-    rt.set_object_member(h, "EnableNP", Variant::Integer(0));
+    rt.set_object_member(h, "EnableNP", Variant::Integer(p.enable_np() as i64));
     for key in ["WhileLevelExp", "WhileLevelEach"] {
         rt.set_object_member(h, key, Variant::String(String::new()));
     }
@@ -534,13 +532,8 @@ pub(super) fn restore_values(
         }
         return restore_parameter_macros(rt, owner, data, parser);
     }
-    if rt.object_member(data, "EnableNP").is_truthy() {
-        return Err(unsupported(
-            "ExtKAGParser.restore",
-            "enableNP blank paragraph macro",
-        ));
-    }
     parser.enable_ext_kag();
+    parser.set_enable_np(rt.object_member(data, "EnableNP").is_truthy()).map_err(error)?;
     parser
         .set_multi_line_tag_enabled(multiline)
         .map_err(error)?;

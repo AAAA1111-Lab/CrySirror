@@ -132,7 +132,7 @@ before startup scripts, in filename order.
 | `KAGParserEx.dll` | Extended KAG parser and tag-list access. | Supports the tag-list interface used by the scenario parser. |
 | `KAGParserExb.dll` | Exb multiline tags, parameter macros, ordered tag names and native parser checkpoints. | Attribute-name macros, script access to the alias dictionary and saves with aliases are unavailable. |
 | `prmi.tpm` | The reviewed XP3-only module is registered after the shared archive reader verifies its rotating Adler-XOR profile. | The native Windows module supplies no TJS methods. The launcher checks the reviewed module revision. |
-| `ExtKAGParser.dll` | Extended scenarios with `while`, local dictionaries, multiline commands and parameter macros. Native save restore can relocate a saved return line within ten lines when `fuzzyReturn` is enabled. | Native restore of active while loops, `enableNP` and alternate return-error storage are unavailable. |
+| `ExtKAGParser.dll` | Extended scenarios with `while`, local dictionaries, multiline commands and parameter macros. Native save restore can relocate a saved return line within ten lines when `fuzzyReturn` is enabled. | `enableNP` expands blank paragraphs through the ordinary macro path and survives native saves. Alternate return-error storage is unavailable. |
 | `ScriptsEx.dll` | Script reflection and structure helpers. | — |
 | `json.dll` | JSON parsing, serialization, loading and saving; Japanese game-script extensions. | Plain values, arrays and dictionaries; callable/cyclic objects are not serializable. |
 | `toml.dll` | Loading and decoding TOML documents. | `Scripts.tomlDecodeFromStorage`. |

@@ -432,6 +432,14 @@ fn ext_kag_executes_native_loops_locals_multiline_macros_and_call_scopes() {
         if(p.lf.saved.nested[0]!=1||!p.ignoreCR||!p.multiLineTagEnabled||p.fuzzyReturn!==1||saved.FuzzyReturn!==void)throw new Exception('original Ext native quiescent save');
         var missing=false;try{var invalid=p.prelf;}catch(e){missing=true;}if(!missing)throw new Exception('prelf underflow');
         p.clearCallStack();if(p.localVariablesDepth!=1||p.lf.saved!==void)throw new Exception('clear locals');
+        if(p.enableNP!==0)throw new Exception('enableNP default');
+        p.ignoreCR=false;p.enableNP=true;
+        global.source='*start\n[macro name=np][page][endmacro]A\n\nB';p.loadScenario('np.ks');
+        if(p.getNextTag().text!='A')throw new Exception('paragraph start');
+        saved=p.store();p.enableNP=false;p.restore(saved);
+        // Original KAG stores a label, so the first character is replayed.
+        if(saved.EnableNP!==1||p.enableNP!==1||p.getNextTag().text!='A'||
+           p.getNextTag().tagname!='page'||p.getNextTag().text!='B')throw new Exception('paragraph macro');
         Debug.message('ext-kag-native-complete');
     "#,
     );

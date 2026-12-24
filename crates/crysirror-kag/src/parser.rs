@@ -315,7 +315,10 @@ impl ParserSnapshot {
     pub fn to_persistent_string(&self) -> String {
         let mut writer = SnapshotWriter::new();
         writer.bytes(Self::PERSISTENT_MAGIC);
-        writer.u32(if self.ext.is_some() {
+        let np = self.ext.as_ref().is_some_and(|e| e.enable_np);
+        writer.u32(if np {
+            3
+        } else if self.ext.is_some() {
             2
         } else {
             Self::PERSISTENT_VERSION
@@ -334,7 +337,9 @@ impl ParserSnapshot {
         }
         format!(
             "{}{}",
-            if self.ext.is_some() {
+            if np {
+                "kag-snapshot-v3:"
+            } else if self.ext.is_some() {
                 "kag-snapshot-v2:"
             } else {
                 Self::PERSISTENT_PREFIX
@@ -347,6 +352,7 @@ impl ParserSnapshot {
         let encoded = value
             .strip_prefix(Self::PERSISTENT_PREFIX)
             .or_else(|| value.strip_prefix("kag-snapshot-v2:"))
+            .or_else(|| value.strip_prefix("kag-snapshot-v3:"))
             .ok_or_else(|| KagError::host("invalid KAGParser snapshot encoding"))?;
         let bytes = hex_decode(encoded)?;
         let mut reader = SnapshotReader::new(&bytes);
@@ -354,7 +360,7 @@ impl ParserSnapshot {
             return Err(KagError::host("invalid KAGParser snapshot header"));
         }
         let version = reader.u32()?;
-        if version != Self::PERSISTENT_VERSION && version != 2 {
+        if version != Self::PERSISTENT_VERSION && version != 2 && version != 3 {
             return Err(KagError::host(format!(
                 "unsupported KAGParser snapshot version {version}"
             )));
@@ -373,8 +379,10 @@ impl ParserSnapshot {
             interrupted: reader.bool()?,
             ext: None,
         };
-        if version == 2 {
-            snapshot.ext = Some(reader.ext_state(&mut snapshot.call_stack)?);
+        if version >= 2 {
+            let mut ext = reader.ext_state(&mut snapshot.call_stack)?;
+            ext.enable_np = version == 3;
+            snapshot.ext = Some(ext);
         }
         reader.finish()?;
         Ok(snapshot)
@@ -1625,6 +1633,19 @@ impl KagParser {
                 if suppress_newline {
                     continue;
                 }
+                // ExtKAGParser 0.1.4.3 replaces the empty line with [np]
+                // plus a continuation. Pass through ordinary macro dispatch.
+                if self.enable_np() {
+                    let (source, _) = self.active_source_parts()?;
+                    if matches!(char_at_in(source, span.end), Some('\r' | '\n')) {
+                        let end = newline_end_in(source, span.end);
+                        self.set_active_offset(end);
+                        return Ok(RawItem::Tag(Tag::new(
+                            "np", Vec::new(), TagOrigin::Newline,
+                            SourceSpan::new(offset, end), location,
+                        )));
+                    }
+                }
                 return Ok(RawItem::Tag(Tag::newline(span, location)));
             }
 
@@ -2047,6 +2068,7 @@ impl KagParser {
                 let raw = self.active_slice(tag.span)?;
                 Ok(format!("[{}]", &raw[1..]))
             }
+            TagOrigin::Newline if tag.tagname == "np" => Ok("[np]".to_owned()),
             TagOrigin::Newline => Ok("[r eol=true]".to_owned()),
             _ => Ok(self.active_slice(tag.span)?.to_owned()),
         }
