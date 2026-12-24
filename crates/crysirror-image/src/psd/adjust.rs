@@ -3,11 +3,13 @@
 //! records are the 8BIM additional layer data used by libpsd (a2b1f666).
 use super::*;
 mod color;
+mod lookup;
 pub(super) mod style;
 
 #[derive(Clone, Debug)]
 pub(super) enum Adjustment {
     Invert,
+    Lookup(std::sync::Arc<lookup::Cube>),
     Solid([u8; 3]),
     Selective(bool, [[i16; 4]; 9]),
     Gradient(Box<[[u8; 3]; 256]>),
@@ -29,6 +31,8 @@ impl Adjustment {
     pub(super) fn parse(key: &[u8; 4], body: &[u8]) -> Result<Option<Self>> {
         let mut c = Cursor::new(body, 0);
         Ok(Some(match key {
+            b"phfl" => return lookup::photo(&mut c),
+            b"clrL" => return lookup::lookup(&mut c),
             b"expA" => return color::exposure(&mut c),
             b"blwh" | b"vibA" | b"SoCo" => return color::described(key, &mut c),
             b"selc" => return color::selective(&mut c),
@@ -169,6 +173,7 @@ impl Adjustment {
     fn apply(&self, rgb: [u8; 3]) -> [u8; 3] {
         match self {
             Self::Solid(rgb) => *rgb,
+            Self::Lookup(cube) => cube.apply(rgb),
             Self::Monochrome(weights, tint) => color::monochrome(rgb, *weights, *tint),
             Self::Vibrance(v, s) => color::vibrance(rgb, *v, *s),
             Self::Selective(abs, plates) => color::correct(rgb, *abs, plates),
