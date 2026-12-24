@@ -9104,6 +9104,24 @@
         },
         {
           "default": null,
+          "doc": "Shared vector scene nodes drawn over the existing image (source-over; untouched pixels keep their bytes). No bitmap/texture brushes.",
+          "name": "vector_scene",
+          "rust_type": "nodes: Vec<crate::vector_scene::VectorNode>"
+        },
+        {
+          "default": null,
+          "doc": "Two-input vector scene: the second input is bitmap id 0 for bitmap and texture brushes (image draws, texture fills).",
+          "name": "vector_scene_pair",
+          "rust_type": "nodes: Vec<crate::vector_scene::VectorNode>"
+        },
+        {
+          "default": null,
+          "doc": "Two-input perspective copy: map `source` (x, y, w, h) of the second input onto the destination quad (top-left, top-right, bottom-right, bottom-left) and composite it over the destination.",
+          "name": "perspective_copy",
+          "rust_type": "spec: crate::warp::PerspectiveCopy"
+        },
+        {
+          "default": null,
           "doc": "Stored RGBA integer DDA strokes with explicit signed half-bias rounding.",
           "name": "integer_lines",
           "rust_type": "lines: Vec<crate::integer_lines::IntegerLine>"
@@ -31888,7 +31906,7 @@
       "used_by": "UiEvent.widget client/local identity"
     }
   ],
-  "fingerprint": "a7526eb51cd184ab",
+  "fingerprint": "34ad7e6f29287421",
   "generated_by": "crysirror-engine api_doc (tests/api_docs.rs)",
   "globals": [
     {
