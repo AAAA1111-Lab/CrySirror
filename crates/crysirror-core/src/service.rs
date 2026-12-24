@@ -1144,6 +1144,16 @@ pub enum MediaRequest {
         audio: bool,
         gain: f32,
     },
+    /// Decode colour in the left half and alpha from the blue channel of
+    /// the right half of each picture (KiriKiri layerExMovie alpha movies).
+    /// Geometry is half the encoded width.
+    PlaySideAlpha {
+        id: u32,
+        asset: String,
+        looping: bool,
+        audio: bool,
+        gain: f32,
+    },
     Stop {
         id: u32,
     },
@@ -1193,6 +1203,7 @@ impl MediaRequest {
         match self {
             Self::Play { id, .. }
             | Self::PlayAlpha { id, .. }
+            | Self::PlaySideAlpha { id, .. }
             | Self::SetGain { id, .. }
             | Self::Stop { id }
             | Self::Remove { id }
