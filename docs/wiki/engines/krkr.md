@@ -27,8 +27,9 @@ PackinOne temporary files, live script object proxies, additional OLE classes,
 Steam and DMM online services, native window hooks, arbitrary dialog templates,
 modal popups and resourceRW icon and version helpers.
 
-Wamsoft modules without a binding include `clipfile`, `krkreffekseer`, `krkrgles`,
-`krkrlive2d`, `krkrlivliv`, `krkrthreepp`, `kzgpu` and `richtext`.
+Wamsoft plug-ins without bindings include `clipfile`, `krkreffekseer`,
+`krkrlive2d`, `krkrlivliv` and `krkrthreepp`. The `krkrgles` capture path
+does not expose a native graphics context, effect groups or stencil masks.
 
 <!-- vndb:begin -->
 

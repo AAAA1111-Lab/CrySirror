@@ -209,6 +209,7 @@ pub struct KrkrHost {
     pub(crate) flash: crate::flash_player::State,
     pub(crate) ole_streams: std::collections::BTreeMap<usize, crate::ole::Stream>,
     pub(crate) progress: crate::progress::State,
+    pub(crate) gles: crate::gles::State,
     pub(crate) resource_files: BTreeMap<usize, crate::resource_rw::File>,
     pub(crate) messenger: crate::messenger::State,
     pub(crate) httpserv: crate::httpserv::State,
@@ -390,6 +391,7 @@ impl KrkrHost {
             flash: Default::default(),
             ole_streams: Default::default(),
             progress: Default::default(),
+            gles: Default::default(),
             resource_files: Default::default(),
             messenger: Default::default(),
             httpserv: Default::default(),
@@ -1163,6 +1165,7 @@ impl TjsHost for KrkrHost {
         #[cfg(not(target_arch = "wasm32"))]
         self.sql.workers.roots(out);
         self.http.roots(out);
+        self.gles.roots(out);
         self.record.roots(out);
         if let Some(pending)=&self.province_load {out.push(crate::province::target(pending));}
         let ids = self.windows.keys()
@@ -1205,6 +1208,7 @@ impl TjsHost for KrkrHost {
 
     fn object_collected(&mut self, handle: ObjectHandle) {
         if let Some(widget)=self.pads.remove(handle){self.ui_op(json!({"op":"remove","id":widget}));}
+        self.gles.invalidate(handle);
         self.resource_files.remove(&handle.0);
         self.layer_instances.remove(&handle.0);
         // Registries that do not root their instances (see gc_roots).

@@ -1197,3 +1197,26 @@ fn gamepad_port_samples_physical_controllers_and_observes_disconnect(){
     }
     panic!("no disconnect callback");
 }
+
+#[test]
+fn gles_capture_uses_texture_snapshot_and_clips_in_layer_coordinates() {
+    run(&[("startup.tjs",br#"
+        Plugins.link("krkrgles.dll");
+        var w=new Window(), root=new Layer(w,null), src=new Layer(w,root), dest=new Layer(w,root);
+        var gl=new GLESAdaptor(w), tex=new GLESTexture();
+        src.setImageSize(2,1); src.fillRect(0,0,2,1,0xff112233);
+        tex.load(src);
+        src.fillRect(0,0,2,1,0xffabcdef);
+        if(tex.width!=2 || tex.height!=1 || gl.screenWidth!=32) throw "texture";
+        gl.setScreenSize(3,1);
+        gl.capture(dest,function(width,height,texture) {
+            if(width!=3 || height!=1) throw "dimensions";
+            gl.setClipRect(2,0,1,1);
+            gl.copyLayer(texture,1,0);
+            gl.clearClipRect();
+        },tex,0xff010203);
+        if(dest.width!=3 || dest.getMainPixel(1,0)!=0x010203 ||
+           dest.getMainPixel(2,0)!=0x112233) throw "clip or snapshot";
+        Debug.message("gles-ok");
+    "#.to_vec())],json!({}),"gles-ok");
+}

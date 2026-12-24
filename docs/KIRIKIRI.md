@@ -178,6 +178,7 @@ before startup scripts, in filename order.
 | Plug-in | Available features | Restrictions |
 | --- | --- | --- |
 | `fftgraph.dll` | Fire and LCD spectrum graphs from playing audio, with peak hold and decay. | Source decoding and rasterization run on shared workers. |
+| `krkrgles.dll` | `GLESAdaptor.capture`, texture snapshots, layer copies, affine drawing, blend modes, rectangular clipping and optional unpremultiplication on a shared image worker. | Callbacks need resident sources. Native GL entry points, nested capture, mask and stencil clips and post-effect groups are unavailable. |
 | `krwic.dll` | GIF, ICO and TIFF input and single-frame GIF/TIFF output through shared image codecs. | No system WIC plug-in discovery. |
 | `tftSave.dll` | Save and read pre-rendered fonts, edit origin and advance fields, and use single-character `drawGlyph`, `renderGlyph` and `setGlyphInfo`. | BMP scalar values. Glyphs use the authorized font face and resident layer alpha or a 65-level coverage octet. Windows charset fallback is unavailable. |
 | `krdstheora.dll` | Ogg Theora playback through VideoOverlay. | Uses the shared decoder. |

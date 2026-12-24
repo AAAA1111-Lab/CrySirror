@@ -101,6 +101,7 @@ const FACADES: &[Facade] = &[
     facade!("msdfrender.dll", "Layer glyph bitmaps from rendered layers (SDF/MSDF contrast, province glyph compositing, font ascent)", |rt, _| { crate::msdf_plugin::install(rt); Ok(()) }),
     facade!("scriptsex.dll", "Scripts reflection/struct helpers", |rt, _| crate::plugin_ports::scripts_ex::install_scripts_ex(rt)),
     facade!("addfont.dll", "System.addFont asynchronous shared client font registration, portable outline measurement and rendering", |rt, _| { crate::natives::install_add_font(rt); Ok(()) }),
+    facade!("krkrgles.dll", "Offscreen layer and texture capture through shared image workers", |rt, _| {crate::gles::install(rt); Ok(())}),
     facade!("resourcerw.dll", "PE resource snapshots and bounded data-only edits", |rt, _| {crate::resource_rw::install(rt); Ok(())}),
     facade!("tftsave.dll", "TFT glyph export, lookup and metric edits", |rt, _| crate::tft_save::install(rt)),
     facade!("messenger.dll", "Managed Window user messages and copy-data events", |rt, _| crate::messenger::install(rt)),
