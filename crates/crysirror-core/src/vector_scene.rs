@@ -58,10 +58,12 @@ pub enum VectorHatch {
     BackwardDiagonal,
     Cross,
     DiagonalCross,
+    Pattern([u8; 8]),
 }
 impl VectorHatch {
     pub const fn rows(self) -> [u8; 8] {
         match self {
+            Self::Pattern(rows) => rows,
             Self::Horizontal => [0, 0, 0, 0, 0, 0, 0, 0xff],
             Self::Vertical => [0x80; 8],
             Self::ForwardDiagonal => [0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80],

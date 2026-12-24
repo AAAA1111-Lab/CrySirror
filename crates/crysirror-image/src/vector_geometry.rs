@@ -679,3 +679,54 @@ mod tests {
         );
     }
 }
+
+/// Transform image edge coordinates clockwise, then mirror the result on X.
+/// Composing these transforms leaves the decoded asset immutable.
+pub fn rotate_flip([w, h]: [u32; 2], code: u8) -> Result<(Affine2, [u32; 2])> {
+    ensure!(code < 8 && w > 0 && h > 0, "invalid image orientation");
+    let size = if code & 1 != 0 { [h, w] } else { [w, h] };
+    let rotation = match code & 3 {
+        0 => IDENTITY,
+        1 => [0., 1., -1., 0., h as f32, 0.],
+        2 => [-1., 0., 0., -1., w as f32, h as f32],
+        _ => [0., -1., 1., 0., 0., w as f32],
+    };
+    let map = if code & 4 != 0 {
+        append_affine(rotation, [-1., 0., 0., 1., size[0] as f32, 0.])?
+    } else {
+        rotation
+    };
+    Ok((map, size))
+}
+
+/// Convert an oriented crop to the original texture coordinates and map
+/// the cropped tile's local origin back to the destination.
+pub fn oriented_texture(
+    orientation: Affine2,
+    crop: [f32; 4],
+    origin: [f32; 2],
+) -> Result<([f32; 4], Affine2)> {
+    let inverse = invert_affine(orientation).context("invalid image orientation")?;
+    let source = transform_rect(inverse, crop);
+    let transform = append_affine(translation(source[0], source[1])?, orientation)?;
+    Ok((
+        source,
+        append_affine(transform, translation(-origin[0], -origin[1])?)?,
+    ))
+}
+
+#[test]
+fn oriented_crop_is_in_original_pixels() {
+    let (right, size) = rotate_flip([4, 3], 1).unwrap();
+    assert_eq!(size, [3, 4]);
+    let (source, map) = oriented_texture(right, [1., 1., 2., 3.], [1., 1.]).unwrap();
+    assert_eq!(source, [1., 0., 3., 2.]);
+    assert_eq!(transform_point(map, [0.5, 0.5]), [1.5, 0.5]);
+    for code in 0..8 {
+        let (map, size) = rotate_flip([5, 3], code).unwrap();
+        assert_eq!(
+            transform_rect(map, [0., 0., 5., 3.]),
+            [0., 0., size[0] as f32, size[1] as f32]
+        );
+    }
+}

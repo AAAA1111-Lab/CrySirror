@@ -185,6 +185,8 @@ pub struct ShapedGlyph {
 /// horizontal-header values at the same em size.
 #[derive(Clone, Debug, Default)]
 pub struct OutlineText {
+    /// First contour command and baseline pen X for each shaping cluster.
+    pub cluster_origins: Vec<(usize, f32)>,
     pub commands: Vec<crate::vector_scene::PathCommand>,
     pub advance: f32,
     pub ascent: f32,

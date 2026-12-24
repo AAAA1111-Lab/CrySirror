@@ -346,7 +346,12 @@ impl TextSystem {
             ..Default::default()
         };
         let (mut pen_x, mut pen_y) = (0f32, 0f32);
+        let mut cluster = None;
         for g in glyphs {
+            if cluster != Some(g.cluster) {
+                out.cluster_origins.push((out.commands.len(), pen_x));
+                cluster = Some(g.cluster);
+            }
             let (ox, oy) = (pen_x + g.x_offset, pen_y - g.y_offset);
             if let Some(outline) = font.outline(ab_glyph::GlyphId(g.glyph_id as u16)) {
                 let map = |p: ab_glyph::Point| [ox + p.x * k, oy - p.y * k];
@@ -946,6 +951,7 @@ pub mod slot_color;
 
 pub mod vn_slot;
 pub mod byte_split;
+pub mod outline_layout;
 pub mod byte_groups;
 
 pub mod bitmap_raster;

@@ -324,7 +324,16 @@ fn install_image(rt: &mut Rt, h: ObjectHandle, flavor: Flavor) {
                 ("GetPixelFormat", |_, _, _| Err(unsupported("Image.GetPixelFormat", "GDI+ pixel format metadata"))),
                 ("GetHorizontalResolution", |_, _, _| Err(unsupported("Image.GetHorizontalResolution", "image DPI metadata"))),
                 ("GetVerticalResolution", |_, _, _| Err(unsupported("Image.GetVerticalResolution", "image DPI metadata"))),
-                ("RotateFlip", |_, _, _| Err(unsupported("Image.RotateFlip", "oriented image sources"))),
+                ("RotateFlip", |rt, t, a| {
+                    argc(&a, 1)?;
+                    let (h, Some(mut image)) = img(rt, t, "Image.RotateFlip")? else { return Ok(Variant::Integer(2)); };
+                    let Ok(code @ 0..=7) = u8::try_from(a[0].to_integer()?) else { return Ok(Variant::Integer(2)); };
+                    let (transform, size) = vector::rotate_flip(image.size, code).map_err(err)?;
+                    image.orientation = vector::append_affine(image.orientation, transform).map_err(err)?;
+                    image.size = size;
+                    rt.host_mut().draws.images.insert(h.0, Some(image));
+                    Ok(Variant::Integer(0))
+                }),
             ],
         );
     } else {
@@ -431,9 +440,7 @@ fn install_font(rt: &mut Rt, h: ObjectHandle, flavor: Flavor) {
                 }),
                 ("letterSpacing", |rt, t| Ok(real(font(rt, t, "Font.letterSpacing")?.1.letter)), |rt, t, v| {
                     let e = real_of(&v)?;
-                    if e != 1. {
-                        return Err(unsupported("Font.letterSpacing other than 1.0", "per-glyph advance scaling in outline text"));
-                    }
+                    if e < 0. { return Err(err("negative letter spacing")); }
                     edit(rt, t, "Font.letterSpacing", |f| f.letter = e)
                 }),
                 ("lineSpacing", |rt, t| Ok(real(font(rt, t, "Font.lineSpacing")?.1.line)), |rt, t, v| {

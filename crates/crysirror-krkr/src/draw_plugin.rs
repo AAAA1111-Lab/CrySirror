@@ -69,6 +69,7 @@ impl Default for Layer {
 pub(crate) struct Img {
     pub input: crysirror_core::image_processing::ImageInput,
     pub path: String,
+    pub orientation: Affine2,
     pub size: [u32; 2],
 }
 #[derive(Clone)]
@@ -275,6 +276,7 @@ pub(crate) fn load_image(rt: &mut Rt, name: &str) -> Result<Img> {
     Ok(Img {
         input: crysirror_core::image_processing::ImageInput::Asset { path: path.clone(), size, fingerprint },
         path,
+        orientation: IDENTITY,
         size,
     })
 }
@@ -496,12 +498,7 @@ fn draw_figure(rt: &mut Rt, t: Option<ObjectHandle>, name: &str, a: Vec<Variant>
 
 // ------------------------------------------------------------ text
 
-struct TextRun {
-    commands: Vec<C>,
-    lines: Vec<f32>,
-    ascent: f32,
-    line_height: f32,
-}
+use crysirror_text::outline_layout::{self, Outlines as TextRun, Wrap};
 fn font_of(rt: &Rt, v: &Variant) -> Result<Font> {
     let f = object_arg(v).ok_or_else(|| err("Font required"))?;
     let f = rt.bound_this(f).unwrap_or(f);
@@ -529,48 +526,50 @@ fn family_alias(rt: &Rt, family: &str) -> Result<String> {
 }
 /// Shaped glyph outlines, one line per `\n`, baseline of line 0 at y = 0.
 fn shape_text(rt: &Rt, font: &Font, text: &str) -> Result<TextRun> {
-    if font.style & 3 != 0 {
-        return Err(unsupported("bold/italic GDI+ FontStyle", "a styled face selection for vector text"));
-    }
-    if font.style & 12 != 0 {
-        return Err(unsupported("underline/strikeout GDI+ FontStyle", "vector text decorations"));
-    }
+    shape_area(rt, font, text, Wrap::None, 0.)
+}
+fn shape_area(rt: &Rt, font: &Font, text: &str, wrap: Wrap, width: f32) -> Result<TextRun> {
     if !(1.0..=512.0).contains(&font.em) {
         return Err(err("font emSize must be 1..512 pixels"));
     }
-    let alias = family_alias(rt, &font.family)?;
+    let mut alias = family_alias(rt, &font.family)?;
     let lib = rt.host().fonts.library.clone().ok_or_else(|| err("engine font library absent"))?;
-    let mut run = TextRun { commands: vec![], lines: vec![], ascent: 0., line_height: 0. };
-    let lines: Vec<&str> = text.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l)).collect();
-    for (i, line) in lines.iter().enumerate() {
-        let shaped = lib
-            .outline_text(&crysirror_core::service::ShapeRequest {
-                font: alias.clone(),
-                size: font.em,
-                text: (*line).into(),
-                direction: crysirror_core::service::ShapeDirection::LeftToRight,
-                variations: vec![],
-                features: vec![],
-            })
-            .map_err(err)?;
-        run.ascent = shaped.ascent;
-        run.line_height = (shaped.ascent + shaped.descent + shaped.line_gap) * font.line;
-        let dy = run.line_height * i as f32;
-        let shear = font.italic;
-        let map = |p: [f32; 2]| [p[0] - shear * p[1], p[1] + dy];
-        run.commands.extend(shaped.commands.into_iter().map(|c| match c {
-            C::Move { to } => C::Move { to: map(to) },
-            C::Line { to } => C::Line { to: map(to) },
-            C::Quad { control, to } => C::Quad { control: map(control), to: map(to) },
-            C::Cubic { control1, control2, to } => C::Cubic { control1: map(control1), control2: map(control2), to: map(to) },
-            other => other,
-        }));
-        run.lines.push(shaped.advance);
-        if run.commands.len() > 262_144 {
-            return Err(err("text outline budget"));
+    let bold = font.style & 1 != 0;
+    let italic = font.style & 2 != 0;
+    if bold || italic {
+        let mut best = None;
+        for face in lib.catalog().map_err(err)? {
+            if face.alias != alias && !face.names.iter().any(|n| n.eq_ignore_ascii_case(&font.family)) { continue; }
+            let Some(style) = lib.face_style(&face.alias).map_err(err)? else { continue; };
+            let distance = style.weight.abs_diff(if bold { 700 } else { 400 }) as u32
+                + 500 * u32::from(style.italic != italic);
+            if best.is_none_or(|d| distance < d) {
+                alias = face.alias;
+                best = Some(distance);
+            }
         }
     }
+    let actual = if italic || bold { lib.face_style(&alias).map_err(err)? } else { None };
+    let synthetic_italic = italic && !actual.is_some_and(|s| s.italic);
+    let mut run = outline_layout::layout(lib.as_ref(), crysirror_core::service::ShapeRequest {
+        font: alias, size: font.em, text: text.into(),
+        direction: crysirror_core::service::ShapeDirection::LeftToRight,
+        variations: vec![], features: vec![],
+    }, outline_layout::Style {
+        wrap, width, spacing: font.letter, line_spacing: font.line,
+        shear: font.italic + if synthetic_italic { 0.21 } else { 0. },
+        underline: font.style & 4 != 0, strikeout: font.style & 8 != 0,
+    }).map_err(err)?;
+    if bold && !actual.is_some_and(|s| s.weight >= 600) { run.embolden = font.em / 24.; }
     Ok(run)
+}
+fn weight_stroke(fill: &paint::Fill, width: f32) -> crysirror_core::vector_scene::VectorStroke {
+    use crysirror_core::vector_scene::{VectorLineCap, VectorLineJoin, VectorStroke};
+    VectorStroke {
+        brush: fill.brush.clone(), width, cap: VectorLineCap::Round, join: VectorLineJoin::Round,
+        miter_limit: 1., dash: vec![], dash_offset: 0., start_cap: None, end_cap: None,
+        inset: false, min_device_width: 0.,
+    }
 }
 /// StringFormat::GenericDefault measurement: the layout box adds 1/6 em on
 /// each side of the advance and is one line spacing tall per line.
@@ -603,6 +602,18 @@ fn draw_text(rt: &mut Rt, t: Option<ObjectHandle>, name: &str, a: Vec<Variant>) 
         // GraphicsPath::AddString then _drawPath (alternate fill).
         let m = translate(&run.commands, origin[0], origin[1])?;
         let commands = transform_commands(&run.commands, m);
+        if run.embolden > 0. {
+            let mut styled = Vec::new();
+            for info in infos {
+                styled.push(info.clone());
+                if let Paint::Fill(fill) = &info.paint {
+                    styled.push(Info { offset: info.offset, paint: Paint::Pen(paint::Pen {
+                        stroke: weight_stroke(fill, run.embolden), texture: fill.texture.clone(),
+                    }) });
+                }
+            }
+            return draw_commands(rt, h, &styled, commands, true, name);
+        }
         return draw_commands(rt, h, &infos, commands, true, name);
     }
     // DrawString: only the first brush is used; the result is the measured
@@ -618,7 +629,8 @@ fn draw_text(rt: &mut Rt, t: Option<ObjectHandle>, name: &str, a: Vec<Variant>) 
     let Paint::Fill(brush) = &info.paint else { unreachable!() };
     let m = vector::append_affine(vector::translation(origin[0] + info.offset[0], origin[1] + info.offset[1]).map_err(err)?, base).map_err(err)?;
     let aa = !matches!(state.text_hint, 1 | 2);
-    let node = VectorNode::Path { commands: run.commands, transform: m, fill: Some(brush.brush.clone()), stroke: None, even_odd: false, anti_alias: aa };
+    let stroke = (run.embolden > 0.).then(|| weight_stroke(brush, run.embolden));
+    let node = VectorNode::Path { commands: run.commands, transform: m, fill: Some(brush.brush.clone()), stroke, even_odd: false, anti_alias: aa };
     let result = rect_object(rt, bounds)?;
     let bitmap = info.texture().map(|t| Source::Asset(t.clone()));
     submit(rt, h, vec![node], bitmap, name)?;
@@ -677,18 +689,12 @@ fn draw_vector_text(rt: &mut Rt, h: ObjectHandle, infos: &[Info], run: TextRun, 
 /// Outline commands of each line (lines are laid out at multiples of the
 /// line height by shape_text; return them grouped by line for alignment).
 fn split_lines(run: &TextRun) -> Vec<Vec<C>> {
-    if run.lines.len() <= 1 {
-        return vec![run.commands.clone()];
-    }
-    let mut out = vec![vec![]; run.lines.len()];
-    let mut line = 0usize;
-    for c in &run.commands {
-        if let C::Move { to } = c {
-            line = ((to[1] + run.ascent) / run.line_height).floor().clamp(0., (run.lines.len() - 1) as f32) as usize;
-        }
-        out[line].push(c.clone());
-    }
-    out
+    let mut start = 0;
+    run.ends.iter().map(|&end| {
+        let line = run.commands[start..end].to_vec();
+        start = end;
+        line
+    }).collect()
 }
 
 // ------------------------------------------------------------ images
@@ -722,11 +728,16 @@ fn draw_image(rt: &mut Rt, h: ObjectHandle, src: Option<Source>, s: [f32; 4], ma
     }
     let (u0, v0, u1, v1) = (x0 - sx, y0 - sy, x1 - sx, y1 - sy);
     let commands = vector::gdi_polygon(&[[u0, v0], [u1, v0], [u1, v1], [u0, v1]]);
+    let orientation = match &src {
+        Source::Asset(img) => img.orientation,
+        Source::Layer(..) => IDENTITY,
+    };
+    let (source, transform) = vector::oriented_texture(orientation, [x0, y0, x1 - x0, y1 - y0], [sx, sy]).map_err(err)?;
     let brush = VectorBrush::Texture {
         id: 0,
-        source: [x0, y0, x1 - x0, y1 - y0],
+        source,
         wrap: crysirror_core::vector_scene::VectorWrap::Clamp,
-        transform: [1., 0., 0., 1., u0, v0],
+        transform,
         smoothing: true,
     };
     let m = vector::append_affine(map, base).map_err(err)?;
@@ -935,11 +946,13 @@ fn install_layer(rt: &mut Rt, layer: ObjectHandle, flavor: Flavor) {
             let at = [arg(&a, 2)?, arg(&a, 3)?];
             let size = [arg(&a, 4)?, arg(&a, 5)?];
             let align = [arg(&a, 6)?, arg(&a, 7)?];
-            if a[8].to_integer()? != 0 {
-                return Err(unsupported("drawStringArea wrap", "ThorVG text wrapping"));
-            }
+            let wrap = match a[8].to_integer()? {
+                0 => Wrap::None, 1 => Wrap::Character, 2 => Wrap::Word,
+                3 => Wrap::Smart, 4 => Wrap::Ellipsis,
+                _ => return Err(err("invalid layerExVector text wrap mode")),
+            };
             let text = a[9].to_tjs_string()?;
-            let run = shape_text(rt, &font, &text)?;
+            let run = shape_area(rt, &font, &text, wrap, size[0])?;
             draw_vector_text(rt, h, &infos, run, at, Some((size, align)))
         });
         rt.register_object_native(layer, "getRecordImage", |_rt: &mut Rt, _t, _a: Vec<Variant>| {

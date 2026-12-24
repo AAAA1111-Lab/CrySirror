@@ -6,7 +6,7 @@
 use super::{Img, err, finite, has, is_array, list, point, points, reals, rect_arg};
 use crate::natives::{Rt, object_arg, unsupported};
 use crysirror_core::vector_scene::{
-    VectorBrush, VectorEndCap, VectorHatch, VectorLineCap, VectorLineJoin, VectorSpread, VectorStroke, VectorWrap,
+    VectorBrush, VectorEndCap, VectorLineCap, VectorLineJoin, VectorSpread, VectorStroke, VectorWrap,
 };
 use crysirror_runtime::vector::{self, IDENTITY};
 use crysirror_tjs2::{Result, runtime::Variant};
@@ -134,15 +134,8 @@ pub(crate) fn brush(rt: &mut Rt, v: &Variant) -> Result<Fill> {
     match int(rt, h, "type", 0)? {
         0 => plain(VectorBrush::Solid { color: super::color(int(rt, h, "color", 0xffff_ffff)?) }),
         1 => {
-            let style = match int(rt, h, "hatchStyle", 0)? {
-                0 => VectorHatch::Horizontal,
-                1 => VectorHatch::Vertical,
-                2 => VectorHatch::ForwardDiagonal,
-                3 => VectorHatch::BackwardDiagonal,
-                4 => VectorHatch::Cross,
-                5 => VectorHatch::DiagonalCross,
-                _ => return Err(unsupported("GDI+ HatchStyle beyond DiagonalCross", "the shared hatch pattern table")),
-            };
+            let style = crysirror_image::hatch::hatch_style(int(rt, h, "hatchStyle", 0)?)
+                .ok_or_else(|| err("invalid GDI+ HatchStyle"))?;
             plain(VectorBrush::Hatch {
                 style,
                 fore: super::color(int(rt, h, "foreColor", 0xffff_ffff)?),
