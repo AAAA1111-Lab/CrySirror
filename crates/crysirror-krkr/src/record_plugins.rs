@@ -98,7 +98,7 @@ impl State {
                     if c.read(now).is_err() || !c.running { return 0; }
                     c.mux_start=Some(c.pcm.captured().len());
                 } else {
-                    let (rate,channels,bits,samples)=c.avi_pcm(c.bytes());
+                    let (rate,channels,bits,samples)=c.avi_pcm(c.pcm.captured());
                     if writer.attach_pcm(rate,channels,bits,samples).is_err(){return 0;}
                 }
             }
@@ -241,7 +241,9 @@ fn open_avi(
     }
     // Mixer choices require an already started, granted capture on this
     // layer. Selecting an encoder never opens an input device.
-    let pcm=rt.host().record.wav.get(&h.0).is_some_and(|c|c.started && c.rate>=fps);
+    let pcm = rt.host().record.wav.get(&h.0).is_some_and(|c| {
+        c.started && c.rate >= fps && (c.running || !c.pcm.captured().is_empty())
+    });
     if pcm {
         buttons.push(DialogButton { id: 3, label: "MJPEG + PCM".into() });
         if wmv3.is_some() {
@@ -736,5 +738,20 @@ fn live_mix_excludes_earlier_samples_and_unfilled_capture_tail() -> anyhow::Resu
         Ok(true)
     })?;
     assert_eq!(count, 16);
+    // Reuse a stopped interval. Keep WAV padding out of the new AVI.
+    state.choice = Some(AviChoice {
+        id: 1, layer: ObjectHandle(1), name: "savedata/stopped.avi".into(),
+        mjpeg: AviWriter::mjpeg(16, 16, 25, None, 90)?, wmv3: None, pcm: true,
+    });
+    assert_eq!(state.dialog_result(1, 3, 0), 1);
+    let writer = &mut state.avi.get_mut(&1).unwrap().1;
+    writer.push_rgba(0, [0, 0, 0, 255].repeat(256))?;
+    let mut reader = crysirror_video::avi::stream::Movie::open(std::io::Cursor::new(writer.finish()))?;
+    let mut captured = 0;
+    reader.pcm(|| false, |_, _, _, data| {
+        captured += data.len();
+        Ok(true)
+    })?;
+    assert_eq!(captured, 22);
     Ok(())
 }
