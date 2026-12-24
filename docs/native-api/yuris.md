@@ -75,8 +75,25 @@ decoder. This count says nothing about execution of unvisited branches.
   (0x4291a0 and 0x4299d8). `LOAD` checks the revision (0x4264d4). The
   block stream carries raw values and padded BGR thumbnails. Task positions
   use a CrySirror record. Retail save interchange remains unverified.
-- The product-specific option dialogs 2000–2002 and external program
-  launches are outside the verified path. No guest program runs on the host.
+- PRODUCT (early dispatcher 0x42e698; slots COM, LET, PINT..PINT8, PSTR):
+  2000–2002 open the program's own property dialogs `IDD_OPT1/2/3_DIALOG`
+  (0x42f1d4, 0x42f584, 0x42f9a0) as shared UI over the array named by
+  PINT: OPT1 checkboxes ↔ elements 321/322/323/324/644, OPT2 trackbars
+  0–200 ↔ 641/642 (readouts `%3d `, `50·n+500` as `%4d `) and the font
+  radio ↔ 643, OPT3 checkboxes ↔ 961–963 and trackbars 0–256 ↔ 964–966,
+  with live volume commands to sound layers BGM.1–2, SE.11–22 and VO.1–8
+  (unchecked groups are muted; Cancel restores the opening positions).
+  OK writes the elements, Cancel or Escape leaves them. Layouts follow the
+  dialog templates at 1.5 px per dialog unit. 50 writes the 800×600 frame
+  as the program's bottom-up 24-bit BMP into the save namespace (bfSize
+  holds 'M' and uninitialized bytes there, zero here); 99991 copies the
+  selected pad's button bits to PINT(1..16) (CrySirror's normalized
+  button order); 99994 selects pad PINT (0–15); 99993 stores "\\";
+  99992 and 99995–100001 synthesize Ctrl+V, Up, Down, Left, Right, Ctrl+Z,
+  Ctrl+Y and Enter as key presses to the game itself. Without PINT the
+  program reuses the last referenced variable; that case fails visibly.
+- External program launches are outside the verified path. No guest
+  program runs on the host.
 
 The [publisher history](https://yu-ris.net/history/index_b2.html) records
 256-character labels in 0.224 and `WINDOW` / `WINDOWINFO MINIMIZE` in 0.225.
@@ -189,7 +206,8 @@ where the manual is silent, the release program `nekonin_spin.exe`
 | Tasks | `TASK[ID # Z E TINT… RESTART]`, `@_TINT(n)`; `E=0` parks a task; TASKINFO EXIST/E/Z/FILE/LINE/FILENO/…; TASKEND | Manual + 0.5xx ysc |
 | Saves (YSSD) | Revision 0x1E0, 0x400-entry table, zlib or Snappy blocks (Snappy when `YSSnp.dll` ships). `SAVE[MEM=99999]` packs memory slots into DNO 1024. Image blocks (`SAVE/LOAD[ID]`): u32 1680, u32 w·h·4, the 1680-byte layer record (width +136, height +140, other fields written as zero), BGRA pixels. Writes are queued asynchronously; reads of a pending path see its bytes | `0x44b78c`, `0x44cc39`, `0x44d0dc` |
 | `TEXT[FILE LET=$A()]` | File + CR LF; every line ends with CR (CR LF, CR or LF); lines fill the declared array without resizing, then the tail and one empty element | `0x452974` |
-| `PRODUCT[COM=n]` | 1 → 502; 12 copy; 15 write line; 21 directory list and 24 package entries by 9-byte prefix in table order → `$_DROPFILE`; 22 scenario lexer (classes 0x0b/0x0c/0x10/0x1f/0x20/0x33–0x39, CR in the start state is 0x10, `-=`/`*=`/`/=` never match); 23 element lengths; 29 packed flag; 34 free space (fixed 1 TiB, no host query); 56/57 update-check mode in `yscfg.dat` u32[23]; 80/81, 27/28, 20011/20012 flags; 20013/20014 pause `@_OS_TIME(1..4)`. Unknown numbers are ignored like the release program; implemented-but-unported numbers (dialogs 10201/10205/21000, window 100/110, …) fail visibly | `0x4595d8`, `0x45a934` |
+| `PRODUCT[COM=n]` | 1 → 502; 12 copy; 15 write line; 21 directory list and 24 package entries by 9-byte prefix in table order → `$_DROPFILE`; 22 scenario lexer (classes 0x0b/0x0c/0x10/0x1f/0x20/0x33–0x39, CR in the start state is 0x10, `-=`/`*=`/`/=` never match); 23 element lengths; 29 packed flag; 34 free space (fixed 1 TiB, no host query); 56/57 update-check mode in `yscfg.dat` u32[23]; 80/81, 27/28, 20011/20012 flags; 20013/20014 pause `@_OS_TIME(1..4)`. 10/30/31 show the release program's "COM:n Deleted." system-modal box; 38 reports no administrator rights; 10102–10105 create, close, set and read the single-line edit control (14 px, 256 characters, PINT..PINT4 rectangle) and 20005/20006 focus or blur it; 10201/10205 the `IDD_YSC` comment box and its text; 21000 and 25/26 folder and save pickers (a platform without pickers answers as cancelled, LET = ""). Unknown numbers are ignored like the release program | `0x4595d8`, `0x45a934`, `0x45c33c` |
+| CG MODE | 0–18. The Direct3D renderer (0x40ceac) has states for 0–3, 5–7 and 9 (normal, add, reverse subtract d−s, multiply, screen, max, min, exclusion); 4, 8 and 10–18 exist only in the software compositor (0x404a51) and use its 256×256 byte tables (0x462470, identical in 0.292) through the shared `ByteTableBlend` stored-byte blend, weighted by the 0..256 layer opacity. CGACT graphs and set screenshots compose every mode 1–18 with the tables. Layer images are treated as having alpha (the record's +168 flag is not tracked), so opaque images differ only in difference rounding at partial opacity | `0x40ceac`, `0x404a51`, `0x462470` |
 | `MATH3D[INT FLT]` | Sprite projection into FLT[31..34] | `0x446e50` |
 | References | `&@X`/`&$X(i)` handles are `(slot << 32) | element`; `$_STR(h,i)`, `@_INT(h,i)` read relative elements | Release lexer writers |
 | Clocks and time | `@_OS_TIME(1..4)` exclude stopped (`SYSTEM[TIMECOUNT…]`) and paused time; `@_TIME(0|1,i)` from a host local-time sample refreshed every tick | `0x448308` |
@@ -212,8 +230,6 @@ bytes like SJISCODE. These follow the keyword names only. CG ME/MX/MY/MLINK
 (0.255 masks), TEXT CLICKBUTTON…/SKIPBUTTON…/WAIT/PAGE/RETURN (≤ 0.495,
 stored without effect), VARACT REDIM, MOVIE METHOD and SYSTEM SCREEN_*
 (0.255–0.292) still lack evidence; the CG keys fail visibly.
-
-Open: PRODUCT comment/folder dialogs, blend modes 4 and 6–18.
 
 ### Task turns and manual text
 
@@ -282,6 +298,16 @@ Gaps and deliberate differences:
 - The screen-mode option is stored but does not resize the host window.
 - The sound room's "previous" with no track selected reads before the
   engine's track table; CrySirror plays nothing in that case.
-- CG effects SAI, MONO, MOZA and KAKU, the VWORD command and the clock
-  system variable are not implemented; no script of the witnessed game
-  uses them, and each fails visibly.
+- CG effects follow `sub_460A2C` on the engine's bottom-up BGR bitmaps:
+  SAI is the 0.5xx mean-based saturation, MONO a mean threshold, MOZA
+  (block size > 1) four quadrant sweeps of block averages from (w/2, h/2)
+  that re-average the shared centre row and column, KAKU (value/2 passes)
+  2×2 shuffles drawing the scripts' `rand()` with the start-up table whose
+  entries 16 and 17 repeat a pixel. The CG parser always selects mode 0
+  of MOZA and KAKU; their other modes are unreachable.
+- VWORD (`sub_43C448`) prints its first value with `%I64d` or `%f` and
+  queues the full-width (`_mbbtombc`) digits.
+- Variable 0 (`sub_42F458`) reads `GetLocalTime` fields 0–7 (year, month,
+  day, weekday, hour, minute, second, ms) and the start-up sample at 8–15.
+  Here the host sample is refreshed once per tick and the scripts start
+  after the first one; a host without local time reads −1.

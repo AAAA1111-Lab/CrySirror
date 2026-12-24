@@ -16,8 +16,9 @@ built-in menus.
 The original runtime is not embedded or called.
 
 Known gaps: 0.225 and releases between the witnessed ones have no real
-sample; PRODUCT comment/folder dialogs; blend modes 4 and
-6–18; the 2003 opening MPEG does not present in headless runs.
+sample; the native PSV/Switch shader catalogues predate the byte-table
+layer blends and need an SDK rebuild; layer blends treat every image as
+having alpha.
 
 - [adapter setup and limitations](../../../crates/crysirror-yuris/README.md)
 - [native source contracts](../../native-api/yuris.md)
