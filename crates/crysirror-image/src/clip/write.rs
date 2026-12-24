@@ -230,23 +230,34 @@ impl Writer<'_> {
         ensure!(key.len() == 40, "invalid CLIP external key");
         Ok(key)
     }
-    fn duplicate_plane(&mut self, off: i64, layer: i64) -> Result<i64> {
-        let mut key = b"extrnlid".to_vec();
-        for _ in 0..32 {
-            self.seed ^= self.seed << 13;
-            self.seed ^= self.seed >> 7;
-            self.seed ^= self.seed << 17;
-            key.push(b"0123456789ABCDEF"[((self.seed >> 28) & 15) as usize]);
+    fn allocate_key(&mut self) -> Result<Vec<u8>> {
+        // Zero is a fixed point of xorshift. A saved seed may also repeat
+        // the key of a plane that was already written during a previous edit.
+        if self.seed == 0 {
+            self.seed = 1;
         }
-        let duplicate: bool = self.db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM Offscreen WHERE BlockData=?1)",
-            [&key],
-            |r| r.get(0),
-        )?;
-        ensure!(
-            !duplicate && !self.chunks.contains_key(std::str::from_utf8(&key)?),
-            "duplicate CLIP external key"
-        );
+        for _ in 0..64 {
+            (self.check)()?;
+            let mut key = b"extrnlid".to_vec();
+            for _ in 0..32 {
+                self.seed ^= self.seed << 13;
+                self.seed ^= self.seed >> 7;
+                self.seed ^= self.seed << 17;
+                key.push(b"0123456789ABCDEF"[((self.seed >> 28) & 15) as usize]);
+            }
+            let duplicate: bool = self.db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM Offscreen WHERE CAST(BlockData AS BLOB)=?1)",
+                [&key],
+                |r| r.get(0),
+            )?;
+            if !duplicate && !self.chunks.contains_key(std::str::from_utf8(&key)?) {
+                return Ok(key);
+            }
+        }
+        bail!("CLIP external key retries exhausted")
+    }
+    fn duplicate_plane(&mut self, off: i64, layer: i64) -> Result<i64> {
+        let key = self.allocate_key()?;
         copy(
             &self.db,
             "Offscreen",
@@ -278,19 +289,27 @@ impl Writer<'_> {
         if thumb == 0 {
             return Ok(false);
         }
+        self.edit_thumbnail(thumb, delete)?;
+        Ok(true)
+    }
+    fn edit_thumbnail(&mut self, thumb: i64, delete: bool) -> Result<()> {
+        let refs = self.thumbnail_refs(thumb)?;
+        ensure!(refs == 1, "shared CLIP thumbnail");
         let off = id(
             &self.db,
             "SELECT ThumbnailOffscreen FROM LayerThumbnail WHERE MainId=?",
             thumb,
         )?;
         if off != 0 {
-            self.chunks.remove(&self.external(off)?);
+            self.detach_chunk(off)?;
         }
         if delete {
             self.db
                 .execute("DELETE FROM LayerThumbnail WHERE MainId=?", [thumb])?;
-            self.db
-                .execute("DELETE FROM Offscreen WHERE MainId=?", [off])?;
+            if off != 0 {
+                self.db
+                    .execute("DELETE FROM Offscreen WHERE MainId=?", [off])?;
+            }
         } else {
             for k in columns(&self.db, "LayerThumbnail")?
                 .iter()
@@ -302,7 +321,41 @@ impl Writer<'_> {
                 )?;
             }
         }
-        Ok(true)
+        Ok(())
+    }
+    fn has_mask_thumbnail(&self) -> Result<bool> {
+        Ok(columns(&self.db, "Layer")?
+            .iter()
+            .any(|k| k == "LayerLayerMaskThumbnail"))
+    }
+    fn thumbnail_refs(&self, thumb: i64) -> Result<i64> {
+        let render = id(
+            &self.db,
+            "SELECT count(*) FROM Layer WHERE LayerRenderThumbnail=?",
+            thumb,
+        )?;
+        if !self.has_mask_thumbnail()? {
+            return Ok(render);
+        }
+        Ok(render
+            + id(
+                &self.db,
+                "SELECT count(*) FROM Layer WHERE LayerLayerMaskThumbnail=?",
+                thumb,
+            )?)
+    }
+    fn detach_chunk(&mut self, off: i64) -> Result<()> {
+        let refs = id(
+            &self.db,
+            "SELECT (SELECT count(*) FROM LayerThumbnail WHERE ThumbnailOffscreen=?1) + (SELECT count(*) FROM MipmapInfo WHERE Offscreen=?1)",
+            off,
+        )?;
+        ensure!(refs == 1, "shared CLIP offscreen");
+        let key = self.external(off)?;
+        let shared:bool=self.db.query_row("SELECT EXISTS(SELECT 1 FROM Offscreen WHERE CAST(BlockData AS BLOB)=?1 AND MainId<>?2)", params![key.as_bytes(),off],|r|r.get(0))?;
+        ensure!(!shared, "shared CLIP tile data");
+        self.chunks.remove(&key);
+        Ok(())
     }
     fn remove(&mut self, layer: i64) -> Result<()> {
         let next = id(
@@ -333,7 +386,7 @@ impl Writer<'_> {
                 "shared CLIP mipmap"
             );
             for (node, off) in chain(&self.db, mip)? {
-                self.chunks.remove(&self.external(off)?);
+                self.detach_chunk(off)?;
                 self.db
                     .execute("DELETE FROM MipmapInfo WHERE MainId=?", [node])?;
                 self.db
@@ -343,6 +396,16 @@ impl Writer<'_> {
                 .execute("DELETE FROM Mipmap WHERE MainId=?", [mip])?;
         }
         self.thumbnail(layer, true)?;
+        if self.has_mask_thumbnail()? {
+            let thumb = id(
+                &self.db,
+                "SELECT LayerLayerMaskThumbnail FROM Layer WHERE MainId=?",
+                layer,
+            )?;
+            if thumb != 0 {
+                self.edit_thumbnail(thumb, true)?;
+            }
+        }
         let links = self.db.execute(
             "UPDATE Layer SET LayerNextIndex=?1 WHERE LayerNextIndex=?2",
             [next, layer],
@@ -771,6 +834,10 @@ impl Document {
                 errors.push(message.to_owned());
             }
         }
+        if columns(&db,"Layer")?.iter().any(|k|k=="LayerLayerMaskThumbnail") &&
+            db.query_row("SELECT EXISTS(SELECT 1 FROM Layer WHERE LayerLayerMaskThumbnail!=0 AND LayerLayerMaskThumbnail NOT IN (SELECT MainId FROM LayerThumbnail))",[], |r|r.get::<_,bool>(0))? {
+            errors.push("missing mask thumbnail".into());
+        }
         for table in ["Offscreen", "Mipmap", "MipmapInfo", "LayerThumbnail"] {
             let sql = format!(
                 "SELECT count(*) FROM [{table}] WHERE LayerId NOT IN (SELECT MainId FROM Layer)"
@@ -875,6 +942,50 @@ mod tests {
         bytes.extend(b"CHNKFoot");
         bytes.extend(0u64.to_be_bytes());
         Document::parse(bytes.into())
+    }
+
+    #[test]
+    fn zero_seed_and_replayed_keys_do_not_alias() -> Result<()> {
+        let doc = fixture()?;
+        let db = database(&doc.source[doc.db.clone()], false)?;
+        let mut writer = Writer {
+            db,
+            chunks: BTreeMap::new(),
+            seed: 0,
+            check: &|| Ok(()),
+        };
+        let first = writer.duplicate_plane(1, 2)?;
+        writer.seed = 0;
+        let second = writer.duplicate_plane(1, 2)?;
+        assert_ne!(writer.external(first)?, writer.external(second)?);
+        writer.db.execute_batch(
+            "ALTER TABLE Layer ADD COLUMN LayerLayerMaskThumbnail INTEGER;
+            UPDATE Layer SET LayerLayerMaskThumbnail=3 WHERE MainId=2;",
+        )?;
+        writer
+            .db
+            .execute("INSERT INTO LayerThumbnail VALUES(3,?,2)", [first])?;
+        writer
+            .db
+            .execute("DELETE FROM Offscreen WHERE MainId=?", [second])?;
+        writer.remove(2)?;
+        assert_eq!(
+            id(
+                &writer.db,
+                "SELECT count(*) FROM LayerThumbnail WHERE MainId=?",
+                3
+            )?,
+            0
+        );
+        assert_eq!(
+            id(
+                &writer.db,
+                "SELECT count(*) FROM Offscreen WHERE MainId=?",
+                first
+            )?,
+            0
+        );
+        Ok(())
     }
 
     #[test]
