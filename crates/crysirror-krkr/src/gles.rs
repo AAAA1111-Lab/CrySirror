@@ -2,8 +2,9 @@
 //! wamsoft/krkrgles 84b98bf21d8be6899c8a8abc4f4acd17f5688463, GLES.cpp.
 //! Capture records immutable frame inputs in the callback. Only the worker
 //! touches destination pixels. Native GL entry points are never exposed.
+mod effects;
 use crate::natives::{Rt, object_arg, this_of};
-use crysirror_image::texture_batch::{self, Blend, Draw};
+use crysirror_image::texture_batch::{self, Blend, Command, Draw};
 use crysirror_tasks::{Task, TaskPool};
 use crysirror_tjs2::{
     Result, TjsError,
@@ -22,7 +23,8 @@ enum Captured {
 struct Capture {
     owner: H,
     target: H,
-    draws: Vec<Draw>,
+    draws: Vec<Command>,
+    stack: Vec<bool>,
     meshes: Vec<(usize, Captured, Option<[i32; 4]>)>,
     size: [u32; 2],
     clip: Option<[i32; 4]>,
@@ -131,14 +133,14 @@ fn draw(rt: &mut Rt, h: H, a: &[V], copy: bool) -> Result<V> {
         return Err(err("capture input limit"));
     }
     c.bytes += source.len();
-    c.draws.push(Draw {
+    c.draws.push(Command::Draw(Draw {
         size,
         source,
         matrix,
         blend,
         opacity,
         clip: c.clip,
-    });
+    }));
     Ok(V::Void)
 }
 fn capture(rt: &mut Rt, t: Option<H>, a: Vec<V>) -> Result<V> {
@@ -159,6 +161,7 @@ fn capture(rt: &mut Rt, t: Option<H>, a: Vec<V>) -> Result<V> {
         owner,
         target,
         draws: vec![],
+        stack: vec![],
         meshes: vec![],
         size: [w, h],
         clip: None,
@@ -186,6 +189,9 @@ fn capture(rt: &mut Rt, t: Option<H>, a: Vec<V>) -> Result<V> {
         .take()
         .ok_or_else(|| err("capture cancelled"))?;
     result?;
+    if !batch.stack.is_empty() {
+        return Err(err("unclosed capture group"));
+    }
     if !rt.object_valid(owner) || !rt.object_valid(target) {
         return Err(err("capture object invalidated"));
     }
@@ -207,17 +213,17 @@ fn capture(rt: &mut Rt, t: Option<H>, a: Vec<V>) -> Result<V> {
                 };
                 draws.insert(
                     i,
-                    Draw {
+                    Command::Draw(Draw {
                         size: [w, h],
                         source: img.rgba.into(),
                         matrix: [1., 0., 0., 1., 0., 0.],
                         opacity: 255,
                         blend: Blend::Alpha,
                         clip,
-                    },
+                    }),
                 );
             }
-            texture_batch::render([w, h], [r, g, b, alpha], &draws, straight, &|| {
+            texture_batch::render_commands([w, h], [r, g, b, alpha], &draws, straight, &|| {
                 cancel.check()
             })
         })
@@ -288,6 +294,7 @@ fn adaptor(rt: &mut Rt, t: Option<H>, a: Vec<V>) -> Result<V> {
         );
     }
     rt.register_object_native(h, "capture", capture);
+    effects::install(rt, h);
     for name in [
         "setScreenSize",
         "makeCurrent",

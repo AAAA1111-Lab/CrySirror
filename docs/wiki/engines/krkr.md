@@ -30,7 +30,7 @@ Steam and DMM online services, non-client window hooks, arbitrary dialog templat
 system menu bitmaps and growth of the PE resource section.
 
 Wamsoft graphics plug-ins use offscreen captures. `krkrgles` lacks native GL
-access, effect groups and stencil masks. `krkrlive2d` lacks unlisted motion files, proprietary driver packages and nested offscreen
+access. Noise, blur and translucent effect groups may differ from GPU output. `krkrlive2d` lacks unlisted motion files, proprietary driver packages and nested offscreen
 groups. `krkrlivliv` uses simplified poses without keyform files, full-body
 rigs or spring chains. `krkreffekseer` lacks custom materials, distortion,
 lighting, scene depth sampling and sound. `krkrthreepp` has primitive meshes

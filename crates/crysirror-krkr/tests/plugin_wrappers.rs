@@ -1258,6 +1258,22 @@ fn gles_capture_uses_texture_snapshot_and_clips_in_layer_coordinates() {
         },tex,0xff010203);
         if(dest.width!=3 || dest.getMainPixel(1,0)!=0x010203 ||
            dest.getMainPixel(2,0)!=0x112233) throw "clip or snapshot";
+        gl.unpremultiply=true;
+        src.fillRect(0,0,1,1,0x80000000);
+        gl.capture(dest,function(width,height,texture) {
+            gl.beginMaskClip();
+            gl.beginEffect();
+            gl.copyLayer(texture,0,0);
+            gl.endEffect([%[cmd:"grayscale"]],128);
+            gl.endMaskClip(src,0,0);
+            gl.beginStencilClip(src,1,0,129);
+            gl.copyLayer(texture,1,0);
+            gl.endStencilClip();
+        },tex,0);
+        if(dest.getMaskPixel(0,0)!=64 || dest.getMaskPixel(1,0)!=128 ||
+           dest.getMaskPixel(2,0)!=255 || dest.getMainPixel(2,0)!=0x112233) throw "effect mask";
+        var gray=dest.getMainPixel(1,0);
+        if((gray&255)!=((gray>>8)&255))throw "grayscale";
         Debug.message("gles-ok");
     "#
             .to_vec(),

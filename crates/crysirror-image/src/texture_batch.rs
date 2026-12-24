@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
 //! CPU texture batches for offscreen targets, with separate RGB and alpha factors.
+mod groups;
 use crate::{
     mip_sampler::bilinear_at,
     vector_geometry::{Affine2, invert_affine, transform_point, transform_rect, validate_affine},
 };
 use anyhow::{Context, Result, ensure};
+pub use groups::{Command, Filter, Mask, Tint, render_commands};
 use std::sync::Arc;
 
 #[derive(Clone, Copy)]
@@ -63,64 +65,82 @@ pub fn render(
     let mut out = clear.repeat(len / 4);
     let mut remaining = 128u64 << 20;
     for draw in draws {
-        check()?;
-        let [sw, sh] = draw.size;
-        ensure!(
-            sw > 0 && sh > 0 && crate::rgba_len(sw, sh)? == draw.source.len(),
-            "texture size"
-        );
-        validate_affine(draw.matrix)?;
-        let inv = invert_affine(draw.matrix).context("texture inverse")?;
-        let [x, y, bw, bh] = transform_rect(draw.matrix, [0., 0., sw as f32, sh as f32]);
-        let [l, t, cw, ch] = draw.clip.unwrap_or([0, 0, w as i32, h as i32]);
-        let x0 = (x.floor() as i32).max(l).max(0);
-        let y0 = (y.floor() as i32).max(t).max(0);
-        let x1 = ((x + bw).ceil() as i32)
-            .min(l.saturating_add(cw))
-            .min(w as i32);
-        let y1 = ((y + bh).ceil() as i32)
-            .min(t.saturating_add(ch))
-            .min(h as i32);
-        if x1 <= x0 || y1 <= y0 {
-            continue;
-        }
-        remaining = remaining
-            .checked_sub((x1 - x0) as u64 * (y1 - y0) as u64)
-            .context("texture batch pixel limit")?;
-        let texel = |x: i32, y: i32| {
-            let x = x.clamp(0, sw as i32 - 1) as usize;
-            let y = y.clamp(0, sh as i32 - 1) as usize;
-            let at = (y * sw as usize + x) * 4;
-            std::array::from_fn(|c| f32::from(draw.source[at + c]))
-        };
-        for y in y0..y1 {
-            check()?;
-            for x in x0..x1 {
-                let [u, v] = transform_point(inv, [x as f32 + 0.5, y as f32 + 0.5]);
-                if !(0.0..sw as f32).contains(&u) || !(0.0..sh as f32).contains(&v) {
-                    continue;
-                }
-                let mut s = bilinear_at(u - 0.5, v - 0.5, texel);
-                s[3] *= f32::from(draw.opacity) / 255.;
-                let at = (y as usize * w as usize + x as usize) * 4;
-                apply(&mut out[at..at + 4], s, draw.blend);
-            }
-        }
+        render_one([w, h], &mut out, draw, None, &mut remaining, check)?;
     }
     if straight_output {
-        for row in out.chunks_exact_mut(w as usize * 4) {
-            check()?;
-            for pixel in row.chunks_exact_mut(4) {
-                let a = u32::from(pixel[3]);
-                if a > 0 && a < 255 {
-                    for c in &mut pixel[..3] {
-                        *c = ((u32::from(*c) * 255 + a / 2) / a).min(255) as u8;
-                    }
+        straight_pixels(&mut out, w, check)?;
+    }
+    Ok(out)
+}
+fn render_one(
+    [w, h]: [u32; 2],
+    out: &mut [u8],
+    draw: &Draw,
+    stencil: Option<&(Mask, u8)>,
+    remaining: &mut u64,
+    check: &dyn Fn() -> Result<()>,
+) -> Result<()> {
+    check()?;
+    let [sw, sh] = draw.size;
+    ensure!(
+        sw > 0 && sh > 0 && crate::rgba_len(sw, sh)? == draw.source.len(),
+        "texture size"
+    );
+    validate_affine(draw.matrix)?;
+    let inv = invert_affine(draw.matrix).context("texture inverse")?;
+    let [x, y, bw, bh] = transform_rect(draw.matrix, [0., 0., sw as f32, sh as f32]);
+    let [l, t, cw, ch] = draw.clip.unwrap_or([0, 0, w as i32, h as i32]);
+    let x0 = (x.floor() as i32).max(l).max(0);
+    let y0 = (y.floor() as i32).max(t).max(0);
+    let x1 = ((x + bw).ceil() as i32)
+        .min(l.saturating_add(cw))
+        .min(w as i32);
+    let y1 = ((y + bh).ceil() as i32)
+        .min(t.saturating_add(ch))
+        .min(h as i32);
+    if x1 <= x0 || y1 <= y0 {
+        return Ok(());
+    }
+    *remaining = remaining
+        .checked_sub((x1 - x0) as u64 * (y1 - y0) as u64)
+        .context("texture batch pixel limit")?;
+    let texel = |x: i32, y: i32| {
+        let x = x.clamp(0, sw as i32 - 1) as usize;
+        let y = y.clamp(0, sh as i32 - 1) as usize;
+        let at = (y * sw as usize + x) * 4;
+        std::array::from_fn(|c| f32::from(draw.source[at + c]))
+    };
+    for y in y0..y1 {
+        check()?;
+        for x in x0..x1 {
+            if stencil.is_some_and(|(m, threshold)| m.alpha(x, y) < *threshold) {
+                continue;
+            }
+            let [u, v] = transform_point(inv, [x as f32 + 0.5, y as f32 + 0.5]);
+            if !(0.0..sw as f32).contains(&u) || !(0.0..sh as f32).contains(&v) {
+                continue;
+            }
+            let mut s = bilinear_at(u - 0.5, v - 0.5, texel);
+            s[3] *= f32::from(draw.opacity) / 255.;
+            let at = (y as usize * w as usize + x as usize) * 4;
+            apply(&mut out[at..at + 4], s, draw.blend);
+        }
+    }
+    Ok(())
+}
+fn straight_pixels(out: &mut [u8], w: u32, check: &dyn Fn() -> Result<()>) -> Result<()> {
+    for row in out.chunks_exact_mut(w as usize * 4) {
+        check()?;
+        for pixel in row.chunks_exact_mut(4) {
+            let a = u32::from(pixel[3]);
+            if a > 0 && a < 255 {
+                for c in &mut pixel[..3] {
+                    *c = ((u32::from(*c) * 255 + a / 2) / a).min(255) as u8;
                 }
             }
         }
     }
-    Ok(out)
+    Ok(())
 }
 #[cfg(test)]
 mod tests {
