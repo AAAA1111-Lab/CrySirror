@@ -1565,6 +1565,66 @@ fn extnagano_zoomfade_uses_the_native_percentage_options() {
 }
 
 #[test]
+fn extrans_and_extnagano_transitions_select_shared_scanline_programs() {
+    use crysirror_scene::layer::{LayerBlend, ScanlineProgram, SubtreeTransitionEffect};
+    let program = |script: &str| {
+        let (_dir, mut runtime) = fixture(&format!(r#"
+            var w = new Window(), root = new Layer(w, null);
+            var outgoing = new Layer(w, root), incoming = new Layer(w, root);
+            outgoing.setImageSize(40, 30); incoming.setImageSize(40, 30);
+            outgoing.visible = true;
+            {script}
+            if (!outgoing.inTransition) throw 'transition did not begin';
+        "#), &[]);
+        runtime.tick(0, InputFrame::default()).unwrap();
+        let transition = runtime.host.engine.layers.crossfade(ClientId(1), 4).unwrap();
+        let Some(SubtreeTransitionEffect::Scanline { program }) = transition.effect.clone() else {
+            panic!("expected a scanline program, got {:?}", transition.effect)
+        };
+        program
+    };
+    assert_eq!(
+        program("Plugins.link('extrans.dll'); outgoing.type = ltAlpha; outgoing.beginTransition('wave', true, incoming, %[time:100, maxh:20, bgcolor1:0xff00ff]);"),
+        ScanlineProgram::Wave { max_h: 20, max_omega: 0.2, bg1: 0xff00ff, bg2: 0, wave_type: 0, blend: LayerBlend::Alpha }
+    );
+    assert_eq!(
+        program("Plugins.link('extrans.dll'); outgoing.beginTransition('rotatevanish', true, incoming, %[time:100]);"),
+        ScanlineProgram::RotateZoom { factor: 1.0, target_factor: 0.0, accel: 2.0, twist: 2.0, twist_accel: 2.0, center: [20, 15], fix_src1: false }
+    );
+    assert_eq!(
+        program("Plugins.link('extrans.dll'); outgoing.beginTransition('ripple', true, incoming, %[time:100, rwidth:32, maxdrift:8]);"),
+        ScanlineProgram::Ripple { center: [20, 15], width: 32, roundness: 1.0, speed: 6.0, max_drift: 8 }
+    );
+    assert_eq!(
+        program("Plugins.link('extNagano.dll'); outgoing.beginTransition('rgbfade', true, incoming, %[time:100, delayR:300, delayB:40]);"),
+        ScanlineProgram::RgbFade { delay: [255, 0, 40, 0] }
+    );
+    assert_eq!(
+        program("Plugins.link('extNagano.dll'); outgoing.beginTransition('spin', true, incoming, %[time:100, type2:3]);"),
+        ScanlineProgram::Spin { type1: 0, type2: 3 }
+    );
+    // Native option errors, and names whose provider is not linked.
+    for (script, text) in [
+        ("Plugins.link('extrans.dll'); outgoing.beginTransition('ripple', true, incoming, %[time:100, rwidth:20]);", "rwidth must be 16, 32, 64 or 128"),
+        ("Plugins.link('extrans.dll'); outgoing.beginTransition('ripple', true, incoming, %[time:100, maxdrift:35]);", "maxdrift must be lesser than both image width and height"),
+        ("outgoing.beginTransition('wave', true, incoming, %[time:100]);", "wave"),
+        ("Plugins.link('extrans.dll'); outgoing.beginTransition('scanline', true, incoming, %[time:100]);", "scanline"),
+    ] {
+        let (_dir, mut runtime) = fixture(&format!(r#"
+            var w = new Window(), root = new Layer(w, null);
+            var outgoing = new Layer(w, root), incoming = new Layer(w, root);
+            outgoing.setImageSize(40, 30); incoming.setImageSize(40, 30);
+            try {{ {script} throw 'accepted'; }} catch (e) {{
+                if (e.message.indexOf('{text}') < 0) throw 'wrong error: ' + e.message;
+            }}
+            Debug.message('declined-ok');
+        "#), &[]);
+        runtime.tick(0, InputFrame::default()).unwrap();
+        assert!(runtime.inspect()["sessions"][0]["native"]["log_tail"].to_string().contains("declined-ok"), "{script}");
+    }
+}
+
+#[test]
 fn image_only_native_transition_reuses_source_canvas_without_extra_surface(){
     let (_t,mut r)=fixture(r#"
         var w=new Window(),root=new Layer(w,null),a=new Layer(w,root),b=new Layer(w,root);
