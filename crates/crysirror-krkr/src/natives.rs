@@ -2966,10 +2966,11 @@ fn layer_load_images(rt: &mut Rt, t: Option<ObjectHandle>, a: Vec<Variant>) -> R
     if crate::psd_plugin::psd_uri(&name).is_some() && rt.host().storage()?.wrappers.psd.is_some() {
         return crate::psd_plugin::load_image(rt, h, &name);
     }
-    let resolved = rt
-        .host()
-        .storage()?
-        .resolve_with(&name, &[".tlg", ".png", ".jpg", ".jpeg", ".bmp", ".webp"]);
+    let mut extensions = vec![".tlg", ".png", ".jpg", ".jpeg", ".bmp", ".webp"];
+    if rt.host().loaded_plugins.contains("krwic.dll") {
+        extensions.extend([".gif", ".ico", ".tiff"]);
+    }
+    let resolved = rt.host().storage()?.resolve_with(&name, &extensions);
     // Assumption, not verified against the original: a `dummy_*` storage that no
     // archive provides is a placeholder for a script-drawn control (Yuzusoft
     // hsvcpick). It loads as a transparent pixel and the substitution is logged.
