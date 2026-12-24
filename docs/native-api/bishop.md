@@ -605,10 +605,19 @@ as such — pinned by tests, never presented as an observed engine effect:
 The declared reading: `0x1E` starts the named object's animation track at the
 track's first frame (objects without a mounted track play nothing — the corpus
 names 18,209 objects but `define.bsa` carries 15 `eyecatch_*.txt` tracks, so
-"no track" is a measured state, not an error); `0x27`/`0x35` wait their second
-argument in frames of the active track's clock (the machine frame constant when
-none plays). `boot`'s `0x35(0,150)` therefore waits exactly the black
-timeline's 150 frames. The machine exposes the per-frame `opacity`/`pos`
+"no track" is a measured state, not an error); `0x27` and `0x35` are read from the
+engine (`snskdl.exe`, SHA-256
+`3aafb764b0ec05703c016f36a80e57eed9a4b7da1c94d632cee7f838f9881ca2`; the
+addresses below are that program's). Both times are tenths of a second.
+`0x27(transition, time)` shows what the layer commands set up: it multiplies the
+time by 100 (0x40ECA0), clears the id while skip is on (0x40ECBD), starts the
+transition (0x40ED4F, 0x4108F0) and returns without holding the script; id 0 or
+time 0 is a cut (0x4108F9, 0x41090A). `0x35(mode, time)` holds the script: modes
+0 and 1 until the clock passes time × 100 ms (0x40F490, compared at 0x40B5FA),
+mode 2 until running effects end (0x40F4B1, 0x40B584). Mode 1, and mode 2 with
+time 0, turn skip and auto off (0x40F458..0x40F47C). A click ends a wait
+(0x40BE95, 0x40C6C6). `boot`'s `0x35(0,150)` is therefore 15 seconds, or less
+with a click. The machine exposes the per-frame `opacity`/`pos`
 samples ([`vm::EyecatchPlayback`](../../crates/crysirror-bishop/src/vm.rs)) and
 mounts the decoded tracks through `Machine::mount_eyecatch`; no visual is
 fabricated (the shared `Visual` enum has no solid/alpha rectangle). `0x37`
@@ -616,9 +625,8 @@ keeps no decoded effect: the command table that would tell the engine what to
 do with it remains outside the readable image. The four engine-entry-body
 sites hand off to the adapter scene manager as a declared rewrite (next
 section); the other 22 sites stay the named stop.
-What stays undeclared: what the leading integers select, why two wait opcodes
-exist, and how the sampled opacity/position reach a screen — all under
-`BSX semantics`.
+What stays undeclared: what the leading integer of `0x1E` selects, and how the
+sampled opacity/position reach a screen — all under `BSX semantics`.
 
 ### Audio family (`0x2C`–`0x31`, 07.1)
 
@@ -675,8 +683,7 @@ The retail `boot` body (0xd8c–0xeab) is: `mov engine,-1`; the
 `0x37` (§The title body census). Cross-reference: the
 `black` argument resolves to the `eyecatch_black.txt` timeline in `define.bsa`
 (fps 29.97, frames 0–150, opacity 0 → 100), which is where the boot body's
-`150` also appears — the declared mapping acts on that pointer: `0x35(0,150)`
-waits the same 150 frames on the mounted track's clock.
+`150` also appears. The two are unrelated: the wait's 150 is 15 seconds.
 
 ### Engine entry handoff (declared rewrite, 02.10g)
 
@@ -977,7 +984,7 @@ handler addresses below are the original program's VAs, not adapter code.
 | `0x1E`–`0x32` | 1 + staged `0x12` arg run | compact commands: recorded no-op (Game policy) except the declared `0x1E`/`0x27`/`0x35` mapping | 0x44A873…0x44A9ED → commands 4–24 (0x40E561…0x40F16E) |
 | `0x33` | 13 | stage one select option | 0x44A680 (not a host command) |
 | `0x34` | 5 | surface the menu and wait; the pick writes the alias variable | 0x44A9FF → command 25, 0x40F21F |
-| `0x35` | 1 | declared frame wait | 0x44AA1B → command 26, 0x40F2CA |
+| `0x35` | 1 | timed wait, or wait for effects | 0x44AA1B → command 26, 0x40F2CA |
 | `0x36` | 5 | **replay host command**: records the operand and the resolved label, advances 5 (Game policy) | 0x44AA2D → command 27, 0x40F354; operand ≥ 0 is a label id resolved by 0x403EC0 and passed to `(scene+0x558)`'s `vtable+0x10` (0x40F36C), operand < 0 calls the scene's `vtable+0x34` (0x40F35E) |
 | `0x37` | 1 | entry-body handoff or recorded no-op (Game policy) | 0x44AA64 → command 28, 0x40E489 (name id → 0x418C10) |
 | `0x38` | 5 | label marker: sets the current label; clears the pending target and guard byte when the marker is that target | 0x44AA76 → command 29, 0x40E4C3 (label log) |
