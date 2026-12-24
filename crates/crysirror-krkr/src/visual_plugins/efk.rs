@@ -271,6 +271,7 @@ fn render(rt: &mut Rt, h: H, dev: H, id: i32) -> Result<V> {
             screen: vec![],
             blend,
             masks: vec![],
+            alpha_transfer: None,
             invert_mask: false,
             visible: true,
         });

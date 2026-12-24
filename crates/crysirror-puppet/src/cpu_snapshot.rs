@@ -135,7 +135,7 @@ impl MeshSnapshot {
         let mut masks: std::collections::HashMap<Vec<usize>, Arc<Vec<f32>>> = std::collections::HashMap::new();
         for part in &self.frame.parts {
             check()?;
-            if !part.visible || part.colors.iter().all(|c| c[3] == 0.) {
+            if !part.visible || (part.sample_alpha(0.) == 0. && part.colors.iter().all(|c| c[3] == 0.)) {
                 continue;
             }
             let mask = if part.masks.is_empty() {
@@ -164,7 +164,7 @@ impl MeshSnapshot {
                 }
                 None => None,
             };
-            if rectangles && grid.is_none() && mask.is_none()
+            if rectangles && part.alpha_transfer.is_none() && grid.is_none() && mask.is_none()
                 && quad::render(
                     part,
                     texture,
@@ -262,7 +262,7 @@ impl MeshSnapshot {
                             (0..3).map(|i| part.colors[ids[i]][k] * w[i]).sum()
                         });
                         let sample = sample(texture, uv, &table);
-                        let alpha = (sample[3] * color[3]).clamp(0., 1.);
+                        let alpha = part.sample_alpha(sample[3] * color[3]);
                         let mut rgb: [f32; 3] = std::array::from_fn(|k| sample[k] * color[k]);
                         if !part.screen.is_empty() {
                             let screen: [f32; 3] = std::array::from_fn(|k| (0..3).map(|i| part.screen[ids[i]][k] * w[i]).sum());
@@ -361,7 +361,7 @@ impl MeshSnapshot {
                         let w = e.map(|e| e / area);
                         let uv = std::array::from_fn(|k| (0..3).map(|i| part.uvs[ids[i]][k] * w[i]).sum());
                         let opacity: f32 = (0..3).map(|i| part.colors[ids[i]][3] * w[i]).sum();
-                        let alpha = (sample(texture, uv, table)[3] * opacity).clamp(0., 1.);
+                        let alpha = part.sample_alpha(sample(texture, uv, table)[3] * opacity);
                         let c = if self.frame.coverage_masks { alpha } else if alpha > 0.5 { 1. } else { 0. };
                         let slot = &mut out[(y * size[0] + x) as usize];
                         *slot = slot.max(c);
@@ -578,6 +578,7 @@ mod tests {
             blend: PartBlend::Normal,
             masks: vec![],
             screen: Vec::new(),
+            alpha_transfer: None,
             invert_mask: false,
             visible: true,
         }

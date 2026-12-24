@@ -477,6 +477,7 @@ impl Player {
                 screen: vec![],
                 blend: PartBlend::Normal,
                 masks,
+                alpha_transfer: None,
                 invert_mask: false,
                 visible: alpha > 0.,
             });

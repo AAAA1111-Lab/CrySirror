@@ -370,6 +370,7 @@ impl Puppet {
                 blend: part.blend,
                 masks: Vec::new(),
                 screen: Vec::new(),
+                alpha_transfer: None,
                 invert_mask: part.invert_mask,
                 visible: shown,
             }));

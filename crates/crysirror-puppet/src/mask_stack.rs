@@ -101,6 +101,7 @@ impl PuppetFrame {
                         visible: original.visible,
                         blend: PartBlend::Normal,
                         masks: vec![],
+                        alpha_transfer: None,
                         invert_mask: false,
                     };
                 }

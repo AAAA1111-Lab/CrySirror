@@ -266,6 +266,7 @@ fn append_empty_stencil(parts: &mut Vec<FramePart>) -> usize {
         id: "__empty_stencil".into(), texture: 0, positions: Vec::new(), uvs: Vec::new(),
         indices: Vec::new(), colors: Vec::new(), blend: PartBlend::Normal, masks: Vec::new(),
         screen: Vec::new(),
+        alpha_transfer: None,
         invert_mask: false, visible: false,
     });
     index
@@ -439,6 +440,10 @@ fn sprite_part(s: &EmoteStaticSprite, texture: u32) -> Result<FramePart> {
         blend: frame_blend(s.blend_mode, s.blend_parameter)?,
         masks: Vec::new(),
         screen: Vec::new(),
+        alpha_transfer: s.draw_frame_info.stencil_wipe_enabled.then_some([
+            s.draw_frame_info.stencil_wipe_scale,
+            s.draw_frame_info.stencil_wipe_bias,
+        ]),
         invert_mask: false,
         visible: true,
     })

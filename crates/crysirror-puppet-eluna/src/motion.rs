@@ -232,8 +232,6 @@ impl MotionModel {
                 );
             }
             let (groups,empty_inside)=super::stencil_groups(&scene,&infos,sprite);
-            ensure!(!sprite.draw_frame_info.stencil_wipe_enabled,
-                "motion stencil wipe requires a shared wipe-mask pass");
             masks.push((groups,empty_inside));
             keys.insert(sprite.draw_frame_info.native_draw_key.clone(), parts.len());
             let mut part = super::sprite_part(sprite, slot)?;

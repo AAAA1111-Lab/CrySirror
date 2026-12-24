@@ -37,6 +37,7 @@ struct Vertex {
     uv: [f32; 2],
     color: [f32; 4],
     screen: [f32; 3],
+    alpha_transfer: [f32; 2],
 }
 
 #[repr(C)]
@@ -151,7 +152,7 @@ impl PuppetPipelines {
         let vertex = wgpu::VertexBufferLayout {
             array_stride: std::mem::size_of::<Vertex>() as u64,
             step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32x4, 7 => Float32x3],
+            attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32x4, 7 => Float32x3, 8 => Float32x2],
         };
         let face = |compare, pass_op| wgpu::StencilFaceState { compare, fail_op: wgpu::StencilOperation::Keep, depth_fail_op: wgpu::StencilOperation::Keep, pass_op };
         let depth = |compare, pass_op| wgpu::DepthStencilState {
@@ -449,6 +450,7 @@ impl PuppetRenderer {
                         // A layer is sampled where the fragment lies.
                         uv: if layer { [tx, ty] } else { p.uvs[i] },
                         color: p.colors[i],
+                        alpha_transfer: p.alpha_transfer.unwrap_or([1., 0.]),
                         screen: p.screen.get(i).copied().unwrap_or_default(),
                     });
                 }
