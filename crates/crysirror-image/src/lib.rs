@@ -21,6 +21,8 @@ pub mod tile_compose;
 pub mod png_rows;
 pub mod palette_decode;
 pub mod pna;
+#[cfg(all(feature="rusqlite",not(target_arch="wasm32")))]
+pub mod clip;
 pub mod psd;
 pub mod pvr;
 pub mod nine_slice;

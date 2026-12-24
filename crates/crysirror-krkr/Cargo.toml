@@ -45,6 +45,7 @@ adler2 = "2"
 web-time = "1"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+crysirror-image = { workspace = true, features = ["rusqlite"] }
 rusqlite = { version = "=0.41.1", features = ["bundled", "hooks", "limits", "serialize"] }
 
 [dev-dependencies]

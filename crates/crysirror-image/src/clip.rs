@@ -1,0 +1,503 @@
+// SPDX-License-Identifier: MPL-2.0
+//! CLIP Studio data-only document reader. Layout reference: wamsoft/clipparse
+//! 322a273c0e059d1dee9132af78289efa12a59522 (clipfile.cpp, CLIP_FORMAT.md).
+//! Layer indices are bottom-up postorder and the synthetic root is excluded.
+use crate::{ImageSurface, rgba_len};
+use anyhow::{Context, Result, bail, ensure};
+use rusqlite::{Connection, MAIN_DB, OptionalExtension, limits::Limit};
+use std::{collections::BTreeMap, io::Read, ops::Range, sync::Arc};
+
+#[derive(Clone, Debug)]
+pub struct Plane {
+    pub size: [u32; 2],
+    pub cols: u32,
+    pub rows: u32,
+    pub mode: u32,
+    pub channels: u32,
+    pub bits: u32,
+    pub plane_bytes: u32,
+    pub block: [u32; 2],
+    fill: [u8; 4],
+    blocks: Vec<Range<usize>>,
+}
+#[derive(Clone, Debug, Default)]
+pub struct Layer {
+    pub id: i64,
+    pub name: String,
+    pub kind: i64,
+    pub folder: i64,
+    pub visible: bool,
+    pub opacity: u16,
+    pub composite: i64,
+    pub clipping: bool,
+    pub parent: Option<usize>,
+    pub children: Vec<usize>,
+    pub image: Option<Arc<Plane>>,
+    pub mask: Option<Arc<Plane>>,
+    first: i64,
+    next: i64,
+}
+pub struct Document {
+    source: Arc<[u8]>,
+    db: Range<usize>,
+    pub root: i64,
+    pub size: [u32; 2],
+    pub dpi: f64,
+    pub layers: Vec<Layer>,
+    pub roots: Vec<usize>,
+    pub preview: Option<Vec<u8>>,
+    pub external_count: usize,
+}
+fn slice(b: &[u8], p: usize, n: usize) -> Result<&[u8]> {
+    b.get(p..p.checked_add(n).context("CLIP offset overflow")?)
+        .context("truncated CLIP record")
+}
+fn word(b: &[u8], p: usize) -> Result<u32> {
+    Ok(u32::from_be_bytes(slice(b, p, 4)?.try_into()?))
+}
+fn wide(b: &[u8], p: usize) -> Result<usize> {
+    Ok(usize::try_from(u64::from_be_bytes(
+        slice(b, p, 8)?.try_into()?,
+    ))?)
+}
+fn tag(b: &[u8], p: usize, s: &str) -> Result<()> {
+    ensure!(
+        word(b, p)? as usize == s.len()
+            && slice(b, p + 4, s.len() * 2)?
+                .iter()
+                .copied()
+                .eq(s.encode_utf16().flat_map(u16::to_be_bytes)),
+        "invalid CLIP {s} tag"
+    );
+    Ok(())
+}
+fn plane(a: &[u8], data: Option<&Range<usize>>) -> Result<Plane> {
+    tag(a, 16, "Parameter")?;
+    let n = |off| word(a, 38 + off);
+    let mut p = Plane {
+        size: [n(0)?, n(4)?],
+        cols: n(8)?,
+        rows: n(12)?,
+        mode: n(16)?,
+        channels: n(24)?,
+        bits: n(28)?,
+        plane_bytes: n(32)?,
+        block: [n(60)?, n(56)?],
+        fill: [0; 4],
+        blocks: vec![],
+    };
+    tag(a, 118, "InitColor")?;
+    if word(a, 144)? != 0 {
+        p.fill = word(a, 148)?.to_be_bytes();
+    }
+    let extra = word(a, 152)? as usize;
+    ensure!(extra <= 1024, "CLIP color count");
+    let pos = 160 + extra * 4;
+    tag(a, pos, "BlockSize")?;
+    let count = word(a, pos + 26)? as usize;
+    ensure!(
+        count <= 65536
+            && p.cols > 0
+            && p.rows > 0
+            && u64::from(p.cols) * u64::from(p.rows) >= count as u64,
+        "CLIP block grid"
+    );
+    if let Some(range) = data {
+        let mut at = range.start;
+        for i in 0..count {
+            let end = at
+                .checked_add(word(a, pos + 34 + 4 * i)? as usize)
+                .context("block size")?;
+            ensure!(end <= range.end, "CLIP block outside external chunk");
+            p.blocks.push(at..end);
+            at = end;
+        }
+    }
+    Ok(p)
+}
+fn database(b: &[u8], readonly: bool) -> Result<Connection> {
+    ensure!(
+        b.len() <= 64 << 20 && b.starts_with(b"SQLite format 3\0"),
+        "invalid CLIP database"
+    );
+    let mut c = Connection::open_in_memory()?;
+    c.deserialize_read_exact(MAIN_DB, b, b.len(), readonly)?;
+    c.set_limit(Limit::SQLITE_LIMIT_ATTACHED, 0)?;
+    c.set_limit(Limit::SQLITE_LIMIT_LENGTH, 32 << 20)?;
+    c.execute_batch(
+        "PRAGMA trusted_schema=OFF; PRAGMA temp_store=MEMORY; PRAGMA recursive_triggers=OFF;",
+    )?;
+    let mut budget = 50000;
+    c.progress_handler(
+        1000,
+        Some(move || {
+            budget -= 1;
+            budget <= 0
+        }),
+    );
+    Ok(c)
+}
+fn flatten(
+    rows: &mut BTreeMap<i64, Layer>,
+    mut id: i64,
+    out: &mut Vec<Layer>,
+    depth: usize,
+) -> Result<Vec<usize>> {
+    ensure!(depth <= 64, "CLIP group nesting");
+    let mut ids = vec![];
+    while id != 0 {
+        let mut l = rows
+            .remove(&id)
+            .context("broken or cyclic CLIP layer chain")?;
+        if l.folder & 1 != 0 {
+            l.children = flatten(rows, l.first, out, depth + 1)?;
+        }
+        let index = out.len();
+        for &child in &l.children {
+            out[child].parent = Some(index);
+        }
+        id = l.next;
+        ids.push(index);
+        out.push(l);
+    }
+    Ok(ids)
+}
+impl Document {
+    pub fn parse(source: Arc<[u8]>) -> Result<Self> {
+        let b = &source[..];
+        ensure!(
+            b.len() <= 256 << 20
+                && b.starts_with(b"CSFCHUNK")
+                && wide(b, 8)? == b.len()
+                && wide(b, 16)? == 24,
+            "invalid CLIP header"
+        );
+        let mut pos = 24;
+        let mut exts = BTreeMap::new();
+        let mut db = None;
+        while pos < b.len() {
+            let kind = slice(b, pos, 8)?;
+            let len = wide(b, pos + 8)?;
+            let start = pos + 16;
+            let chunk = slice(b, start, len)?;
+            pos = start + len;
+            match kind {
+                b"CHNKHead" => (),
+                b"CHNKExta" => {
+                    ensure!(
+                        exts.len() < 65536 && wide(chunk, 0)? == 40,
+                        "external chunk header"
+                    );
+                    let n = wide(chunk, 48)?;
+                    slice(chunk, 56, n)?;
+                    let name = std::str::from_utf8(slice(chunk, 8, 40)?)?.to_owned();
+                    ensure!(
+                        exts.insert(name, start + 56..start + 56 + n).is_none(),
+                        "duplicate external id"
+                    );
+                }
+                b"CHNKSQLi" => {
+                    ensure!(db.is_none(), "duplicate CLIP database");
+                    db = Some(start..pos);
+                }
+                b"CHNKFoot" => {
+                    ensure!(pos == b.len(), "trailing CLIP data");
+                    break;
+                }
+                _ => bail!("unknown CLIP chunk"),
+            }
+        }
+        let db = db.context("missing CLIP database")?;
+        let c = database(&source[db.clone()], true)?;
+        let (w,h,root,dpi):(f64,f64,i64,f64)=c.query_row("SELECT CanvasWidth,CanvasHeight,CanvasRootFolder,coalesce(CanvasResolution,72) FROM Canvas LIMIT 1",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))?;
+        let mut planes = BTreeMap::new();
+        let mut budget = 32usize << 20;
+        let mut s=c.prepare("SELECT m.MainId,o.Attribute,CAST(o.BlockData AS TEXT) FROM Mipmap m JOIN MipmapInfo i ON i.MainId=m.BaseMipmapInfo JOIN Offscreen o ON o.MainId=i.Offscreen JOIN (SELECT LayerRenderMipmap AS id FROM Layer UNION SELECT LayerLayerMaskMipmap FROM Layer) l ON l.id=m.MainId")?;
+        let mut q = s.query([])?;
+        while let Some(row) = q.next()? {
+            let attr: Vec<u8> = row.get(1)?;
+            let id: Option<String> = row.get(2)?;
+            budget = budget
+                .checked_sub(attr.len())
+                .context("CLIP attributes limit")?;
+            let p = plane(&attr, id.as_ref().and_then(|k| exts.get(k)))?;
+            planes.insert(row.get::<_, i64>(0)?, Arc::new(p));
+        }
+        let mut rows = BTreeMap::new();
+        let mut s=c.prepare("SELECT MainId,LayerName,LayerType,LayerFolder,LayerVisibility,LayerOpacity,LayerComposite,LayerClip,LayerFirstChildIndex,LayerNextIndex,LayerRenderMipmap,LayerLayerMaskMipmap FROM Layer")?;
+        let mut q = s.query([])?;
+        while let Some(r) = q.next()? {
+            ensure!(rows.len() < 8192, "CLIP layer count");
+            let n = |i: usize| r.get::<_, Option<i64>>(i).map(|n| n.unwrap_or(0));
+            let name = r.get::<_, Option<String>>(1)?.unwrap_or_default();
+            ensure!(name.len() <= 4096, "CLIP name limit");
+            let l = Layer {
+                id: n(0)?,
+                name,
+                kind: n(2)?,
+                folder: n(3)?,
+                visible: n(4)? != 0,
+                opacity: n(5)?.clamp(0, 256) as u16,
+                composite: n(6)?,
+                clipping: n(7)? != 0,
+                first: n(8)?,
+                next: n(9)?,
+                image: planes.get(&n(10)?).cloned(),
+                mask: planes.get(&n(11)?).cloned(),
+                ..Default::default()
+            };
+            ensure!(rows.insert(l.id, l).is_none(), "duplicate layer id");
+        }
+        let top = rows.remove(&root).context("missing CLIP root")?;
+        let size = top.image.as_ref().map_or([w as u32, h as u32], |p| p.size);
+        ensure!(
+            size.iter().all(|n| (1..=65536).contains(n)),
+            "CLIP canvas size"
+        );
+        let mut layers = vec![];
+        let roots = flatten(&mut rows, top.first, &mut layers, 0)?;
+        let preview = if c
+            .query_row(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='CanvasPreview'",
+                [],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some()
+        {
+            c.query_row("SELECT ImageData FROM CanvasPreview LIMIT 1", [], |r| {
+                r.get::<_, Option<Vec<u8>>>(0)
+            })
+            .optional()?
+            .flatten()
+        } else {
+            None
+        };
+        Ok(Self {
+            source,
+            db,
+            root,
+            size,
+            dpi: if dpi > 0. { dpi } else { 72. },
+            layers,
+            roots,
+            preview,
+            external_count: exts.len(),
+        })
+    }
+    fn pixels(
+        &self,
+        p: &Plane,
+        [x, y, w, h]: [i32; 4],
+        check: &dyn Fn() -> Result<()>,
+    ) -> Result<ImageSurface> {
+        let (width, height) = (u32::try_from(w)?, u32::try_from(h)?);
+        let mut rgba = p.fill.repeat(rgba_len(width, height)? / 4);
+        let [bw, bh] = p.block;
+        ensure!(
+            (1..=1024).contains(&bw) && (1..=1024).contains(&bh),
+            "CLIP block size"
+        );
+        for (i, range) in p.blocks.iter().enumerate() {
+            check()?;
+            let left = i as i64 % i64::from(p.cols) * i64::from(bw);
+            let top = i as i64 / i64::from(p.cols) * i64::from(bh);
+            let dx = left - i64::from(x);
+            let dy = top - i64::from(y);
+            if range.is_empty()
+                || dx >= w as i64
+                || dy >= h as i64
+                || dx + bw as i64 <= 0
+                || dy + bh as i64 <= 0
+            {
+                continue;
+            }
+            let b = &self.source[range.clone()];
+            tag(b, 4, "BlockDataBeginChunk")?;
+            ensure!(
+                word(b, 0)? as usize == b.len() && word(b, 46)? as usize == i,
+                "CLIP block index"
+            );
+            if word(b, 62)? == 0 {
+                continue;
+            }
+            let n = word(b, 50)? as usize;
+            ensure!(
+                n <= 8 << 20 && word(b, 54)? == bw && word(b, 58)? == bh,
+                "CLIP decoded block size"
+            );
+            let clen = u32::from_le_bytes(slice(b, 70, 4)?.try_into()?) as usize;
+            ensure!(word(b, 66)? as usize == clen + 4, "CLIP compressed length");
+            let mut raw = Vec::with_capacity(n);
+            flate2::read::ZlibDecoder::new(slice(b, 74, clen)?)
+                .take(n as u64 + 1)
+                .read_to_end(&mut raw)?;
+            ensure!(raw.len() == n, "CLIP inflate length");
+            let byte = |i: usize| raw.get(i).copied().context("short CLIP plane");
+            for row in (-dy).max(0)..(h as i64 - dy).min(bh as i64) {
+                if top + row >= p.size[1] as i64 {
+                    break;
+                }
+                for col in (-dx).max(0)..(w as i64 - dx).min(bw as i64) {
+                    if left + col >= p.size[0] as i64 {
+                        break;
+                    }
+                    let to = (((dy + row) * w as i64 + dx + col) * 4) as usize;
+                    let (r, c, stride) = (row as usize, col as usize, bw as usize);
+                    let at = r * stride + c;
+                    let pixel = match p.channels {
+                        4 => {
+                            let color = (64 * stride + at) * 4;
+                            let a = (r / 4 * stride + 64 * (r % 4) + c / 4) * 4 + c % 4;
+                            [byte(color + 2)?, byte(color + 1)?, byte(color)?, byte(a)?]
+                        }
+                        0 => [255, 255, 255, byte(at)?],
+                        1 => {
+                            let gray = |base: usize| -> Result<u8> {
+                                if p.bits == 1 {
+                                    Ok(((byte(base + at / 8)? >> (7 - at % 8)) & 1) * 255)
+                                } else {
+                                    byte(base + at)
+                                }
+                            };
+                            let g = gray(p.plane_bytes as usize)?;
+                            [g, g, g, gray(0)?]
+                        }
+                        _ => bail!("unsupported CLIP channels"),
+                    };
+                    rgba[to..to + 4].copy_from_slice(&pixel);
+                }
+            }
+        }
+        Ok(ImageSurface {
+            width,
+            height,
+            rgba,
+        })
+    }
+    pub fn region(
+        &self,
+        index: usize,
+        rect: [i32; 4],
+        mode: u8,
+        check: &dyn Fn() -> Result<()>,
+    ) -> Result<ImageSurface> {
+        let l = self.layers.get(index).context("CLIP layer index")?;
+        ensure!(mode <= 2, "unknown CLIP image mode");
+        let get = |p: &Option<Arc<Plane>>| {
+            self.pixels(p.as_ref().context("missing CLIP image plane")?, rect, check)
+        };
+        if mode == 1 {
+            let mut mask = get(&l.mask)?;
+            for c in mask.rgba.chunks_exact_mut(4) {
+                let a = c[3];
+                c.copy_from_slice(&[a, a, a, 255]);
+            }
+            return Ok(mask);
+        }
+        let mut image = get(&l.image)?;
+        if mode == 2 && l.kind & 2 != 0 && l.mask.is_some() {
+            let mask = get(&l.mask)?;
+            for (a, m) in image
+                .rgba
+                .iter_mut()
+                .skip(3)
+                .step_by(4)
+                .zip(mask.rgba.iter().skip(3).step_by(4))
+            {
+                *a = ((u16::from(*a) * u16::from(*m) + 127) / 255) as u8;
+            }
+        }
+        Ok(image)
+    }
+    /// Composite visible normal raster layers in document order.
+    pub fn merged(&self, check: &dyn Fn() -> Result<()>) -> Result<ImageSurface> {
+        let [w, h] = self.size;
+        let mut out = ImageSurface {
+            width: w,
+            height: h,
+            rgba: vec![0; rgba_len(w, h)?],
+        };
+        for (i, l) in self.layers.iter().enumerate() {
+            if !l.visible || l.folder & 1 != 0 || l.opacity == 0 {
+                continue;
+            }
+            let mut parent = l.parent;
+            let mut visible = true;
+            while let Some(j) = parent {
+                let g = &self.layers[j];
+                visible &= g.visible && g.opacity > 0;
+                ensure!(g.opacity == 256 || !visible, "CLIP group opacity");
+                parent = g.parent;
+            }
+            if !visible {
+                continue;
+            }
+            ensure!(
+                l.kind & 4096 == 0 && l.composite == 0 && !l.clipping,
+                "unsupported CLIP adjustment or blend"
+            );
+            let pixels = self.region(i, [0, 0, w as i32, h as i32], 2, check)?;
+            for (d, s) in out
+                .rgba
+                .chunks_exact_mut(4)
+                .zip(pixels.rgba.chunks_exact(4))
+            {
+                let a = s[3] as u32 * l.opacity as u32 / 256;
+                let b = d[3] as u32 * (255 - a) / 255;
+                if a + b > 0 {
+                    for k in 0..3 {
+                        d[k] = ((a * s[k] as u32 + b * d[k] as u32) / (a + b)) as u8;
+                    }
+                    d[3] = (a + b) as u8;
+                }
+            }
+        }
+        Ok(out)
+    }
+    /// Edit an isolated copy of the metadata database and retain pixel chunks.
+    pub fn edit(
+        &self,
+        updates: &[(i64, String, String)],
+        preview: Option<(&[u8], u32, u32)>,
+    ) -> Result<Vec<u8>> {
+        let c = database(&self.source[self.db.clone()], false)?;
+        ensure!(
+            c.query_row(
+                "SELECT count(*) FROM sqlite_master WHERE type='trigger' OR type='view'",
+                [],
+                |r| r.get::<_, i64>(0)
+            )? == 0,
+            "unsupported active CLIP schema"
+        );
+        for (id, k, v) in updates {
+            let col = match k.as_str() {
+                "name" => "LayerName",
+                "visibility" => "LayerVisibility",
+                "opacity" => "LayerOpacity",
+                "composite" => "LayerComposite",
+                "clipping" => "LayerClip",
+                _ => bail!("unknown layer attribute"),
+            };
+            ensure!(
+                c.execute(
+                    &format!("UPDATE Layer SET {col}=?1 WHERE MainId=?2"),
+                    rusqlite::params![v, id]
+                )? == 1,
+                "CLIP layer id"
+            );
+        }
+        if let Some((png, w, h)) = preview {
+            ensure!(c.execute("UPDATE CanvasPreview SET ImageType=1,ImageWidth=?1,ImageHeight=?2,ImageData=?3",rusqlite::params![w,h,png])?==1,"missing canvas preview");
+        }
+        let db = c.serialize(MAIN_DB)?;
+        let mut bytes = self.source[..self.db.start].to_vec();
+        let at = bytes.len() - 8;
+        bytes[at..].copy_from_slice(&(db.len() as u64).to_be_bytes());
+        bytes.extend_from_slice(&db);
+        bytes.extend_from_slice(&self.source[self.db.end..]);
+        let size = bytes.len() as u64;
+        bytes[8..16].copy_from_slice(&size.to_be_bytes());
+        Ok(bytes)
+    }
+}

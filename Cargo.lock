@@ -2719,6 +2719,7 @@ dependencies = [
  "miniz_oxide 0.7.4",
  "png 0.18.1",
  "roxmltree",
+ "rusqlite",
  "serde",
  "serde_json",
  "texture2ddecoder",

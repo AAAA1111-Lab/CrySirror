@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Client-local model loading and offscreen presentation. Jobs only receive
 //! scoped storage and immutable parameters. The VM publishes the completed asset.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod clip;
 pub(crate) mod efk;
 pub(crate) mod live;
 use crate::natives::{Rt, object_arg, this_of};
@@ -25,11 +27,15 @@ type Publish = Box<dyn FnOnce(&mut Rt, H) -> Result<()> + Send>;
 pub(crate) struct State {
     pool: Option<TaskPool>,
     pending: Option<(H, Task<Publish>)>,
+    #[cfg(not(target_arch = "wasm32"))]
+    clips: BTreeMap<usize, clip::Open>,
     efk: efk::Effects,
     live: BTreeMap<usize, live::Player>,
 }
 impl State {
     pub(crate) fn invalidate(&mut self, h: H) {
+        #[cfg(not(target_arch = "wasm32"))]
+        self.clips.remove(&h.0);
         self.efk.remove(h);
         self.live.remove(&h.0);
         if self.pending.as_ref().is_some_and(|p| p.0 == h) {

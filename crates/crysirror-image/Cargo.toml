@@ -23,3 +23,6 @@ encoding_rs = "0.8"
 crc32fast = "1.5"
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 texture2ddecoder = "0.1.2"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+rusqlite = { version = "=0.41.1", features = ["bundled", "hooks", "limits", "serialize"], optional = true }

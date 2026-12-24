@@ -103,6 +103,8 @@ const FACADES: &[Facade] = &[
     facade!("addfont.dll", "System.addFont asynchronous shared client font registration, portable outline measurement and rendering", |rt, _| { crate::natives::install_add_font(rt); Ok(()) }),
     facade!("krkrlive2d.dll", "Cubism models, motions and capture through shared puppets", |rt, _| {crate::visual_plugins::live::install(rt); Ok(())}),
     facade!("krkreffekseer.dll", "Effekseer devices, assets and particle players", |rt, _| {crate::visual_plugins::efk::install(rt); Ok(())}),
+    #[cfg(not(target_arch="wasm32"))]
+    facade!("clipfile.dll", "CLIP Studio documents and metadata edits", |rt,_| {crate::visual_plugins::clip::install(rt);Ok(())}),
     facade!("krkrgles.dll", "Offscreen layer and texture capture through shared image workers", |rt, _| {crate::gles::install(rt); Ok(())}),
     facade!("resourcerw.dll", "PE resource snapshots and bounded data-only edits", |rt, _| {crate::resource_rw::install(rt); Ok(())}),
     facade!("tftsave.dll", "TFT glyph export, lookup and metric edits", |rt, _| crate::tft_save::install(rt)),
