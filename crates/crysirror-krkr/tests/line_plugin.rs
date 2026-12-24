@@ -1102,10 +1102,15 @@ fn positive_native_alpha_hits_use_prepared_shared_image_coverage() {
         runtime.tick(1,InputFrame{buttons_down:buttons::MOUSE_LEFT,buttons_pressed:0,pointer_x:x,pointer_y:0}).unwrap();
         runtime.tick(1,InputFrame{buttons_down:0,buttons_pressed:0,pointer_x:x,pointer_y:0}).unwrap();
     }
-    // Input is delivered through the inbox one frame later: drain the release.
-    for _ in 0..8 {
-        if runtime.inspect()["sessions"][0]["native"]["queued_input"]==0 {break;}
+    // The inbox can already be empty while the last edge is parked on
+    // asynchronous coverage. Drain both stages without assuming worker speed.
+    loop {
+        let state = runtime.inspect();
+        let native = &state["sessions"][0]["native"];
+        if native["queued_input"] == 0 && native["input_delivery_pending"] == false { break; }
+        assert!(std::time::Instant::now() < deadline, "alpha hit delivery timeout: {native}");
         runtime.tick(1,InputFrame{buttons_down:0,buttons_pressed:0,pointer_x:1,pointer_y:0}).unwrap();
+        std::thread::yield_now();
     }
     let log=runtime.inspect()["sessions"][0]["native"]["log_tail"].to_string();
     assert_eq!(log.matches("alpha-click").count(),1,"{log}");
