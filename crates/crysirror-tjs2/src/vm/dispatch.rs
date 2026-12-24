@@ -1010,7 +1010,7 @@ impl<'bc, 'rt, H: TjsHost + 'static> Vm<'bc, 'rt, H> {
                 },
             )
         })?;
-        Ok(self.runtime.heap[handle.0].delete(name))
+        self.runtime.dispatch_delete(handle, name)
     }
 
     /// `DeleteMemberIndirect` (`tjsInterCodeExec.cpp:2058-2075`), the
@@ -1046,7 +1046,7 @@ impl<'bc, 'rt, H: TjsHost + 'static> Vm<'bc, 'rt, H> {
             Variant::Octet(_) => return Err(TjsError::variant_convert(member, "string")),
             other => other.to_tjs_string()?,
         };
-        Ok(self.runtime.heap[handle.0].delete(&name))
+        self.runtime.dispatch_delete(handle, &name)
     }
 
     /// `GetStringProperty` (`tjsInterCodeExec.cpp:46-100`).

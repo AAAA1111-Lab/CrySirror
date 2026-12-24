@@ -111,6 +111,17 @@ pub(crate) fn split_loaded_lines(text: &str) -> Vec<Variant> {
 }
 
 pub trait TjsHost {
+    /// External dispatch objects can supply their own DeleteMember and
+    /// EnumMembers implementations. None selects ordinary object storage.
+    fn external_delete(_rt: &mut Runtime<Self>, _h: ObjectHandle, _key: &str) -> Result<Option<bool>>
+    where Self: Sized + 'static {
+        Ok(None)
+    }
+    fn external_entries(_rt: &mut Runtime<Self>, _h: ObjectHandle) -> Result<Option<Vec<(String, Variant)>>>
+    where Self: Sized + 'static {
+        Ok(None)
+    }
+
     /// Objects the host keeps alive outside the script heap (native instance
     /// state, queued callbacks). The collector treats them as roots.
     fn gc_roots(&self, _roots: &mut Vec<ObjectHandle>) {}
@@ -1116,6 +1127,22 @@ impl<H: TjsHost + 'static> Runtime<H> {
         let object = self.heap.get(object.0)?;
         (object.valid && matches!(object.kind, ObjectKind::Ordinary))
             .then(|| object.members.content_revision())
+    }
+
+    pub(crate) fn enumerable_entries(&mut self, object: ObjectHandle) -> Result<Vec<(String, Variant)>> {
+        if self.heap[object.0].call_missing
+            && let Some(members) = H::external_entries(self, object)? {
+            return Ok(members);
+        }
+        Ok(self.object_members(object))
+    }
+
+    pub(crate) fn dispatch_delete(&mut self, object: ObjectHandle, key: &str) -> Result<bool> {
+        if self.heap[object.0].call_missing
+            && let Some(deleted) = H::external_delete(self, object, key)? {
+            return Ok(deleted);
+        }
+        Ok(self.delete_object_member(object, key))
     }
 
     pub fn object_members(&self, object: ObjectHandle) -> Vec<(String, Variant)> {

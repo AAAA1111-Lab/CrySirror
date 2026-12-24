@@ -630,7 +630,7 @@ fn array_assign<H: TjsHost + 'static>(
         // `TJS_HIDDENMEMBER` (`tDictionaryEnumCallback`, `:1088-1112`).  A
         // source key that happens to be named like a builtin (`clear`,
         // `count`, ...) is ordinary data and is copied.
-        for (key, value) in runtime.heap[src.0].member_entries() {
+        for (key, value) in runtime.enumerable_entries(src)? {
             runtime.heap[dest.0].array_push(Variant::String(key));
             runtime.heap[dest.0].array_push(value);
         }
@@ -1043,7 +1043,7 @@ fn dictionary_assign<H: TjsHost + 'static>(
     }
     // Snapshot after the clear, not before: `d.assign(d, 1)` assigns from the
     // already-emptied destination in the reference too.
-    let members = runtime.heap[src.0].member_entries();
+    let members = runtime.enumerable_entries(src)?;
     // `reserve area`: the enumeration to count the source runs first, then
     // `Owner->RebuildHash(reqcount)` sizes the table, then the copy runs
     // (`:348-359`).

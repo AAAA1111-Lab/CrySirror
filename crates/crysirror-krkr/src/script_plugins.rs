@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! krkr2_extra_plugin a2b1f666, javascript and squirrel Main.cpp.
 //! Contexts live on their TJS owner, never in global/static VM slots.
+mod exports;
 mod sq_data;
 mod threads;
 use crate::natives::Rt;
@@ -16,6 +17,7 @@ use std::collections::BTreeMap;
 #[derive(Default)]
 pub(crate) struct State {
     js: Option<Context>,
+    exports: exports::Exports,
     callbacks: BTreeMap<usize, (JsObject, Option<JsObject>)>,
     objects: BTreeMap<usize, JsObject>,
     sq: Option<Interpreter>,
@@ -25,9 +27,11 @@ pub(crate) struct State {
 }
 impl State {
     pub(crate) fn roots(&self, out: &mut Vec<H>) {
+        self.exports.roots(out);
         out.extend(self.jobs.iter().map(|j| H(j.owner)));
     }
     pub(crate) fn invalidate(&mut self, id: usize) {
+        self.exports.invalidate(id);
         self.callbacks.remove(&id);
         self.objects.remove(&id);
         if let Some(i) = self.jobs.iter().position(|job| job.owner == id) {
@@ -195,13 +199,6 @@ pub(crate) fn squirrel(rt: &mut Rt) -> Result<()> {
     rt.set_global_member("SQFunction", V::Object(class));
     Ok(())
 }
-fn context(rt: &mut Rt) -> &mut Context {
-    rt.host_mut()
-        .scripts
-        .js
-        .as_mut()
-        .expect("installed JS context")
-}
 // TJS missing-member dispatch supplies a value property as the out/in
 // parameter. Keep Boa handles on the owner, never in Send native callbacks.
 fn proxy(rt: &mut Rt, object: JsObject) -> Result<V> {
@@ -241,9 +238,9 @@ fn proxy(rt: &mut Rt, object: JsObject) -> Result<V> {
         if write.is_truthy() {
             let value = rt.resolve_object_member(temp, "result")?;
             let value = js_arg(rt, &value)?;
-            o.set(key, value, true, context(rt)).map_err(err)?;
+            exports::enter(rt, |cx| o.set(key, value, true, cx))?;
         } else {
-            let value = o.get(key, context(rt)).map_err(err)?;
+            let value = exports::enter(rt, |cx| o.get(key, cx))?;
             let value = js_value(rt, value, Some(o))?;
             rt.put_object_member(temp, "result", value)?;
         }
@@ -264,11 +261,17 @@ fn js_arg(rt: &mut Rt, v: &V) -> Result<JsValue> {
         if let Some((f, _)) = state.callbacks.get(&h.0) {
             return Ok(f.clone().into());
         }
+        return exports::export(rt, v);
     }
     let value = args(rt, std::slice::from_ref(v))?;
-    JsValue::from_json(&value[0], context(rt)).map_err(err)
+    exports::enter(rt, |cx| JsValue::from_json(&value[0], cx))
 }
 fn js_value(rt: &mut Rt, v: JsValue, receiver: Option<JsObject>) -> Result<V> {
+    if let Some(o) = v.as_object()
+        && let Some(value) = rt.host().scripts.exports.original(&o)
+    {
+        return Ok(value);
+    }
     if let Some(f) = v.as_callable() {
         let state = &rt.host().scripts;
         if let Some((&id, _)) = state.callbacks.iter().find(|(_, (fun, owner))| {
@@ -304,7 +307,7 @@ fn js_value(rt: &mut Rt, v: JsValue, receiver: Option<JsObject>) -> Result<V> {
                 .iter()
                 .map(|v| js_arg(rt, v))
                 .collect::<Result<Vec<_>>>()?;
-            let v = f.call(&this, &args, context(rt)).map_err(err)?;
+            let v = exports::enter(rt, |cx| f.call(&this, &args, cx))?;
             js_value(rt, v, None)
         });
         id.set(h.0).unwrap();
@@ -333,7 +336,7 @@ fn js_value(rt: &mut Rt, v: JsValue, receiver: Option<JsObject>) -> Result<V> {
     })
 }
 pub(crate) fn javascript(rt: &mut Rt) -> Result<()> {
-    if rt.host().scripts.js.is_some() {
+    if rt.host().scripts.exports.ready() {
         return Ok(());
     }
     let scripts = rt
@@ -346,6 +349,11 @@ pub(crate) fn javascript(rt: &mut Rt) -> Result<()> {
     cx.runtime_limits_mut().set_stack_size_limit(8192);
     let obj = cx.global_object();
     rt.host_mut().scripts.js = Some(cx);
+    if let Err(e) = exports::install(rt) {
+        rt.host_mut().scripts.exports = Default::default();
+        rt.host_mut().scripts.js = None;
+        return Err(e);
+    }
     let global = proxy(rt, obj)?;
     rt.set_global_member("jsglobal", global);
     for name in ["execJS", "execStorageJS"] {
@@ -354,9 +362,61 @@ pub(crate) fn javascript(rt: &mut Rt) -> Result<()> {
             if text.len() > 1 << 20 {
                 return Err(err("JavaScript source limit"));
             }
-            let v = context(rt).eval(Source::from_bytes(&text)).map_err(err)?;
+            let v = exports::enter(rt, |cx| cx.eval(Source::from_bytes(&text)))?;
             js_value(rt, v, None)
         });
     }
     Ok(())
+}
+
+pub(crate) fn delete_js(rt: &mut Rt, h: H, key: &str) -> Result<Option<bool>> {
+    let state = &rt.host().scripts;
+    let Some(o) = state.objects.get(&h.0).cloned() else {
+        return Ok(None);
+    };
+    let remove = state
+        .exports
+        .remove
+        .clone()
+        .ok_or_else(|| err("JS delete unavailable"))?;
+    let key = JsString::from(key);
+    let deleted = exports::enter(rt, |cx| {
+        remove.call(&JsValue::undefined(), &[o.into(), key.into()], cx)
+    })?;
+    Ok(deleted.as_boolean())
+}
+
+pub(crate) fn js_entries(rt: &mut Rt, h: H) -> Result<Option<Vec<(String, V)>>> {
+    use boa_engine::object::builtins::JsArray;
+    let state = &rt.host().scripts;
+    let Some(o) = state.objects.get(&h.0).cloned() else {
+        return Ok(None);
+    };
+    let keys = state
+        .exports
+        .keys
+        .clone()
+        .ok_or_else(|| err("JS enumeration unavailable"))?;
+    let list = exports::enter(rt, |cx| {
+        keys.call(&JsValue::undefined(), &[o.clone().into()], cx)
+    })?
+    .as_object()
+    .ok_or_else(|| err("JS key list"))?;
+    let list = JsArray::from_object(list).map_err(err)?;
+    let n = exports::enter(rt, |cx| list.length(cx))?;
+    if n > 16384 {
+        return Err(err("JS enumeration size"));
+    }
+    let mut entries = Vec::with_capacity(n as usize);
+    for i in 0..n {
+        let key = exports::enter(rt, |cx| list.get(i as u32, cx))?
+            .as_string()
+            .ok_or_else(|| err("JS property key"))?;
+        let value = exports::enter(rt, |cx| o.get(key.clone(), cx))?;
+        entries.push((
+            key.to_std_string_escaped(),
+            js_value(rt, value, Some(o.clone()))?,
+        ));
+    }
+    Ok(Some(entries))
 }

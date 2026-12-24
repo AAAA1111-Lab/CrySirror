@@ -1153,6 +1153,14 @@ pub fn container_spec(l: &LayerState, major: i32, parent: Option<u32>, shown: bo
 }
 
 impl TjsHost for KrkrHost {
+    fn external_delete(rt: &mut crate::natives::Rt, h: ObjectHandle, key: &str) -> TjsResult<Option<bool>> {
+        crate::script_plugins::delete_js(rt, h, key)
+    }
+
+    fn external_entries(rt: &mut crate::natives::Rt, h: ObjectHandle) -> TjsResult<Option<Vec<(String, crysirror_tjs2::runtime::Variant)>>> {
+        crate::script_plugins::js_entries(rt, h)
+    }
+
     /// Actual owners and queued work. The Layer tree is a non-owning native
     /// index (krkrz AddChild/ObjectList::Add), not a reference to every script
     /// Layer ever constructed. Script fields and suspended frames trace theirs.

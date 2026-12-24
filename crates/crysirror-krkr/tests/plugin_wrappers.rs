@@ -923,12 +923,31 @@ fn javascript_context_returns_values_functions_and_scoped_storage() {
         if(!Scripts.execJS("o.inner[0]===9 && o.more===o"))throw "proxy write";
         Scripts.execJS("o.newKey=42");
         if(obj.newKey!=42||obj.inner.count!=1)throw "live read";
+        var copied=%[];
+        copied.assign(obj);
+        if(copied.newKey!=42 || copied.self!==obj)throw "JS enumeration";
+        delete obj.newKey;
+        obj.extra=2;
+        delete obj["extra"];
+        if(!Scripts.execJS("!('newKey' in o) && !('extra' in o)"))throw "JS deletion";
         var same=Scripts.execJS("(v=>v===o)");
         if(!same(obj))throw "proxy argument";
         var twice=Scripts.execJS("(x=>2*x)");
         if(twice(7)!=14)throw "JS callback";
         var caught=false;try{Scripts.execJS("throw new Error('guest')");}catch(e){caught=true;}
         if(!caught)throw "JS exception";
+        var plusOne=function(n){return n+1;};
+        var apply=Scripts.execJS("(fn,n)=>fn(n)");
+        if(apply(plusOne,41)!=42)throw "TJS callback";
+        global.bridgeBox=%[n:39, inc:function(x){this.n+=x;return this;}];
+        if(!Scripts.execJS("let b=krkr.bridgeBox; b.inc(3)===b && b.n===42"))throw "bound TJS method";
+        Scripts.execJS("b.tag='ok'; b.extra=2; delete b.extra; log(b.tag)");
+        if(bridgeBox.tag!="ok"||!Scripts.execJS("Object.keys(b).includes('tag') && !('extra' in b)"))throw "TJS data";
+        var recurse=function(n){return Scripts.execJS("21+19")+n;};
+        if(apply(recurse,2)!=42)throw "nested JS";
+        var raises=function(n){throw "expected";};
+        if(!Scripts.execJS("fn=>{try{fn(0)}catch(e){return true}return false}")(raises))throw "TJS exception";
+        if(apply(plusOne,9)!=10)throw "bridge did not recover";
         Debug.message("boa-ok");
     "#.to_vec()),("script.js",br#"var base=40;function plus(n){return base+n;}({list:[plus(2),"ok"],good:true})"#.to_vec())],json!({}),"boa-ok");
 }
