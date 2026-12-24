@@ -928,13 +928,12 @@ fn install_layer(rt: &mut Rt, layer: ObjectHandle, flavor: Flavor) {
         for (k, v) in ENCODER_ENUMS {
             rt.set_object_member(layer, *k, Variant::Integer(*v));
         }
-        for name in ["redrawRecord", "saveRecord", "loadRecord", "saveImage", "getColorRegionRects", "getRecordImage"] {
+        for name in ["saveImage","getColorRegionRects"] {
+            rt.register_object_native(layer,name,move |rt:&mut Rt,t,a:Vec<Variant>|crate::image_api::draw_capture(rt,t,a,name));
+        }
+        for name in ["redrawRecord", "saveRecord", "loadRecord", "getRecordImage"] {
             rt.register_object_native(layer, name, move |_rt: &mut Rt, _t, _a: Vec<Variant>| {
-                Err(unsupported(&format!("Layer.{name}"), match name {
-                    "saveImage" => "GDI+ image encoders (use layerExSave)",
-                    "getColorRegionRects" => "GDI+ region scans",
-                    _ => "GDI+ EMF+ metafile recording",
-                }))
+                Err(unsupported(&format!("Layer.{name}"),"GDI+ EMF+ metafile recording"))
             });
         }
     } else {

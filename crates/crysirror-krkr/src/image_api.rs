@@ -240,13 +240,54 @@ pub(crate) struct LayerImageSave{
     // A bookmark encoder returns its octet to the suspended script. A
     // saveLayerImage call writes it atomically through the Save capability.
     destination:LayerImageDestination,
-    format:SaveFormat,
+    format:Option<SaveFormat>,
     input:Option<ImageInput>,
     job:Option<crysirror_core::image_processing::ImageJob>,
 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 enum SaveFormat{Bmp(crysirror_image::bmp_encode::BmpDepth),Png,Jpeg(u8),Gif,Tiff,WebP}
-enum LayerImageDestination { File(String), Bookmark }
+enum LayerImageDestination { File(String), Bookmark, ColorRegions(u32) }
+
+/// krkr2 dec49af9 layerExDraw/LayerExDraw.cpp. Both operations consume the
+/// completed image generation, including layers with no resident CPU pixels.
+pub(crate) fn draw_capture(rt:&mut Rt,t:Option<ObjectHandle>,args:Vec<Variant>,op:&str)->Result<Variant>{
+    let h=this_of(rt,t,op)?;
+    if args.is_empty(){return Err(TjsError::bad_param_count())}
+    if !rt.host().can_suspend{return Err(unsupported(op,"a resumable layer capture"))}
+    if rt.host().image_save.is_some(){return Err(TjsError::runtime("layer capture pending"))}
+    let (destination,format,result)=if op=="getColorRegionRects"{
+        (LayerImageDestination::ColorRegions(args[0].to_integer()? as u32),None,Variant::Void)
+    }else{
+        let name=args[0].to_tjs_string()?;
+        if crate::storage::overlay_path(&name).map_err(|e|TjsError::runtime(e.to_string()))?.is_none(){
+            return Err(TjsError::runtime("invalid image destination"))
+        }
+        let mime=args.get(1).filter(|v|!matches!(v,Variant::Void)).map(Variant::to_tjs_string).transpose()?.unwrap_or_else(||"image/bmp".into());
+        let mut quality=75;
+        if let Some(options)=args.get(2).and_then(Variant::object_handle){
+            for (key,value) in rt.object_members(options){
+                if key=="quality" {quality=value.to_integer()?.clamp(0,100) as u8;}
+                else{return Err(unsupported(op,&format!("encoder parameter {key}")))}
+            }
+        }
+        let fmt=match mime.to_ascii_lowercase().as_str(){
+            "image/jpeg"=>SaveFormat::Jpeg(quality),
+            "image/png"=>SaveFormat::Png,
+            "image/bmp"=>SaveFormat::Bmp(crysirror_image::bmp_encode::BmpDepth::Bgra32),
+            "image/gif"=>SaveFormat::Gif,
+            "image/tiff"=>SaveFormat::Tiff,
+            _=>return Err(TjsError::runtime(format!("unknown format {mime}")))
+        };
+        (LayerImageDestination::File(name),Some(fmt),Variant::Integer(1))
+    };
+    seal_bitmap_batch(rt)?;
+    let layer=rt.host().layer(h)?;
+    if !layer.has_image{return Err(TjsError::runtime("not a drawable layer"))}
+    let input=layer.image_source.clone();
+    rt.host_mut().image_save=Some(LayerImageSave{layer:h.0,destination,format,input,job:None});
+    rt.request_suspend();
+    Ok(result)
+}
 /// Layer.saveLayerImage handler modes. The PackinOne bookmark encoder selects
 /// its JPEG quality separately from this mode string.
 fn save_format(mode:&str)->Option<SaveFormat>{
@@ -292,7 +333,7 @@ pub(crate) fn save_layer_image(rt:&mut Rt,t:Option<ObjectHandle>,args:Vec<Varian
     if crate::storage::overlay_path(&name).map_err(|e|TjsError::runtime(e.to_string()))?.is_none(){
         return Err(TjsError::runtime(format!("{M}: {name:?} escapes the sandboxed savedata overlay")));
     }
-    rt.host_mut().image_save=Some(LayerImageSave{layer:h.0,destination:LayerImageDestination::File(name),format,input:layer.image_source,job:None});
+    rt.host_mut().image_save=Some(LayerImageSave{layer:h.0,destination:LayerImageDestination::File(name),format:Some(format),input:layer.image_source,job:None});
     rt.request_suspend();Ok(Variant::Void)
 }
 
@@ -338,7 +379,7 @@ pub(crate) fn capture_bookmark_thumbnail(rt: &mut Rt, layer: ObjectHandle, jpeg:
     rt.host_mut().image_save = Some(LayerImageSave {
         layer: layer.0,
         destination: LayerImageDestination::Bookmark,
-        format: if jpeg { SaveFormat::Jpeg(quality) } else { SaveFormat::Png },
+        format: Some(if jpeg { SaveFormat::Jpeg(quality) } else { SaveFormat::Png }),
         input, job: None,
     });
     rt.request_suspend();
@@ -360,7 +401,18 @@ fn poll_save(rt:&mut Rt,host:&mut dyn HostServices,client:ClientId)->anyhow::Res
         ImageProcessState::Failed(e)=>anyhow::bail!("Layer.saveLayerImage capture failed: {e}"),
         ImageProcessState::Ready(image)=>{
             let [width,height]=image.size();
-            let bytes=match save.format{
+            if let LayerImageDestination::ColorRegions(color)=&save.destination{
+                let rects=crysirror_image::gdi_region::color_rectangles(&image.rgba(),[width,height],*color,65536)?;
+                let mut result=Vec::with_capacity(rects.len());
+                for rect in rects{
+                    let fields=rect.into_iter().map(|x|Variant::Real(x as f64)).collect();
+                    result.push(Variant::Object(rt.alloc_array_object(fields)));
+                }
+                let list=rt.alloc_array_object(result);
+                rt.set_resume_value(Variant::Object(list));
+                return Ok(true)
+            }
+            let bytes=match save.format.ok_or_else(||anyhow::anyhow!("missing layer encoder"))?{
                 SaveFormat::Bmp(depth)=>crysirror_image::bmp_encode::encode_bmp(width,height,&image.rgba(),depth)?,
                 SaveFormat::WebP=>crysirror_image::encode_webp_lossless(&crysirror_image::ImageSurface{width,height,rgba:image.rgba().to_vec()})?,
                 SaveFormat::Gif=>crysirror_image::encode_gif(&crysirror_image::ImageSurface{width,height,rgba:image.rgba().to_vec()})?,
@@ -373,6 +425,7 @@ fn poll_save(rt:&mut Rt,host:&mut dyn HostServices,client:ClientId)->anyhow::Res
                     let job=rt.host().storage().map_err(|e|anyhow::anyhow!("{e}"))?.begin_write(&name,bytes.into()).map_err(|e|anyhow::anyhow!("{e}"))?;
                     rt.host_mut().writes.push_back(job);
                 }
+                LayerImageDestination::ColorRegions(_) => unreachable!(),
                 LayerImageDestination::Bookmark => rt.set_resume_value(Variant::Octet(bytes)),
             }
             Ok(true)
