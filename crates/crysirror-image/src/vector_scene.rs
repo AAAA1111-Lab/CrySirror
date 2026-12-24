@@ -476,6 +476,18 @@ mod gdi_tests {
     }
 
     #[test]
+    fn asymmetric_bands_follow_the_direction_of_each_open_figure() {
+        let base = ImageSurface::filled(40, 36, [0; 4]).unwrap();
+        let mut stroke = pen(8.);
+        stroke.compound = vec![0., 0.25, 0.5, 1.];
+        let mut lines = g::gdi_lines(&[[5., 10.], [35., 10.]]);
+        lines.extend(g::gdi_lines(&[[35., 26.], [5., 26.]]));
+        let out = draw_onto(&base, &[path(lines, None, Some(stroke))], &BTreeMap::new(), &|| Ok(())).unwrap();
+        assert_eq!([6, 9, 10, 13].map(|y| at(&out, 12, y)[3]), [255, 0, 255, 255]);
+        assert_eq!([22, 25, 26, 29].map(|y| at(&out, 12, y)[3]), [255, 255, 0, 255]);
+    }
+
+    #[test]
     fn gradient_focus_scales_each_axis_before_interpolating() {
         let points = [[-4., -4.], [4., -4.], [4., 4.], [-4., 4.]];
         let sample = |p, gamma| paint::path_gradient_at(&points, [0.; 2], [255; 4],

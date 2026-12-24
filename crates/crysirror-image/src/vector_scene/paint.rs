@@ -4,6 +4,8 @@
 //! gradients). Every figure is reduced to one coverage mask, then painted
 //! once, so overlapping cap/stroke geometry never blends twice.
 use super::*;
+#[path="compound.rs"]
+mod compound;
 use tiny_skia::{FillRule, Path, PathBuilder, Rect, Stroke, StrokeDash};
 
 fn ts(m: [f32; 6]) -> Transform {
@@ -276,13 +278,9 @@ pub(crate) fn coverage(
         let origin = if !closed { 0.5 } else if s.inset { 0. } else if s.outset { 1. } else { 0.5 };
         let symmetric = origin == 0.5 && bands.iter().zip(bands.iter().rev())
             .all(|(a, b)| (a + b - 1.).abs() < 1e-6);
-        anyhow::ensure!(closed || symmetric, "asymmetric compound pen on open path");
         // Subtract nested stroked outlines, then select the side of the path.
         // Symmetric bands only need a single pass, including across open caps.
         let mut side = Mask::new(size[0], size[1]).context("pen side mask")?;
-        if !symmetric {
-            side.fill_path(&path, FillRule::Winding, anti_alias, t);
-        }
         let mut ring = Mask::new(size[0], size[1]).context("pen band mask")?;
         let mut edge = Mask::new(size[0], size[1]).context("pen edge mask")?;
         let mut outline = s.clone();
@@ -292,6 +290,13 @@ pub(crate) fn coverage(
         let width = if s.width > 0. { s.width } else {
             1. / tiny_skia::PathStroker::compute_resolution_scale(&t)
         };
+        if !symmetric {
+            if closed {
+                side.fill_path(&path, FillRule::Winding, anti_alias, t);
+            } else {
+                compound::side_mask(&mut side, &path, s, width, t, anti_alias)?;
+            }
+        }
         let mut raster = |radius: f32, output: &mut Mask| -> Result<()> {
             output.clear();
             if radius > 0. {
