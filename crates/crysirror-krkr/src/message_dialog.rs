@@ -83,6 +83,7 @@ pub(crate) fn poll(
         return Ok(false);
     };
     rt.host_mut().dialog_pending = None;
-    rt.set_resume_value(Variant::Integer(event.value as i64));
+    let result = rt.host_mut().record.dialog_result(id, event.value as i64);
+    rt.set_resume_value(Variant::Integer(result));
     Ok(true)
 }

@@ -11,36 +11,87 @@
 //! frames are held in memory until `closeAVI` under that writer's budget.
 //! `openWAV` records one interval of raw PCM from a host-authorized input
 //! (wamsoft/layerExAVI a56ffa67 Main.cpp, WIM_DATA writes dwBufferLength
-//! bytes, without a RIFF header or requeue). The system codec chooser for
-//! `openCompressedAVI` is unavailable.
+//! bytes, without a RIFF header or requeue). `openCompressedAVI` uses
+//! the engine dialog for codec selection and returns false on cancel.
 //!
-//! videoEncoder (217f6057 Main.cpp) uses the shared intra-only WMV2
-//! encoder in place of the Windows WMV3 SDK. Every frame is a key frame.
-//! Only immutable pixels and the writer move to the recording worker.
+//! videoEncoder (217f6057 Main.cpp and krkr2 dec49af9 WMVEncoder.cpp)
+//! uses WMV3 in ASF. Each sample is a key frame, satisfying the maximum
+//! key-frame spacing. Both plug-ins share a bounded recording worker.
 use crate::natives::{Rt, methods, object_arg, this_of, unsupported};
-use crysirror_tasks::{Task, TaskPool};
+use crysirror_scene::ui::dialog::{DialogButton, DialogSpec};
+use crysirror_tasks::{Task, TaskPermit, TaskPool};
 use crysirror_tjs2::{
     Result, TjsError,
     runtime::{ObjectHandle, Variant},
 };
-use crysirror_video::avi_writer::DibAviWriter;
+use crysirror_video::avi_writer::AviWriter;
 use crysirror_video::wmv_writer::WmvWriter;
 use std::collections::BTreeMap;
 
-/// Open AVI recordings by layer handle: (file name, writer, last frame).
+struct AviChoice {
+    id: u32,
+    layer: ObjectHandle,
+    name: String,
+    mjpeg: AviWriter,
+    wmv3: Option<AviWriter>,
+}
+
+enum Recording {
+    Avi(AviWriter, i64),
+    Wmv(WmvWriter),
+}
+
+struct Pending {
+    owner: ObjectHandle,
+    name: String,
+    task: Task<(Recording, anyhow::Result<()>)>,
+}
+
 #[derive(Default)]
 pub(crate) struct State {
     pub(crate) capture_available: bool,
     wav: BTreeMap<usize, Capture>,
     wmv: BTreeMap<usize, (String, WmvWriter)>,
     pool: Option<TaskPool>,
-    pending: Option<(ObjectHandle, String, Task<WmvWriter>)>,
-    avi: BTreeMap<usize, (String, DibAviWriter, i64)>,
+    pending: Option<Pending>,
+    choice: Option<AviChoice>,
+    avi: BTreeMap<usize, (String, AviWriter, i64)>,
 }
 impl State {
     pub(crate) fn roots(&self, out: &mut Vec<ObjectHandle>) {
-        if let Some((owner, _, _)) = &self.pending {
-            out.push(*owner);
+        if let Some(pending) = &self.pending {
+            out.push(pending.owner);
+        }
+        if let Some(choice) = &self.choice {
+            out.push(choice.layer);
+        }
+    }
+    fn reserve(&mut self) -> Result<TaskPermit> {
+        if self.pending.is_some() {
+            return Err(err("recording worker busy"));
+        }
+        if self.pool.is_none() {
+            self.pool = Some(TaskPool::new("krkr.videoEncoder", 1, 1).map_err(err)?);
+        }
+        self.pool.as_ref().unwrap().reserve().map_err(err)
+    }
+    /// Convert a compressor button to the native boolean result. Ordinary
+    /// message boxes retain their original button numbers.
+    pub(crate) fn dialog_result(&mut self, id: u32, button: i64) -> i64 {
+        if !self.choice.as_ref().is_some_and(|c| c.id == id) {
+            return button;
+        }
+        let choice = self.choice.take().unwrap();
+        let writer = match button {
+            1 => Some(choice.mjpeg),
+            2 => choice.wmv3,
+            _ => None,
+        };
+        if let Some(writer) = writer {
+            self.avi.insert(choice.layer.0, (choice.name, writer, -1));
+            1
+        } else {
+            0
         }
     }
     /// The native destructor closes the file; write what was recorded.
@@ -107,8 +158,18 @@ fn close_avi(rt: &mut Rt, h: ObjectHandle) -> Result<()> {
     Ok(())
 }
 
-fn open_avi(rt: &mut Rt, t: Option<ObjectHandle>, a: Vec<Variant>) -> Result<Variant> {
-    let h = this_of(rt, t, "Layer.openAVI")?;
+fn open_avi(
+    rt: &mut Rt,
+    t: Option<ObjectHandle>,
+    a: Vec<Variant>,
+    compressed: bool,
+) -> Result<Variant> {
+    let method = if compressed {
+        "Layer.openCompressedAVI"
+    } else {
+        "Layer.openAVI"
+    };
+    let h = this_of(rt, t, method)?;
     let name = a
         .first()
         .ok_or_else(TjsError::bad_param_count)?
@@ -118,20 +179,59 @@ fn open_avi(rt: &mut Rt, t: Option<ObjectHandle>, a: Vec<Variant>) -> Result<Var
         .ok_or_else(TjsError::bad_param_count)?
         .to_integer()?;
     let fps = u32::try_from(fps).map_err(|_| TjsError::runtime("AVIFileCreateStream"))?;
-    let layer = rt.host().layer(h)?.clone();
-    if crate::storage::overlay_path(&name).map_err(err)?.is_none() {
+    let layer = rt.host().layer(h)?;
+    let (w, height) = (layer.image_width as u32, layer.image_height as u32);
+    if crate::storage::overlay_path(&name).map_err(err)?.is_none()
+        || rt.host().storage()?.asset_collision(&name)
+    {
         return Err(TjsError::runtime(format!("{name}:can't open")));
     }
-    let writer = DibAviWriter::new(
-        layer.image_width as u32,
-        layer.image_height as u32,
-        fps,
-        Some("KIRIKIRI".into()),
-    )
-    .map_err(|_| TjsError::runtime("AVIFileCreateStream"))?;
+    let stream = Some("KIRIKIRI".to_owned());
+    if !compressed {
+        let writer = AviWriter::new(w, height, fps, stream)
+            .map_err(|_| TjsError::runtime("AVIFileCreateStream"))?;
+        close_avi(rt, h)?;
+        rt.host_mut().record.avi.insert(h.0, (name, writer, -1));
+        return Ok(Variant::Void);
+    }
+    let mjpeg = AviWriter::mjpeg(w, height, fps, stream.clone(), 90).map_err(err)?;
+    // WMV3 needs even dimensions. Offer only formats the writer accepts.
+    let wmv3 = AviWriter::wmv3(w, height, fps, stream, 80).ok();
+    let mut buttons = vec![DialogButton {
+        id: 1,
+        label: "MJPEG".into(),
+    }];
+    if wmv3.is_some() {
+        buttons.push(DialogButton {
+            id: 2,
+            label: "WMV3".into(),
+        });
+    }
+    buttons.push(DialogButton {
+        id: 0,
+        label: "Cancel".into(),
+    });
+    let dialog = DialogSpec {
+        id: 0,
+        title: "AVI compression".into(),
+        message: format!("{w} × {height}   {fps} fps"),
+        buttons,
+        default: 1,
+        cancel: Some(0),
+        font: rt.host().font.clone(),
+        text_size: 18,
+    };
     close_avi(rt, h)?;
-    rt.host_mut().record.avi.insert(h.0, (name, writer, -1));
-    Ok(Variant::Void)
+    let value = crate::message_dialog::open(rt, method, dialog)?;
+    let id = rt.host().dialog_serial;
+    rt.host_mut().record.choice = Some(AviChoice {
+        id,
+        layer: h,
+        name,
+        mjpeg,
+        wmv3,
+    });
+    Ok(value)
 }
 
 fn record_avi(rt: &mut Rt, t: Option<ObjectHandle>, a: Vec<Variant>) -> Result<Variant> {
@@ -154,19 +254,37 @@ fn record_avi(rt: &mut Rt, t: Option<ObjectHandle>, a: Vec<Variant>) -> Result<V
     if frame < 0 || frame > i64::from(u32::MAX) {
         return Err(TjsError::runtime("AVIStreamWrite"));
     }
-    let (_, rgba) = crate::province_ex::pixels(rt, h, "Layer.recordAVI")?;
-    let row = size[0] as usize * 4;
-    let mut bgra = Vec::with_capacity(rgba.len());
-    for line in rgba.chunks_exact(row).rev() {
-        for p in line.chunks_exact(4) {
-            bgra.extend_from_slice(&[p[2], p[1], p[0], p[3]]);
-        }
+    let compressed = writer.is_compressed();
+    writer.check_position(frame as u32).map_err(err)?;
+    if compressed && !rt.host().can_suspend {
+        return Err(unsupported("Layer.recordAVI", "a resumable encoder worker"));
     }
-    let (_, writer, last) = rt.host_mut().record.avi.get_mut(&h.0).unwrap();
-    writer
-        .push(frame as u32, bgra)
-        .map_err(|e| TjsError::runtime(format!("AVIStreamWrite: {e}")))?;
-    *last = frame;
+    let (_, rgba) = crate::province_ex::pixels(rt, h, "Layer.recordAVI")?;
+    let state = &mut rt.host_mut().record;
+    if compressed {
+        let permit = state.reserve()?;
+        let (name, mut writer, previous) = state.avi.remove(&h.0).unwrap();
+        let task = permit
+            .spawn(move |cancel| {
+                cancel.check()?;
+                let result = writer.push_rgba(frame as u32, rgba.to_vec());
+                let last = if result.is_ok() { frame } else { previous };
+                Ok((Recording::Avi(writer, last), result))
+            })
+            .map_err(err)?;
+        state.pending = Some(Pending {
+            owner: h,
+            name,
+            task,
+        });
+        rt.request_suspend();
+    } else {
+        let (_, writer, last) = state.avi.get_mut(&h.0).unwrap();
+        writer
+            .push_rgba(frame as u32, rgba.to_vec())
+            .map_err(|e| TjsError::runtime(format!("AVIStreamWrite: {e}")))?;
+        *last = frame;
+    }
     Ok(Variant::Void)
 }
 
@@ -185,14 +303,8 @@ pub(crate) fn install_layer_ex_avi(rt: &mut Rt) {
         rt,
         class,
         &[
-            ("openAVI", open_avi),
-            ("openCompressedAVI", |rt, _, _| {
-                Err(declined(
-                    rt,
-                    "Layer.openCompressedAVI",
-                    "the system video compressor dialog",
-                ))
-            }),
+            ("openAVI", |rt, t, a| open_avi(rt, t, a, false)),
+            ("openCompressedAVI", |rt, t, a| open_avi(rt, t, a, true)),
             ("recordAVI", record_avi),
             ("closeAVI", |rt, t, _| {
                 let h = this_of(rt, t, "Layer.closeAVI")?;
@@ -330,7 +442,7 @@ fn open_wmv(rt: &mut Rt, t: Option<ObjectHandle>, args: Vec<Variant>) -> Result<
             .to_integer()?;
         Ok(n.try_into().unwrap_or(0))
     };
-    let writer = WmvWriter::new(
+    let writer = WmvWriter::new_wmv3(
         [get("videoWidth")?, get("videoHeight")?],
         get("videoTimeRate")?,
         get("videoTimeScale")?,
@@ -366,7 +478,7 @@ fn encode_sample(rt: &mut Rt, t: Option<ObjectHandle>, args: Vec<Variant>) -> Re
     if [l.image_width, l.image_height] != size.map(i64::from) {
         return Err(TjsError::runtime("invalid layer size"));
     }
-    if !rt.host().can_suspend || rt.host().record.pending.is_some() {
+    if !rt.host().can_suspend {
         return Err(unsupported(
             "encodeVideoSample",
             "a resumable encoder worker",
@@ -374,19 +486,20 @@ fn encode_sample(rt: &mut Rt, t: Option<ObjectHandle>, args: Vec<Variant>) -> Re
     }
     let (_, rgba) = crate::province_ex::pixels(rt, layer, "videoEncoder.encodeVideoSample")?;
     let state = &mut rt.host_mut().record;
-    if state.pool.is_none() {
-        state.pool = Some(TaskPool::new("krkr.videoEncoder", 1, 1).map_err(err)?);
-    }
-    let permit = state.pool.as_ref().unwrap().reserve().map_err(err)?;
+    let permit = state.reserve()?;
     let (name, mut writer) = state.wmv.remove(&h.0).unwrap();
     let task = permit
         .spawn(move |cancel| {
             cancel.check()?;
-            writer.push(&rgba)?;
-            Ok(writer)
+            let result = writer.push(&rgba);
+            Ok((Recording::Wmv(writer), result))
         })
         .map_err(err)?;
-    state.pending = Some((h, name, task));
+    state.pending = Some(Pending {
+        owner: h,
+        name,
+        task,
+    });
     rt.request_suspend();
     Ok(Variant::Void)
 }
@@ -404,12 +517,20 @@ pub(crate) fn poll(
         wav.read(host.now_ms())?;
     }
     let state = &mut rt.host_mut().record;
-    if let Some((_, _, task)) = &mut state.pending {
-        let Some(writer) = task.try_take()? else {
+    if let Some(mut pending) = state.pending.take() {
+        let Some((writer, result)) = pending.task.try_take()? else {
+            state.pending = Some(pending);
             return Ok(false);
         };
-        let (h, name, _) = state.pending.take().unwrap();
-        state.wmv.insert(h.0, (name, writer));
+        match writer {
+            Recording::Wmv(w) => {
+                state.wmv.insert(pending.owner.0, (pending.name, w));
+            }
+            Recording::Avi(w, last) => {
+                state.avi.insert(pending.owner.0, (pending.name, w, last));
+            }
+        }
+        result?;
     }
     Ok(true)
 }

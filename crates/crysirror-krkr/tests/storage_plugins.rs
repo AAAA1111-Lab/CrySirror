@@ -373,6 +373,7 @@ fn video_encoder_records_layer_frames_at_the_requested_time_base() {
     finish(&mut rt, "wmv-ready");
     let storage=rt.host.storage(ClientId(1)).unwrap();
     let bytes=storage.read(&VfsPath::new(Mount::Save,"test.wmv").unwrap()).unwrap();
+    assert!(bytes.windows(4).any(|w| w == b"WMV3"));
     let mut pts=Vec::new();
     crysirror_video::asf::decode_video(std::io::Cursor::new(bytes),||false,|f|{
         assert_eq!((f.width,f.height),(32,16));

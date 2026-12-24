@@ -80,6 +80,23 @@ Unsupported audio formats fail when the audio worker opens the track.
 
 The AVG32 `AviMovie` packet API retains its game-specific Cinepak policy.
 
+## Recording
+
+`avi_writer::AviWriter` accepts top-down RGBA with `push_rgba` and bottom-up BGRA
+with `push`. The original `DibAviWriter` name remains available. `new` records
+32-bit DIB frames. `mjpeg` records baseline JPEG at quality 1–100 and `wmv3`
+records VC-1 Main Profile at quality 0–100. Compressed samples discard alpha.
+Skipped positions produce empty chunks. The AVI index includes word padding in
+offsets and excludes it from payload sizes.
+
+`wmv_writer::WmvWriter::new_wmv3` writes the same WMV3 pictures in ASF at the
+requested scale/rate time base. `WmvWriter::new` retains WMV2. WMV3 takes
+even dimensions up to 4096 per axis. It uses 4:2:0 chroma, 8×8 integer
+transforms and a picture-wide uniform quantizer. Every picture is independent.
+
+Both writers produce video-only files up to 256 MiB. The caller owns the
+recording worker, the frame snapshots and publication of the finalized bytes.
+
 ## CMV3, CMV5, CMV6, CMV7, CMV8 and CMV9
 
 The shared decoder reads an indexed CMV stream through a seekable reader

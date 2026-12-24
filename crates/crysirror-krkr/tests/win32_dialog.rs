@@ -209,3 +209,53 @@ Debug.message("still running");
     assert!(log(&r).contains("query 1") && log(&r).contains("still running"), "{}", log(&r));
     assert!(!r.vm_sessions_halted());
 }
+
+#[test]
+fn compressed_avi_cancel_and_codec_choices_resume_with_boolean_results() {
+    use crysirror_core::{
+        path::{Mount, VfsPath},
+        service::HostServices,
+        state::ClientId,
+    };
+    for (choose_second, codec) in [(false, "mjpeg"), (true, "wmv3")] {
+        let (_dir, mut r) = fixture(r#"
+            Plugins.link("layerExAVI.dll");
+            var w=new Window(),layer=new Layer(w,null);
+            layer.setImageSize(32,16);
+            if(layer.openCompressedAVI("savedata/cancel.avi",25)!==0) throw "cancel";
+            if(layer.openCompressedAVI("savedata/chosen.avi",25)!==1) throw "choose";
+            layer.fillRect(0,0,32,16,0xffff0000);
+            layer.recordAVI(0);
+            layer.recordAVI(0);
+            layer.fillRect(0,0,32,16,0xff0000ff);
+            layer.recordAVI(2);
+            layer.closeAVI();
+            if(!Storages.isExistentStorage("savedata/chosen.avi")) throw "write";
+            Debug.message("avi-complete");
+        "#);
+        r.tick(0, InputFrame::default()).unwrap();
+        assert_eq!(r.host.engine.ui.dialogs.get(1).unwrap().default, 1);
+        press(&mut r, buttons::ESCAPE);
+        if choose_second {
+            press(&mut r, buttons::RIGHT);
+        }
+        press(&mut r, buttons::ENTER);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !log(&r).contains("avi-complete") {
+            assert!(std::time::Instant::now() < deadline, "{}", log(&r));
+            r.tick(1, InputFrame::default()).unwrap();
+            std::thread::yield_now();
+        }
+        let storage = r.host.storage(ClientId(1)).unwrap();
+        assert!(!storage.exists(&VfsPath::new(Mount::Save, "cancel.avi").unwrap()));
+        let bytes = storage.read(&VfsPath::new(Mount::Save, "chosen.avi").unwrap()).unwrap();
+        let mut movie = crysirror_video::avi::stream::Movie::open(std::io::Cursor::new(bytes)).unwrap();
+        assert_eq!(movie.codec().unwrap(), codec);
+        for (pts, channel) in [(0, 0), (80, 2)] {
+            let f = movie.next_picture(|| false).unwrap().unwrap();
+            assert_eq!(f.pts_ms, pts);
+            assert!(f.rgba[channel] > 230);
+        }
+        assert!(movie.next_picture(|| false).unwrap().is_none());
+    }
+}
