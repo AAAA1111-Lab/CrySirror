@@ -243,6 +243,15 @@ struct Emitter<'a> {
     out: String,
     depth: usize,
     tmp: u32,
+    switches: Vec<Switch>,
+}
+
+#[derive(Default)]
+struct Switch {
+    /// Labels whose block has not started.
+    labels: Vec<String>,
+    open: bool,
+    default: bool,
 }
 
 fn swz(s: [u8; 4]) -> String {
@@ -505,6 +514,7 @@ impl Emitter<'_> {
                 let sample_index = self.scalar(i.operands.get(3).context("ld_ms sample")?, Ty::I)?;
                 format!("textureLoad({t}, {a}.xy, {sample_index})")
             }
+            TextureDim::D2MsArray => bail!("unsupported: multisampled array textures"),
             other => bail!("ld from {other:?}"),
         };
         let (v, ty) = self.texel(call, sample, res);
@@ -575,6 +585,15 @@ impl Emitter<'_> {
                 let v = format!("select(vec4<u32>(0u), vec4<u32>(0xffffffffu), {a} {} {b})", $op);
                 self.store(&ops[0], &v, Ty::U, false)?;
             }};
+        }
+        if !matches!(i.opcode, 6 | 10 | 23)
+            && let Some(s) = self.switches.last_mut()
+            && !s.labels.is_empty()
+        {
+            let labels = std::mem::take(&mut s.labels).join(", ");
+            s.open = true;
+            self.line(&format!("case {labels}: {{"));
+            self.depth += 1;
         }
         match i.opcode {
             // Declarations and no-ops.
@@ -706,6 +725,46 @@ impl Emitter<'_> {
                 self.store(&ops[1], &format!("select({ta} % {safe}, vec4<u32>(0xffffffffu), {zero})"), Ty::U, false)?;
             }
             134 => un!(Ty::U, "countOneBits({a})"),
+            // firstbit_hi/shi count from the top; none gives all ones.
+            135 | 137 => {
+                let a = self.src(&ops[1], if i.opcode == 135 { Ty::U } else { Ty::I })?;
+                let t = self.fresh();
+                self.line(&format!("let {t} = vec4<u32>(firstLeadingBit({a}));"));
+                self.store(&ops[0], &format!("select(vec4<u32>(31u) - {t}, {t}, {t} == vec4<u32>(0xffffffffu))"), Ty::U, false)?;
+            }
+            136 => un!(Ty::U, "firstTrailingBit({a})"),
+            138 | 139 => {
+                // ubfe/ibfe: a field reaching past bit 31 keeps what is there.
+                let ty = if i.opcode == 138 { Ty::U } else { Ty::I };
+                let (w, o, a) = (self.src(&ops[1], Ty::U)?, self.src(&ops[2], Ty::U)?, self.src(&ops[3], ty)?);
+                let (tw, to) = (self.fresh(), self.fresh());
+                self.line(&format!("let {tw} = {w} & vec4<u32>(31u);"));
+                self.line(&format!("let {to} = min({o} & vec4<u32>(31u), vec4<u32>(32u) - max({tw}, vec4<u32>(1u)));"));
+                let field = format!("(({a} << ((vec4<u32>(32u) - {tw} - {to}) & vec4<u32>(31u))) >> ((vec4<u32>(32u) - {tw}) & vec4<u32>(31u)))");
+                // Past the end the plain shift already drops the low bits.
+                let past = format!("(({o} & vec4<u32>(31u)) + {tw} >= vec4<u32>(32u))");
+                let name = if ty == Ty::U { "u32" } else { "i32" };
+                let v = format!("select(select({field}, {a} >> ({o} & vec4<u32>(31u)), {past}), vec4<{name}>(0), {tw} == vec4<u32>(0u))");
+                self.store(&ops[0], &v, ty, false)?;
+            }
+            140 => {
+                let (w, o) = (self.src(&ops[1], Ty::U)?, self.src(&ops[2], Ty::U)?);
+                let (a, b) = (self.src(&ops[3], Ty::U)?, self.src(&ops[4], Ty::U)?);
+                let (to, mask) = (self.fresh(), self.fresh());
+                self.line(&format!("let {to} = {o} & vec4<u32>(31u);"));
+                self.line(&format!("let {mask} = ((vec4<u32>(1u) << ({w} & vec4<u32>(31u))) - vec4<u32>(1u)) << {to};"));
+                self.store(&ops[0], &format!("((({a} << {to}) & {mask}) | ({b} & ~{mask}))"), Ty::U, false)?;
+            }
+            142 => {
+                // swapc writes both outputs from the values before it.
+                let (c, a, b) = (self.src(&ops[2], Ty::U)?, self.src(&ops[3], Ty::U)?, self.src(&ops[4], Ty::U)?);
+                let (tc, ta, tb) = (self.fresh(), self.fresh(), self.fresh());
+                self.line(&format!("let {tc} = {c} != vec4<u32>(0u);"));
+                self.line(&format!("let {ta} = {a};"));
+                self.line(&format!("let {tb} = {b};"));
+                self.store(&ops[0], &format!("select({ta}, {tb}, {tc})"), Ty::U, false)?;
+                self.store(&ops[1], &format!("select({tb}, {ta}, {tc})"), Ty::U, false)?;
+            }
             141 => un!(Ty::U, "reverseBits({a})"),
             130 => {
                 let a = self.src(&ops[1], Ty::F)?;
@@ -732,7 +791,38 @@ impl Emitter<'_> {
                 self.line("} else {");
                 self.depth += 1;
             }
-            21 | 22 | 23 => {
+            76 => {
+                let v = self.scalar(&ops[0], Ty::U)?;
+                self.line(&format!("switch {v} {{"));
+                self.depth += 1;
+                self.switches.push(Switch::default());
+            }
+            6 | 10 => {
+                let label = if i.opcode == 10 { "default".to_owned() } else { format!("{}u", ops[0].imm.first().context("case label")?) };
+                let s = self.switches.last_mut().context("case without switch")?;
+                s.default |= i.opcode == 10;
+                s.labels.push(label);
+                if std::mem::take(&mut s.open) {
+                    self.depth = self.depth.checked_sub(1).context("unbalanced DXBC switch")?;
+                    self.line("}");
+                }
+            }
+            23 => {
+                let s = self.switches.pop().context("endswitch without switch")?;
+                if s.open {
+                    self.depth = self.depth.checked_sub(1).context("unbalanced DXBC switch")?;
+                    self.line("}");
+                }
+                if !s.labels.is_empty() {
+                    self.line(&format!("case {}: {{}}", s.labels.join(", ")));
+                }
+                if !s.default {
+                    self.line("default: {}");
+                }
+                self.depth = self.depth.checked_sub(1).context("unbalanced DXBC switch")?;
+                self.line("}");
+            }
+            21 | 22 => {
                 self.depth = self.depth.checked_sub(1).context("unbalanced DXBC control flow")?;
                 self.line("}");
             }
@@ -846,7 +936,7 @@ fn translate_stage(
         bail!("unsupported: per-primitive render target layer or viewport selection");
     }
     let d = decls(p)?;
-    let mut e = Emitter { p, d, out: String::new(), depth: 0, tmp: 0 };
+    let mut e = Emitter { p, d, out: String::new(), depth: 0, tmp: 0, switches: Vec::new() };
     // Body first: it fixes which temporaries exist.
     for i in &e.p.instructions {
         e.instruction(i).with_context(|| format!("opcode {}", i.opcode))?;
