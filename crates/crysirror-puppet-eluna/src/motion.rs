@@ -769,6 +769,24 @@ mod tests {
         assert!(populated > 0, "motion never emits engine geometry");
         eprintln!("motion {object}/{animation}: duration={} loop={:?} textures={} max_parts={max_parts} populated_samples={populated}",timing.duration,timing.loop_start,model.textures.len());
     }
+    #[test]
+    fn physics_snapshots_follow_the_controller_layout() {
+        let rules = PsbValue::Object(vec![(
+            "hairControl".into(),
+            PsbValue::List(vec![PsbValue::Object(vec![("label".into(), PsbValue::String("tail".into())), ("var_lr".into(), PsbValue::String("lr".into()))])]),
+        )]);
+        let mut a = MotionControl::new();
+        a.reset_physics_rules(Some(&rules), None);
+        a.progress(2.).unwrap();
+        let snap = a.physics_snapshot();
+        assert_eq!((snap.controls.pend.len(), snap.pending_ticks), (1, 2.));
+        let json = serde_json::to_string(&snap).unwrap();
+        let mut b = MotionControl::new();
+        b.reset_physics_rules(Some(&rules), None);
+        b.restore_physics_snapshot(&serde_json::from_str(&json).unwrap()).unwrap();
+        assert_eq!(b.physics_snapshot(), snap);
+        assert!(MotionControl::new().restore_physics_snapshot(&snap).is_err());
+    }
 }
 
 /// Bounded worker owner. Jobs hold immutable model snapshots; publishing and VM
@@ -833,6 +851,13 @@ impl MotionWorkers {
 
 /// Timeline, variable-transition and physics state of one motion player.
 ///
+/// [`MotionControl`]'s physics state for a save (`serde`).
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct MotionPhysicsSnapshot {
+    pub controls: crysirror_puppet_physics::emote::EmotePhysicsSnapshot,
+    pub pending_ticks: f32,
+}
+
 /// The shared E-mote control runtime ([`eluna::ElunaPlayer`]) evaluates the
 /// model's `metadata.timelineControl` tracks (several at once, main and
 /// difference, with blend-ratio transitions and fades), timed variable
@@ -898,6 +923,17 @@ impl MotionControl {
         self.player.reset_physics_rules(script, authored);
         self.has_physics = !self.player.runtime_pipeline().physics_controls.is_empty();
         self.physics_ticks = 0.;
+    }
+    /// The physics integrators and the ticks waiting for the next pose.
+    pub fn physics_snapshot(&self) -> MotionPhysicsSnapshot {
+        MotionPhysicsSnapshot { controls: self.player.physics_snapshot(), pending_ticks: self.physics_ticks }
+    }
+    /// Restores a snapshot of the same model's controllers.
+    pub fn restore_physics_snapshot(&mut self, s: &MotionPhysicsSnapshot) -> Result<()> {
+        ensure!(s.pending_ticks.is_finite() && s.pending_ticks >= 0., "invalid motion physics snapshot");
+        self.player.restore_physics_snapshot(&s.controls).map_err(anyhow::Error::msg)?;
+        self.physics_ticks = s.pending_ticks;
+        Ok(())
     }
     /// Variable values the next sample uses (mirror and clamp applied).
     pub fn variables(&self) -> BTreeMap<String, f32> {

@@ -15,6 +15,8 @@
 //!   (E-mote inertia);
 //! - [`strand`]: Cubism 4 `physics3.json` particle strands;
 //! - [`hair2`]: Cubism 2 `PhysicsHair` two-point pendulums;
+//! - [`emote`]: E-mote bust springs, two-segment pendulums with bend and
+//!   wind pulses (`EPBustControl`, `EPPendControl`, `EPWindControl`);
 //! - [`chain`]: two-segment spring pairs, Verlet point chains, pendulum
 //!   sway and blink-bounce springs (LivLiv `Dynamics.cpp`, `stepChains`).
 //!
@@ -25,6 +27,7 @@
 #![forbid(unsafe_code)]
 
 pub mod chain;
+pub mod emote;
 pub mod hair2;
 pub mod normalize;
 pub mod pendulum;

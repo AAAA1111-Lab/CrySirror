@@ -1379,7 +1379,7 @@ mod tests {
     fn empty_offset_arrays_accept_zero_width_and_consume_the_width_byte() {
         let data = [0x0d, 0, 0x0c, 0x0d, 1, 0x0d, 7];
         let mut reader = Reader::new_at(&data, 0).unwrap();
-        assert_eq!(read_uint_array(&mut reader).unwrap(), []);
+        assert_eq!(read_uint_array(&mut reader).unwrap(), Vec::<u64>::new());
         assert_eq!(read_uint_array(&mut reader).unwrap(), [7]);
         let mut nonempty = Reader::new_at(&[0x0d, 1, 0x0c], 0).unwrap();
         assert!(matches!(read_uint_array(&mut nonempty), Err(PsbError::InvalidArrayType(0x0c))));

@@ -2369,6 +2369,7 @@ dependencies = [
 name = "crysirror-codec-emote"
 version = "0.1.0"
 dependencies = [
+ "crysirror-puppet-physics",
  "flate2",
  "lz4_flex",
  "rand 0.9.5",
@@ -3167,6 +3168,7 @@ dependencies = [
  "crysirror-puppet-physics",
  "crysirror-tasks",
  "log",
+ "serde",
  "serde_json",
 ]
 

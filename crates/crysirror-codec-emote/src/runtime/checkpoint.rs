@@ -16,6 +16,22 @@ pub(super) fn physics(metadata: &PsbValue) -> Vec<PhysicsControl> {
 }
 
 impl ElunaPlayer {
+    /// The physics integrators (bust springs, pendulums, wind pulses), for a
+    /// host save; the TJS-visible dictionary does not carry them.
+    pub fn physics_snapshot(&self) -> crysirror_puppet_physics::emote::EmotePhysicsSnapshot {
+        crysirror_puppet_physics::emote::EmotePhysicsSnapshot { bust: self.bust_states.clone(), pend: self.hair_states.clone(), wind: self.wind.clone() }
+    }
+    /// Restores integrators saved from the same controller layout.
+    pub fn restore_physics_snapshot(&mut self, s: &crysirror_puppet_physics::emote::EmotePhysicsSnapshot) -> Result<(), String> {
+        if s.bust.len() != self.bust_states.len() || s.pend.len() != self.hair_states.len() {
+            return Err("physics snapshot does not match the controllers".into());
+        }
+        self.bust_states.clone_from(&s.bust);
+        self.hair_states.clone_from(&s.pend);
+        self.wind.clone_from(&s.wind);
+        self.modified = true;
+        Ok(())
+    }
     /// Replace only the physics controllers and reset their integrators.
     /// An empty script rule set selects the original resource's controllers.
     pub fn reset_physics_rules(&mut self, script: Option<&PsbValue>, authored: Option<&PsbValue>) {

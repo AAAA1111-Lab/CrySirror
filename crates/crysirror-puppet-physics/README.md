@@ -17,6 +17,7 @@ forbidden.
 | `track` | smoothed anchor velocity and acceleration | `chain` |
 | `pendulum` | damped angular pendulums with weighted inputs | `crysirror-puppet` `eval.rs` |
 | `spring` | per-variable damped springs pushed by motion and linked variables (E-mote inertia) | `crysirror-puppet-eluna::inertia`, `crysirror-catsystem2` M2 driver |
+| `emote` | E-mote `EPBustControl` springs, `EPPendControl` two-segment pendulums with bend, `EPWindControl` pulses, the shared output response, and `EmotePhysicsSnapshot` | `crysirror-codec-emote` (eluna player), `crysirror-puppet-eluna::motion::MotionControl` |
 | `strand` | Cubism 4 `physics3.json` particle strands | `crysirror-puppet-live2d::physics` |
 | `hair2` | Cubism 2 `PhysicsHair` two-point pendulums (`physics_hair`) | `crysirror-puppet-live2d::framework2` |
 | `chain` | two-segment spring pairs and the hair field, Verlet point chains and their multi-bone skin (`skinOf`), pendulum sway, lash bounce and eye jelly | `crysirror-puppet::livliv` |
@@ -31,7 +32,7 @@ forbidden.
 - Solvers read and write parameters through `ParameterStore`,
   `hair2::Hair2Store` or closures; no puppet model type is referenced.
 - Running state is serialisable (`serde`): `strand::StrandSnapshot`,
-  `hair2::Hair2Snapshot`, `spring::InertiaSolver` (whole),
+  `hair2::Hair2Snapshot`, `emote::EmotePhysicsSnapshot`, `spring::InertiaSolver` (whole),
   `pendulum::PendulumState`, `chain::{Chain, HairField, SpringPair, Sway,
   LashSpring, EyeJelly}`. `restore` refuses a snapshot of a different
   shape. Bit-exact resumption needs a serializer that round-trips floats
@@ -48,6 +49,7 @@ forbidden.
 | `strand` | Cubism Web Framework build in `live2dframework.js` (2019, Live2D Open Software License), `CubismPhysics`; reverse-implemented behaviour, no framework code is shipped |
 | `hair2` | Cubism 2.1 core `live2d.min.js` 2.1.00_1 `PhysicsHair` and `Live2DFramework_21.js` `L2DPhysics` (behaviour) |
 | `spring` | E-mote inertia as the CatSystem2 M2 driver and the eluna player drive it |
+| `emote` | the E-mote driver DLL's physics controls as recovered for `crysirror-codec-emote` (sub_101D4300, sub_10201AB0, sub_10202260, sub_1021A4F0, sub_1021AAE0, sub_1021B1B0); moved unchanged |
 | `chain` | wamsoft/krkrlivliv `167b98e4e495274f8a39b3aad992563d3035758b`, `src/core/Dynamics.cpp` and `Puppet.cpp` (`stepChains`, `skinOffset`), a C++ port of the LivLiv Player runtime; Apache-2.0, Copyright 2026 LivLiv; [notice](../../docs/third-party/livliv-notice.txt), [licence](../../docs/third-party/livliv-license.txt) |
 | `pendulum`, `normalize`, `step`, `track` | CrySirror |
 
