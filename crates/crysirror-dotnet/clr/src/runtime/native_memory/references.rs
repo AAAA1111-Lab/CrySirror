@@ -546,6 +546,9 @@ impl Runtime {
     }
 
     pub(crate) fn release_native_frame(&mut self, frame: u64) -> Result<()> {
+        if self.native_memory.frames_own_nothing() {
+            return Ok(());
+        }
         for pin in &mut self.native_memory.frame_pins {
             if pin.frame == frame {
                 pin.frame_owned = false;

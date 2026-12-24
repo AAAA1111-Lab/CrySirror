@@ -497,7 +497,7 @@ impl Runtime {
         scalar_intrinsics::call(self, e, args, key)
     }
 
-    fn math_call(
+    pub(crate) fn math_call(
         &mut self,
         e: &ExternalMethod,
         args: &[Value],
@@ -2024,7 +2024,7 @@ impl Runtime {
                                     &actual.generic_args,
                                     &[],
                                 )?;
-                                if parameter == actual {
+                                if parameter == actual && self.assignable(right, &actual)? {
                                     return Ok(self
                                         .invoke_managed(
                                             MethodHandle {

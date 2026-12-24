@@ -13,12 +13,11 @@ pointer. The first invocation translates its supported reachable paths to CIL.
 Subsequent invocations reuse the compiled method and the module's mutable
 state. Two loaded modules have independent CLR domains and field caches.
 
-On Apple Silicon macOS, game domains recompile eligible hot integer
-expressions through LLVM by default, including both lifted IL2CPP and
-managed assemblies. No launch flags are required. The private cache
-defaults to `$HOME/Library/Caches/CrySirror/llvm-v1`. Set
-`CRYSIRROR_CLR_LLVM_CACHE=0` to disable it, or specify an absolute private
-host directory outside guest mounts to relocate it. Set
+On Apple Silicon macOS, `CRYSIRROR_CLR_LLVM_CACHE=1` recompiles eligible hot
+integer expressions through LLVM, including both lifted IL2CPP and managed
+assemblies. It is off by default. The private cache is
+`$HOME/Library/Caches/CrySirror/llvm-v1`; specify an absolute private host
+directory outside guest mounts instead of `1` to relocate it. Set
 `CRYSIRROR_CLR_LLVM_REPORT=1` for per-domain counters at shutdown.
 Missing developer tools, unavailable executable mappings or an unusable
 cache root leave the interpreter in control. Original PE and metadata

@@ -127,7 +127,16 @@ impl NativeMemoryState {
         (self.live_bytes, self.stack_bytes, self.allocations.len())
     }
 
+    /// No pin, mirror or stack allocation exists, so no frame can own one.
+    pub(super) fn frames_own_nothing(&self) -> bool {
+        self.stack_bytes == 0 && self.frame_pins.is_empty() && self.mirrors.is_empty()
+    }
+
     pub(super) fn release_frame(&mut self, frame: u64) {
+        // Every live stack allocation occupies at least one byte.
+        if self.stack_bytes == 0 {
+            return;
+        }
         let mut released = 0usize;
         let mut stack_released = 0usize;
         self.allocations.retain(|_, allocation| {

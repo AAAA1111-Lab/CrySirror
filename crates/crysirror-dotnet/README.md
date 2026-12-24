@@ -22,20 +22,48 @@ corpus, reference toolchains, previous versions and compiled tools remain in
 the download. The focused workspace suite uses the author's small managed test
 assemblies and includes their C# sources.
 
+## Interpreter
+
+The portable interpreter is the default on every platform and the only
+execution path on iOS. It decodes each
+body once into a table of common instructions and runs them in one loop that
+also enters and leaves managed frames. Every other instruction, and every
+operand combination the loop does not recognize, runs through the complete
+instruction implementation, which alone resolves metadata, initializes types
+and raises errors about invalid programs.
+
+Instructions with a metadata operand own an inline cache per method
+instantiation. An entry records what the complete implementation already
+resolved for that site: a field position, a prepared callee, up to four
+receiver types with their targets, a host binding, or an intrinsic member
+such as a `List<T>` index or a single-target delegate call. Registering a
+host binding discards all entries. Accounting for steps, scheduling quanta
+and collection safepoints is the same on both paths.
+
+The [regression](clr/tests/inline_caches.rs) compares changing receivers,
+exceptions, value types, indirect access and storage widths with Mono, also
+under collection stress:
+
+```sh
+cargo test --release -p crysirror-clr --test inline_caches -- --include-ignored
+```
+
 ## Native compilation of managed bodies
 
-Game domains on macOS, Windows, Linux and Android target ARM64 or
-x86-64 native code by default. The baseline compiler emits a control-flow
+Native compilation is optional and off by default: its helpers do not use the
+interpreter's inline caches and run object code more slowly. With
+`CRYSIRROR_CLR_BASELINE=1`, game domains on macOS, Windows, Linux and Android
+target ARM64 or x86-64 native code. The baseline compiler emits a control-flow
 graph per method with calls to CLR helpers specialized by operation family.
 Generic instantiations supply their own types. The scheduler manages calls,
 returns, switches, exception handling and GC roots. Apple Silicon macOS
-also has an LLVM optimizer for selected leaves and expression regions.
+also has an LLVM optimizer for selected leaves and expression regions,
+enabled separately with `CRYSIRROR_CLR_LLVM_CACHE=1`.
 
 Each domain budgets 240 MiB for eager code and tables and 16 MiB for
 methods compiled on first use. The latter cache evicts only idle mappings.
 If neither path can compile a requested method, execution reports the
-assembly and token. The portable interpreter remains available on iOS,
-other unsupported targets and for explicit diagnostics. Native imports,
+assembly and token. Native imports,
 metadata, serialization and AssetBundle reads still need runtime services.
 
 On Apple Silicon macOS the private disk cache stores code, operands and
@@ -46,9 +74,8 @@ cache or optimizer does not disable native baseline execution.
 
 Use `CRYSIRROR_CLR_LLVM_REPORT=1` for counters. Set
 `CRYSIRROR_CLR_LLVM_EAGER=0` to compile baseline methods on demand,
-`CRYSIRROR_CLR_LLVM_CACHE=0` for memory-only baseline without LLVM,
-or `CRYSIRROR_CLR_BASELINE=0` to explicitly disable baseline compilation.
-For an interpreter comparison disable both baseline and LLVM.
+`CRYSIRROR_CLR_LLVM_CACHE=0` for a memory-only baseline, or an absolute path
+to relocate the cache and enable LLVM.
 
 ## Embedded delegate callbacks
 

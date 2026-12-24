@@ -103,8 +103,7 @@ impl Runtime {
             NamedKey { type_name: type_name.into(), name: name.into(), arity, is_static },
             Arc::new(callback),
         );
-        self.prepared.clear();
-        self.prepared_calls.clear();
+        self.reset_prepared();
     }
 
     /// Whether a name/arity binding exists (coverage diagnostics).

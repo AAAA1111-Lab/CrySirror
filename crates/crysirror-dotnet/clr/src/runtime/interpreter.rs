@@ -236,7 +236,7 @@ impl Runtime {
                 .last()
                 .ok_or_else(|| invalid("empty interpreter call stack"))?
                 .id;
-            let outcome: VmResult<()> = match self.next_step(id, true) {
+            let outcome: VmResult<()> = match self.next_step(id, Some(root)) {
                 Ok(Step::Continue) => continue,
                 Ok(Step::Return(value)) => {
                     let result = self.finish_frame(id, Ok(value));
@@ -424,7 +424,7 @@ impl Runtime {
             f.prefixes = Prefixes::default();
         }
         let result = loop {
-            let step = match self.next_step(id, false) {
+            let step = match self.next_step(id, None) {
                 Ok(Step::Invoke {
                     target,
                     optional_types,
@@ -578,7 +578,7 @@ impl Runtime {
             f.prefixes = Prefixes::default();
         }
         let result = loop {
-            let step = match self.next_step(id, false) {
+            let step = match self.next_step(id, None) {
                 Ok(Step::Invoke {
                     target,
                     optional_types,
@@ -709,18 +709,25 @@ impl Runtime {
         }
         Ok(())
     }
-    fn next_step(&mut self, id: u64, fast: bool) -> VmResult<Step> {
+    /// `root` permits fast execution, which may enter and leave managed
+    /// frames above it.
+    fn next_step(&mut self, id: u64, root: Option<u64>) -> VmResult<Step> {
         #[cfg(all(any(target_arch = "aarch64", target_arch = "x86_64"), any(target_os = "macos", target_os = "windows", target_os = "linux", target_os = "android")))]
         if let Some(entry) = self.baseline_entry(id)? {
             #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-            if fast && self.frame(id)?.pc == 0 && self.frame(id)?.leaf.is_some() {
+            if root.is_some() && self.frame(id)?.pc == 0 && self.frame(id)?.leaf.is_some() {
                 self.try_leaf_jit(id)?;
             }
             return entry.run(self, id);
         } else {
             self.note_interpreter_entry();
         }
-        if fast { self.run_fast(id)?; }
+        if let Some(root) = root {
+            self.run_fast(root)?;
+            if self.frames.last().is_none_or(|f| f.id != id) {
+                return Ok(Step::Continue);
+            }
+        }
         self.instruction::<0xffff>(id, 0, 0, 0, &[])
     }
 
@@ -1204,18 +1211,8 @@ impl Runtime {
                 self.push(id, value)?;
             }
             0x51..=0x57 | 0xdf => {
-                let value = self.pop(id)?;
+                let value = store_operand(op, self.pop(id)?)?;
                 let address = self.pop(id)?;
-                let value = match op {
-                    0x52 => narrow(value, 0x67)?,
-                    0x53 => narrow(value, 0x68)?,
-                    0x54 => narrow(value, 0x69)?,
-                    0x55 => narrow(value, 0x6a)?,
-                    0x56 => narrow(value, 0x6b)?,
-                    0x57 => narrow(value, 0x6c)?,
-                    0xdf => narrow(value, 0xd3)?,
-                    _ => value,
-                };
                 if let Value::NativeInt(address) = address {
                     let scalar = match op {
                         0x52 => NativeScalar::I8,
@@ -1234,7 +1231,7 @@ impl Runtime {
                     };
                     self.native_scalar_write(address, scalar, &value)?;
                 } else {
-                    self.write_byref(&as_byref(address)?, value)?;
+                    self.store_indirect(&as_byref(address)?, value)?;
                 }
             }
             0x58..=0x64 | 0xd6..=0xdb => {
@@ -1847,6 +1844,23 @@ impl Runtime {
             _ => Err(invalid("array instruction on non-array")),
         }
     }
+    /// Store an operand of `stind`. The instruction names only a width: a
+    /// location declared `byte`, `char`, `ushort` or an enum over them holds
+    /// the unsigned value of those bits.
+    fn store_indirect(&mut self, address: &ManagedByRef, value: Value) -> Result<()> {
+        let value = if matches!(value, Value::I32(i32::MIN..=-1))
+            && !matches!(
+                address,
+                ManagedByRef::Native { .. } | ManagedByRef::MemoryView { .. } | ManagedByRef::Reinterpreted { .. }
+            )
+        {
+            let declared = self.address_element_type(address)?;
+            self.array_reinterpret_value(value, &declared)?
+        } else {
+            value
+        };
+        self.write_byref(address, value)
+    }
     pub(crate) fn read_instance_field_value(&mut self, receiver: &Value, field: &FieldHandle) -> Result<Value> {
         if let Value::NativeInt(address) = receiver {
             if *address == 0 {
@@ -1990,6 +2004,19 @@ fn truthy(v: &Value) -> Result<bool> {
         Value::Null => Ok(false),
         Value::Object(_) | Value::ByRef(_) | Value::MethodPtr(_) => Ok(true),
         _ => Err(invalid("invalid branch condition type")),
+    }
+}
+/// The operand of `stind` or `stind.ref`, converted to the stored width.
+fn store_operand(op: u16, value: Value) -> Result<Value> {
+    match op {
+        0x52 => narrow(value, 0x67),
+        0x53 => narrow(value, 0x68),
+        0x54 => narrow(value, 0x69),
+        0x55 => narrow(value, 0x6a),
+        0x56 => narrow(value, 0x6b),
+        0x57 => narrow(value, 0x6c),
+        0xdf => narrow(value, 0xd3),
+        _ => Ok(value),
     }
 }
 fn narrow(v: Value, op: u16) -> Result<Value> {

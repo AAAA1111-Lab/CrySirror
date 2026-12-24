@@ -390,6 +390,20 @@ impl FieldMap {
     pub fn get(&self, key: &FieldHandle) -> Option<&Value> {
         self.position(key).map(|i| &self.entries[i].1)
     }
+    /// `get` that first tries a position seen before for this field, and
+    /// reports where the field is.
+    #[inline]
+    pub(crate) fn get_hinted(&self, hint: usize, key: &FieldHandle) -> Option<(usize, &Value)> {
+        match self.entries.get(hint) {
+            Some((k, v)) if k == key => Some((hint, v)),
+            _ => self.position(key).map(|i| (i, &self.entries[i].1)),
+        }
+    }
+    #[inline]
+    pub(crate) fn get_hinted_mut(&mut self, hint: usize, key: &FieldHandle) -> Option<&mut Value> {
+        let at = self.get_hinted(hint, key)?.0;
+        Some(&mut self.entries[at].1)
+    }
     #[inline]
     pub fn get_mut(&mut self, key: &FieldHandle) -> Option<&mut Value> {
         self.position(key).map(|i| &mut self.entries[i].1)
