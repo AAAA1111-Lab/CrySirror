@@ -1090,6 +1090,35 @@ fn flash_player_draws_authored_swf_and_releases_the_session() {
     "#.to_vec()),("test.swf",swf)],json!({}),"flash-ok");
 }
 
+#[cfg(all(feature="flash",not(any(target_arch="wasm32",target_os="vita",target_os="horizon"))))]
+#[test]
+#[ignore = "needs a wgpu offscreen adapter"]
+fn krflash_overlay_delivers_fscommand_as_callback_command() {
+    // FWS v7, 16x16, one frame: SetBackgroundColor, DoAction with
+    // getURL("FSCommand:Go", "*label"), ShowFrame.
+    let mut swf = vec![70,87,83,7,0,0,0,0,80,0,160,0,10,0,0,24,1,0,67,2,255,0,0];
+    let mut action = vec![0x83, 0, 0];
+    action.extend_from_slice(b"FSCommand:Go\0*label\0");
+    let n = (action.len() - 3) as u16;
+    action[1..3].copy_from_slice(&n.to_le_bytes());
+    action.push(0);
+    swf.extend_from_slice(&((12u16 << 6) | action.len() as u16).to_le_bytes());
+    swf.extend(action);
+    swf.extend_from_slice(&[64,0,0,0]);
+    let len = swf.len() as u32;
+    swf[4..8].copy_from_slice(&len.to_le_bytes());
+    run(&[("startup.tjs",br#"
+        Plugins.link("krflash.dll");
+        class Movie extends VideoOverlay {
+            function Movie(w) { super.VideoOverlay(w); }
+            function onCallbackCommand(cmd, arg) { if(cmd=="Go" && arg=="*label") Debug.message("fscommand-ok"); }
+        }
+        var m=new Movie(new Window());
+        m.visible=true;
+        m.open("go.swf");m.play();
+    "#.to_vec()),("go.swf",swf)],json!({}),"fscommand-ok");
+}
+
 #[test]
 fn ole_xml_local_load_navigation_and_retained_nodes() {
     run(&[("startup.tjs",br#"

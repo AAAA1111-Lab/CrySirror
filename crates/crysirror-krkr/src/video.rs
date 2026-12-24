@@ -453,6 +453,7 @@ pub fn install(rt: &mut Rt) {
             }),
             ("onStatusChanged", |_, _, _| Ok(Variant::Void)),
             ("onPeriod", |_, _, _| Ok(Variant::Void)),
+            ("onCallbackCommand", |_, _, _| Ok(Variant::Void)),
         ],
     );
     // Geometry/mixing state is recorded and applied to the engine output.
@@ -721,6 +722,11 @@ pub fn observe(rt: &mut Rt, host: &mut dyn HostServices, client: ClientId) -> an
             if rect[2]<=0 || rect[3]<=0 { rect[2..].copy_from_slice(&rt.host().canvas.map(i64::from)); }
             let gain=(member_int(rt,h,"volume") as f32/100_000.).clamp(0.,1.);
             let looping=rt.object_member(h,"loop").is_truthy();
+            // FireCallbackCommand: always delivered synchronously.
+            for (command,arg) in rt.host_mut().flash.take_commands(h) {
+                rt.call_object_method(h,"onCallbackCommand",vec![Variant::String(command),Variant::String(arg)])
+                    .map_err(|e|anyhow::anyhow!("{e}"))?;
+            }
             if let Some((texture,frame,ended))=rt.host_mut().flash.observe_overlay(h,input,rect,gain,looping)? {
                 let o=rt.host_mut().videos.overlays.get_mut(&id).unwrap();
                 o.texture=Some(texture);

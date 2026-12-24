@@ -113,7 +113,7 @@ enum Request {
 
 enum Reply {
     Ready { size: [u32; 2], total: u16 },
-    Frame { rgba: Vec<u8>, size: [u32; 2], pcm: Vec<[f32; 2]>, traces: Vec<String>, position: TimelinePosition },
+    Frame { rgba: Vec<u8>, size: [u32; 2], pcm: Vec<[f32; 2]>, traces: Vec<String>, position: TimelinePosition, commands: Vec<(String, String)> },
     Failed(String),
 }
 
@@ -269,8 +269,10 @@ fn run_worker(storage: Arc<dyn ClientStorage>, path: VfsPath, scope: PlaybackSco
         Some(autoplay)
     } else { None };
     let futures = companion.as_ref().map(|c| c.futures.clone());
+    let commands = Arc::new(std::sync::Mutex::new(Vec::new()));
     let builder = if embedded_autoplay.is_some() {
         builder.with_navigator(ClosedNavigator { null: NullNavigatorBackend::default(), base: origin, companion })
+            .with_fs_commands(Box::new(FsCommands(commands.clone())))
             .with_video(flash_flv::SharedVideo::default())
             .with_autoplay(true)
             .with_max_execution_duration(Duration::from_millis(100))
@@ -344,7 +346,8 @@ fn run_worker(storage: Arc<dyn ClientStorage>, path: VfsPath, scope: PlaybackSco
             audio.mix(&mut samples);
             let pcm = samples.chunks_exact(2).map(|s| [s[0], s[1]]).collect();
             let traces = traces.lock().map(|t| t.iter().cloned().collect()).unwrap_or_default();
-            Ok(Reply::Frame { rgba: image.rgba, size: [image.width, image.height], pcm, traces, position })
+            let commands = commands.lock().map(|mut c| std::mem::take(&mut *c)).unwrap_or_default();
+            Ok(Reply::Frame { rgba: image.rgba, size: [image.width, image.height], pcm, traces, position, commands })
         }));
         let reply = match result {
             Ok(Ok(reply)) => reply,
@@ -387,6 +390,23 @@ pub struct InlineSwfFrame {
     pub rgba: Vec<u8>,
     pub size: [u32; 2],
     pub pcm: Vec<[f32; 2]>,
+    /// `fscommand(command, args)` calls made while producing this frame,
+    /// in order (an embedding container receives them as FSCommand events).
+    pub commands: Vec<(String, String)>,
+}
+
+/// Collects a movie's FSCommands for its embedding host.
+struct FsCommands(Arc<std::sync::Mutex<Vec<(String, String)>>>);
+impl ruffle_core::external::FsCommandProvider for FsCommands {
+    fn on_fs_command(&self, command: &str, args: &str) -> bool {
+        let Ok(mut queue) = self.0.lock() else { return false };
+        // Bounded like the other per-frame queues; extra commands are refused.
+        if queue.len() >= 256 {
+            return false;
+        }
+        queue.push((command.to_owned(), args.to_owned()));
+        true
+    }
 }
 
 impl InlineSwf {
@@ -410,10 +430,10 @@ impl InlineSwf {
         loop {
             match self.worker.replies.try_recv() {
                 Ok(Reply::Ready { total, .. }) => self.total = Some(total),
-                Ok(Reply::Frame { rgba, size, pcm, position, .. }) => {
+                Ok(Reply::Frame { rgba, size, pcm, position, commands, .. }) => {
                     self.in_flight = false;
                     self.position = position;
-                    return Ok(Some(InlineSwfFrame { rgba, size, pcm }));
+                    return Ok(Some(InlineSwfFrame { rgba, size, pcm, commands }));
                 }
                 Ok(Reply::Failed(msg)) => bail!("Flash: {msg}"),
                 Err(mpsc::TryRecvError::Empty) => return Ok(None),
@@ -673,6 +693,20 @@ mod tests {
         raw.extend_from_slice(&[0, 0]);
         raw[4] = raw.len() as u8;
         assert!(inline_movie_bytes(raw).unwrap_err().to_string().contains("protected SWF tag"));
+    }
+
+    #[test]
+    fn fs_commands_queue_in_order_and_stay_bounded() {
+        use ruffle_core::external::FsCommandProvider;
+        let queue = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let provider = FsCommands(queue.clone());
+        assert!(provider.on_fs_command("Go", "*label"));
+        assert!(provider.on_fs_command("quit", ""));
+        assert_eq!(*queue.lock().unwrap(), [("Go".into(), "*label".into()), ("quit".into(), String::new())]);
+        for _ in 2..256 {
+            assert!(provider.on_fs_command("x", "y"));
+        }
+        assert!(!provider.on_fs_command("over", ""));
     }
 
     #[test]

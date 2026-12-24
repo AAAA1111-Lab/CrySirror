@@ -34,6 +34,9 @@ struct Player {
     refresh: bool,
     looping: bool,
     overlay_gain: Option<f32>,
+    /// FSCommands of an overlay movie not yet delivered as
+    /// `onCallbackCommand` (krflash `TFlashContainerForm::FlashFSCommand`).
+    commands: std::collections::VecDeque<(String, String)>,
 }
 impl Player {
     fn new(size: [u32; 2]) -> Self {
@@ -51,6 +54,7 @@ impl Player {
             refresh: false,
             looping: true,
             overlay_gain: None,
+            commands: Default::default(),
         }
     }
     fn control(&mut self, frame: Option<u16>, play: bool) {
@@ -62,8 +66,11 @@ impl Player {
     }
 }
 impl State {
-    // krkr2 dec49af9 core/visual/win32/krflash exports GetVideoOverlayObject.
-    // The owner is a VideoOverlay, not a second FlashPlayer TJS class.
+    // krkr2 dec49af97e174d31059c3ccd7efc700ba3c6b788,
+    // kirikiri2/trunk/kirikiri2/src/core/visual/win32/krflash/krflashmain.cpp
+    // exports only GetVideoOverlayObject and GetAPIVersion: the owner is a
+    // VideoOverlay, not a second FlashPlayer TJS class. FSCommands reach the
+    // overlay's onCallbackCommand (WM_CALLBACKCMD, VideoOvlImpl.cpp).
     pub(crate) fn start_overlay(
         &mut self,
         h: H,
@@ -153,6 +160,10 @@ impl State {
             i64::from(pos.saturating_sub(1)),
             !looping && !p.playing && session.total_frames() == Some(pos),
         )))
+    }
+    /// FSCommands an overlay movie issued since the last call, in order.
+    pub(crate) fn take_commands(&mut self, h: H) -> Vec<(String, String)> {
+        self.players.get_mut(&h.0).map(|p| p.commands.drain(..).collect()).unwrap_or_default()
     }
     pub(crate) fn roots(&self, out: &mut Vec<H>) {
         out.extend(
@@ -246,6 +257,10 @@ pub(crate) fn poll(rt: &mut Rt, host: &mut dyn HostServices, id: ClientId) -> an
         }
         let session = p.session.as_mut().unwrap();
         if let Some(mut f) = session.poll()? {
+            if p.overlay_gain.is_some() {
+                anyhow::ensure!(p.commands.len() + f.commands.len() <= 1024, "Flash FSCommand queue limit");
+                p.commands.extend(std::mem::take(&mut f.commands));
+            }
             if let Some(gain) = p.overlay_gain {
                 p.size = f.size;
                 for sample in f.pcm.iter_mut().flatten() {
