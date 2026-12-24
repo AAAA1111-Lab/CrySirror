@@ -473,6 +473,7 @@ pub mod reallive_wipe;
 pub mod cbg;
 
 pub mod vector_geometry;
+pub mod agg_svg;
 
 /// Engine image backing types. Native adapters share the established image
 /// library rather than retaining a private implementation of pixel storage.
