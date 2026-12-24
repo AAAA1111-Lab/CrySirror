@@ -42,7 +42,21 @@ impl Runtime {
         {
             bail!("YU-RIS desktop request while another is pending");
         }
-        let job = host.begin_desktop_request(self.id, request)?;
+        let dialog = matches!(request, DesktopRequest::FileDialog { .. });
+        let job = match host.begin_desktop_request(self.id, request) {
+            Ok(job) => job,
+            // A platform without file/folder pickers answers like a
+            // cancelled dialog (LET = ""), which every caller handles;
+            // nothing is reported as chosen.
+            Err(crysirror_core::Error::Unsupported(what)) if dialog => {
+                eprintln!("YU-RIS file dialog unavailable ({what}); treated as cancelled");
+                if let Some(out) = out {
+                    self.store_string(&out, String::new(), false, false)?;
+                }
+                return Ok(());
+            }
+            Err(e) => return Err(e.into()),
+        };
         self.desktop = Some(PendingDesktop { job, task: self.current_id.clone(), out, kind });
         Ok(())
     }
