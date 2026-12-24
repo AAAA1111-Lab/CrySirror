@@ -580,6 +580,40 @@ enum WorldOp {
     },
 }
 
+/// `CRYSIRROR_UNITY_PROGRAM_TRACE`: print which members of a retained
+/// program changed, two levels deep.
+fn trace_program_change(id: u32, prev: &crysirror_scene::program::ProgramSpec, next: &crysirror_scene::program::ProgramSpec) {
+    if std::env::var_os("CRYSIRROR_UNITY_PROGRAM_TRACE").is_none() {
+        return;
+    }
+    let (Ok(a), Ok(b)) = (serde_json::to_value(prev), serde_json::to_value(next)) else { return };
+    fn walk(path: &str, a: &Value, b: &Value, depth: usize, out: &mut Vec<String>) {
+        if a == b {
+            return;
+        }
+        match (a, b) {
+            (Value::Object(x), Value::Object(y)) if depth > 0 => {
+                for (k, v) in y {
+                    walk(&format!("{path}.{k}"), x.get(k).unwrap_or(&Value::Null), v, depth - 1, out);
+                }
+            }
+            (Value::Array(x), Value::Array(y)) if depth > 0 && x.len() == y.len() => {
+                for (i, (v, w)) in x.iter().zip(y).enumerate() {
+                    walk(&format!("{path}[{i}]"), v, w, depth - 1, out);
+                }
+            }
+            _ => out.push(format!("{path}: {} -> {}", short(a), short(b))),
+        }
+    }
+    fn short(v: &Value) -> String {
+        let s = v.to_string();
+        if s.len() > 80 { format!("{}...", &s[..80]) } else { s }
+    }
+    let mut out = Vec::new();
+    walk("", &a, &b, 4, &mut out);
+    eprintln!("program {id} {}", out.join(" | "));
+}
+
 #[derive(Default, serde::Serialize)]
 struct WorldBatch {
     world: Vec<WorldOp>,
@@ -596,6 +630,16 @@ impl WorldBatch {
             id,
             program: Box::new(program.clone()),
         });
+    }
+
+    /// Bring a retained program from `prev` to `next`, sending only the
+    /// constant blocks when nothing else changed.
+    fn revise(&mut self, id: u32, prev: &crysirror_scene::program::ProgramSpec, next: &crysirror_scene::program::ProgramSpec) {
+        trace_program_change(id, prev, next);
+        match prev.uniform_delta(next) {
+            Some(blocks) => self.push(json!({"op":"set_program_uniforms","id":id,"blocks":blocks})),
+            None => self.update(id, next),
+        }
     }
 }
 
@@ -926,7 +970,7 @@ impl Presentation {
                                 let eid = 0x6000_0000 + index as u32;
                                 match self.program_entities.get(&eid) {
                                     None => ops.push(json!({"op":"spawn","entity":{"id":eid,"name":format!("sky#{index}"),"geometry":crysirror_scene::model::Geometry::Program(spec.clone())}})),
-                                    Some(prev) if *prev != spec => ops.update(eid, &spec),
+                                    Some(prev) if *prev != spec => ops.revise(eid, prev, &spec),
                                     Some(_) => {}
                                 }
                                 next_programs.insert(eid, spec);
@@ -1155,7 +1199,7 @@ impl Presentation {
                                 let eid = 0x4000_0000u32 | ((id as u32 & 0x00ff_ffff) << 5) | (k as u32 & 31);
                                 match self.program_entities.get(&eid) {
                                     None => ops.push(json!({"op":"spawn","entity":{"id":eid,"name":format!("{name}#{k}"),"geometry":serde_json::to_value(crysirror_scene::model::Geometry::Program(spec.clone()))?}})),
-                                    Some(prev) if *prev != spec => ops.update(eid, &spec),
+                                    Some(prev) if *prev != spec => ops.revise(eid, prev, &spec),
                                     Some(_) => {}
                                 }
                                 next_programs.insert(eid, spec);
@@ -1385,7 +1429,7 @@ impl Presentation {
                                 let eid = 0x7000_0000 | (n as u32 & 0x0fff_ffff);
                                 match self.program_entities.get(&eid) {
                                     None => ops.push(json!({"op":"spawn","entity":{"id":eid,"name":format!("draw#{n}"),"geometry":crysirror_scene::model::Geometry::Program(spec.clone())}})),
-                                    Some(prev) if *prev != spec => ops.update(eid, &spec),
+                                    Some(prev) if *prev != spec => ops.revise(eid, prev, &spec),
                                     Some(_) => {}
                                 }
                                 next_programs.insert(eid, spec);
@@ -1406,7 +1450,7 @@ impl Presentation {
                     if let Some((_,spec))=draw {
                         match self.program_entities.get(&eid) {
                             None => ops.push(json!({"op":"spawn","entity":{"id":eid,"name":format!("billboards:{ps}"),"geometry":crysirror_scene::model::Geometry::Program(spec.clone())}})),
-                            Some(prev) if *prev != spec => ops.update(eid, &spec),
+                            Some(prev) if *prev != spec => ops.revise(eid, prev, &spec),
                             Some(_) => {}
                         }
                         next_programs.insert(eid,spec);

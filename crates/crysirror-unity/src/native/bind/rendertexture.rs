@@ -133,6 +133,12 @@ pub(crate) fn clear_color(e: &Engine, id: i32, color: [f32; 4]) -> R<()> {
     ensure_pixels(e, id)?;
     let rgba = color.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8);
     let mut g = e.gfx()?;
+    let target = g.textures.get(&id).ok_or_else(|| host("missing render texture pixels"))?;
+    // Cameras clear their target every frame. A target that already holds the
+    // colour keeps its revision, so consumers do not upload it again.
+    if is_filled(&target.rgba, rgba) {
+        return Ok(());
+    }
     let revision = g.revision();
     let target = g.textures.get_mut(&id).ok_or_else(|| host("missing render texture pixels"))?;
     for texel in std::sync::Arc::make_mut(&mut target.rgba).chunks_exact_mut(4) {
@@ -140,6 +146,20 @@ pub(crate) fn clear_color(e: &Engine, id: i32, color: [f32; 4]) -> R<()> {
     }
     target.revision = revision;
     Ok(())
+}
+
+fn is_filled(pixels: &[u8], rgba: [u8; 4]) -> bool {
+    pixels.as_chunks::<4>().0.iter().all(|texel| *texel == rgba)
+}
+
+#[cfg(test)]
+#[test]
+fn a_target_is_filled_only_when_every_texel_matches() {
+    let mut pixels = [7, 8, 9, 255].repeat(33);
+    assert!(is_filled(&pixels, [7, 8, 9, 255]));
+    assert!(!is_filled(&pixels, [7, 8, 9, 254]));
+    pixels[32 * 4 + 1] = 0;
+    assert!(!is_filled(&pixels, [7, 8, 9, 255]));
 }
 
 fn register(e: &Engine, vm: &mut Runtime, this: &Value) -> R<i32> {

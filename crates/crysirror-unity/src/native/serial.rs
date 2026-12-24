@@ -327,8 +327,13 @@ fn convert_inner(
     match name.as_str() {
         // GUIStyle's native fields become its style bags; the font and the
         // state backgrounds are object references resolved here.
-        "UnityEngine.GUIStyle" if super::bind::imgui::legacy::has_field(vm, ty.assembly, ty.token, "m_Normal") => {
-            // 2.x and 3.x serialize the managed fields and copy them over.
+        // 2.x and 3.x serialize the managed fields and copy them over with
+        // `Apply()`. Later releases also cache a managed `m_Normal`, so the
+        // field alone does not identify the old layout.
+        "UnityEngine.GUIStyle"
+            if super::bind::imgui::legacy::has_field(vm, ty.assembly, ty.token, "m_Normal")
+                && vm.find_method(ty.assembly, &name, "Apply", 0).is_ok() =>
+        {
             let managed::Value::Struct(s) = v else { return Ok(None) };
             let obj = construct(engine, vm, ty)?;
             restore(engine, vm, obj, ty, s, cx, depth)?;

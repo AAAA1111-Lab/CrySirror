@@ -46,7 +46,7 @@ pub(super) fn draw_material(e:&Engine,vm:&mut Runtime,mid:i32,block:Option<&crat
             .map(|s| material::shader_name(e, s))
             .transpose()?
             .unwrap_or_default(),
-        floats: m.floats,
+        floats: m.floats.into_iter().collect(),
         colors: m
             .colors
             .into_iter()

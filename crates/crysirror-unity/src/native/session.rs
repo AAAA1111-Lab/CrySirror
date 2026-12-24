@@ -77,6 +77,10 @@ pub(crate) struct Session {
     previous: u64,
     /// Layer ids submitted by the previous presentation.
     presented: Vec<u32>,
+    /// Serialized `put` last sent for each presented layer id. The host
+    /// retains a layer until it is removed, so an identical put is skipped.
+    sent: std::collections::HashMap<u32, Vec<u8>>,
+    sent_epoch: u64,
     static_world: super::render::static_world::Presentation,
     pub(crate) keyboard: bind::runtime::ime::TextSession,
     pub(crate) sound: bind::audio::output::Output,
@@ -330,7 +334,7 @@ impl Session {
         for c in callbacks.iter().filter(|c| c.phase == 0) {
             initialize(vm, c).with_context(|| format!("Unity startup {}!{}.{}::{}", c.assembly, c.namespace, c.class, c.method))?;
         }
-        Ok(Self { quit_profile, engine, started: now, previous: now, presented: Vec::new(), static_world: Default::default(), keyboard: Default::default(), sound: Default::default() })
+        Ok(Self { quit_profile, engine, started: now, previous: now, presented: Vec::new(), sent: Default::default(), sent_epoch: 0, static_world: Default::default(), keyboard: Default::default(), sound: Default::default() })
     }
 
     pub(crate) fn quit_pending(&self) -> R<bool> {
@@ -487,9 +491,25 @@ impl Session {
         if let Some(path) = super::render::draw_report() {
             let _ = std::fs::write(path, &report);
         }
+        // Send only puts that differ from what the host already holds; a
+        // texture upload may reuse a path, so resend everything after one.
+        let epoch = self.engine.gfx()?.upload_epoch;
+        if epoch != self.sent_epoch {
+            self.sent.clear();
+            self.sent_epoch = epoch;
+        }
+        let mut out: Vec<Vec<u8>> = Vec::with_capacity(ops.len());
+        for (id, op) in ids.iter().zip(&ops) {
+            let bytes = serde_json::to_vec(op)?;
+            if self.sent.get(id) != Some(&bytes) {
+                out.push(bytes.clone());
+                self.sent.insert(*id, bytes);
+            }
+        }
         for old in std::mem::take(&mut self.presented) {
             if !ids.contains(&old) {
-                ops.push(serde_json::json!({"op":"remove","id":old}));
+                self.sent.remove(&old);
+                out.push(serde_json::to_vec(&serde_json::json!({"op":"remove","id":old}))?);
             }
         }
         self.presented = ids;
@@ -500,10 +520,19 @@ impl Session {
                 return Err(error.into());
             }
         }
-        if ops.is_empty() {
+        if out.is_empty() {
             return Ok(None);
         }
-        Ok(Some(serde_json::to_vec(&serde_json::json!({"layers": ops}))?))
+        let mut batch = Vec::with_capacity(16 + out.iter().map(|o| o.len() + 1).sum::<usize>());
+        batch.extend_from_slice(b"{\"layers\":[");
+        for (i, op) in out.iter().enumerate() {
+            if i > 0 {
+                batch.push(b',');
+            }
+            batch.extend_from_slice(op);
+        }
+        batch.extend_from_slice(b"]}");
+        Ok(Some(batch))
     }
 
     fn texture_path(&self, vm: &mut Runtime, host: &mut dyn crysirror_core::service::HostServices, client: crysirror_core::state::ClientId, id: i32) -> Result<Option<String>> {
@@ -724,6 +753,7 @@ pub(crate) fn texture_path(e: &Engine, host: &mut dyn crysirror_core::service::H
         host.upload_rgba_lease(client, slot, pixels.width, pixels.height, pixels.rgba.clone())
     }?.relative().to_owned();
     let mut g = e.gfx()?;
+    g.upload_epoch += 1;
     if let Some((_, old)) = g.uploads.insert(id, (pixels.revision, path.clone()))
         && old != path
     {

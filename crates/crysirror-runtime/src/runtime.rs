@@ -2074,7 +2074,7 @@ impl HostServices for SharedHost {
         if glb.len() < 12 || &glb[..4] != b"glTF" || glb.len() > limit {
             return Err(Error::Invalid("model upload is not a GLB within the asset limit"));
         }
-        let path = format!("__crysirror/{id}-{}.glb", blake3::hash(glb).to_hex());
+        let path = format!("__crysirror/{id}-{}.glb", content_hash(glb).to_hex());
         if self.generated.iter().map(|(_, _, b)| b.len()).sum::<usize>() + glb.len() > 2 * limit {
             return Err(Error::Limit("model upload batch"));
         }
@@ -2089,7 +2089,7 @@ impl HostServices for SharedHost {
         if !matches!(extension, "png" | "jpg") || encoded.is_empty() {
             return Err(Error::Invalid("model image is not a PNG or JPEG upload"));
         }
-        let path = format!("__crysirror/tex-{}.{extension}", blake3::hash(encoded).to_hex());
+        let path = format!("__crysirror/tex-{}.{extension}", content_hash(encoded).to_hex());
         if !self.generated.iter().any(|(c, p, _)| *c == client && *p == path) {
             let limit = crysirror_core::limits::LARGE_ASSET_BYTES as usize;
             if self.generated.iter().map(|(_, _, b)| b.len()).sum::<usize>() + encoded.len() > 2 * limit {
@@ -2108,7 +2108,7 @@ impl HostServices for SharedHost {
         }
         let img = crysirror_asset::pbr::HdrImage { width, height, rgb: rgb.to_vec() };
         let bytes = crysirror_asset::sky::encode_hdr(&img).map_err(|e| Error::Io(e.to_string()))?;
-        let path = format!("__crysirror/{id}-{}.hdr", blake3::hash(&bytes).to_hex());
+        let path = format!("__crysirror/{id}-{}.hdr", content_hash(&bytes).to_hex());
         if self.generated.iter().map(|(_, _, b)| b.len()).sum::<usize>() + bytes.len() > 128 * 1024 * 1024 {
             return Err(Error::Limit("environment upload batch"));
         }
@@ -2162,7 +2162,7 @@ impl HostServices for SharedHost {
         }
         let path = format!(
             "__crysirror/{id}-{width}-{height}-{}.png",
-            blake3::hash(&rgba).to_hex()
+            content_hash(&rgba).to_hex()
         );
         let bytes = crysirror_image::encode_png_pixels(width, height, &rgba).map_err(|e| Error::Io(e.to_string()))?;
         // A batch holds at most twice the large-asset limit of generated
@@ -4131,7 +4131,7 @@ mod tests {
         let (_tmp, mut runtime) = runtime();
         let client = ClientId(1);
         let mut rgba: Arc<[u8]> = [250, 12, 50, 255, 29, 51, 75, 81].into();
-        let hash = blake3::hash(&rgba);
+        let hash = content_hash(&rgba);
         let expected = crysirror_image::encode_png_channels(
             &crysirror_image::ImageSurface { width: 2, height: 1, rgba: rgba.to_vec() },
             crysirror_image::PngChannels::Rgba,
@@ -4912,7 +4912,7 @@ fn read_image_facts(
     let image = decoders.decode_with(asset, &bytes, Some(&source), cx, None)
         .map_err(|e| Error::Io(e.to_string()))?;
     Ok(([image.width, image.height], image.rgba.chunks_exact(4).all(|p| p[3] == 255),
-        *blake3::hash(&bytes).as_bytes(), crysirror_image::density::dpi(&bytes)))
+        *content_hash(&bytes).as_bytes(), crysirror_image::density::dpi(&bytes)))
 }
 impl SharedImageMetadata {
     fn publish_ui_metadata(&self) -> crysirror_core::Result<()> {
@@ -5227,4 +5227,22 @@ impl crysirror_core::service::ImageMetadata for SharedImageMetadata {
         self.cache_facts(asset.to_owned(), facts)?;
         Ok(facts.0)
     }
+}
+
+/// The content address of a generated upload. Large inputs are hashed on
+/// all cores where threads exist; the digest equals `blake3::hash`.
+fn content_hash(bytes: &[u8]) -> blake3::Hash {
+    #[cfg(not(any(target_arch = "wasm32", target_os = "horizon", target_os = "vita")))]
+    if bytes.len() >= 1 << 20 {
+        return blake3::Hasher::new().update_rayon(bytes).finalize();
+    }
+    blake3::hash(bytes)
+}
+
+#[cfg(test)]
+#[test]
+fn content_hash_matches_serial_blake3() {
+    let bytes: Vec<u8> = (0..(3usize << 20) + 17).map(|i| (i * 31 % 251) as u8).collect();
+    assert_eq!(content_hash(&bytes), blake3::hash(&bytes));
+    assert_eq!(content_hash(&bytes[..99]), blake3::hash(&bytes[..99]));
 }

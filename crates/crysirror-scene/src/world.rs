@@ -409,6 +409,13 @@ pub enum WorldCommand {
         id: u32,
         program: crate::program::ProgramSpec,
     },
+    /// Replace the words of existing constant blocks of a program draw,
+    /// by index into its `uniforms`. Each block keeps its binding and size;
+    /// per-frame constants change without resending the whole program.
+    SetProgramUniforms {
+        id: u32,
+        blocks: Vec<(u32, Vec<u32>)>,
+    },
     SetDiffuseProbe {
         id: u32,
         probe: Option<Box<[[f32; 3]; 9]>>,
@@ -747,6 +754,7 @@ impl World {
                         | WorldCommand::SetParticles { id, .. }
                         | WorldCommand::SetVfx { id, .. }
                         | WorldCommand::SetProgram { id, .. }
+                        | WorldCommand::SetProgramUniforms { id, .. }
                         | WorldCommand::SetDiffuseProbe { id, .. }
                         | WorldCommand::SetLight { id, .. }
                         | WorldCommand::SetReflectionProbe { id, .. }
@@ -796,6 +804,16 @@ impl World {
                         WorldCommand::SetProgram { program, .. } => {
                             program.validate()?;
                             spec.geometry = Some(crate::model::Geometry::Program(program.clone()))
+                        }
+                        WorldCommand::SetProgramUniforms { blocks, .. } => {
+                            let Some(crate::model::Geometry::Program(program)) = spec.geometry.as_mut() else {
+                                anyhow::bail!("program uniforms for an entity without a program");
+                            };
+                            for (index, words) in blocks {
+                                let block = program.uniforms.get_mut(*index as usize).context("program uniform block index")?;
+                                ensure!(block.words.len() == words.len(), "program uniform block size changed");
+                                block.words.clone_from(words);
+                            }
                         }
                         WorldCommand::SetDiffuseProbe { probe, .. } => spec.diffuse_probe = probe.clone(),
                         WorldCommand::SetLight { light, .. } => spec.light = light.clone(),

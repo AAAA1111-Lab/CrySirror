@@ -341,6 +341,29 @@ fn asset_path(p: &str) -> Result<()> {
 }
 
 impl ProgramSpec {
+    /// The constant blocks to send with `set_program_uniforms` when `next`
+    /// differs from `self` only in uniform words; `None` when anything
+    /// else (including a block's binding or size) changed.
+    pub fn uniform_delta(&self, next: &Self) -> Option<Vec<(u32, Vec<u32>)>> {
+        let Self { package, uniforms, textures, samplers, state, queue, skin } = self;
+        if package != &next.package || textures != &next.textures || samplers != &next.samplers
+            || state != &next.state || queue != &next.queue || skin != &next.skin
+            || uniforms.len() != next.uniforms.len()
+        {
+            return None;
+        }
+        let mut blocks = Vec::new();
+        for (index, (a, b)) in uniforms.iter().zip(&next.uniforms).enumerate() {
+            if a.group != b.group || a.binding != b.binding || a.words.len() != b.words.len() {
+                return None;
+            }
+            if a.words != b.words {
+                blocks.push((index as u32, b.words.clone()));
+            }
+        }
+        Some(blocks)
+    }
+
     pub fn validate(&self) -> Result<()> {
         asset_path(&self.package)?;
         ensure!(self.uniforms.len() <= 32 && self.textures.len() <= 64 && self.samplers.len() <= 32, "program binding count");
@@ -884,4 +907,34 @@ mod tests {
         // Blend shapes alone need no influences.
         assert!(decode_package(&encode_package(&package(ProgramSkin { joints: [32, 32], weights: [32, 32], ..skin }), &bin).unwrap()).is_ok());
     }
+}
+
+#[cfg(test)]
+#[test]
+fn uniform_delta_only_reports_changed_constant_words() {
+    let spec = ProgramSpec {
+        package: "test.glb".into(),
+        uniforms: vec![
+            UniformData { group: 0, binding: 0, words: vec![1, 2, 3] },
+            UniformData { group: 0, binding: 1, words: vec![4, 5] },
+        ],
+        textures: vec![],
+        samplers: vec![],
+        skin: None,
+        queue: 2000,
+        state: ProgramState {
+            blend: None, write_mask: 15, depth_compare: Compare::Less, depth_write: true,
+            cull: Cull::Back, depth_bias: 0, depth_bias_slope: 0.,
+        },
+    };
+    assert_eq!(spec.uniform_delta(&spec), Some(vec![]));
+    let mut next = spec.clone();
+    next.uniforms[1].words[1] = 9;
+    assert_eq!(spec.uniform_delta(&next), Some(vec![(1, vec![4, 9])]));
+    let mut resized = spec.clone();
+    resized.uniforms[0].words.push(0);
+    assert_eq!(spec.uniform_delta(&resized), None);
+    let mut other = next.clone();
+    other.queue = 3000;
+    assert_eq!(spec.uniform_delta(&other), None);
 }

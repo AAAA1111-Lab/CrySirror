@@ -85,7 +85,7 @@ pub(crate) fn refresh_canvas_depths(e: &Engine) -> R<()> {
         }
         roots.push((canvas_sort_key(e, &c.fields), id));
         let mut absolute = 0i32;
-        let mut local = std::collections::HashMap::<i32, i32>::new();
+        let mut local = crysirror_dotnet::clr::fast_hash::HashMap::<i32, i32>::default();
         stack.push((c.go, id));
         while let Some((go, inherited)) = stack.pop() {
             if !w.go(go)?.active_self { continue; }

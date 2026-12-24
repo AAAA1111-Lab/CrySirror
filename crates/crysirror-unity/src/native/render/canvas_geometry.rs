@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::{Clip, Corner, Part, Vertex, clip_polygon};
-use std::collections::HashMap;
+use crysirror_dotnet::clr::fast_hash::HashMap;
 
 /// Canvas vertices are equivalent only if position, UV and the full interpolated
 /// tint match. Retain the original triangle order for blending and stencil draws.
@@ -15,7 +15,7 @@ impl<'a> Geometry<'a> {
         Self {
             part,
             height,
-            indices: HashMap::new(),
+            indices: HashMap::default(),
         }
     }
 

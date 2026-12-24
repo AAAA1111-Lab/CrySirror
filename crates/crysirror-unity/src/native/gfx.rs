@@ -4,7 +4,7 @@
 //! each CanvasRenderer. Keys are instance ids.
 use crate::managed::{self, Fields};
 use glam::{Vec2, Vec3, Vec4};
-use std::collections::HashMap;
+use crysirror_dotnet::clr::fast_hash::HashMap;
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct SubMesh {
@@ -218,6 +218,9 @@ pub(crate) struct Gfx {
     pub textures: HashMap<i32, Pixels>,
     pub temporary_textures: HashMap<i32, crate::native::bind::rendertexture::Temporary>,
     pub retired_uploads: std::collections::BTreeSet<String>,
+    /// Counts texture uploads, so a presenter can resend layers whose
+    /// image path was reused for new pixels.
+    pub upload_epoch: u64,
     /// CPU edits that have not yet been uploaded by Texture2D.Apply.
     pub texture_edits: HashMap<i32, Pixels>,
     pub texture_updates: HashMap<i32,u32>,

@@ -134,6 +134,10 @@ impl Programs {
             return self.publish_texture(host, client, id, revision, &payload);
         }
         let Some(pixels) = material::model_pixels(e, id)?.filter(|p| p.width > 0 && p.height > 0) else { return Ok(Upload::None) };
+        if std::env::var_os("CRYSIRROR_UNITY_PUBLISH_TRACE").is_some() {
+            let obj = e.world()?.obj(id).map(|o| (o.class, o.name.clone())).ok();
+            eprintln!("publish pixels texture={id} object={obj:?} size={}x{}", pixels.width, pixels.height);
+        }
         if !self.reserve(pixels.rgba.len() as u64) {
             return Ok(Upload::Later);
         }
@@ -154,6 +158,9 @@ impl Programs {
 
     fn publish_texture(&mut self, host: &mut dyn crysirror_core::service::HostServices, client: crysirror_core::state::ClientId, id: i32, revision: u64, glb: &[u8]) -> Result<Upload> {
         let slot = 0x6200_0000u32 ^ (id as u32 & 0x00ff_ffff);
+        if std::env::var_os("CRYSIRROR_UNITY_PUBLISH_TRACE").is_some() {
+            eprintln!("publish texture={id} revision={revision} bytes={}", glb.len());
+        }
         let path = match host.upload_model(client, slot, glb) {
             Ok(p) => p.relative().to_owned(),
             Err(crysirror_core::Error::Limit(_)) => return Ok(Upload::Later),
