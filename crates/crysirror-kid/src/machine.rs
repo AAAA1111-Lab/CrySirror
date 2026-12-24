@@ -16,8 +16,12 @@ use crate::{
     expr::{Expr, Memory, Space},
     profile::{Op, Profile, Slot, Stops, Transition, View, find},
     scr::Script,
+    surface::{SurfaceOp, field, flag},
     text::{self, Encoding},
 };
+
+mod system;
+use system::Native;
 use anyhow::{Context, Result, bail, ensure};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -36,13 +40,19 @@ const MAX_THREADS: usize = 8192;
 const TURN: usize = 10_000;
 /// Which script slot an address belongs to is kept above its offset.
 const SLOT_SHIFT: u32 = 24;
-const SAVE: &[u8; 8] = b"KIDSAVE\x05";
+const SAVE: &[u8; 8] = b"KIDSAVE\x06";
 const PROGRESS: &[u8; 8] = b"KIDPROG\x03";
 
 /// Where scenario files come from.
 pub trait Scripts {
     /// Reads a scenario file by the name scripts use, without extension.
     fn script(&self, name: &str) -> Result<Vec<u8>>;
+
+    /// Width and height of a picture in one of the program's archives, by its number
+    /// there (see [`SurfaceOp::Load`]).
+    fn picture_size(&self, archive: i32, name: &str) -> Result<[u32; 2]> {
+        bail!("no pictures of archive {archive} for {name}")
+    }
 }
 
 /// Why the machine stopped.
@@ -93,6 +103,7 @@ pub enum Event {
     Effect(i32),
     /// Effects ended; [`Scene::effects`] has the rest.
     EffectStop,
+    Surface(SurfaceOp),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -177,6 +188,8 @@ struct Thread {
     wait: i32,
     halted: bool,
     ended: bool,
+    /// Where its second program is (`01-00`).
+    second: Option<Position>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -211,6 +224,7 @@ struct State {
     guessed: Option<Vec<String>>,
     /// Copy of [`Machine::pressed`] for the input operators.
     pressed: bool,
+    native: Native,
 }
 
 /// Kept across playthroughs.
@@ -238,6 +252,8 @@ pub struct Machine {
     events: Vec<Event>,
     /// What a thread that came to the front wants.
     pending: Option<Stop>,
+    /// Milliseconds from any start, for the timer of `00-21`.
+    pub now: u64,
 }
 
 impl Thread {
@@ -264,7 +280,10 @@ impl State {
     }
 
     fn ready(&self, thread: &Thread) -> bool {
-        !thread.halted && !thread.ended && !self.paused.contains(&thread.group)
+        !thread.halted
+            && !thread.ended
+            && !self.paused.contains(&thread.group)
+            && thread.flags() & flag::PAUSED == 0
     }
 
     fn other(&mut self, id: i32) -> Result<&mut Thread> {
@@ -520,6 +539,7 @@ impl Machine {
                     wait: 0,
                     halted: false,
                     ended: false,
+                    second: None,
                 },
                 others: Vec::new(),
                 front: 1,
@@ -539,9 +559,11 @@ impl Machine {
                 scene,
                 guessed: None,
                 pressed: false,
+                native: Native::default(),
             },
             events: Vec::new(),
             pending: None,
+            now: 0,
         })
     }
 
@@ -696,9 +718,20 @@ impl Machine {
         Some(std::mem::take(&mut state.run.wait))
     }
 
-    /// Whether there are threads behind the front.
+    /// Whether there are threads behind the front, or a second program in front.
     pub fn has_threads(&self) -> bool {
-        !self.state.others.is_empty()
+        !self.state.others.is_empty() || self.state.run.flags() & flag::SECOND != 0
+    }
+
+    /// `0x4270e0`: everything starts again from `startup`; what outlives a
+    /// playthrough stays.
+    fn restart(&mut self, scripts: &dyn Scripts) -> Result<()> {
+        let fresh = Self::starting(self.profile, "startup", scripts, self.state.random)?;
+        self.state = fresh.state;
+        self.pending = None;
+        self.events
+            .extend([Event::MusicStop, Event::SoundStop, Event::EffectStop]);
+        Ok(())
     }
 
     /// Lets the threads behind the front run for one tick. Returns whether another
@@ -708,10 +741,17 @@ impl Machine {
         let front = self.state.front;
         self.state.run.wait = self.state.run.wait.saturating_sub(1).max(0);
         self.state.guessed = self.lenient.then(Vec::new);
+        // `0x429960` frees them, `0x429a40` orders the rest by variable 4.
+        let freed = |thread: &Thread| thread.flags() & flag::FREED != 0;
+        self.state.others.retain(|thread| !freed(thread));
         let mut order: Vec<_> = self.state.others.iter().collect();
-        order.sort_by_key(|thread| (thread.group, thread.id));
+        let priority = |thread: &Thread| thread.vars.get(&field::PRIORITY).copied().unwrap_or(0);
+        order.sort_by_key(|thread| (priority(thread), thread.group, thread.id));
         let order: Vec<_> = order.iter().map(|thread| thread.id).collect();
-        let result = order.into_iter().try_for_each(|id| self.turn(id, scripts));
+        let mut result = order.into_iter().try_for_each(|id| self.turn(id, scripts));
+        if result.is_ok() && self.state.ready(&self.state.run) {
+            result = self.second_program(scripts);
+        }
         self.note_guesses();
         self.state.others.retain(|thread| !thread.ended);
         result.map(|()| self.state.front != front)
@@ -726,12 +766,16 @@ impl Machine {
         };
         let thread = &mut state.others[place];
         thread.wait = thread.wait.saturating_sub(1).max(0);
-        if thread.wait > 0 {
+        let waits = thread.wait > 0;
+        if waits && thread.flags() & flag::SECOND == 0 {
             return Ok(());
         }
         std::mem::swap(&mut state.run, &mut state.others[place]);
         let back = state.others[place].id;
-        let result = self.turn_steps(id, scripts);
+        let mut result = if waits { Ok(()) } else { self.turn_steps(id, scripts) };
+        if result.is_ok() && self.state.run.id == id {
+            result = self.second_program(scripts);
+        }
         let state = &mut self.state;
         // Otherwise this one, or one that it started, is in front now.
         if state.run.id == id && state.front != id {
@@ -787,8 +831,8 @@ impl Machine {
             .checked_add(1)
             .context("KID thread number")?;
         state.last_thread = id;
-        // Both get the number of the other.
-        state.run.vars.insert(7, id);
+        // Both get the other's handle (`0x426fc0`).
+        state.run.vars.insert(7, id.wrapping_neg());
         state.others.push(Thread {
             id,
             group,
@@ -800,12 +844,13 @@ impl Machine {
                 pc: 0,
             },
             calls: Vec::new(),
-            vars: BTreeMap::from([(7, state.run.id)]),
+            vars: BTreeMap::from([(7, state.run.id.wrapping_neg())]),
             register: 0,
             turns: None,
             wait: 0,
             halted: false,
             ended: false,
+            second: None,
         });
         // It runs first, and then the one that started it.
         self.turn(id, scripts)
@@ -1115,23 +1160,21 @@ impl Machine {
             }
             Op::Group { group, action } => {
                 let (group, action) = (args.value(group, state)?, args.value(action, state)?);
+                // `0x4296d0`
                 match action {
                     0 => {
                         let others = state.others.iter_mut().chain([&mut state.run]);
                         others
                             .filter(|thread| thread.group == group)
                             .for_each(|thread| thread.ended = true);
-                        state.paused.remove(&group);
+                        state.set_group_bits(group, 0, flag::PAUSED)?;
                     }
-                    1 => {
-                        state.paused.insert(group);
-                    }
-                    2 => {
-                        state.paused.remove(&group);
-                    }
-                    // `0x4296d0` clears or sets the group bits 0x20000000 (3, 4) and
-                    // 0x4000000 (6, 5); what reads them is not followed yet.
-                    3..=6 => {}
+                    1 => state.set_group_bits(group, flag::PAUSED, 0)?,
+                    2 => state.set_group_bits(group, 0, flag::PAUSED)?,
+                    3 => state.set_group_bits(group, 0, flag::VISIBLE)?,
+                    4 => state.set_group_bits(group, flag::VISIBLE, 0)?,
+                    5 => state.set_group_bits(group, flag::LATE, 0)?,
+                    6 => state.set_group_bits(group, 0, flag::LATE)?,
                     _ => self.unknown(format!("action {action} on a thread group"))?,
                 }
             }
@@ -1400,7 +1443,15 @@ impl Machine {
             Op::Perspective(at) => state.scene.perspective = args.value(at, state)?,
             Op::Section(at) => state.scene.section = args.value(at, state)?,
             Op::Chapter(name) => state.scene.chapter = Some(args.name(name)?.to_owned()),
-            Op::Delay(ticks) => return Ok(Some(Stop::Delay(args.value(ticks, state)?))),
+            // `0x427230` counts thread variable 6 down, which `01-19` may have set.
+            Op::Delay(ticks) => {
+                let ticks = args.value(ticks, state)?;
+                let counter = state.run.load(field::DELAY).unwrap_or(0);
+                let left = if counter <= 0 { ticks & 0x3ff } else { counter - 1 };
+                state.run.vars.insert(field::DELAY, 0);
+                return Ok(Some(Stop::Delay(left)));
+            }
+            Op::System(op) => return self.system(op, &args, scripts),
             Op::Movie(name) => {
                 let name = args.name(name)?.to_owned();
                 self.come_to_front()?;
@@ -1535,6 +1586,7 @@ impl Machine {
         });
         out.number(scene.section);
         out.option(scene.chapter.as_ref(), |out, name| out.text(name));
+        state.native.save(&mut out);
         out.0
     }
 
@@ -1630,6 +1682,7 @@ impl Machine {
             section: input.number()?,
             chapter: input.option(Reader::text)?,
         };
+        let native = Native::load(&mut input)?;
         ensure!(input.0.is_empty(), "KID save has extra data");
         if let Some((talk, _)) = talk {
             run.script.talk(talk.into())?;
@@ -1659,6 +1712,7 @@ impl Machine {
             scene,
             guessed: None,
             pressed: false,
+            native,
         };
         self.pending = None;
         // Endings seen since then stay seen.
@@ -1666,6 +1720,8 @@ impl Machine {
         self.log.clear();
         let scene = &self.state.scene;
         self.events = vec![Event::EffectStop];
+        let replay = self.state.native.replay();
+        self.events.extend(replay.into_iter().map(Event::Surface));
         self.events
             .extend(scene.effects.iter().map(|effect| Event::Effect(*effect)));
         let music = scene.music;
@@ -1772,6 +1828,7 @@ impl Writer {
         self.number(thread.wait);
         self.0
             .extend([u8::from(thread.halted), u8::from(thread.ended)]);
+        self.option(thread.second.as_ref(), Writer::position);
     }
 
     fn position(&mut self, position: &Position) {
@@ -1838,6 +1895,7 @@ impl Reader<'_> {
             wait: self.number()?,
             halted: self.flag()?,
             ended: self.flag()?,
+            second: self.option(Reader::position)?,
         })
     }
 

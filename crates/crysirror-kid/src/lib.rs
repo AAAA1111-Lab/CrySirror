@@ -27,6 +27,7 @@ pub mod prt;
 pub mod r11;
 pub mod resources;
 pub mod scr;
+pub mod surface;
 pub mod t2p;
 pub mod text;
 pub mod tiles;

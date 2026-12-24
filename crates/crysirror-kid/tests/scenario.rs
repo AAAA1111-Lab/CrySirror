@@ -773,6 +773,7 @@ fn profile_tables_are_consistent() {
                     | Op::FlagOn(_)
                     | Op::Mark
                     | Op::Handle
+                    | Op::System(_)
                     | Op::Return
                     | Op::HideBox
                     | Op::ClockVariables(..)
@@ -839,6 +840,7 @@ fn another_game_only_needs_a_profile() {
             voices: "voice.dat",
             sounds: "se.dat",
             music: "bgm.dat",
+            system: "system.dat",
         },
         unconfirmed: &[],
         borrowed: &[],
@@ -1359,8 +1361,8 @@ fn a_thread_with_text_comes_to_the_front() {
         &[0x00, 0x07, 1, 0],
     ]);
     let story = cat(&[
-        // Variable 5 = number 9 of the thread whose number is in its own number 7.
-        &[0xfe, 0x28, 9, 0x85, 0, 0x14, 1, 0x2e, 3, 0x80, 0, 0x04, 5],
+        // Variable 5 = number 9 of the thread whose handle is in its own number 7.
+        &[0xfe, 0x28, 9, 0x85, 0, 0x14, 1, 0x2e, 3],
         &[0x2d, 6, 0x87, 0, 0x89, 0, 0],
         &[0xff, 0, 0],
         &[0x00, 0x00],

@@ -277,6 +277,8 @@ pub struct Player<L> {
     pan: Option<Pan>,
     fade: Option<Fade>,
     running: Vec<Running>,
+    /// Surface changes that the picture has not applied yet.
+    surface_ops: Vec<crate::surface::SurfaceOp>,
     slots: Vec<Option<String>>,
     images: BTreeMap<Asset, Arc<Image>>,
     requests: Vec<Request>,
@@ -382,6 +384,7 @@ impl<L: Library> Player<L> {
             pan: None,
             fade: None,
             running: Vec::new(),
+            surface_ops: Vec::new(),
             slots: Vec::new(),
             images: BTreeMap::new(),
             requests: Vec::new(),
@@ -577,6 +580,10 @@ impl<L: Library> Player<L> {
                 },
                 // Unlocks belong to the original wallpaper menu.
                 Event::Wallpaper(_) => continue,
+                Event::Surface(op) => {
+                    self.surface_ops.push(op);
+                    continue;
+                }
             });
         }
     }
@@ -590,6 +597,7 @@ impl<L: Library> Player<L> {
         let ticks = |now: u64| now * TICKS_PER_SECOND / 1000;
         let passed = ticks(now.max(self.now)) - ticks(self.now);
         self.now = self.now.max(now);
+        self.machine.now = self.now;
         for input in inputs {
             self.input(*input)?;
         }

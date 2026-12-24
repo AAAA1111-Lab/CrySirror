@@ -417,7 +417,9 @@ pub fn listing(script: &Script, profile: &Profile, encoding: Encoding) -> (Strin
                         data.insert(usize::from(*block));
                     }
                     match arg {
-                        Arg::File(file, _) => write!(text, " {:?}", script.file((*file).into())?)?,
+                        Arg::File(file, _) | Arg::NameRef(file) => {
+                            write!(text, " {:?}", script.file((*file).into())?)?
+                        }
                         arg => write!(text, " {arg}")?,
                     }
                 }

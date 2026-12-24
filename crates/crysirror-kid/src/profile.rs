@@ -5,8 +5,9 @@
 /// One instruction: group and operation, operand layout, meaning if known.
 ///
 /// Layout letters: `b` byte, `w` word, `a` expression, `e` event block, `d` data
-/// block, `f` file, `s` string, `l` number of 32 bits, `z` zero byte, digit: raw bytes,
-/// `.`: ends the block.
+/// block, `f` attribute word and file, `n` index in the file name table, `c` selector
+/// byte with an expression after selectors 0 and 2, `s` string, `l` number of 32 bits,
+/// `z` zero byte, digit: raw bytes, `.`: ends the block.
 /// `z` and `.` are not operands. Groups `fe` and `ff` have no operation byte.
 pub type Instruction = (u16, &'static str, Option<Op>);
 
@@ -170,6 +171,68 @@ pub enum Op {
     /// Voice of the next text.
     Voice(usize),
     Wallpaper(usize),
+    /// A routine of the game's program; operands in layout order.
+    System(System),
+}
+
+/// Routines of *Ever17*'s program that scripts call, with the handler each follows.
+/// Operands are in layout order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum System {
+    /// Nothing happens; the operands are read and dropped.
+    Nothing,
+    /// `0x4270e0`: everything starts again from `startup`.
+    Restart,
+    /// `0x427f70`: the game ends.
+    Quit,
+    /// `0x427f90`: the timer starts.
+    TimerStart,
+    /// `0x428020`: milliseconds since the timer started, in variable 7.
+    TimerRead,
+    /// `0x428050`: 1 keeps the ten group words, 0 brings them back.
+    KeepGroups,
+    /// `0x41c5a0`: a data block becomes the second program of the thread (variable 28).
+    SecondProgram,
+    /// `0x41c5d0`: picture (variable 35) and delay counter (variable 6); gives up the tick.
+    PictureWait,
+    /// `0x41c710`: surface, width, height, cell kind, cells.
+    CreateSurface,
+    /// `0x41c7f0`
+    FreeSurface,
+    /// `0x41c820`: surface, `0xRRGGBB`.
+    FillSurface,
+    /// `0x41c870`: surface, cell kind, cells.
+    SurfaceCells,
+    /// `0x41c910`: kind of motion 0 to 6, axes as bits 1 (x) and 2 (y).
+    Motion,
+    /// `0x41cbc0`: variables 95 to 98.
+    MotionSet,
+    /// `0x41cc30`
+    MotionClear,
+    /// `0x41cc60`: whether the thread's picture covers a point, in variable 7.
+    HitPoint,
+    /// `0x41cca0`: whether it touches another thread's, in variable 7.
+    HitThread,
+    /// `0x41ccd0`: the first thread of a group that it touches, in variable 7.
+    HitGroup,
+    /// `0x41cd90`, `0x41cdc0`: the operand or 4 goes to `dword_456f90`.
+    ScreenMode(Option<i32>),
+    /// `0x41cdf0`: from, to.
+    MoveSurface,
+    /// `0x41ce30`: surface, kind, file, cell kind, cells.
+    LoadSurface,
+    /// `0x41cf90`: two waves of surface 67's mask.
+    MaskWaves,
+    /// `0x41cfd0`: surface 67's mask through a ramp from, to.
+    MaskRamp,
+    /// `0x41d020`
+    MaskStep,
+    /// `0x41d070`
+    MaskSweep,
+    /// `0x41d0b0`: the screen is kept in surface 62.
+    KeepScreen,
+    /// `0x41d110`: the delay counter (variable 6); gives up the tick.
+    Wait,
 }
 
 /// The part of an image that fills the screen.
@@ -282,6 +345,8 @@ pub struct Archives {
     pub voices: &'static str,
     pub sounds: &'static str,
     pub music: &'static str,
+    /// Pictures of the program's own screens; archive 3 of [`crate::surface::SurfaceOp::Load`].
+    pub system: &'static str,
 }
 
 #[derive(Debug, PartialEq)]
@@ -337,7 +402,6 @@ const COMMON: &[Instruction] = &[
             target: 2,
         }),
     ),
-    (0x0003, "", None),
     (0x0004, "bad", Some(Op::Load { slot: 1, name: 2 })),
     (0x0005, "a", Some(Op::Delay(0))),
     (0x0006, ".", Some(Op::End)),
@@ -426,13 +490,13 @@ const LAST_SLOT: Slot = Slot::Fixed(4);
 
 const EVER17_INSTRUCTIONS: &[Instruction] = &[
     (0x001a, "", Some(Op::Handle)),
-    // `0x427f70`: sets `dword_455e88` and gives up the tick.
-    (0x0020, "", None),
-    (0x0021, "", None),
+    (0x0003, "", Some(Op::System(System::Restart))),
+    (0x0020, "", Some(Op::System(System::Quit))),
+    (0x0021, "", Some(Op::System(System::TimerStart))),
     // `0x428000`: gives up the rest of the tick.
     (0x0023, "", Some(Op::Yield)),
-    (0x0024, "", None),
-    (0x0025, "b", None),
+    (0x0024, "", Some(Op::System(System::TimerRead))),
+    (0x0025, "b", Some(Op::System(System::KeepGroups))),
     (0x0026, "a", Some(Op::Switch(0))),
     (
         0x0027,
@@ -444,34 +508,38 @@ const EVER17_INSTRUCTIONS: &[Instruction] = &[
     ),
     // `0x4280f0`: sets flag 37.
     (0x0028, "", Some(Op::FlagOn(37))),
-    // Group 01 from Ever17's handler table at `0x44c620`: off-screen surfaces
-    // (`0x42bc70` creates a 32-bit DIB per id) and thread motion parameters.
-    (0x0100, "d", None),
-    (0x0101, "aa", None),
-    (0x0102, "a4nad", None),
-    (0x0103, "aaaad", None),
-    (0x0104, "a", None),
-    (0x0105, "aa", None),
-    (0x0106, "aad", None),
-    (0x0107, "aa", None),
-    (0x0108, "aaaa", None),
-    (0x0109, "", None),
-    (0x010a, "aa", None),
-    (0x010b, "a", None),
-    (0x010c, "a", None),
-    (0x010d, "", None),
-    (0x010e, "", None),
-    (0x010f, "aa", None),
-    (0x0110, "a", None),
-    (0x0111, "", None),
-    (0x0112, "aa", None),
-    (0x0113, "aa4nad", None),
-    (0x0114, "aa", None),
-    (0x0115, "aa", None),
-    (0x0116, "aa", None),
-    (0x0117, "aa", None),
-    (0x0118, "", None),
-    (0x0119, "a", None),
+];
+
+/// *Ever17*'s groups 01 and 10; *Never7* borrows their layouts.
+const EVER17_GROUPS: &[Instruction] = &[
+    // Group 01 from Ever17's handler table at `0x44c620`: off-screen surfaces (`0x42bc70`
+    // creates a 32-bit DIB per id) and thread motion.
+    (0x0100, "d", Some(Op::System(System::SecondProgram))),
+    (0x0101, "aa", Some(Op::System(System::PictureWait))),
+    (0x0102, "a4nad", Some(Op::System(System::Nothing))),
+    (0x0103, "aaaad", Some(Op::System(System::CreateSurface))),
+    (0x0104, "a", Some(Op::System(System::FreeSurface))),
+    (0x0105, "aa", Some(Op::System(System::FillSurface))),
+    (0x0106, "aad", Some(Op::System(System::SurfaceCells))),
+    (0x0107, "aa", Some(Op::System(System::Motion))),
+    (0x0108, "aaaa", Some(Op::System(System::MotionSet))),
+    (0x0109, "", Some(Op::System(System::MotionClear))),
+    (0x010a, "aa", Some(Op::System(System::HitPoint))),
+    (0x010b, "a", Some(Op::System(System::HitThread))),
+    (0x010c, "a", Some(Op::System(System::HitGroup))),
+    (0x010d, "", Some(Op::System(System::Nothing))),
+    (0x010e, "", Some(Op::System(System::Nothing))),
+    (0x010f, "aa", Some(Op::System(System::Nothing))),
+    (0x0110, "a", Some(Op::System(System::ScreenMode(Some(1))))),
+    (0x0111, "", Some(Op::System(System::ScreenMode(Some(4))))),
+    (0x0112, "aa", Some(Op::System(System::MoveSurface))),
+    (0x0113, "aa4nad", Some(Op::System(System::LoadSurface))),
+    (0x0114, "aa", Some(Op::System(System::MaskWaves))),
+    (0x0115, "aa", Some(Op::System(System::MaskRamp))),
+    (0x0116, "aa", Some(Op::System(System::MaskStep))),
+    (0x0117, "aa", Some(Op::System(System::MaskSweep))),
+    (0x0118, "", Some(Op::System(System::KeepScreen))),
+    (0x0119, "a", Some(Op::System(System::Wait))),
     (0x1000, "", None),
     (0x1001, "s.", Some(Op::Script(0))),
     (
@@ -654,8 +722,9 @@ pub static EVER17: Profile = Profile {
         voices: "voice.dat",
         sounds: "se.dat",
         music: "bgm.dat",
+        system: "system.dat",
     },
-    instructions: &[COMMON, EVER17_INSTRUCTIONS],
+    instructions: &[COMMON, EVER17_INSTRUCTIONS, EVER17_GROUPS],
     // Ever17PC.exe's handler tables confirm these (group 00 `0x44dac4`, 80 `0x44db8c`).
     unconfirmed: &[],
     borrowed: &[],
@@ -746,6 +815,7 @@ pub static EVER17: Profile = Profile {
 };
 
 const NEVER7_INSTRUCTIONS: &[Instruction] = &[
+    (0x0003, "", None),
     (0x001a, "", None),
     (0x0020, "", None),
     (0x0021, "", None),
@@ -858,10 +928,11 @@ pub static NEVER7: Profile = Profile {
         voices: "wave.dat",
         sounds: "se.dat",
         music: "bgm.dat",
+        system: "system.dat",
     },
     instructions: &[COMMON, NEVER7_INSTRUCTIONS],
     unconfirmed: &[DESCENT, NEVER7_DESCENT],
-    borrowed: &[EVER17_INSTRUCTIONS.split_at(8).1],
+    borrowed: &[EVER17_GROUPS],
     tokens: &[
         (0x00, TokenKind::Other("")),
         (0x01, TokenKind::NewLine),

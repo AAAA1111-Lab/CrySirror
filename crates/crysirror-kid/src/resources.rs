@@ -7,7 +7,7 @@ use crate::{
     profile::{PROFILES, Profile},
     prt, waf,
 };
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use std::{
     collections::HashMap,
     fs::File,
@@ -133,6 +133,7 @@ pub struct Game {
     voices: Archive,
     sounds: Option<Archive>,
     music: Option<Archive>,
+    system: Option<Archive>,
 }
 
 impl Game {
@@ -156,6 +157,7 @@ impl Game {
         let (characters, voices) = (need(names.characters)?, need(names.voices)?);
         let sounds = Archive::open(&*files, names.sounds)?;
         let music = Archive::open(&*files, names.music)?;
+        let system = Archive::open(&*files, names.system)?;
         Ok(Self {
             profile,
             scripts,
@@ -164,6 +166,7 @@ impl Game {
             voices,
             sounds,
             music,
+            system,
             files,
         })
     }
@@ -182,6 +185,23 @@ impl Game {
     fn image(&self, archive: &Archive, name: &str) -> Result<prt::Image> {
         let data = archive.read(&*self.files, &format!("{name}.cps"))?;
         prt::decode(&cps::unpack(&data)?).with_context(|| name.to_owned())
+    }
+
+    /// A picture by the program's archive number: 0 `chara`, 1 `bg`, 3 `system`.
+    /// Names may end in `.cps`; `0x42c060` also reads `.bmp`, which no script names.
+    pub fn picture(&self, archive: i32, name: &str) -> Result<prt::Image> {
+        let lower = name.to_ascii_lowercase();
+        let name = match lower.rsplit_once('.') {
+            None => name,
+            Some((stem, "cps")) => &name[..stem.len()],
+            Some((_, extension)) => bail!("KID picture {name}: .{extension} is not read"),
+        };
+        match archive {
+            0 => self.character(name),
+            1 => self.background(name),
+            3 => self.image(self.system.as_ref().context("system.dat is missing")?, name),
+            _ => bail!("KID archive {archive} has no pictures"),
+        }
     }
 
     pub fn background(&self, name: &str) -> Result<prt::Image> {
@@ -257,5 +277,10 @@ impl Game {
 impl Scripts for Game {
     fn script(&self, name: &str) -> Result<Vec<u8>> {
         self.scripts.read(&*self.files, &format!("{name}.scr"))
+    }
+
+    fn picture_size(&self, archive: i32, name: &str) -> Result<[u32; 2]> {
+        let image = self.picture(archive, name)?;
+        Ok([image.width, image.height])
     }
 }

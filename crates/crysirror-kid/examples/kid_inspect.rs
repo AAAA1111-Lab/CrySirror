@@ -10,7 +10,7 @@
 use anyhow::{Context, Result, ensure};
 use crysirror_kid::{
     adx, afs, bip, code, cps, lnd, lnk, lzss,
-    machine::{Machine, Scripts, Stop},
+    machine::{Event, Machine, Scripts, Stop},
     profile::{EVER17, NEVER7, Profile},
     prt, r11,
     resources::{Folder, Game},
@@ -157,7 +157,14 @@ fn inspect(
 fn run_startup(machine: &mut Machine, game: &Game) -> Result<()> {
     let mut wait = 0;
     let mut last = None;
+    let mut surface_ops = 0;
     for tick in 0..600 {
+        machine.now = tick * 1000 / 60;
+        surface_ops += machine
+            .take_events()
+            .iter()
+            .filter(|event| matches!(event, Event::Surface(_)))
+            .count();
         if machine.tick(game)? {
             wait = 0;
         }
@@ -173,12 +180,19 @@ fn run_startup(machine: &mut Machine, game: &Game) -> Result<()> {
             match &stop {
                 Stop::Delay(ticks) => wait = *ticks,
                 Stop::Choice => machine.choose(0)?,
-                Stop::End => return Ok(()),
+                Stop::End => break,
                 Stop::Budget => wait = 1,
                 _ => {}
             }
             last = Some(stop);
         }
+    }
+    println!("surface changes: {surface_ops}");
+    for (id, surface) in machine.surfaces() {
+        println!("  surface {id}: {}x{} {:?}", surface.width, surface.height, surface.cells);
+    }
+    for sprite in machine.sprites(false) {
+        println!("  sprite {sprite:?}");
     }
     Ok(())
 }
