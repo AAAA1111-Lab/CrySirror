@@ -42,7 +42,7 @@ fn screen(e: &Engine) -> (f32, f32) {
 fn put_fields(vm: &mut Runtime, out: &Value, values: &[(&str, i32)]) -> R<()> {
     for &(name, value) in values {
         let (r, field) = field_ref(vm, out, name)?;
-        vm.write_byref(&ManagedByRef::StructField { parent: Box::new(r), field }, Value::I32(value))?;
+        vm.write_byref(&ManagedByRef::StructField { parent: Box::new(r), field: field.into() }, Value::I32(value))?;
     }
     Ok(())
 }

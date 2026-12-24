@@ -78,7 +78,7 @@ pub(crate) struct Particles {
     emit_params_reported: bool,
     values: HashMap<(i32, String), (Value, Vec<RootedObject>, Option<u64>)>,
     /// Bumped by every script-assigned module value.
-    values_revision: u64,
+    pub(super) values_revision: u64,
     /// TriggerSubEmitter was reported.
     reported: bool,
     /// Legacy particle emitters by component.
@@ -86,7 +86,7 @@ pub(crate) struct Particles {
 }
 
 impl Engine {
-    fn particles(&self) -> R<std::sync::MutexGuard<'_, Particles>> {
+    pub(super) fn particles(&self) -> R<std::sync::MutexGuard<'_, Particles>> {
         self.particles.try_lock().map_err(|_| host("reentrant particle lock"))
     }
 }

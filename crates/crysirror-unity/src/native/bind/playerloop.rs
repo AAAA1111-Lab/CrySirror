@@ -163,7 +163,7 @@ fn native_step(e: &Engine, vm: &mut Runtime, phase: &str, system: &str) -> R<()>
             lifecycle::run_starts(e, vm)?;
             lifecycle::broadcast(e, vm, "FixedUpdate")
         }
-        ("FixedUpdate", "PhysicsFixedUpdate") => super::physics::body::fixed(e, vm).and_then(|_| super::physics2d::fixed(e)),
+        ("FixedUpdate", "PhysicsFixedUpdate") => super::physics::body::fixed(e, vm).and_then(|_| super::physics2d::fixed(e, vm)),
         ("FixedUpdate", "DirectorFixedUpdate") => super::animation::fixed_frame(e, vm),
         ("FixedUpdate", "ScriptRunDelayedFixedFrameRate") => lifecycle::run_coroutines(e, vm, lifecycle::CoroutinePhase::Fixed),
         ("Update", "ScriptRunBehaviourUpdate") => {

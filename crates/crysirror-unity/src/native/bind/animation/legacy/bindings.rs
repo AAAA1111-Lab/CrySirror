@@ -330,7 +330,9 @@ pub(in super::super) fn install(vm: &mut Runtime, e: &Shared) {
     ] {
         // Only replace native entries: the ordinary Stop/Rewind wrappers in
         // older assemblies forward to INTERNAL_CALL_* in managed IL.
-        if !declared_extern(vm, e, ANIM, name, usize::from(named) + usize::from(static_call)) {
+        // From 2023 the generated wrappers are bound themselves.
+        let generated = crate::native::bind::generated_wrappers::applies(&e.unity_version) && matches!(name, "Stop" | "Rewind" | "StopNamed" | "RewindNamed");
+        if !generated && !declared_extern(vm, e, ANIM, name, usize::from(named) + usize::from(static_call)) {
             continue;
         }
         on(

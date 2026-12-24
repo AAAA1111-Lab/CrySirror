@@ -321,6 +321,16 @@ pub(crate) fn message(
     ty: &TypeHandle,
     name: &str,
 ) -> Result<Option<MethodHandle>> {
+    declared(vm, ty, name, 0)
+}
+
+/// Like [`message`] for events whose handler may declare one parameter; a
+/// class declaring both forms receives the event through that one.
+pub(crate) fn event_message(vm: &mut Runtime, ty: &TypeHandle, name: &str) -> Result<Option<MethodHandle>> {
+    declared(vm, ty, name, 1)
+}
+
+fn declared(vm: &mut Runtime, ty: &TypeHandle, name: &str, max_params: usize) -> Result<Option<MethodHandle>> {
     let mut current = ty.clone();
     let mut seen = HashSet::new();
     while !current.is_builtin() {
@@ -330,17 +340,22 @@ pub(crate) fn message(
         );
         let assembly = vm.assembly(current.assembly)?;
         let definition = assembly.type_def(current.token)?;
+        let mut found: Option<(usize, u32)> = None;
         for &token in &definition.methods {
             let method = assembly.method(token)?;
             if method.name == name
                 && method.signature.has_this
                 && method.signature.generic_arity == 0
-                && method.signature.params.is_empty()
+                && method.signature.params.len() <= max_params
+                && found.is_none_or(|(n, _)| method.signature.params.len() > n)
             {
-                let mut handle = MethodHandle::new(current.assembly, token);
-                handle.type_args = (current.generic_args.clone()).into();
-                return Ok(Some(handle));
+                found = Some((method.signature.params.len(), token));
             }
+        }
+        if let Some((_, token)) = found {
+            let mut handle = MethodHandle::new(current.assembly, token);
+            handle.type_args = (current.generic_args.clone()).into();
+            return Ok(Some(handle));
         }
         if name == ".ctor" {
             break;
@@ -753,7 +768,7 @@ impl SceneScripts {
                     }
                     let v = scene_field(vm, &field, &mut r, &objects)
                         .with_context(|| format!("field {field_name}"))?;
-                    vm.write_byref(&ManagedByRef::Field { object: obj, field }, v)?;
+                    vm.write_byref(&ManagedByRef::Field { object: obj, field: field.into() }, v)?;
                 }
                 ensure!(
                     r.remaining() == 0,

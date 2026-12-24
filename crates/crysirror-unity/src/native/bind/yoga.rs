@@ -214,6 +214,15 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         let c = config_of(&a[0])?;
         Ok(Some(node_ptr(tree(|t| t.new_node(c))?)))
     });
+    on(vm, e, N, &["YGNodeSetConfig"], 2, true, |_, _, a| {
+        let (n, c) = (node_of(&a[0])?, config_of(&a[1])?);
+        tree(|t| t.set_config(n, c))?;
+        Ok(None)
+    });
+    on(vm, e, N, &["YGConfigGetPointScaleFactor"], 1, true, |_, _, a| {
+        let c = config_of(&a[0])?;
+        Ok(Some(Value::F32(tree(|t| Ok(t.config(c)?.point_scale_factor))?)))
+    });
     on(vm, e, N, &["YGNodeFreeInternal"], 1, true, |_, _, a| {
         let n = node_of(&a[0])?;
         with(|s| {
@@ -458,6 +467,10 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     on(vm, e, N, &["YGNodeLayoutGetMargin"], 2, true, |_, _, a| {
         let (n, edge) = (node_of(&a[0])?, edge(&a[1])?);
         Ok(Some(Value::F32(tree(|t| t.layout_margin(n, edge))?)))
+    });
+    on(vm, e, N, &["YGNodeLayoutGetBorder"], 2, true, |_, _, a| {
+        let (n, edge) = (node_of(&a[0])?, edge(&a[1])?);
+        Ok(Some(Value::F32(tree(|t| t.layout_border(n, edge))?)))
     });
     on(vm, e, N, &["YGNodeLayoutGetPadding"], 2, true, |_, _, a| {
         let (n, edge) = (node_of(&a[0])?, edge(&a[1])?);

@@ -33,6 +33,9 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
             },
         )
     });
+    // Bundles are opened from the downloaded bytes when they are asked for.
+    on(vm, e, BUNDLE, &["get_autoLoadAssetBundle"], 0, false, |_, _, _| Ok(boolean(true)));
+    on(vm, e, BUNDLE, &["set_autoLoadAssetBundle"], 1, false, |_, _, _| Ok(None));
     on(vm, e, BUNDLE, &["get_assetBundle"], 0, false, |e, vm, a| {
         let id = ptr(vm, &a[0])?;
         let s = state(e)?;
@@ -76,14 +79,48 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
             },
         )
     });
+    on(vm, e, RAW, &["Create"], 3, true, |e, vm, a| {
+        let len = usize::try_from(a[2].as_i32()?).map_err(|_| host("negative upload length"))?;
+        let payload = if len == 0 { Vec::new() } else { vm.read_native(a[1].as_native_int()? as usize, len)? };
+        make(e, Handler { bytes: payload.into(), upload: true, ..Default::default() })
+    });
+    // The bytes stay in native storage until the handler is released.
+    on(vm, e, DOWNLOAD, &["InternalGetByteArray"], 2, true, |e, vm, a| {
+        let id = if a[0].is_null() { 0 } else { ptr(vm, &a[0])? };
+        let (data, old) = match state(e)?.handlers.get_mut(&id) {
+            Some(h) => (h.bytes.clone(), h.image.take()),
+            None => Default::default(),
+        };
+        if let Some(at) = old {
+            vm.release_domain_storage(at)?;
+        }
+        crate::native::math::put(vm, &a[1], Value::I32(i32::try_from(data.len()).map_err(|_| host("download size"))?))?;
+        if data.is_empty() {
+            return Ok(Some(Value::NativeInt(0)));
+        }
+        let at = vm.allocate_domain_storage(data.len(), 16)?;
+        vm.write_native(at, &data)?;
+        if let Some(h) = state(e)?.handlers.get_mut(&id) {
+            h.image = Some(at);
+        }
+        Ok(Some(Value::NativeInt(at as isize)))
+    });
+    on(vm, e, DOWNLOAD, &["GetErrorMsg"], 0, false, |e, vm, _| e.string(vm, ""));
     for ty in [UPLOAD, DOWNLOAD] {
-        on(vm, e, ty, &["Release"], 0, false, |e, vm, a| {
+        on(vm, e, ty, &["Release", "ReleaseFromScripting"], 0, false, |e, vm, a| {
             let id = ptr(vm, &a[0])?;
-            let mut s = state(e)?;
-            if let Some(h) = s.handlers.get_mut(&id) {
-                h.released = true
+            let image = {
+                let mut s = state(e)?;
+                let image = s.handlers.get_mut(&id).and_then(|h| {
+                    h.released = true;
+                    h.image.take()
+                });
+                s.prune_handlers();
+                image
+            };
+            if let Some(at) = image {
+                vm.release_domain_storage(at)?;
             }
-            s.prune_handlers();
             Ok(None)
         });
     }
@@ -355,7 +392,7 @@ pub(super) fn install_kinds(vm: &mut Runtime, e: &Shared) {
 
     const CERT: &str = "UnityEngine.Networking.CertificateHandler";
     on(vm, e, CERT, &["Create"], 1, true, |e, _, _| make(e, Handler { sink: Sink::Certificate, ..Default::default() }));
-    on(vm, e, CERT, &["Release"], 0, false, |e, vm, a| {
+    on(vm, e, CERT, &["Release", "ReleaseFromScripting"], 0, false, |e, vm, a| {
         let id = ptr(vm, &a[0])?;
         let mut s = state(e)?;
         if let Some(h) = s.handlers.get_mut(&id) {

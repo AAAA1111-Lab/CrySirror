@@ -205,6 +205,15 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
             Ok(Some(Value::I32(i.map_or(-1, |i| i as i32))))
         },
     );
+    on(vm, e, NAV, &["GetAreaNames"], 0, true, |e, vm, _| {
+        let names: Vec<String> = data(e)?.areas.iter().map(|(name, _)| name.clone()).filter(|n| !n.is_empty()).collect();
+        let ty = vm.builtin("System.String");
+        let mut values = Vec::with_capacity(names.len());
+        for name in &names {
+            values.push(e.string(vm, name)?.unwrap_or(Value::Null));
+        }
+        Ok(Some(Value::Object(vm.new_array(ty, values)?)))
+    });
     for (owner, static_) in [(NAV, true), (AGENT, false)] {
         on(
             vm,

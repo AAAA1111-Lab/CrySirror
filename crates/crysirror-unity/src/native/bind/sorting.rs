@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: MPL-2.0
 //! SortingGroup hierarchy. The outer group competes as a single object;
 //! renderer-local sort keys only break ties inside their common parent.
-use super::{misc_core, on};
+use super::{misc_core, on, props};
 use crate::native::{
     Engine, R, Shared,
     world::{Kind, World},
 };
 use crysirror_dotnet::clr::{Runtime, Value};
-use glam::Mat4;
+use glam::{Mat4, Vec3};
 const CLASS: i32 = 210;
 const INVALID: i32 = 0xfffff;
 const SG: &str = "UnityEngine.Rendering.SortingGroup";
@@ -37,6 +37,11 @@ fn index(w: &World, id: i32) -> i32 {
         .position(|i| i == id)
         .map_or(INVALID, |n| n as i32)
 }
+/// The group whose id is `index`, as `Renderer.sortingGroupID` reports it.
+pub(super) fn group_at(w: &World, index: i32) -> Option<i32> {
+    let index = usize::try_from(index).ok()?;
+    w.component_ids(CLASS).iter().copied().filter(|&i| enabled(w, i)).nth(index)
+}
 fn chain(w: &World, mut tr: Option<i32>) -> R<Vec<(i32, i32)>> {
     let mut path = Vec::new();
     if w.component_ids(CLASS).is_empty() {
@@ -46,13 +51,46 @@ fn chain(w: &World, mut tr: Option<i32>) -> R<Vec<(i32, i32)>> {
         let node = w.tr(t)?;
         if let Some(&id) = w.go(node.go)?.components.iter().find(|&&i| enabled(w, i)) {
             path.push((id, t));
+            // Since 2022.1 a group can ignore the groups above it.
+            if matches!(&w.obj(id)?.kind, Kind::Component(c) if c.fields.bool("m_SortAtRoot").unwrap_or(false)) {
+                break;
+            }
         }
         tr = node.parent;
     }
     path.reverse();
     Ok(path)
 }
-pub(crate) fn path(e: &Engine, w: &World, tr: i32, view: Mat4, mut local: Key) -> R<Vec<Key>> {
+/// Transparency sort distance of a camera: larger values draw first.
+pub(crate) struct Depth {
+    view: Mat4,
+    axis: Option<Vec3>,
+}
+
+impl Depth {
+    /// The camera's own sort settings, or the project's when it has none.
+    pub(crate) fn of(e: &Engine, camera: &crate::managed::Fields, view: Mat4) -> R<Self> {
+        const CUSTOM_AXIS: i32 = 3;
+        let mode = |f: &crate::managed::Fields, name: &str| props::num(props::field(f, name)).unwrap_or(0.0) as i32;
+        let axis = |f: &crate::managed::Fields, name: &str| {
+            props::floats(props::field(f, name), 3).map_or(Vec3::Z, |v| Vec3::new(v[0], v[1], v[2]))
+        };
+        let axis = match mode(camera, "crysirror.transparencySortMode") {
+            CUSTOM_AXIS => Some(axis(camera, "crysirror.transparencySortAxis")),
+            0 => {
+                let settings = super::auto::static_fields(e, "UnityEngine.Rendering.GraphicsSettings")?.0;
+                (mode(&settings, "m_TransparencySortMode") == CUSTOM_AXIS).then(|| axis(&settings, "m_TransparencySortAxis"))
+            }
+            _ => None,
+        };
+        Ok(Self { view, axis })
+    }
+    pub(crate) fn at(&self, position: Vec3) -> f32 {
+        self.axis.map_or_else(|| -self.view.transform_point3(position).z, |axis| axis.dot(position))
+    }
+}
+
+pub(crate) fn path(e: &Engine, w: &World, tr: i32, depth: &Depth, mut local: Key) -> R<Vec<Key>> {
     let mut keys = Vec::new();
     for (id, t) in chain(w, Some(tr))? {
         let Kind::Component(c) = &w.obj(id)?.kind else {
@@ -60,7 +98,7 @@ pub(crate) fn path(e: &Engine, w: &World, tr: i32, view: Mat4, mut local: Key) -
         };
         let (layer, order) = misc_core::sorting_key(e, &c.fields);
         let depth = if keys.is_empty() {
-            -view.transform_point3(w.world_position(t)?).z
+            depth.at(w.world_position(t)?)
         } else {
             0.
         };
@@ -82,7 +120,7 @@ pub(super) fn refresh(e: &Engine) -> R<()> {
         };
         if !matches!(
             o.class,
-            23 | 96 | 120 | 137 | 199 | 212 | super::sprite_shape::CLASS
+            23 | 96 | 120 | 137 | 199 | 212 | super::sprite_shape::CLASS | super::tilemap::CLASS_RENDERER
         ) {
             continue;
         }

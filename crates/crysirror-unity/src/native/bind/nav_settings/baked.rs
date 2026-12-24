@@ -784,6 +784,21 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
     on(vm, e, NAV, &["IsValidLinkHandle"], 1, true, |e, _, a| {
         Ok(Some(Value::I32(i32::from(data(e)?.baked.links.contains_key(&a[0].as_i32()?)))))
     });
+    // From 2023 links are switched and queried through their handle. No
+    // agent reserves a link, so none is occupied.
+    on(vm, e, NAV, &["SetOffMeshConnectionActive"], 2, true, |e, _, a| {
+        let active = crate::native::math::bool_arg(&a[1])?;
+        let mut settings = data(e)?;
+        let changed = settings.baked.links.get_mut(&a[0].as_i32()?).is_some_and(|l| std::mem::replace(&mut l.active, active) != active);
+        if changed {
+            settings.agent_runtime.invalidate(None);
+        }
+        Ok(None)
+    });
+    on(vm, e, NAV, &["IsOffMeshConnectionActive"], 1, true, |e, _, a| {
+        Ok(Some(Value::I32(i32::from(data(e)?.baked.links.get(&a[0].as_i32()?).is_some_and(|l| l.active)))))
+    });
+    on(vm, e, NAV, &["IsOffMeshConnectionOccupied"], 1, true, |_, _, _| Ok(Some(Value::I32(0))));
     on(vm, e, NAV, &["InternalSetLinkOwner"], 2, true, |e, _, a| {
         let mut settings = data(e)?;
         let Some(link) = settings.baked.links.get_mut(&a[0].as_i32()?) else { return Ok(Some(Value::I32(0))) };
@@ -828,7 +843,7 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
         }
     }
     for is_static in [true, false] {
-        on(vm, e, "UnityEngine.AI.OffMeshLinkData", &["GetOffMeshLinkInternal"], 1, is_static, move |e, _, a| {
+        on(vm, e, "UnityEngine.AI.OffMeshLinkData", &["GetOffMeshLinkInternal", "GetLinkOwnerInternal"], 1, is_static, move |e, _, a| {
             let id = a[usize::from(!is_static)].as_i32()?;
             let w = e.world()?;
             Ok(Some(w.wrapper_opt(w.objects.contains_key(&id).then_some(id))))

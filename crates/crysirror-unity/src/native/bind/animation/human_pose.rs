@@ -317,7 +317,7 @@ fn build(e: &Engine, vm: &mut Runtime, a: &[Value], human: bool) -> R<Option<Val
 pub(super) fn install(vm: &mut Runtime, e: &Shared) {
     lifetime2017::install(vm, e);
     builder2017::install(vm, e);
-    on(vm, e, POSE, &["Internal_Create"], 2, true, |e, _, a| {
+    on(vm, e, POSE, &["Internal_Create", "Internal_CreateFromRoot"], 2, true, |e, _, a| {
         let (id, root) = {
             let w = e.world()?;
             (w.id(&a[0])?, w.id(&a[1])?)

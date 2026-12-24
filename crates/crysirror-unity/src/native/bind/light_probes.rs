@@ -372,6 +372,48 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         }
         Ok(None)
     });
+    // `LightProbesQuery` (2022.2+): the same samples through plain memory,
+    // with the enclosing cell carried between calls.
+    const QUERY: &str = "UnityEngine.LightProbesQuery";
+    on(vm, e, QUERY, &["Create"], 0, true, |_, _, _| Ok(Some(Value::NativeInt(1))));
+    on(vm, e, QUERY, &["Destroy"], 1, true, |_, _, _| Ok(None));
+    on(vm, e, QUERY, &["CalculateInterpolatedLightAndOcclusionProbe_Injected"], 5, true, |e, vm, a| {
+        let p = e.layouts.vec3(vm, &a[1])?;
+        let pr = current_probes(e, vm)?;
+        let start = crate::native::math::deref(vm, &a[2])?.as_i32()?;
+        if !pr.tets.is_empty() {
+            put(vm, &a[2], Value::I32(locate(&pr, p, start).0))?;
+        }
+        let (sh, occlusion) = interpolate(e, &pr, p, None)?;
+        let v = e.layouts.make(vm, SH, &sh)?;
+        put(vm, &a[3], v)?;
+        let v = e.layouts.make(vm, "UnityEngine.Vector4", &occlusion)?;
+        put(vm, &a[4], v)?;
+        Ok(None)
+    });
+    on(vm, e, QUERY, &["CalculateInterpolatedLightAndOcclusionProbes"], 6, true, |e, vm, a| {
+        let n = usize::try_from(a[5].as_i32()?).map_err(|_| host("negative light probe count"))?;
+        let address = |v: &Value| v.as_native_int().map(|p| p as usize);
+        let (positions, cells) = (vm.read_native(address(&a[1])?, n * 12)?, vm.read_native(address(&a[2])?, n * 4)?);
+        let pr = current_probes(e, vm)?;
+        let (mut found, mut light, mut shade) = (Vec::new(), Vec::new(), Vec::new());
+        for (p, cell) in positions.chunks_exact(12).zip(cells.chunks_exact(4)) {
+            let f = |i: usize| f32::from_le_bytes(p[i * 4..i * 4 + 4].try_into().unwrap());
+            let p = Vec3::new(f(0), f(1), f(2));
+            let start = i32::from_le_bytes(cell.try_into().unwrap());
+            let cell = if pr.tets.is_empty() { start } else { locate(&pr, p, start).0 };
+            let (sh, occlusion) = interpolate(e, &pr, p, None)?;
+            found.extend(cell.to_le_bytes());
+            light.extend(sh.iter().flat_map(|v| v.to_le_bytes()));
+            shade.extend(occlusion.iter().flat_map(|v| v.to_le_bytes()));
+        }
+        for (at, bytes) in [(&a[2], found), (&a[3], light), (&a[4], shade)] {
+            if n != 0 {
+                vm.write_native(address(at)?, &bytes)?;
+            }
+        }
+        Ok(None)
+    });
     on(vm, e, LP, &["GetCount"], 0, true, |e, vm, _| Ok(Some(Value::I32(current_probes(e, vm)?.positions.len() as i32))));
     // A renderer without lightmaps may use probes; lightmapped renderers
     // only in the player's mixed-lighting configurations, not modelled here.
@@ -385,6 +427,11 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     // Baked tetrahedralization is used as loaded; there is no additive
     // probe set to merge.
     on(vm, e, LP, &["Tetrahedralize", "TetrahedralizeAsync"], 0, true, |_, _, _| Ok(None));
+    // Probes of every loaded scene are the ones the lightmap settings name.
+    on(vm, e, LP, &["GetInstantiatedLightProbesForScene", "GetSharedLightProbesForScene"], 1, true, |e, vm, _| {
+        let id = current(e, vm)?;
+        Ok(Some(e.world()?.wrapper_opt(id)))
+    });
     on(vm, e, LP, &["get_positions"], 0, false, |e, vm, a| {
         let id = e.world()?.id(&a[0])?;
         let pr = probes(e, id)?;

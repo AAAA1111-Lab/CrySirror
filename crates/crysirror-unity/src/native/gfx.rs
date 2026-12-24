@@ -139,6 +139,8 @@ pub(crate) struct MaterialData {
     pub legacy_material55_transient: Option<Box<LegacyMaterial55Transient>>,
     pub keywords: Vec<String>,
     pub render_queue: i32,
+    pub instancing: bool,
+    pub double_sided_gi: bool,
 }
 
 /// Decoded pixels of a texture, top-down RGBA8, and its upload.
@@ -161,6 +163,8 @@ pub(crate) struct CanvasRendererState {
     pub color: [f32; 4],
     pub alpha: f32,
     pub clip: Option<[f32; 4]>,
+    /// Feather width inside the clip rectangle.
+    pub clip_softness: [f32; 2],
     pub cull: bool,
     pub is_mask: bool,
     pub has_pop: bool,
@@ -177,6 +181,7 @@ impl Default for CanvasRendererState {
             color: [1.0; 4],
             alpha: 1.0,
             clip: None,
+            clip_softness: [0.0; 2],
             cull: false,
             is_mask: false,
             has_pop: false,
@@ -200,6 +205,9 @@ pub(crate) struct Gfx {
     pub sprites: super::bind::sprite_data::Storage,
     pub shapes: HashMap<i32,std::sync::Arc<super::bind::sprite_shape::Shape>>,
     pub shape_buffers: HashMap<i32, super::bind::sprite_shape::Buffers>,
+    pub tilemaps: super::bind::tilemap::State,
+    /// `NativeLeakDetectionMode` set by the game.
+    pub leak_detection: Option<i32>,
     pub registered_atlases: Vec<i32>,
     pub splash: super::bind::splash::Splash,
     pub srp: super::bind::srp::Pipeline,
@@ -213,6 +221,8 @@ pub(crate) struct Gfx {
     pub plugin_mesh_views: HashMap<(i32, Option<i32>), (u64, usize)>,
     pub plugin_events: Vec<(crysirror_dotnet::clr::heap::RootedObject, i32)>,
     pub mesh_buffers: HashMap<i32, super::bind::mesh::Buffers>,
+    /// `Mesh.MeshData` storage by its guest handle.
+    pub staged_meshes: HashMap<usize, super::bind::mesh::Staged>,
     pub meshes: HashMap<i32, std::sync::Arc<MeshData>>,
     pub materials: HashMap<i32, std::sync::Arc<MaterialData>>,
     pub textures: HashMap<i32, Pixels>,
@@ -259,6 +269,11 @@ pub(crate) struct Gfx {
     pub(crate) legacy55_shader_projected_array: HashMap<String, usize>,
     pub(crate) legacy55_shader_extra_arrays: [HashMap<String, Vec<f32>>; 3],
     pub global_keywords: Vec<String>,
+    /// `Shader.maximumChunksOverride`; 0 keeps every chunk loaded.
+    pub shader_chunks_override: i32,
+    pub keyword_names: super::bind::shader_keywords::Globals,
+    /// Keywords enabled on ComputeShader objects.
+    pub compute_keywords: HashMap<i32, Vec<String>>,
     pub local_keywords_2019: HashMap<i32, std::sync::Arc<Vec<String>>>,
     pub keyword_registry_2019: super::bind::shader_variants::keywords2019::Registry,
     pub next_revision: u64,
@@ -454,6 +469,8 @@ impl Gfx {
 /// Initial material state from a serialized Material (`m_SavedProperties`).
 pub(crate) fn material_from_fields(f: &Fields, resolve: &mut dyn FnMut(crate::PPtr) -> Option<i32>) -> MaterialData {
     let mut m = MaterialData { render_queue: f.int("m_CustomRenderQueue").unwrap_or(-1) as i32, ..MaterialData::default() };
+    m.instancing = f.bool("m_EnableInstancingVariants").unwrap_or(false);
+    m.double_sided_gi = f.bool("m_DoubleSidedGI").unwrap_or(false);
     if let Some(p) = f.pptr("m_Shader") {
         m.shader = resolve(p);
     }

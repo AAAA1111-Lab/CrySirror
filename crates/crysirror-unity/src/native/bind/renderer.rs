@@ -209,7 +209,7 @@ pub(crate) fn block(e: &Engine, vm: &mut Runtime, this: &Value) -> R<(isize, Mat
     }
 }
 
-fn prop_name(e: &Engine, v: &Value) -> R<String> {
+pub(super) fn prop_name(e: &Engine, v: &Value) -> R<String> {
     Ok(e.gfx()?.property_name(v.as_i32()?))
 }
 
@@ -386,6 +386,18 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
             Ok(None)
         });
     }
+    on(vm, e, "UnityEngine.SpriteRenderer", &["GetSecondaryTextureProperties"], 1, false, |e, vm, a| {
+        let id = e.world()?.id(&a[0])?;
+        let Some(sprite) = props::object_id(e, vm, id, "m_Sprite")? else { return Ok(None) };
+        let textures = material::secondary(e, vm, sprite)?;
+        let (p, mut data) = block(e, vm, &a[1])?;
+        for (name, texture) in textures {
+            let texture = e.world()?.try_id(&texture);
+            data.textures.insert(name, TexEnv { texture, scale: Vec2::ONE, offset: Vec2::ZERO });
+        }
+        e.native_set(p, NativeValue::Block(data))?;
+        Ok(None)
+    });
     on(vm, e, RE, &["HasPropertyBlock"], 0, false, |e, _, a| {
         let id = e.world()?.id(&a[0])?;
         Ok(Some(Value::I32(i32::from(e.gfx()?.property_blocks.keys().any(|(r, _)| *r == id)))))
@@ -881,6 +893,26 @@ pub(crate) struct BoundsOverrides {
     world: Option<BoundsPair>,
 }
 
+pub(crate) fn local_bounds(e: &Engine, vm: &mut Runtime, renderer: i32) -> R<BoundsPair> {
+    let own = e.gfx()?.renderer_bounds.get(&renderer).and_then(|b| b.local);
+    own.map_or_else(|| default_local_bounds(e, vm, renderer), Ok)
+}
+
+/// Set or, with `None`, reset one override.
+pub(crate) fn override_bounds(e: &Engine, renderer: i32, world: bool, bounds: Option<BoundsPair>) -> R<()> {
+    let mut gfx = e.gfx()?;
+    let state = gfx.renderer_bounds.entry(renderer).or_default();
+    *(if world { &mut state.world } else { &mut state.local }) = bounds;
+    if state.world.is_none() && state.local.is_none() {
+        gfx.renderer_bounds.remove(&renderer);
+    }
+    Ok(())
+}
+
+pub(crate) fn store_block(e: &Engine, handle: isize, data: MaterialData) -> R<()> {
+    e.native_set(handle, NativeValue::Block(data))
+}
+
 /// World override wins; local override still follows the transform.
 pub(crate) fn world_bounds_override(e: &Engine, renderer: i32) -> R<Option<BoundsPair>> {
     let f = e.gfx()?.renderer_bounds.get(&renderer).copied().unwrap_or_default();
@@ -891,8 +923,6 @@ pub(crate) fn world_bounds_override(e: &Engine, renderer: i32) -> R<Option<Bound
 }
 
 pub(crate) fn world_bounds(e: &Engine, vm: &mut Runtime, renderer: i32) -> R<BoundsPair> {
-    // Older Win64 bindings are unchanged: the map is only populated by the
-    // independently verified modern native entrypoints.
     if let Some(bounds) = world_bounds_override(e, renderer)? {
         return Ok(bounds);
     }
@@ -922,6 +952,8 @@ fn default_local_bounds(e: &Engine, vm: &mut Runtime, renderer: i32) -> R<Bounds
     };
     Ok(if class == 212 {
         sprite_renderer_local_bounds(e, vm, renderer)?.unwrap_or((Vec3::ZERO, Vec3::ZERO))
+    } else if class == super::tilemap::CLASS_RENDERER {
+        super::tilemap::present::local_bounds(e, vm, renderer)?.unwrap_or((Vec3::ZERO, Vec3::ZERO))
     } else if let Some(m) = renderer_mesh(e, vm, renderer)? {
         mesh::mesh(e, m)?.bounds
     } else if let Some(tm) = text_mesh {

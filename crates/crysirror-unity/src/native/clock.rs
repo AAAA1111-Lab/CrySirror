@@ -51,7 +51,7 @@ impl Clock {
         Ok(clock)
     }
 
-    pub(super) fn advance_frame(&mut self, elapsed_ms: u64, realtime_ms: u64) {
+    pub(crate) fn advance_frame(&mut self, elapsed_ms: u64, realtime_ms: u64) {
         self.realtime = realtime_ms as f64 / 1000.0;
         self.frame += 1;
         self.unscaled_delta = if self.capture_delta > 0.0 {

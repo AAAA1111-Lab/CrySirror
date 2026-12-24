@@ -33,6 +33,15 @@ fn struct_type(vm: &Runtime, value: &Value) -> R<TypeHandle> {
     }
 }
 
+fn has_field(vm: &mut Runtime, ty: &TypeHandle, name: &str) -> R<bool> {
+    for f in vm.instance_fields(ty)? {
+        if vm.assembly(f.assembly)?.field(f.token)?.name == name {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Byte offset of instance field `name` in the native image of `ty`.
 fn offset(vm: &mut Runtime, ty: &TypeHandle, name: &str) -> R<usize> {
     for f in vm.instance_fields(ty)? {
@@ -175,6 +184,8 @@ fn culling_parameters(e: &Engine, vm: &mut Runtime, a: &[Value]) -> R<Option<Val
             ("m_StereoProjectionMatrix", matrix(e, vm, proj)?),
             ("m_maximumVisibleLights", Value::I32(-1)),
         ];
+        // Unity 6 dropped the leading flag; LODParameters carries it.
+        let fields = &fields[usize::from(e.since(6000, 0))..];
         // Win64 2019.1/2 omit the trailing maximumVisibleLights field.
         let count = if pulls_cameras(&e.unity_version) { fields.len() } else { fields.len() - 1 };
         named(e, vm, PARAMS, &fields[..count])
@@ -229,6 +240,7 @@ fn cull(e: &Engine, vm: &mut Runtime, a: &[Value]) -> R<Option<Value>> {
     let (light_rows, probe_rows, objects) = gather(e, vm, &planes, vp, layers, flags)?;
 
     let light_ty = e.managed_type(vm, "UnityEngine.Rendering.VisibleLight")?;
+    let id_field = if vm.instance_fields(&light_ty)?.iter().any(|f| vm.assembly(f.assembly).and_then(|a| a.field(f.token)).is_ok_and(|d| d.name == "m_EntityId")) { "m_EntityId" } else { "m_InstanceId" };
     let mut lights = Vec::new();
     for row in &light_rows {
         let value = {
@@ -239,7 +251,7 @@ fn cull(e: &Engine, vm: &mut Runtime, a: &[Value]) -> R<Option<Value>> {
                 ("m_LocalToWorldMatrix", matrix(e, vm, row.light.matrix)?),
                 ("m_Range", Value::F32(row.light.range)),
                 ("m_SpotAngle", Value::F32(row.light.angle)),
-                ("m_InstanceId", Value::I32(row.id)),
+                (id_field, Value::I32(row.id)),
                 ("m_Flags", Value::I32(light_flags(vp, &row.light))),
             ];
             named(e, vm, "UnityEngine.Rendering.VisibleLight", &fields)
@@ -261,7 +273,7 @@ fn cull(e: &Engine, vm: &mut Runtime, a: &[Value]) -> R<Option<Value>> {
                 ("m_BlendDistance", Value::F32(row.blend)),
                 ("m_Importance", Value::I32(row.probe.importance)),
                 ("m_BoxProjection", Value::I32(row.box_projection as i32)),
-                ("m_InstanceId", Value::I32(row.id)),
+                (id_field, Value::I32(row.id)),
                 ("m_TextureId", Value::I32(row.texture)),
             ];
             named(e, vm, "UnityEngine.Rendering.VisibleReflectionProbe", &fields)
@@ -304,13 +316,17 @@ fn with_cull<T>(e: &Engine, a: &[Value], f: impl FnOnce(&Cull) -> T) -> R<T> {
 fn write_split(e: &Engine, vm: &mut Runtime, out: &Value, view: Mat4, proj: Mat4, sphere: Vec4) -> R<()> {
     let ty = e.managed_type(vm, SPLIT)?;
     let value = {
-        let fields = [
+        let mut fields = vec![
             ("m_CullingPlaneCount", Value::I32(6)),
             ("m_CullingSphere", vector(e, vm, sphere)?),
-            ("m_ShadowCascadeBlendCullingFactor", Value::F32(1.)),
         ];
-        let count = if e.unity_version.starts_with("2019.1.") { 2 } else { 3 };
-        named(e, vm, SPLIT, &fields[..count])
+        if has_field(vm, &ty, "m_ShadowCascadeBlendCullingFactor")? {
+            fields.push(("m_ShadowCascadeBlendCullingFactor", Value::F32(1.)));
+        }
+        if has_field(vm, &ty, "m_CullingMatrix")? {
+            fields.push(("m_CullingMatrix", matrix(e, vm, proj * view)?));
+        }
+        named(e, vm, SPLIT, &fields)
     }?;
     let mut image = vm.native_value_image(&ty, &value)?;
     let at = offset(vm, &ty, "m_CullingPlanes")?;
@@ -322,10 +338,10 @@ fn write_split(e: &Engine, vm: &mut Runtime, out: &Value, view: Mat4, proj: Mat4
     put(vm, out, value)
 }
 
-fn render_target(vm: &Runtime, rti: &Value) -> R<Option<i32>> {
+fn render_target(vm: &mut Runtime, rti: &Value) -> R<Option<i32>> {
     // BuiltinRenderTextureType: RenderTexture -2, None 0, CameraTarget 2.
     match member(vm, rti, "m_Type")?.as_i32()? {
-        -2 => Ok(Some(member(vm, rti, "m_InstanceID")?.as_i32()?)),
+        -2 => crate::native::bind::entity_ids::field(vm, rti, &["m_InstanceID", "m_EntityId"]).map(Some),
         0 | 2 => Ok(None),
         t => Err(host(format!("SRP attachment target type {t} is not a render texture"))),
     }
@@ -343,7 +359,194 @@ fn queue_raw(e: &Engine, ctx: &Value, command: Queued2019) -> R<Option<Value>> {
     Ok(None)
 }
 
+/// The context, cull and settings of DrawRenderers and CreateRendererList:
+/// `(ctx, cull, drawing, filtering, types, blocks, count)` up to 2020.1,
+/// then with `tagName, isPassTagName` before the tag values.
+fn draw_request(e: &Engine, vm: &mut Runtime, a: &[Value]) -> R<DrawRequest> {
+    context::valid_2019(e, vm, &a[0])?;
+    let drawing = deref(vm, &a[2])?;
+    let filtering = deref(vm, &a[3])?;
+    let sort = member(vm, &drawing, "m_SortingSettings")?;
+    let range = member(vm, &filtering, "m_RenderQueueRange")?;
+    let named_tag = a.len() >= 9;
+    let at = if named_tag { 6 } else { 4 };
+    let (types, blocks, count) = (a[at].as_native_int()?, a[at + 1].as_native_int()?, a[at + 2].as_i32()?);
+    let mut states = BTreeMap::new();
+    if count > 0 && blocks != 0 {
+        let ty = e.managed_type(vm, "UnityEngine.Rendering.RenderStateBlock")?;
+        let size = native_size(vm, &ty)?;
+        let types = if types == 0 { vec![0; count as usize] } else { read_i32s(vm, types, count)? };
+        for (i, key) in types.into_iter().enumerate() {
+            let bytes = vm.read_native(blocks as usize + i * size, size)?;
+            let block = vm.native_value_from_image(&ty, &bytes)?;
+            // The first matching block applies.
+            let state = context::state(vm, &block)?;
+            states.entry(key).or_insert(state);
+        }
+    }
+    let keyed = if named_tag {
+        let tag = deref(vm, &a[4])?;
+        let id = member(vm, &tag, "m_Id")?.as_i32()?;
+        let name = if id == 0 { "RENDERTYPE".to_owned() } else { material::render_type_tag(id)?.to_ascii_uppercase() };
+        RenderTypeKey::Named(name, bool_arg(&a[5])?)
+    } else {
+        RenderTypeKey::Tag
+    };
+    let ty = struct_type(vm, &drawing)?;
+    if has_field(vm, &ty, "m_OverrideShaderID")? && crate::native::bind::entity_ids::field(vm, &drawing, &["m_OverrideShaderID"])? != 0 {
+        return Err(host("SRP override shaders are not supported"));
+    }
+    let request = DrawRequest {
+        handle: a[1].as_native_int()?,
+        flags: member(vm, &sort, "m_Criteria")?.as_i32()?,
+        origin: e.layouts.vec3(vm, &member(vm, &sort, "m_CameraPosition")?)?,
+        queues: (
+            member(vm, &range, "m_LowerBound")?.as_i32()?,
+            member(vm, &range, "m_UpperBound")?.as_i32()?,
+        ),
+        layers: member(vm, &filtering, "m_LayerMask")?.as_i32()?,
+        render_mask: member(vm, &filtering, "m_RenderingLayerMask")?.as_i32()?,
+        override_id: crate::native::bind::entity_ids::field(vm, &drawing, &["m_OverrideMaterialInstanceId", "m_OverrideMaterialEntityId"])?,
+        states,
+        keyed,
+    };
+    e.gfx()?.srp.get(request.handle)?;
+    Ok(request)
+}
+
+fn shadow_request(e: &Engine, vm: &mut Runtime, settings: &Value) -> R<(isize, usize)> {
+    let ty = e.managed_type(vm, "UnityEngine.Rendering.ShadowDrawingSettings")?;
+    let settings = vm.native_typed_read(settings.as_native_int()? as usize, &ty)?;
+    let results = member(vm, &settings, "m_CullingResults")?;
+    let key = member(vm, &results, "ptr")?.as_native_int()?;
+    let light = member(vm, &settings, "m_LightIndex")?.as_i32()?;
+    e.gfx()?.srp.get(key)?;
+    Ok((key, light.max(0) as usize))
+}
+
+/// What a `RendererList` (2021.2) draws when a command buffer replays it.
+#[derive(Clone)]
+pub(super) enum RendererList {
+    Draw(DrawRequest),
+    Shadows(isize, usize),
+    Skybox(i32),
+}
+
+fn new_list(e: &Engine, vm: &mut Runtime, out: &Value, list: RendererList) -> R<Option<Value>> {
+    let kind = matches!(list, RendererList::Shadows(..));
+    let (index, frame) = {
+        let mut g = e.gfx()?;
+        g.srp.lists.push(list);
+        (g.srp.lists.len() as i32 - 1, g.srp.epoch)
+    };
+    let ty = struct_type(vm, out)?;
+    let mut fields = vec![("context", Value::NativeInt(frame)), ("index", Value::I32(index)), ("frame", Value::I32(frame as i32))];
+    if has_field(vm, &ty, "type")? {
+        fields.push(("type", Value::I32(i32::from(kind))));
+    }
+    put_fields(vm, out, &fields)?;
+    Ok(None)
+}
+
+/// The live list of a handle; `None` for a null or expired one.
+fn list(e: &Engine, vm: &mut Runtime, handle: &Value) -> R<Option<RendererList>> {
+    let handle = deref(vm, handle)?;
+    let epoch = member(vm, &handle, "context")?.as_native_int()?;
+    let index = member(vm, &handle, "index")?.as_i32()?;
+    let g = e.gfx()?;
+    if epoch == 0 || epoch != g.srp.epoch || !g.srp.running {
+        return Ok(None);
+    }
+    Ok(usize::try_from(index).ok().and_then(|i| g.srp.lists.get(i)).cloned())
+}
+
+pub(crate) fn capture_list(e: &Engine, vm: &mut Runtime, handle: &Value) -> R<Queued2019> {
+    Ok(match list(e, vm, handle)?.ok_or_else(|| host("invalid or expired RendererList"))? {
+        RendererList::Draw(request) => Queued2019::Draw(request),
+        RendererList::Shadows(key, light) => Queued2019::Shadows(key, light),
+        RendererList::Skybox(cam) => Queued2019::Skybox(cam),
+    })
+}
+
+fn renderer_lists(vm: &mut Runtime, e: &Shared) {
+    on(vm, e, CTX, &["CreateRendererList_Internal_Injected"], 10, true, |e, vm, a| {
+        let request = draw_request(e, vm, &a[..9])?;
+        new_list(e, vm, &a[9], RendererList::Draw(request))
+    });
+    on(vm, e, CTX, &["CreateShadowRendererList_Internal_Injected"], 3, true, |e, vm, a| {
+        context::valid_2019(e, vm, &a[0])?;
+        let (key, light) = shadow_request(e, vm, &a[1])?;
+        new_list(e, vm, &a[2], RendererList::Shadows(key, light))
+    });
+    on(vm, e, CTX, &["CreateSkyboxRendererList_Internal_Injected"], 8, true, |e, vm, a| {
+        context::valid_2019(e, vm, &a[0])?;
+        let cam = context::camera_id(e, &a[1])?;
+        new_list(e, vm, &a[7], RendererList::Skybox(cam))
+    });
+    on(vm, e, CTX, &["PrepareRendererListsAsync_Internal_Injected"], 2, true, |_, _, _| Ok(None));
+    // Invalid -2, empty 0, populated 1.
+    on(vm, e, CTX, &["QueryRendererListStatus_Internal_Injected"], 2, true, |e, vm, a| {
+        Ok(Some(Value::I32(match list(e, vm, &a[1])? {
+            None => -2,
+            Some(RendererList::Draw(r)) => i32::from(e.gfx()?.srp.get(r.handle)?.objects.iter().any(|o| r.selects(o))),
+            Some(RendererList::Shadows(key, light)) => i32::from(e.gfx()?.srp.get(key)?.caster_bounds(light).is_some()),
+            Some(RendererList::Skybox(_)) => 1,
+        })))
+    });
+    for ty in ["UnityEngine.Rendering.RendererList", "UnityEngine.Rendering.RendererUtils.RendererList"] {
+        on(vm, e, ty, &["get_isValid_Injected"], 1, true, |e, vm, a| Ok(boolean(list(e, vm, &a[0])?.is_some())));
+    }
+}
+
+/// Context calls of 2020.1 and later with no 2019 counterpart.
+fn install_2020(vm: &mut Runtime, e: &Shared) {
+    renderer_lists(vm, e);
+    // (context, loop or list): the list is always the last operand; from
+    // 6000.5 the call is an instance method of the context.
+    for (name, arity, is_static) in [("GetCameras_Internal_Injected", 3, true), ("GetCameras_Internal_Injected", 2, true), ("GetCameras_Internal", 1, false)] {
+        on(vm, e, CTX, &[name], arity, is_static, |e, vm, a| {
+            context::valid_2019(e, vm, &a[0])?;
+            let cameras = {
+                let g = e.gfx()?;
+                let world = e.world()?;
+                g.srp.cameras_2019.iter().map(|&id| world.wrapper(id)).collect::<R<Vec<_>>>()?
+            };
+            let list = a.last().ok_or_else(|| host("camera list"))?;
+            vm.list_assign(list.as_object()?, cameras)?;
+            Ok(None)
+        });
+    }
+    // The player composes overlay canvases itself; wireframe overlays and
+    // geometry for the Scene view exist only in the editor.
+    for name in ["DrawUIOverlay_Internal_Injected", "DrawWireOverlay_Impl_Injected"] {
+        on(vm, e, CTX, &[name], 2, true, |e, vm, a| {
+            context::valid_2019(e, vm, &a[0])?;
+            context::camera_id(e, &a[1])?;
+            Ok(None)
+        });
+    }
+    on(vm, e, CTX, &["EmitGeometryForCamera"], 1, true, |e, _, a| {
+        context::camera_id(e, &a[0])?;
+        Ok(None)
+    });
+    // Passes balance when every begin has its end; nothing executes.
+    on(vm, e, CTX, &["SubmitForRenderPassValidation_Internal_Injected"], 1, true, |e, vm, a| {
+        context::valid_2019(e, vm, &a[0])?;
+        let mut open = false;
+        let mut valid = true;
+        for command in &e.gfx()?.srp.pending_2019 {
+            match command {
+                Queued2019::BeginPass(..) => valid &= !std::mem::replace(&mut open, true),
+                Queued2019::EndPass => valid &= std::mem::replace(&mut open, false),
+                _ => {}
+            }
+        }
+        Ok(boolean(valid && !open))
+    });
+}
+
 pub(super) fn install(vm: &mut Runtime, e: &Shared) {
+    install_2020(vm, e);
     on(
         vm,
         e,
@@ -402,7 +605,7 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
         vm,
         e,
         RESULTS,
-        &["FillLightAndReflectionProbeIndices"],
+        &["FillLightAndReflectionProbeIndices", "FillLightAndReflectionProbeIndicesGraphicsBuffer"],
         2,
         true,
         |e, vm, a| {
@@ -445,66 +648,38 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
         let vp = v.projection * v.world_to_camera;
         let ortho = v.projection.w_axis.w == 1.;
         let position = e.layouts.new_vec3(vm, v.world_to_camera.inverse().w_axis.truncate())?;
-        let fields = [
+        let mut fields = vec![
             ("m_WorldToCameraMatrix", matrix(e, vm, v.world_to_camera)?),
             ("m_CameraPosition", position),
             ("m_CustomAxis", e.layouts.new_vec3(vm, Vec3::Z)?),
             ("m_DistanceMetric", Value::I32(ortho as i32)),
-            ("m_PreviousVPMatrix", matrix(e, vm, vp)?),
-            ("m_NonJitteredVPMatrix", matrix(e, vm, vp)?),
         ];
+        let ty = struct_type(vm, &a[1])?;
+        for name in ["m_PreviousVPMatrix", "m_NonJitteredVPMatrix"] {
+            if has_field(vm, &ty, name)? {
+                fields.push((name, matrix(e, vm, vp)?));
+            }
+        }
         put_fields(vm, &a[1], &fields)?;
         Ok(None)
     });
-    on(vm, e, CTX, &["DrawRenderers_Internal_Injected"], 7, true, |e, vm, a| {
-        let drawing = deref(vm, &a[2])?;
-        let filtering = deref(vm, &a[3])?;
-        let sort = member(vm, &drawing, "m_SortingSettings")?;
-        let range = member(vm, &filtering, "m_RenderQueueRange")?;
-        let count = a[6].as_i32()?;
-        let mut states = BTreeMap::new();
-        if count > 0 {
-            let ty = e.managed_type(vm, "UnityEngine.Rendering.RenderStateBlock")?;
-            let size = native_size(vm, &ty)?;
-            let types = if a[4].as_native_int()? == 0 {
-                vec![0; count as usize]
-            } else {
-                read_i32s(vm, a[4].as_native_int()?, count)?
-            };
-            let base = a[5].as_native_int()? as usize;
-            for (i, key) in types.into_iter().enumerate() {
-                let bytes = vm.read_native(base + i * size, size)?;
-                let block = vm.native_value_from_image(&ty, &bytes)?;
-                states.insert(key, context::state(vm, &block)?);
-            }
-        }
-        let request = DrawRequest {
-            handle: a[1].as_native_int()?,
-            flags: member(vm, &sort, "m_Criteria")?.as_i32()?,
-            origin: e.layouts.vec3(vm, &member(vm, &sort, "m_CameraPosition")?)?,
-            queues: (
-                member(vm, &range, "m_LowerBound")?.as_i32()?,
-                member(vm, &range, "m_UpperBound")?.as_i32()?,
-            ),
-            layers: member(vm, &filtering, "m_LayerMask")?.as_i32()?,
-            render_mask: member(vm, &filtering, "m_RenderingLayerMask")?.as_i32()?,
-            override_id: member(vm, &drawing, "m_OverrideMaterialInstanceId")?.as_i32()?,
-            states,
-            keyed: RenderTypeKey::Tag,
-        };
-        e.gfx()?.srp.get(request.handle)?;
-        queue(e, vm, &a[0], Queued2019::Draw(request))
-    });
+    for arity in [7, 9] {
+        on(vm, e, CTX, &["DrawRenderers_Internal_Injected"], arity, true, |e, vm, a| {
+            let request = draw_request(e, vm, a)?;
+            queue(e, vm, &a[0], Queued2019::Draw(request))
+        });
+    }
     on(vm, e, CTX, &["DrawShadows_Internal_Injected"], 2, true, |e, vm, a| {
-        let ty = e.managed_type(vm, "UnityEngine.Rendering.ShadowDrawingSettings")?;
-        let settings = vm.native_typed_read(a[1].as_native_int()? as usize, &ty)?;
-        let results = member(vm, &settings, "m_CullingResults")?;
-        let key = member(vm, &results, "ptr")?.as_native_int()?;
-        let light = member(vm, &settings, "m_LightIndex")?.as_i32()?;
-        e.gfx()?.srp.get(key)?;
-        queue(e, vm, &a[0], Queued2019::Shadows(key, light.max(0) as usize))
+        let (key, light) = shadow_request(e, vm, &a[1])?;
+        queue(e, vm, &a[0], Queued2019::Shadows(key, light))
     });
-    on(vm, e, CTX, &["BeginRenderPass_Internal"], 7, true, |e, vm, a| {
+    // 2022.2 inserted the volume depth after the height.
+    for deep in [0usize, 1] {
+    on(vm, e, CTX, &["BeginRenderPass_Internal"], 7 + deep, true, move |e, vm, a| {
+        let mut a = a.to_vec();
+        if deep == 1 && a.remove(3).as_i32()? > 1 {
+            return Err(host("layered SRP render passes need array render targets"));
+        }
         let ty = e.managed_type(vm, "UnityEngine.Rendering.AttachmentDescriptor")?;
         let size = native_size(vm, &ty)?;
         let count = a[5].as_i32()?;
@@ -528,11 +703,16 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
         let size = [a[1].as_i32()?, a[2].as_i32()?, a[3].as_i32()?];
         queue_raw(e, &a[0], Queued2019::BeginPass(size, attachments, depth))
     });
-    on(vm, e, CTX, &["BeginSubPass_Internal"], 6, true, |e, vm, a| {
+    }
+    // 2020.2 added a separate read-only flag for stencil, which the CPU
+    // targets do not hold.
+    for arity in [6, 7] {
+    on(vm, e, CTX, &["BeginSubPass_Internal"], arity, true, |e, vm, a| {
         let colors = read_i32s(vm, a[1].as_native_int()?, a[2].as_i32()?)?;
         let inputs = read_i32s(vm, a[3].as_native_int()?, a[4].as_i32()?)?;
         queue_raw(e, &a[0], Queued2019::SubPass(colors, inputs, bool_arg(&a[5])?))
     });
+    }
     on(vm, e, CTX, &["EndSubPass_Internal"], 1, true, |e, _, a| {
         queue_raw(e, &a[0], Queued2019::EndSubPass)
     });

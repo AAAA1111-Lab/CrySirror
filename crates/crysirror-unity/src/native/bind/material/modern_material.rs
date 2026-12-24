@@ -316,6 +316,7 @@ mod tests {
                 sub_shaders: Vec::new(),
                 texture_defaults: Default::default(),
                 dependencies: Vec::new(),
+                keywords: Vec::new(),
             }
             .into(),
         );
@@ -470,6 +471,7 @@ mod tests {
                 }],
                 properties: Vec::new(),
                 dependencies: Vec::new(),
+                keywords: Vec::new(),
             };
             e.gfx()?.parsed_shaders.insert(id, info.into());
             Ok(v)

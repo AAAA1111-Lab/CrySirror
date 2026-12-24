@@ -295,6 +295,8 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         ("overridePixelPerfect", "m_OverridePixelPerfect", P::Bool(false)),
         ("overrideSorting", "m_OverrideSorting", P::Bool(false)),
         ("targetDisplay", "m_TargetDisplay", P::Int(0)),
+        ("vertexColorAlwaysGammaSpace", "m_VertexColorAlwaysGammaSpace", P::Bool(false)),
+        ("updateRectTransformForStandalone", "m_UpdateRectTransformForStandalone", P::Int(0)),
         ("normalizedSortingGridSize", "m_SortingBucketNormalizedSize", P::Float(0.1)),
         ("sortingGridNormalizedSize", "m_SortingBucketNormalizedSize", P::Float(0.1)),
         ("additionalShaderChannels", "m_AdditionalShaderChannelsFlag", P::Int(0)),
@@ -320,6 +322,12 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         let root = canvases_above(&w, w.owner(id)?).last().copied().unwrap_or(id);
         Ok(Some(Value::I32(e.gfx()?.canvas_render_order.get(&root).copied().unwrap_or(-1))))
     });
+    on(vm, e, CV, &["UpdateCanvasRectTransform"], 1, false, |e, vm, _| {
+        drive_root_canvases(e, vm)?;
+        Ok(None)
+    });
+    // Runtime UI Toolkit panels draw in their own pass, not between canvases.
+    on(vm, e, CV, &["SetExternalCanvasEnabled"], 1, true, |_, _, _| Ok(None));
     super::misc_core::bind_sorting(vm, e, CV);
     on(vm, e, CV, &["get_cachedSortingLayerValue"], 0, false, |e, _, a| {
         let id = e.world()?.id(&a[0])?;
@@ -337,6 +345,15 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         Ok(None)
     });
     on(vm, e, CV, &["GetDefaultCanvasMaterial", "GetDefaultCanvasTextMaterial", "GetETC1SupportedCanvasMaterial"], 0, true, |e, vm, _| default_material(e, vm).map(Some));
+
+    // Driven properties only steer editor serialization and undo.
+    const DRIVEN: &str = "UnityEngine.DrivenPropertyManager";
+    for (names, arity) in [
+        (&["RegisterPropertyPartial", "TryRegisterPropertyPartial", "UnregisterPropertyPartial"][..], 3usize),
+        (&["UnregisterProperties"], 1),
+    ] {
+        on(vm, e, DRIVEN, names, arity, true, |_, _, _| Ok(None));
+    }
 
     const CR: &str = "UnityEngine.CanvasRenderer";
     canvas_renderer_native::install(vm, e);
@@ -491,6 +508,18 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         update(e, id, |s| s.clip = Some(r))?;
         Ok(None)
     };
+    on(vm, e, CR, &["get_clippingSoftness_Injected"], 1, false, |e, vm, a| {
+        let id = e.world()?.id(&a[0])?;
+        let softness = renderer(e, id)?.clip_softness;
+        e.layouts.put_vec2(vm, &a[1], softness.into())?;
+        Ok(None)
+    });
+    on(vm, e, CR, &["set_clippingSoftness_Injected"], 1, false, |e, vm, a| {
+        let id = e.world()?.id(&a[0])?;
+        let softness = e.layouts.vec2(vm, &a[1])?;
+        update(e, id, |r| r.clip_softness = softness.to_array())?;
+        Ok(None)
+    });
     on(vm, e, CR, &["EnableRectClipping_Injected"], 1, false, move |e, vm, a| clip(e, vm, &a[0], &a[1]));
     on(vm, e, CR, &["INTERNAL_CALL_EnableRectClipping"], 2, true, move |e, vm, a| clip(e, vm, &a[0], &a[1]));
     on(vm, e, CR, &["DisableRectClipping"], 0, false, |e, _, a| {
@@ -544,13 +573,16 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     // 2019.4 CanvasRenderer writes a new 0..vertexCount stream from slot zero,
     // replacing any old indices even when the input has no vertices.
     on(vm, e, CR, &["SplitIndicesStreamsInternal"], 2, true, |_, vm, a| {
-        let (_, count) = vm.list_backing(a[0].as_object()?)?;
+        let count = match &a[0] {
+            Value::Object(list) => vm.list_backing(*list)?.1,
+            span => super::renamed6000::elements(vm, span)?.len(),
+        };
         let count = i32::try_from(count).map_err(|_| host("UI vertex count exceeds Int32"))?;
         vm.list_assign(a[1].as_object()?, (0..count).map(Value::I32).collect())?;
         Ok(None)
     });
     on(vm, e, CR, &["SplitUIVertexStreamsInternal"], 9, true, |e, vm, a| {
-        let verts = vm.list_values(a[0].as_object()?)?;
+        let verts = super::renamed6000::elements(vm, &a[0])?;
         let mut lists: [Vec<Value>; 8] = Default::default();
         for v in &verts {
             for (name, val) in uivertex(e, vm, v)? {
@@ -578,14 +610,9 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     on(vm, e, CR, &["CreateUIVertexStreamInternal"], 10, true, |e, vm, a| {
         let mut lists: [Vec<Value>; 8] = Default::default();
         for (i, list) in lists.iter_mut().enumerate() {
-            if let Value::Object(l) = &a[i + 1] {
-                *list = vm.list_values(*l)?;
-            }
+            *list = super::renamed6000::elements(vm, &a[i + 1])?;
         }
-        let indices: Vec<usize> = match &a[9] {
-            Value::Object(l) => vm.list_values(*l)?.iter().map(|v| v.as_i32().unwrap_or(0).max(0) as usize).collect(),
-            _ => Vec::new(),
-        };
+        let indices: Vec<usize> = super::renamed6000::elements(vm, &a[9])?.iter().map(|v| v.as_i32().unwrap_or(0).max(0) as usize).collect();
         let layout = e.layouts.get(vm, "UnityEngine.UIVertex")?;
         let template = vm.default_value(&layout.ty)?;
         let names: Vec<String> = layout.fields.iter().map(|f| vm.assembly(f.assembly).and_then(|a| a.field(f.token)).map(|d| d.name.clone()).unwrap_or_default()).collect();

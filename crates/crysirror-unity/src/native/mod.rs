@@ -80,10 +80,15 @@ pub(crate) struct Engine {
     pub nav_settings: Mutex<bind::nav_settings::Settings>,
     pub captures: Mutex<bind::capture::Captures>,
     pub probes: Mutex<bind::probes::Probes>,
+    pub(crate) late_settings: bind::late_misc::State,
+    /// Zeroed native blocks behind the profiler marker handles.
+    pub(crate) marker_blocks: Mutex<Vec<usize>>,
     pub font_engine: Mutex<bind::font_engine::FontEngineState>,
     pub services: Mutex<bind::runtime_services::Services>,
     pub device_settings: Mutex<bind::device_settings::DeviceSettings>,
     pub uir: Mutex<bind::uir::Uir>,
+    /// Scripts whose `destroyCancellationToken` exists.
+    pub cancellation: Mutex<std::collections::HashSet<i32>>,
     pub dsp: Mutex<bind::dsp::Dsp>,
     pub legacy_peer: Mutex<Option<bind::legacy_network::peer::State>>,
     pub devices: Mutex<bind::devices::Devices>,
@@ -124,6 +129,7 @@ pub(crate) struct Engine {
     pub wrappers: Mutex<bind::generated_wrappers::Plans>,
     pub compute_buffers: Mutex<std::collections::BTreeMap<isize, bind::compute::Buffer>>,
     pub readbacks: Mutex<bind::readback::Requests>,
+    pub(crate) tasks: Mutex<bind::tasks::Tasks>,
     pub command_buffers: Mutex<bind::commandbuffer::Buffers>,
     pub animators: Mutex<bind::animation::Animators>,
     pub particles: Mutex<bind::particles::Particles>,
@@ -133,12 +139,20 @@ pub(crate) struct Engine {
     pub layers: Vec<String>,
     /// Sorting layers in order: (name, unique id).
     pub sorting_layers: Vec<(String, u32)>,
+    /// Rendering layer names by bit (Unity 6).
+    pub rendering_layers: Vec<String>,
+    /// Global settings registered per render pipeline type.
+    pub pipeline_settings: Mutex<HashMap<String, i32>>,
     pub build_scenes: Vec<String>,
     pub data_dir: String,
     pub unity_version: String,
     pub build_target: Option<i32>,
     pub physics_2d: Mutex<Option<bind::physics2d::Sim>>,
 }
+
+const BUILTIN_TAGS: [(u32, &str); 7] = [
+    (0, "Untagged"), (1, "Respawn"), (2, "Finish"), (3, "EditorOnly"), (5, "MainCamera"), (6, "Player"), (7, "GameController"),
+];
 
 impl Engine {
     pub fn world(&self) -> R<MutexGuard<'_, World>> {
@@ -162,6 +176,16 @@ impl Engine {
             t.0 += 1;
         }
         TempScope(self)
+    }
+    /// The number the tag manager gives a tag: fixed ones, then the
+    /// project's own from 20000.
+    pub(crate) fn tag_index(&self, name: &str) -> Option<u32> {
+        BUILTIN_TAGS.iter().find(|t| t.1 == name).map(|t| t.0)
+            .or_else(|| self.tags.iter().position(|t| t == name).map(|i| 20000 + i as u32))
+    }
+    pub(crate) fn tag_by_index(&self, index: u32) -> Option<String> {
+        BUILTIN_TAGS.iter().find(|t| t.0 == index).map(|t| t.1.to_owned())
+            .or_else(|| self.tags.get(index.checked_sub(20000)? as usize).cloned())
     }
     pub fn files(&self) -> R<MutexGuard<'_, assets::Files>> {
         lock(&self.files, "files")
@@ -189,6 +213,9 @@ impl Engine {
     }
 
     pub(crate) fn managed_type_if_loaded(&self, vm: &Runtime, name: &str) -> R<Option<TypeHandle>> {
+        // Metadata names nested types with a plus sign.
+        let plus = name.contains('/').then(|| name.replace('/', "+"));
+        let name = plus.as_deref().unwrap_or(name);
         if let Some(t) = self.types.lock().map_err(|_| host("type lock"))?.get(name) {
             return Ok(Some(t.clone()));
         }
@@ -211,6 +238,12 @@ impl Engine {
 
     /// A parameterless instance message (Awake, Start, …) on the most
     /// derived declaring type.
+    /// Whether this player's release is `major.minor` or later.
+    pub(crate) fn since(&self, major: u32, minor: u32) -> bool {
+        let mut parts = self.unity_version.split('.').map_while(|p| p.parse::<u32>().ok());
+        (parts.next().unwrap_or(0), parts.next().unwrap_or(0)) >= (major, minor)
+    }
+
     pub fn message(&self, vm: &mut Runtime, ty: &TypeHandle, name: &str) -> R<Option<MethodHandle>> {
         let key = (ty.clone(), name.to_owned());
         if let Some(m) = self.messages.lock().map_err(|_| host("message lock"))?.get(&key) {

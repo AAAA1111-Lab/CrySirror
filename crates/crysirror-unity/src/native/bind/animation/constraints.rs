@@ -54,7 +54,10 @@ fn sources(e: &Engine, vm: &mut Runtime, id: i32) -> R<Vec<(i32, f32)>> {
         let tr = match props::field(&s, "sourceTransform") {
             Some(managed::Value::PPtr(p)) if p.file_id == props::INSTANCE_FILE => Some(p.path_id as i32),
             Some(managed::Value::PPtr(p)) if p.path_id != 0 => match file {
-                Some(file) => e.world()?.try_id(&crate::native::loader::load_pptr(e, vm, file, *p)?),
+                Some(file) => {
+                    let source = crate::native::loader::load_pptr(e, vm, file, *p)?;
+                    e.world()?.try_id(&source)
+                }
                 None => None,
             },
             _ => None,

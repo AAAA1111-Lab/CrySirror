@@ -15,7 +15,7 @@ pub(crate) struct Instance {
     pub block: Option<Arc<MaterialData>>,
 }
 
-fn per_instance(block: &Option<Arc<MaterialData>>, i: usize) -> Option<Arc<MaterialData>> {
+pub(super) fn per_instance(block: &Option<Arc<MaterialData>>, i: usize) -> Option<Arc<MaterialData>> {
     let base = block.as_ref()?;
     if base.legacy_block_arrays.is_empty() {
         return Some(base.clone());

@@ -22,7 +22,7 @@ mod modern_vertex_upload;
 mod upload;
 pub(crate) use buffers::{VertexImage, vertex_image};
 mod static_batch;
-pub(crate) use buffers::Buffers;
+pub(crate) use buffers::{Buffers, Staged};
 mod skin_channels;
 mod legacy3;
 mod public_api;
@@ -373,7 +373,7 @@ fn combine(e: &Engine, vm: &mut Runtime, a: &[Value]) -> R<Option<Value>> {
     for item in items {
         // Through 4.0 the struct holds the Mesh itself.
         let source = match super::physics::member(vm, &item, "m_MeshInstanceID") {
-            Ok(id) => id.as_i32()?,
+            Ok(id) => super::entity_ids::decode(vm, &id)?,
             Err(_) => {
                 let held = super::physics::member(vm, &item, "m_Mesh")?;
                 e.world()?.try_id(&held).unwrap_or(0)
@@ -493,6 +493,11 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
             let size = a[5].as_i32()?.max(0) as usize;
             let start = if arity >= 7 { a[6].as_i32()?.max(0) as usize } else { 0 };
             let count = if arity >= 7 { a[7].as_i32()?.max(0) as usize } else { size };
+            // From 6000.5 the values arrive as the bytes of their array.
+            if matches!(a[4], Value::Struct(_)) {
+                let bytes = vm.span_image(&a[4])?;
+                return buffers::write_channel(e, id, [ch, a[2].as_i32()?, a[3].as_i32()?], &bytes, start, count).map(|()| None);
+            }
             set_channel(e, vm, id, ch, &a[4], count, start)?;
             Ok(None)
         });
@@ -567,7 +572,13 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
                 (&a[4], a[5].as_i32()?.max(0) as usize, a[6].as_i32()?, a[8].as_i32()?)
             };
             let recalculate = bool_arg(&a[if arity == 6 {5} else {7}])?;
-            let indices = if array.is_null() { Vec::new() } else { ints(vm, array, start, size.max(0) as usize)? };
+            let indices = if matches!(array, Value::Struct(_)) {
+                let elem = if a[3].as_i32()? == 0 { 2 } else { 4 };
+                let bytes = vm.span_image(array)?;
+                let from = start * elem;
+                let part = bytes.get(from..from + size.max(0) as usize * elem).ok_or_else(|| host("mesh index span range"))?;
+                buffers::indices_from(part, elem)
+            } else if array.is_null() { Vec::new() } else { ints(vm, array, start, size.max(0) as usize)? };
             update(e, id, |m| {
                 if m.submeshes.len() <= sub {
                     m.submeshes.resize(sub + 1, SubMesh::default());

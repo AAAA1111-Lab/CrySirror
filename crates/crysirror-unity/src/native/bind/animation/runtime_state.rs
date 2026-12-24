@@ -238,10 +238,13 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
     on(vm, e, ANIMATOR, &["IsInIKPass", "CheckIfInIKPassInternal"], 0, false, |_, _, _| Ok(boolean(false)));
 
     // ---- Target matching: no matching runs, so none is active ----
-    on(vm, e, ANIMATOR, &["MatchTarget_Injected"], 6, false, |e, _, _| {
-        e.warn("Animator.MatchTarget: target matching is not evaluated");
-        Ok(None)
-    });
+    // 2021 added the completeMatch flag.
+    for arity in [6, 7] {
+        on(vm, e, ANIMATOR, &["MatchTarget_Injected"], arity, false, |e, _, _| {
+            e.warn("Animator.MatchTarget: target matching is not evaluated");
+            Ok(None)
+        });
+    }
     on(vm, e, ANIMATOR, &["InterruptMatchTarget"], 1, false, |_, _, _| Ok(None));
     on(vm, e, ANIMATOR, &["get_isMatchingTarget"], 0, false, |_, _, _| Ok(boolean(false)));
 
@@ -595,6 +598,9 @@ fn install_more(vm: &mut Runtime, e: &Shared) {
         ("linearVelocityBlending", "m_LinearVelocityBlending", props::P::Bool(false)),
         ("stabilizeFeet", "m_StabilizeFeet", props::P::Bool(false)),
         ("keepAnimatorControllerStateOnDisable", "m_KeepAnimatorControllerStateOnDisable", props::P::Bool(false)),
+        // The 2020.3 name of the setting above, and its companion.
+        ("keepAnimatorStateOnDisable", "m_KeepAnimatorStateOnDisable", props::P::Bool(false)),
+        ("writeDefaultValuesOnDisable", "m_WriteDefaultValuesOnDisable", props::P::Bool(false)),
         ("allowConstantClipSamplingOptimization", "m_AllowConstantClipSamplingOptimization", props::P::Bool(true)),
         ("layersAffectMassCenter", "m_LayersAffectMassCenter", props::P::Bool(false)),
         ("feetPivotActive", "m_FeetPivotActive", props::P::Float(1.0)),

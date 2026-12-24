@@ -289,10 +289,51 @@ fn kks_ui_channels(f: &crate::managed::Fields) -> Option<(&[u8], &[u8], &[u8])> 
     Some((&vertices_bytes[..positions_len], &vertices_bytes[uv_start..uv_end], indices))
 }
 
-// SpriteChannelInfo, SpriteBone and the raw extensions moved out of
-// Experimental together. Both 2019.3 and 2019.4 use VertexAttribute.
-fn u2d_2019(version: &str) -> bool {
-    version.starts_with("2019.3.") || version.starts_with("2019.4.")
+/// SpriteChannelInfo, SpriteBone and the raw extensions moved out of
+/// Experimental together in 2019.3 and use VertexAttribute since.
+pub(super) fn u2d_2019(version: &str) -> bool {
+    let mut parts = version.split('.').map_while(|p| p.parse::<u32>().ok());
+    (parts.next().unwrap_or(0), parts.next().unwrap_or(0)) >= (2019, 3)
+}
+
+/// Channels of a serialized sprite whose vertex and index streams are
+/// self-consistent: its raw vertex buffer, triangle list and bind poses.
+fn cooked(vm: &mut Runtime, f: &crate::managed::Fields) -> R<Option<Channels>> {
+    use crate::managed::Value;
+    // Runtime OverrideGeometry takes precedence over serialized source.
+    if f.get("crysirror:geometry").is_some() {
+        return Ok(None);
+    }
+    let Some(rd) = f.fields("m_RD") else { return Ok(None) };
+    let Some(Value::Bytes(indices)) = rd.get("m_IndexBuffer") else { return Ok(None) };
+    let Ok(Some(raw)) = raw19::Raw::serialized(vm, f) else { return Ok(None) };
+    let vertices = raw.count();
+    if indices.is_empty()
+        || indices.len() % 6 != 0
+        || indices.chunks_exact(2).any(|i| usize::from(u16::from_le_bytes([i[0], i[1]])) >= vertices)
+    {
+        raw.release(vm)?;
+        return Ok(None);
+    }
+    let mut poses = Vec::new();
+    for pose in rd.array("m_Bindpose").unwrap_or_default() {
+        let Value::Struct(m) = pose else { continue };
+        // Matrix4x4 is column-major in memory and named row, column on disk.
+        for (column, row) in (0..4).flat_map(|c| (0..4).map(move |r| (c, r))) {
+            let v = m.float(&format!("e{row}{column}")).unwrap_or(if row == column { 1.0 } else { 0.0 });
+            poses.extend((v as f32).to_le_bytes());
+        }
+    }
+    let indices = indices.clone();
+    let mut channels = Channels::default();
+    let filled = channels.replace_raw(vm, raw).and_then(|()| channels.set(vm, INDEX, &indices)).and_then(|()| {
+        if poses.is_empty() { Ok(()) } else { channels.set(vm, POSE, &poses) }
+    });
+    if let Err(err) = filled {
+        channels.release(vm)?;
+        return Err(err);
+    }
+    Ok(Some(channels))
 }
 fn initial(e: &Engine, vm: &mut Runtime, id: i32) -> R<()> {
     if e.gfx()?.sprites.data.contains_key(&id) {
@@ -315,6 +356,11 @@ fn initial(e: &Engine, vm: &mut Runtime, id: i32) -> R<()> {
             // Data APIs get real bytes. Presentation still needs independent
             // atlas-transform and SpriteRenderer comparison before changing
             // the default submission path.
+            channels.authored = false;
+            e.gfx()?.sprites.data.insert(id, channels);
+            return Ok(());
+        }
+        if let Some(mut channels) = props::with_fields(e, id, |f, _| self::cooked(vm, f))?? {
             channels.authored = false;
             e.gfx()?.sprites.data.insert(id, channels);
             return Ok(());
@@ -363,6 +409,34 @@ fn initial(e: &Engine, vm: &mut Runtime, id: i32) -> R<()> {
     c.authored = false;
     e.gfx()?.sprites.data.insert(id, c);
     Ok(())
+}
+/// The `SpriteBone` hierarchy authored in the sprite editor.
+fn serialized_bones(e: &Engine, vm: &mut Runtime, id: i32, owner: &str) -> R<Vec<Value>> {
+    let bones = props::with_fields(e, id, |f, _| f.array("m_Bones").unwrap_or_default().to_vec())?;
+    let mut out = Vec::with_capacity(bones.len());
+    for bone in &bones {
+        let crate::managed::Value::Struct(bone) = bone else { continue };
+        let empty = super::text::make_struct(e, vm, owner, &[])?;
+        let position = props::floats(bone.get("position"), 3).unwrap_or_else(|| vec![0.0; 3]);
+        let rotation = props::floats(bone.get("rotation"), 4).unwrap_or_else(|| vec![0.0, 0.0, 0.0, 1.0]);
+        let mut values = vec![
+            ("m_Name", e.string(vm, bone.string("name").unwrap_or_default())?.unwrap_or(Value::Null)),
+            ("m_Position", e.layouts.make(vm, "UnityEngine.Vector3", &position)?),
+            ("m_Rotation", e.layouts.make(vm, "UnityEngine.Quaternion", &rotation)?),
+            ("m_Length", Value::F32(bone.float("length").unwrap_or(0.0) as f32)),
+            ("m_ParentId", Value::I32(bone.int("parentId").unwrap_or(-1) as i32)),
+        ];
+        // The editor's identity and tint arrived in 2021.1.
+        if super::extras::get_field(vm, &empty, "m_Guid").is_ok() {
+            values.push(("m_Guid", e.string(vm, bone.string("guid").unwrap_or_default())?.unwrap_or(Value::Null)));
+            let rgba = bone.fields("color").and_then(|c| c.int("rgba")).unwrap_or(-1) as u32;
+            let [r, g, b, a] = rgba.to_le_bytes().map(|c| Value::I32(c.into()));
+            let color = super::text::make_struct(e, vm, "UnityEngine.Color32", &[("r", r), ("g", g), ("b", b), ("a", a)])?;
+            values.push(("m_Color", color));
+        }
+        out.push(super::text::make_struct(e, vm, owner, &values)?);
+    }
+    Ok(out)
 }
 fn info(e: &Engine, vm: &mut Runtime, out: &Value, k: i32, s: Slice) -> R<()> {
     write_info(e, vm, out, s.addr, s.n, 0, stride(k)?)
@@ -521,12 +595,11 @@ fn install_renderer_2019(vm: &mut Runtime, e: &Shared) {
         }
         Ok(id)
     }
-    on(vm, e, RENDER_2019, &["SetDeformableBuffer"], 3, true, |e, vm, a| {
-        let rid = renderer(e, &a[0])?;
+    fn deform(e: &Engine, vm: &mut Runtime, rid: i32, address: usize, n: usize) -> R<()> {
         // RVA 7004a0 leaves any existing pointer unchanged if there is no
         // Sprite, or a secondary-only attribute has entered stream 0.
         if props::object_id(e, vm, rid, "m_Sprite")?.is_none() {
-            return Ok(None);
+            return Ok(());
         }
         let sid = renderer_sprite(e, vm, rid)?;
         let (length, vertices) = {
@@ -534,30 +607,24 @@ fn install_renderer_2019(vm: &mut Runtime, e: &Shared) {
             let channels = &g.sprites.data[&sid];
             let raw = channels.raw19.as_ref().ok_or_else(|| host("unsupported Sprite deformation layout"))?;
             let Some(length) = raw.deformable_positions_size()? else {
-                return Ok(None);
+                return Ok(());
             };
             (length, channels.vertices())
         };
-        let n = usize::try_from(a[2].as_i32()?).map_err(|_| host("negative deformation count"))?;
         // Original public NativeArray overloads forward bytes or Vector3
         // count, respectively. Verify this before retaining the pointer.
         if n != length && n != vertices {
             return Err(host("Sprite deformable stream length does not match"));
         }
-        let address = usize::try_from(a[1].as_native_int()?).map_err(|_| host("negative Sprite deformation buffer"))?;
         let borrow = if address == 0 || length == 0 {
             None
         } else {
             Some(vm.borrow_native_buffer(address, length)?)
         };
         e.gfx()?.sprites.deform.get_mut(&rid).unwrap().borrowed_2019 = borrow;
-        Ok(None)
-    });
-    // These two original operations change independent state. Setting an
-    // override does not require a Sprite, and deactivation clears both.
-    on(vm, e, RENDER_2019, &["SetLocalAABB_Injected"], 2, true, |e, vm, a| {
-        let rid = renderer(e, &a[0])?;
-        let bounds = mesh::read_bounds(e, vm, &a[1])?;
+        Ok(())
+    }
+    fn bound(e: &Engine, vm: &mut Runtime, rid: i32, bounds: (Vec3, Vec3)) -> R<()> {
         let sprite = props::object_id(e, vm, rid, "m_Sprite")?.unwrap_or_default();
         let mut g = e.gfx()?;
         if g.sprites.deform.get(&rid).is_some_and(|d| d.sprite != sprite) {
@@ -566,7 +633,54 @@ fn install_renderer_2019(vm: &mut Runtime, e: &Shared) {
         let d = g.sprites.deform.entry(rid).or_default();
         d.sprite = sprite;
         d.bounds = Some(bounds);
+        Ok(())
+    }
+    on(vm, e, RENDER_2019, &["SetDeformableBuffer"], 3, true, |e, vm, a| {
+        let rid = renderer(e, &a[0])?;
+        let n = usize::try_from(a[2].as_i32()?).map_err(|_| host("negative deformation count"))?;
+        let address = usize::try_from(a[1].as_native_int()?).map_err(|_| host("negative Sprite deformation buffer"))?;
+        deform(e, vm, rid, address, n)?;
         Ok(None)
+    });
+    // These two original operations change independent state. Setting an
+    // override does not require a Sprite, and deactivation clears both.
+    on(vm, e, RENDER_2019, &["SetLocalAABB_Injected"], 2, true, |e, vm, a| {
+        let rid = renderer(e, &a[0])?;
+        let bounds = mesh::read_bounds(e, vm, &a[1])?;
+        bound(e, vm, rid, bounds)?;
+        Ok(None)
+    });
+    // Parallel arrays of renderers, buffer addresses, byte sizes and Bounds.
+    on(vm, e, RENDER_2019, &["SetBatchDeformableBufferAndLocalAABBArray"], 5, true, |e, vm, a| {
+        let renderers = vm.array_values(&a[0])?;
+        let count = usize::try_from(a[4].as_i32()?).map_err(|_| host("negative sprite renderer count"))?;
+        if count > renderers.len() {
+            return Err(host("sprite deformation batch exceeds its renderers"));
+        }
+        let [buffers, sizes, bounds] = [1, 2, 3].map(|i| a[i].as_native_int().map(|p| p as usize));
+        let (buffers, sizes, bounds) = if count == 0 {
+            Default::default()
+        } else {
+            (vm.read_native(buffers?, count * 8)?, vm.read_native(sizes?, count * 4)?, vm.read_native(bounds?, count * 24)?)
+        };
+        for (i, value) in renderers.iter().take(count).enumerate() {
+            let rid = renderer(e, value)?;
+            let address = u64::from_le_bytes(buffers[i * 8..][..8].try_into().unwrap()) as usize;
+            let size = i32::from_le_bytes(sizes[i * 4..][..4].try_into().unwrap());
+            let f = |at: usize| scalar(&bounds[i * 24 + at * 4..]);
+            deform(e, vm, rid, address, usize::try_from(size).map_err(|_| host("negative deformation size"))?)?;
+            bound(e, vm, rid, (Vec3::new(f(0), f(1), f(2)), Vec3::new(f(3), f(4), f(5))))?;
+        }
+        Ok(None)
+    });
+    on(vm, e, RENDER_2019, &["IsUsingDeformableBuffer"], 2, true, |e, vm, a| {
+        let rid = renderer(e, &a[0])?;
+        let address = a[1].as_native_int()? as usize;
+        let current = e.gfx()?.sprites.deform.get(&rid).and_then(|d| d.borrowed_2019);
+        Ok(boolean(match current {
+            Some(current) => vm.borrow_native_buffer(address, current.len()).is_ok_and(|b| b == current),
+            None => address == 0,
+        }))
     });
     on(vm, e, RENDER_2019, &["DeactivateDeformableBuffer"], 1, true, |e, vm, a| {
         let rid = renderer(e, &a[0])?;
@@ -801,7 +915,7 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
                 } else if let Some(v) = e.gfx()?.sprites.bones.get(&id) {
                     vm.array_values(&Value::Object(v.object()))?
                 } else {
-                    vec![]
+                    serialized_bones(e, vm, id, bone_owner)?
                 };
                 let arr = vm.new_array(ty, values)?;
                 if set {

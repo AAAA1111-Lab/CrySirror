@@ -67,7 +67,7 @@ pub(super) fn handle_slot(vm: &mut Runtime, out: &Value) -> R<Value> {
         };
         r = ManagedByRef::StructField {
             parent: Box::new(r),
-            field,
+            field: field.into(),
         };
     }
     Ok(Value::ByRef(r))
@@ -379,7 +379,7 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
             .get_mut(&h)
             .ok_or_else(|| kinds::invalid(h))?
             .script = Some(root);
-        let slot = Value::ByRef(ManagedByRef::Field { object: obj, field });
+        let slot = Value::ByRef(ManagedByRef::Field { object: obj, field: field.into() });
         if let Err(error) =
             put_handle(vm, &slot, h).and_then(|_| vm.invoke(ctor, &[Value::Object(obj)]))
         {

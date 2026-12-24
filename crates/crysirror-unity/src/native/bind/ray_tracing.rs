@@ -45,7 +45,7 @@ fn object(e: &Engine, v: &Value, name: &str) -> R<i32> {
 }
 
 pub(super) fn install(vm: &mut Runtime, e: &Shared) {
-    if e.unity_version != "2019.4.9f1" {
+    if !e.since(2019, 1) {
         return;
     }
     on(vm, e, AS, &["Create_Injected"], 1, true, |e, _, _| {

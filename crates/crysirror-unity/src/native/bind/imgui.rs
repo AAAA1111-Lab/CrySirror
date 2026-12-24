@@ -71,7 +71,10 @@ fn bag(vm: &mut Runtime, e: &Shared, type_name: &'static str) {
     let mut accessors = Vec::new();
     for &t in &def.methods {
         let Ok(m) = asm.method(t) else { continue };
-        if m.body.is_some() || !m.signature.has_this {
+        // 2023.1 and later generate a body around the InternalCall.
+        let generated = super::generated_wrappers::applies(&e.unity_version)
+            && super::generated_wrappers::injected(asm, &def.methods, m).is_some();
+        if (m.body.is_some() && !generated) || !m.signature.has_this {
             continue;
         }
         let name = m.name.clone();

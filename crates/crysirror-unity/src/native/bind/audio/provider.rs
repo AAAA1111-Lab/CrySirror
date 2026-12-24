@@ -266,16 +266,8 @@ fn queue(e: &Engine, vm: &mut Runtime, a: &[Value]) -> R<Option<Value>> {
 // Standalone Mono signature sets: the original 18 calls, then three
 // queue/ownership calls in 2019.1. DSPGraph's format getters appear later.
 pub(in crate::native::bind) fn supported(version: &str) -> bool {
-    matches!(
-        version,
-        "2018.1.9f2"
-            | "2018.3.14f1"
-            | "2018.4.36f1"
-            | "2019.1.15f1"
-            | "2019.2.23f1"
-            | "2019.3.17f1"
-    ) || version.starts_with("2018.2.")
-        || version.starts_with("2019.4.")
+    let mut parts = version.split('.').map_while(|p| p.parse::<u32>().ok());
+    parts.next().is_some_and(|year| year >= 2018)
 }
 
 pub(super) fn install(vm: &mut Runtime, e: &Shared) {
@@ -309,7 +301,7 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
             Ok(Some(Value::NativeInt(handle)))
         },
     );
-    if e.unity_version.starts_with("2019.") && e.unity_version != "2019.1.15f1" {
+    if e.since(2019, 2) {
         for (name, rate) in [
             ("Internal_GetChannelCountById", false),
             ("Internal_GetSampleRateById", true),
@@ -333,7 +325,7 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
             );
         }
     }
-    if e.unity_version.starts_with("2019.") {
+    if e.since(2019, 1) {
         on(
             vm,
             e,

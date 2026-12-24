@@ -111,7 +111,7 @@ fn v6_text(b: &[u8]) -> String {
 }
 
 pub(super) fn install(vm: &mut Runtime, e: &Shared) {
-    if e.unity_version != "2019.4.9f1" {
+    if !e.since(2019, 1) {
         return;
     }
     on(

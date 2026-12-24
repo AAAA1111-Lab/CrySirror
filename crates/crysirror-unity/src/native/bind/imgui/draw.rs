@@ -816,7 +816,7 @@ pub(super) fn default_skin(e: &Engine, vm: &mut Runtime) -> R<Value> {
 
 mod painter;
 pub(super) fn install(vm: &mut Runtime, e: &Shared) {
-    if e.unity_version == "2019.4.9f1" {
+    if e.since(2019, 1) {
         install_painter_2019(vm, e);
     }
     painter::install(vm,e);

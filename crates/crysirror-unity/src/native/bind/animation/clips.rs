@@ -3,8 +3,8 @@
 mod edit;
 use super::{on, props};
 use crate::managed::{Fields, Value as Field};
-use crate::native::{R, Shared, host, loader};
-use crysirror_dotnet::clr::{Runtime, Value};
+use crate::native::{Engine, R, Shared, host, loader};
+use crysirror_dotnet::clr::{Runtime, Value, runtime::MethodKey};
 
 pub(super) fn time_bounds(f: &Fields) -> R<(f32, f32)> {
     if !f.bool("m_Legacy").unwrap_or(false)
@@ -264,7 +264,7 @@ fn install_clip_data(vm: &mut Runtime, e: &Shared) {
     });
 
     const CLIP: &str = "UnityEngine.AnimationClip";
-    on(vm, e, CLIP, &["GetEventsInternal"], 0, false, |e, vm, a| {
+    let get_events = |e: &Engine, vm: &mut Runtime, a: &[Value]| {
         let id = e.world()?.id(&a[0])?;
         let (f, file) = props::component_fields(e, id)?;
         let mut events = Vec::new();
@@ -276,8 +276,9 @@ fn install_clip_data(vm: &mut Runtime, e: &Shared) {
         // Events are kept in time order.
         let ty = e.managed_type(vm, "UnityEngine.AnimationEvent")?;
         Ok(Some(Value::Object(vm.new_array(ty, events)?)))
-    });
-    on(vm, e, CLIP, &["SetEventsInternal"], 1, false, |e, vm, a| {
+    };
+    on(vm, e, CLIP, &["GetEventsInternal"], 0, false, get_events);
+    let set_events = |e: &Engine, vm: &mut Runtime, a: &[Value]| {
         let id = e.world()?.id(&a[0])?;
         let items = if a[1].is_null() { Vec::new() } else { vm.array_values(&a[1])? };
         let mut events = Vec::with_capacity(items.len());
@@ -290,7 +291,16 @@ fn install_clip_data(vm: &mut Runtime, e: &Shared) {
         });
         props::update_fields(e, id, |f| props::set_field(f, "m_Events", Field::Array(events)))?;
         Ok(None)
-    });
+    };
+    on(vm, e, CLIP, &["SetEventsInternal"], 1, false, set_events);
+    // From 2023 the internal calls exchange event records whose references
+    // are handles; the public property still carries the managed array.
+    if crate::native::bind::generated_wrappers::applies(&e.unity_version) {
+        let engine = e.clone();
+        vm.bind(MethodKey::new(CLIP, "get_events", &[], false), move |vm, a| get_events(&engine, vm, a));
+        let engine = e.clone();
+        vm.bind(MethodKey::new(CLIP, "set_events", &["UnityEngine.AnimationEvent[]"], false), move |vm, a| set_events(&engine, vm, a));
+    }
     on(vm, e, CLIP, &["AddEventInternal"], 1, false, |e, vm, a| {
         let id = e.world()?.id(&a[0])?;
         if a[1].is_null() {

@@ -440,7 +440,8 @@ fn tick(e: &Engine, vm: &mut Runtime, fixed: bool) -> R<()> {
                 active.push((*id, c.fields.int("m_UpdateMode").unwrap_or(0)));
             } else if !c
                 .fields
-                .bool("m_KeepAnimatorControllerStateOnDisable")
+                .bool("m_KeepAnimatorStateOnDisable")
+                .or_else(|| c.fields.bool("m_KeepAnimatorControllerStateOnDisable"))
                 .unwrap_or(false)
             {
                 animators.instances.remove(id);

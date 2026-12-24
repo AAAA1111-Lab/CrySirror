@@ -21,7 +21,8 @@ const CLASSES: &[&str] = &[
     "UnityEngine.LODGroup", "UnityEngine.Collider", "UnityEngine.BoxCollider", "UnityEngine.SphereCollider", "UnityEngine.CapsuleCollider",
     "UnityEngine.MeshCollider", "UnityEngine.WheelCollider", "UnityEngine.TerrainCollider", "UnityEngine.CharacterController",
     "UnityEngine.Rigidbody", "UnityEngine.Joint", "UnityEngine.HingeJoint", "UnityEngine.SpringJoint", "UnityEngine.FixedJoint",
-    "UnityEngine.CharacterJoint", "UnityEngine.ConfigurableJoint", "UnityEngine.PhysicMaterial", "UnityEngine.Collider2D",
+    "UnityEngine.CharacterJoint", "UnityEngine.ConfigurableJoint", "UnityEngine.ArticulationBody", "UnityEngine.PhysicMaterial", "UnityEngine.PhysicsMaterial",
+    "UnityEngine.Collider2D",
     "UnityEngine.BoxCollider2D", "UnityEngine.CircleCollider2D", "UnityEngine.PolygonCollider2D", "UnityEngine.EdgeCollider2D",
     "UnityEngine.CapsuleCollider2D", "UnityEngine.CompositeCollider2D", "UnityEngine.Rigidbody2D", "UnityEngine.WindZone",
     "UnityEngine.AudioReverbZone", "UnityEngine.AudioEchoFilter", "UnityEngine.AudioLowPassFilter", "UnityEngine.AudioHighPassFilter",
@@ -32,6 +33,7 @@ const CLASSES: &[&str] = &[
     "UnityEngine.Halo", "UnityEngine.RenderSettings", "UnityEngine.QualitySettings", "UnityEngine.Physics", "UnityEngine.Physics2D",
     "UnityEngine.LightmapSettings", "UnityEngine.Rendering.GraphicsSettings", "UnityEngine.RenderTexture", "UnityEngine.Texture",
     "UnityEngine.Tilemaps.TilemapCollider2D", "UnityEngine.U2D.SpriteShapeRenderer",
+    "UnityEngine.Experimental.U2D.SpriteShapeRenderer",
 ];
 
 /// Key of the BuildSettings object (globalgamemanagers) for `static_fields`.
@@ -330,6 +332,8 @@ fn get(e: &Engine, vm: &mut Runtime, ty: &'static str, prop: &str, kind: Kind, t
         other => props::num(other.as_ref()).unwrap_or(d),
     };
     Ok(match kind {
+        // On in every new project; settings files from 2022.2 on carry it.
+        Kind::Bool if ty == "UnityEngine.Physics" && prop == "invokeCollisionCallbacks" => Value::I32(i32::from(num(1.0) != 0.0)),
         Kind::Bool => Value::I32(i32::from(num(0.0) != 0.0)),
         Kind::Int => Value::I32(num(0.0) as i64 as i32),
         Kind::Long => Value::I64(num(0.0) as i64),
@@ -407,7 +411,7 @@ pub(crate) fn release_scene(e: &Engine, handle: i32) -> R<()> {
 fn install_render_component_reset_2019(vm: &mut Runtime, e: &Shared) {
     use managed::Value as F;
     use crate::native::world::Kind as ObjectKind;
-    if e.unity_version != "2019.4.9f1" {
+    if !e.since(2018, 1) {
         return;
     }
     for (ty, class) in [("UnityEngine.Light", 108), ("UnityEngine.ReflectionProbe", 215)] {
@@ -487,7 +491,7 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
             ("importance", "m_Importance", props::P::Int(1)),
         ],
     );
-    if e.unity_version == "2019.4.9f1" {
+    if e.since(2019, 3) {
         on(vm, e, "UnityEngine.Rendering.GraphicsSettings", &["GetAllConfiguredRenderPipelines"], 0, true, |e, vm, _| {
             let (defaults, settings_file) = static_fields(e, "UnityEngine.Rendering.GraphicsSettings")?;
             let (quality_file, quality) = e.settings()?.quality.pipelines();
@@ -610,6 +614,11 @@ pub(super) fn physics_flag(e: &Engine, vm: &mut Runtime, name:&str, default:bool
     let (fields, _, _) = fields_of(e, vm, "UnityEngine.Physics", None)?;
     // The setting was called raycastsHitTriggers before 5.2.
     let old = if name == "m_QueriesHitTriggers" { fields.bool("m_RaycastsHitTriggers") } else { None };
+    // 2022.2 replaced the automatic simulation switch with a mode: fixed
+    // update, update, script.
+    if name == "m_AutoSimulation" && let Some(mode) = fields.int("m_SimulationMode") {
+        return Ok(mode != 2);
+    }
     Ok(fields.bool(name).or(old).unwrap_or(default))
 }
 

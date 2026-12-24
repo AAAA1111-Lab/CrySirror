@@ -42,6 +42,8 @@ pub(crate) struct Pipeline {
     cameras_2019: Vec<i32>,
     legacy2017: legacy2017::Results,
     pending_2019: Vec<context::Queued2019>,
+    /// `RendererList`s of this render loop, by index.
+    lists: Vec<modern::RendererList>,
     /// Guest rows of 2019 culls, released when the render loop returns.
     native_2019: Vec<usize>,
 }
@@ -126,17 +128,30 @@ impl Pipeline {
         Ok(self.serial)
     }
 }
-// 2019.1/2 moved the render types to UnityEngine.Rendering but kept
-// DoRenderLoop_Internal(asset, Camera[], IntPtr). In 2019.3 the manager
-// started pulling the camera array through the context.
+fn release(version: &str) -> (u32, u32) {
+    let mut parts = version.split('.').map(|n| n.parse().unwrap_or(0));
+    (parts.next().unwrap_or(0), parts.next().unwrap_or(0))
+}
+/// 2019.1 moved the pipeline types out of `Experimental`.
+fn modern(version: &str) -> bool {
+    release(version).0 >= 2019
+}
+/// The experimental types of the 2018 line.
+fn experimental(version: &str) -> bool {
+    release(version).0 == 2018
+}
+// Up to 2019.2 the native loop passes a Camera array to
+// DoRenderLoop_Internal. 2018.4 and 2019.3 made the manager pull the
+// cameras through its context.
 fn pulls_cameras(version: &str) -> bool {
-    version.starts_with("2019.3.") || version.starts_with("2019.4.")
+    let release = release(version);
+    release == (2018, 4) || release >= (2019, 3)
 }
 
 pub(crate) fn run(e: &Engine, vm: &mut Runtime) -> R<()> {
-    let modern = super::is_2019(&e.unity_version);
+    let modern = modern(&e.unity_version);
     let legacy56 = camera::sorting_2017::active(e) && e.unity_version.starts_with("5.6.");
-    if !modern && !legacy56 && !e.unity_version.starts_with("2018.2.") {
+    if !modern && !legacy56 && !experimental(&e.unity_version) {
         return Ok(());
     }
     let (f, file) = auto::static_fields(e, "UnityEngine.Rendering.GraphicsSettings")?;
@@ -165,12 +180,18 @@ pub(crate) fn run(e: &Engine, vm: &mut Runtime) -> R<()> {
     invoke_pipeline(e, vm, pipe, camera::cameras(e)?, modern)
 }
 
+#[cfg(test)]
+pub(super) fn render_once(e: &Engine, vm: &mut Runtime, pipe: Value) -> R<()> {
+    let cameras = camera::cameras(e)?;
+    invoke_pipeline(e, vm, pipe, cameras, modern(&e.unity_version))
+}
+
 /// Version-specific managed call boundary: 2018 passes the camera array,
 /// 2019.3+ lets the manager pull cameras through its context.
 fn invoke_pipeline(e: &Engine, vm: &mut Runtime, pipe: Value, cameras: Vec<i32>, modern: bool) -> R<()> {
     let manager = if modern { MAN_2019 } else { MAN };
     let module = e.managed_type(vm, manager)?.assembly;
-    let pull = modern && pulls_cameras(&e.unity_version);
+    let pull = pulls_cameras(&e.unity_version);
     let camera_array = if pull {
         None
     } else {
@@ -196,6 +217,7 @@ fn invoke_pipeline(e: &Engine, vm: &mut Runtime, pipe: Value, cameras: Vec<i32>,
         p.camera = None;
         p.cameras_2019 = if pull { cameras } else { Vec::new() };
         p.pending_2019.clear();
+        p.lists.clear();
         p.culls.clear();
         p.draws = Default::default();
         p.submitted = Default::default();
@@ -204,6 +226,10 @@ fn invoke_pipeline(e: &Engine, vm: &mut Runtime, pipe: Value, cameras: Vec<i32>,
     let mut args = vec![pipe];
     if let Some(array) = camera_array { args.push(Value::Object(array)); }
     args.push(Value::NativeInt(epoch));
+    // 2020.2 added the requests of Camera.SubmitRenderRequests; none here.
+    if pull && vm.find_method(module, manager, "DoRenderLoop_Internal", 3).is_ok() {
+        args.push(Value::Null);
+    }
     let result = vm.invoke_static(module, manager, "DoRenderLoop_Internal", &args);
     let rows = std::mem::take(&mut e.gfx()?.srp.native_2019);
     for ptr in rows {
@@ -224,6 +250,11 @@ fn invoke_pipeline(e: &Engine, vm: &mut Runtime, pipe: Value, cameras: Vec<i32>,
     }
     result?;
     Ok(())
+}
+/// Replays a `RendererList` recorded in a command buffer.
+pub(super) fn draw_list(e: &Engine, vm: &mut Runtime, handle: &Value) -> R<()> {
+    let command = modern::capture_list(e, vm, handle)?;
+    context::replay(e, vm, command)
 }
 fn matrix(e: &Engine, vm: &mut Runtime, m: Mat4) -> R<Value> {
     e.layouts
@@ -256,13 +287,15 @@ fn parameters(e: &Engine, vm: &mut Runtime, a: &[Value], sort: bool) -> R<Option
     let w2p = matrix(e, vm, vp)?;
     let position = e.layouts.new_vec3(vm, pos)?;
     if sort {
+        // 2018.3 renamed the sort metric; both number orthographic as 1.
+        let metric = if release(&e.unity_version) >= (2018, 3) { "sortMode" } else { "_sortOrthographic" };
         put_fields(
             vm,
             &a[1],
             &[
                 ("worldToCameraMatrix", wtc),
                 ("cameraPosition", position),
-                ("_sortOrthographic", Value::I32(ortho as i32)),
+                (metric, Value::I32(ortho as i32)),
                 ("_nonJitteredVPMatrix", w2p),
             ],
         )?;
@@ -621,11 +654,11 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
     if camera::sorting_2017::active(e) {
         legacy2017::install(vm, e);
     }
-    if super::is_2019(&e.unity_version) {
+    if modern(&e.unity_version) {
         context::install_2019_frontend(vm, e);
         modern::install(vm, e);
     }
-    if !e.unity_version.starts_with("2018.2.") {
+    if !experimental(&e.unity_version) {
         return;
     }
     on(
@@ -646,7 +679,7 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
         true,
         |e, vm, a| parameters(e, vm, a, false),
     );
-    on(vm, e, CULL, &["INTERNAL_CALL_Internal_Cull"], 3, true, cull);
+    on(vm, e, CULL, &["INTERNAL_CALL_Internal_Cull", "Internal_Cull_Injected"], 3, true, cull);
     on(
         vm,
         e,

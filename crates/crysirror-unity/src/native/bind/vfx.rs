@@ -424,7 +424,7 @@ fn install_expression_mesh(vm: &mut Runtime, e: &Shared) {
 /// (VFXManager 3A7520..3A76F0).
 fn install_unsimulated_systems(vm: &mut Runtime, e: &Shared) {
     const FX: &str = "UnityEngine.VFX.VisualEffect";
-    if e.unity_version != "2019.4.9f1" {
+    if !e.since(2018, 3) {
         return;
     }
     on(vm, e, FX, &["get_aliveParticleCount"], 0, false, |e, _, a| {

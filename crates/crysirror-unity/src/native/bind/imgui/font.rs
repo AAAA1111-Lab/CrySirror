@@ -241,6 +241,9 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
             .insert((style, "font".into()), (a[1].clone(), root));
         Ok(None)
     });
+    on(vm, e, STYLE, &["GetDefaultFont"], 0, true, |e, _, _| {
+        Ok(Some(e.bags()?.default_font.as_ref().map_or(Value::Null, |f| Value::Object(f.object()))))
+    });
     on(vm, e, STYLE, &["SetDefaultFont"], 1, true, |e, vm, a| {
         e.bags()?.default_font = if let Value::Object(o) = a[0] {
             Some(vm.root(o)?)

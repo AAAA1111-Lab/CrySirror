@@ -356,7 +356,7 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
             } else {
                 1
             },
-            if damped { &[] } else { std::slice::from_ref(&name) },
+            std::slice::from_ref(&name),
             move |e, vm, a| {
                 let id = super::subject(e, vm, &a[0])?;
                 let hash = match &a[1] {

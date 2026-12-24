@@ -260,7 +260,7 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
         }
         let (n, ty) = {
             let w = e.world()?;
-            let o = w.obj(id(e, &a[0])?)?;
+            let o = w.obj(w.id(&a[0])?)?;
             (o.name.clone(), o.ty.clone())
         };
         let t = vm.type_name(&ty)?;

@@ -15,6 +15,8 @@ const CB: &str = "UnityEngine.ComputeBuffer";
 const GB: &str = "UnityEngine.GraphicsBuffer";
 const CS: &str = "UnityEngine.ComputeShader";
 
+mod modern;
+
 /// Storage belongs to the CLR domain and participates in its native
 /// allocation limit. Handles in managed fields are never storage addresses.
 #[derive(Clone, Copy)]
@@ -24,6 +26,8 @@ pub(crate) struct Buffer {
     kind: i32,
     base: usize,
     counter: u32,
+    /// `GraphicsBuffer.UsageFlags` or `ComputeBufferMode`.
+    usage: i32,
 }
 
 fn buffers(e: &Engine) -> R<MutexGuard<'_, BTreeMap<isize, Buffer>>> {
@@ -40,7 +44,7 @@ fn new_buffer(e: &Engine, vm: &mut Runtime, count: i32, stride: i32, kind: i32) 
     let mut table = buffers(e)?;
     let p = NEXT.fetch_add(16, std::sync::atomic::Ordering::Relaxed);
     let base = vm.allocate_domain_storage(bytes, 16)?;
-    table.insert(p, Buffer { count: count as usize, stride: stride as usize, kind, base, counter: 0 });
+    table.insert(p, Buffer { count: count as usize, stride: stride as usize, kind, base, counter: 0, usage: 0 });
     Ok(p)
 }
 
@@ -148,6 +152,23 @@ fn kernels(e: &Engine, id: i32) -> R<Vec<String>> {
     Ok(names)
 }
 
+/// Parameters are kept per shader for diagnostics and later reads.
+fn param(e: &Engine, this: &Value, key: String, v: managed::Value) -> R<()> {
+    let id = e.world()?.id(this)?;
+    props::update_fields(e, id, |f| props::set_field(f, &format!("crysirror.param.{key}"), v))
+}
+
+fn dispatch(e: &Engine, this: &Value, kernel: i32) -> R<Option<Value>> {
+    static REPORTED: std::sync::OnceLock<Mutex<BTreeSet<i32>>> = std::sync::OnceLock::new();
+    let id = e.world()?.id(this)?;
+    if REPORTED.get_or_init(Default::default).lock().map_err(|_| host("compute report lock"))?.insert(id) {
+        let name = kernels(e, id)?.get(kernel.max(0) as usize).cloned().unwrap_or_default();
+        let shader = e.world()?.obj(id)?.name.clone();
+        e.warn(format!("ComputeShader {shader} kernel {name}: compute programs are not executed by this player"));
+    }
+    Ok(None)
+}
+
 pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     on(vm, e, "UnityEngine.Material", &["SetBuffer"], 2, false, |e, vm, a| {
         let id = e.world()?.id(&a[0])?;
@@ -242,6 +263,8 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         Ok(None)
     });
 
+    modern::install(vm, e);
+
     // ---- ComputeShader ----
     on(vm, e, CS, &["FindKernel"], 1, false, |e, vm, a| {
         let id = e.world()?.id(&a[0])?;
@@ -263,11 +286,6 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         }
         Ok(None)
     });
-    // Parameters are kept per shader for diagnostics and later reads.
-    fn param(e: &Engine, this: &Value, key: String, v: managed::Value) -> R<()> {
-        let id = e.world()?.id(this)?;
-        props::update_fields(e, id, |f| props::set_field(f, &format!("crysirror.param.{key}"), v))
-    }
     on(vm, e, CS, &["SetFloat"], 2, false, |e, _, a| param(e, &a[0], a[1].as_i32()?.to_string(), managed::Value::Float(f64::from(f32_arg(&a[2])?))).map(|_| None));
     on(vm, e, CS, &["SetInt"], 2, false, |e, _, a| param(e, &a[0], a[1].as_i32()?.to_string(), managed::Value::Int(i64::from(a[2].as_i32()?))).map(|_| None));
     for (names, arity, vector, is_static) in [
@@ -323,16 +341,6 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         param(e, &a[0], format!("{}.{}", a[1].as_i32()?, a[2].as_i32()?), managed::Value::Int(-i64::from(a[3].as_i32()?)))?;
         Ok(None)
     });
-    fn dispatch(e: &Engine, this: &Value, kernel: i32) -> R<Option<Value>> {
-        static REPORTED: std::sync::OnceLock<Mutex<BTreeSet<i32>>> = std::sync::OnceLock::new();
-        let id = e.world()?.id(this)?;
-        if REPORTED.get_or_init(Default::default).lock().map_err(|_| host("compute report lock"))?.insert(id) {
-            let name = kernels(e, id)?.get(kernel.max(0) as usize).cloned().unwrap_or_default();
-            let shader = e.world()?.obj(id)?.name.clone();
-            e.warn(format!("ComputeShader {shader} kernel {name}: compute programs are not executed by this player"));
-        }
-        Ok(None)
-    }
     on(vm, e, CS, &["Dispatch"], 4, false, |e, _, a| dispatch(e, &a[0], a[1].as_i32()?));
     on(vm, e, CS, &["Internal_DispatchIndirect"], 3, false, |e, _, a| dispatch(e, &a[0], a[1].as_i32()?));
 }

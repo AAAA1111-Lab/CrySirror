@@ -40,7 +40,7 @@ fn class_by_managed(name: &str) -> Option<i32> {
     static MAP: OnceLock<HashMap<String, i32>> = OnceLock::new();
     MAP.get_or_init(|| {
         let mut m = HashMap::new();
-        for id in (0..2000).chain([1971053207, 2058629509, 2083052967, 2083778819]) {
+        for id in (0..2000).chain(classes::HASHED.iter().copied()) {
             if let Some(n) = classes::managed(id) {
                 m.entry(n).or_insert(id);
             }
@@ -255,8 +255,11 @@ fn create_attached_component(e: &Engine, vm: &mut Runtime, go: i32, ty: &TypeHan
         lifecycle::activate(e, vm, &[id])?;
     } else if class == super::camera::CLASS_CAMERA {
         super::camera::sorting_2017::refresh(e, id)?;
-    } else if class == 212 {
+    } else if class == 212 || class == super::tilemap::CLASS_RENDERER {
         super::renderer::init_sprite_renderer_material(e, vm, id)?;
+    } else if class == super::tilemap::CLASS_COLLIDER {
+        // Later tile changes reach the collider once a frame.
+        super::tilemap::present::refresh_collision(e, vm)?;
     } else if class == 61 {
         let sr = {
             let w = e.world()?;
@@ -420,16 +423,51 @@ pub(in crate::native) fn set_active(e: &Engine, vm: &mut Runtime, go: i32, activ
 /// Clone for `Instantiate`: GameObjects/components clone their hierarchy,
 /// ScriptableObjects copy serialized fields, other assets share the source.
 pub(crate) fn clone_object(e: &Engine, vm: &mut Runtime, original: &Value, parent: Option<i32>) -> R<Value> {
+    clone_placed(e, vm, original, parent, |_, _, _| Ok(()))
+}
+
+/// `clone_object` with the root transform placed before any script wakes.
+pub(crate) fn clone_placed(
+    e: &Engine, vm: &mut Runtime, original: &Value, parent: Option<i32>,
+    place: impl FnOnce(&Engine, &mut Runtime, i32) -> R<()>,
+) -> R<Value> {
+    clone_into(e, vm, original, parent, None, place)
+}
+
+/// Place a clone under its new parent where the original stands in the world,
+/// as attaching it with `worldPositionStays` would.
+pub(crate) fn keep_world_placement(e: &Engine, _vm: &mut Runtime, original: &Value, tr: i32) -> R<()> {
+    let mut w = e.world()?;
+    let source = w.transform_of(w.owner(w.id(original)?)?)?;
+    let matrix = w.world_matrix(source)?;
+    let Some(parent) = w.tr(tr)?.parent else { return Ok(()) };
+    let (scale, _, _) = (w.world_matrix(parent)?.inverse() * matrix).to_scale_rotation_translation();
+    let (position, rotation) = (w.world_position(source)?, w.world_rotation(source)?);
+    w.tr_mut(tr)?.scale = scale;
+    w.set_world_rotation(tr, rotation)?;
+    w.set_world_position(tr, position)
+}
+
+/// `clone_placed` into a given scene (the active one otherwise).
+pub(crate) fn clone_into(
+    e: &Engine, vm: &mut Runtime, original: &Value, parent: Option<i32>, scene: Option<i32>,
+    place: impl FnOnce(&Engine, &mut Runtime, i32) -> R<()>,
+) -> R<Value> {
     let oid = id(e, original)?;
     let (class, is_go_part) = {
         let w = e.world()?;
         let o = w.obj(oid)?;
         (o.class, !matches!(o.kind, Kind::Asset(_)) && !matches!(&o.kind, Kind::Script(s) if s.go.is_none()))
     };
-    let scene = e.world()?.active_scene;
+    let scene = match scene {
+        Some(scene) => scene,
+        None => e.world()?.active_scene,
+    };
     if is_go_part {
         let go = e.world()?.owner(oid)?;
         let (new_root, map) = loader::instantiate(e, vm, go, parent, scene)?;
+        let root_transform = e.world()?.transform_of(new_root)?;
+        place(e, vm, root_transform)?;
         let gos = e.world()?.hierarchy(new_root);
         let scripts = lifecycle::scripts_of(e, &gos)?;
         lifecycle::activate(e, vm, &scripts)?;
@@ -466,21 +504,18 @@ pub(crate) fn clone_object(e: &Engine, vm: &mut Runtime, original: &Value, paren
         let fields = crysirror_dotnet::clr::unity::serialized_field_handles(vm, &ty)?;
         for f in fields {
             use crysirror_dotnet::clr::value::ManagedByRef;
-            let v = vm.read_byref(&ManagedByRef::Field { object: src, field: f.clone() })?;
-            vm.write_byref(&ManagedByRef::Field { object: wrapper, field: f }, v)?;
+            let v = vm.read_byref(&ManagedByRef::Field { object: src, field: f.clone().into() })?;
+            vm.write_byref(&ManagedByRef::Field { object: wrapper, field: f.into() }, v)?;
         }
         lifecycle::scriptable_loaded(e, vm, new_id)?;
     }
     e.world()?.wrapper(new_id)
 }
 
-fn place(e: &Engine, vm: &mut Runtime, clone: &Value, pos: &Value, rot: &Value) -> R<()> {
+fn place(e: &Engine, vm: &mut Runtime, tr: i32, pos: &Value, rot: &Value) -> R<()> {
     let p = e.layouts.vec3(vm, pos)?;
     let q = e.layouts.quat(vm, rot)?;
     let mut w = e.world()?;
-    let cid = w.id(clone)?;
-    let go = w.owner(cid)?;
-    let tr = w.transform_of(go)?;
     w.set_world_position(tr, p)?;
     w.set_world_rotation(tr, q)?;
     Ok(())
@@ -634,12 +669,14 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared, binding_spans: Option<&super
     });
     on(vm, e, O, &["GetOffsetOfInstanceIDInCPlusPlusObject"], 0, true, |_, _, _| Ok(Some(Value::I32(8))));
     on(vm, e, O, &["EnsureRunningOnMainThread"], 0, false, |_, _, _| Ok(None));
-    on(vm, e, O, &["DoesObjectWithInstanceIDExist"], 1, true, |e, _, a| {
-        Ok(boolean(e.world()?.generation_from_instance_id(a[0].as_i32()?).is_some()))
+    on(vm, e, O, &["DoesObjectWithInstanceIDExist"], 1, true, |e, vm, a| {
+        let id = super::entity_ids::decode(vm, &a[0])?;
+        Ok(boolean(e.world()?.generation_from_instance_id(id).is_some()))
     });
-    on(vm, e, O, &["FindObjectFromInstanceID"], 1, true, |e, _, a| {
+    on(vm, e, O, &["FindObjectFromInstanceID"], 1, true, |e, vm, a| {
+        let id = super::entity_ids::decode(vm, &a[0])?;
         let world = e.world()?;
-        Ok(Some(world.wrapper_opt(world.generation_from_instance_id(a[0].as_i32()?))))
+        Ok(Some(world.wrapper_opt(world.generation_from_instance_id(id))))
     });
     let destroy_names: &[&str] = if modern_object_destroy::install(vm, e) {
         &["DestroyObject"]
@@ -719,22 +756,19 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared, binding_spans: Option<&super
     on(vm, e, O, &["Internal_CloneSingle"], 1, true, |e, vm, a| clone_object(e, vm, &a[0], None).map(Some));
     on(vm, e, O, &["Internal_CloneSingleWithParent"], 3, true, |e, vm, a| {
         let parent = e.world()?.id(&a[1])?;
-        let c = clone_object(e, vm, &a[0], Some(parent))?;
-        if !bool_arg(&a[2])? {
-            // Keep the local placement of the original under the new parent.
-        }
-        Ok(Some(c))
+        // Otherwise the original's local placement applies under the parent.
+        let stays = bool_arg(&a[2])?;
+        clone_placed(e, vm, &a[0], Some(parent), |e, vm, tr| {
+            if stays { keep_world_placement(e, vm, &a[0], tr) } else { Ok(()) }
+        })
+        .map(Some)
     });
     on(vm, e, O, &["Internal_InstantiateSingle", "INTERNAL_CALL_Internal_InstantiateSingle", "Internal_InstantiateSingle_Injected"], 3, true, |e, vm, a| {
-        let c = clone_object(e, vm, &a[0], None)?;
-        place(e, vm, &c, &a[1], &a[2])?;
-        Ok(Some(c))
+        clone_placed(e, vm, &a[0], None, |e, vm, tr| place(e, vm, tr, &a[1], &a[2])).map(Some)
     });
     on(vm, e, O, &["Internal_InstantiateSingleWithParent", "INTERNAL_CALL_Internal_InstantiateSingleWithParent", "Internal_InstantiateSingleWithParent_Injected"], 4, true, |e, vm, a| {
         let parent = e.world()?.id(&a[1])?;
-        let c = clone_object(e, vm, &a[0], Some(parent))?;
-        place(e, vm, &c, &a[2], &a[3])?;
-        Ok(Some(c))
+        clone_placed(e, vm, &a[0], Some(parent), |e, vm, tr| place(e, vm, tr, &a[2], &a[3])).map(Some)
     });
 
     const GO: &str = "UnityEngine.GameObject";
@@ -1246,7 +1280,7 @@ fn generic_components(vm: &mut Runtime, e: &Shared) {
             let out=vm.instance_fields(&field.owner)?.into_iter()
                 .find(|f|vm.assembly(f.assembly).and_then(|m|m.field(f.token)).is_ok_and(|f|f.name=="t"))
                 .ok_or_else(||host("CastHelper.t missing"))?;
-            vm.write_byref(&ManagedByRef::StructField{parent:parent.clone(),field:out},e.world()?.wrapper_opt(found))?;
+            vm.write_byref(&ManagedByRef::StructField{parent:parent.clone(),field:out.into()},e.world()?.wrapper_opt(found))?;
             Ok(None)
         });
     }
@@ -1793,10 +1827,10 @@ fn installed_kks_try_get_component_fast_path() -> anyhow::Result<()> {
         let slot = vm.box_value(empty, &helper)?.as_object()?;
         let _root = vm.root(slot)?;
         let output = ManagedByRef::StructField {
-            parent: Box::new(ManagedByRef::Boxed(slot)), field: t,
+            parent: Box::new(ManagedByRef::Boxed(slot)), field: t.into(),
         };
         let next = ManagedByRef::StructField {
-            parent: Box::new(ManagedByRef::Boxed(slot)), field: next,
+            parent: Box::new(ManagedByRef::Boxed(slot)), field: next.into(),
         };
         vm.write_byref(&output, seed)?;
         let type_value = Value::Object(vm.type_object(&ty)?);

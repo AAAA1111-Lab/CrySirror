@@ -210,6 +210,12 @@ fn animation(vm: &mut Runtime, e: &Shared) {
         Ok(boolean(true))
     });
 
+    // Weights are not normalized once the option is gone.
+    on(vm, e, MIXER, &["CreateHandleInternal_Injected"], 2, true, |_, vm, a| {
+        create(vm, &a[0], &a[1], MIXER, vec![("normalize", Prop::Bool(false))])?;
+        Ok(boolean(true))
+    });
+
     const LAYER: &str = "UnityEngine.Animations.AnimationLayerMixerPlayable";
     on(vm, e, LAYER, &["CreateHandleInternal_Injected"], 2, true, |_, vm, a| {
         create(vm, &a[0], &a[1], LAYER, Vec::new())?;

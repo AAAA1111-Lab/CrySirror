@@ -573,9 +573,9 @@ fn player_calls(vm: &mut Runtime, e: &Shared) {
             for callback in callbacks {
                 let method = match callback {
                     Value::MethodPtr(m) | Value::Token(RuntimeToken::Method(m)) => m,
-                    ref v => vm
+                    ref v => (vm
                         .method_of_object(v)?
-                        .ok_or_else(|| host("unresolved weak listener method handle"))?,
+                        .ok_or_else(|| host("unresolved weak listener method handle"))?).into(),
                 };
                 let sig = vm
                     .assembly(method.assembly)?
@@ -600,7 +600,7 @@ fn player_calls(vm: &mut Runtime, e: &Shared) {
                     }
                     args.push(value);
                 }
-                match vm.call(method, &args) {
+                match vm.call(std::sync::Arc::unwrap_or_clone(method), &args) {
                     Ok(_) => {}
                     Err(err @ crysirror_dotnet::clr::Error::Managed { .. }) => {
                         e.warn(format!("WeakListener exception: {err}"))

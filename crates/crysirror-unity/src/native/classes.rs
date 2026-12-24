@@ -157,6 +157,25 @@ pub(crate) fn name(id: i32) -> Option<&'static str> {
         210 => "SortingGroup",
         212 => "SpriteRenderer",
         1971053207 => "SpriteShapeRenderer",
+        19719996 => "TilemapCollider2D",
+        73398921 => "VFXRenderer",
+        156049354 => "Grid",
+        171741748 => "ArticulationBody",
+        483693784 => "TilemapRenderer",
+        687078895 => "SpriteAtlas",
+        825902497 => "RayTracingShader",
+        850595691 => "LightingSettings",
+        893571522 => "CustomCollider2D",
+        895512359 => "AimConstraint",
+        1183024399 => "LookAtConstraint",
+        1542919678 => "StreamingController",
+        1773428102 => "ParentConstraint",
+        1818360608 => "PositionConstraint",
+        1818360609 => "RotationConstraint",
+        1818360610 => "ScaleConstraint",
+        1839735485 => "Tilemap",
+        1931382933 => "UIRenderer",
+        1953259897 => "TerrainLayer",
         213 => "Sprite",
         214 => "CachedSpriteAtlas",
         215 => "ReflectionProbe",
@@ -232,6 +251,11 @@ pub(crate) fn name(id: i32) -> Option<&'static str> {
     })
 }
 
+/// Classes numbered by hash rather than in sequence.
+pub(crate) const HASHED: &[i32] = &[
+    19719996, 73398921, 156049354, 171741748, 483693784, 687078895, 825902497, 850595691, 893571522, 895512359, 1183024399, 1542919678, 1773428102, 1818360608, 1818360609, 1818360610, 1839735485, 1931382933, 1953259897, 1971053207, 2058629509, 2083052967, 2083778819,
+];
+
 /// Managed scripting type name of a native class. Editor-side controller
 /// classes are exposed through their runtime base.
 pub(crate) fn managed(id: i32) -> Option<String> {
@@ -247,6 +271,14 @@ pub(crate) fn managed(id: i32) -> Option<String> {
         "PlayableDirector" => ("UnityEngine.Playables", name),
         "SortingGroup" | "GraphicsSettings" => ("UnityEngine.Rendering", name),
         "SpriteShapeRenderer" => ("UnityEngine.Experimental.U2D", name),
+        "SpriteAtlas" => ("UnityEngine.U2D", name),
+        "Tilemap" | "TilemapRenderer" | "TilemapCollider2D" => ("UnityEngine.Tilemaps", name),
+        "AimConstraint" | "LookAtConstraint" | "ParentConstraint" | "PositionConstraint" | "RotationConstraint" | "ScaleConstraint" => {
+            ("UnityEngine.Animations", name)
+        }
+        "VFXRenderer" => ("UnityEngine.VFX", name),
+        "RayTracingShader" => ("UnityEngine.Experimental.Rendering", name),
+        "UIRenderer" => ("UnityEngine.UIElements", name),
         "CachedSpriteAtlas" => ("UnityEngine.U2D", "SpriteAtlas"),
         other => ("UnityEngine", other),
     };
@@ -262,6 +294,8 @@ pub(crate) fn is_component(id: i32) -> bool {
             | 160 | 161 | 163..=170 | 180..=183 | 191..=193 | 195 | 198 | 199 | 205 | 208 | 210 | 212
             | 215 | 218 | 220 | 222..=225 | 227 | 229..=235 | 246..=257 | 259 | 320 | 328
             | 330 | 331 | 1971053207 | 2083052967
+            | 19719996 | 73398921 | 156049354 | 171741748 | 483693784 | 893571522 | 895512359 | 1183024399
+            | 1542919678 | 1773428102 | 1818360608..=1818360610 | 1839735485 | 1931382933
     )
 }
 

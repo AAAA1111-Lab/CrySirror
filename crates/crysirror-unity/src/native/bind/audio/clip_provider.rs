@@ -84,7 +84,7 @@ pub(crate) fn feed_all(e: &Engine, vm: &mut Runtime) -> R<()> {
 }
 
 pub(super) fn install(vm: &mut Runtime, e: &Shared) {
-    if e.unity_version != "2019.4.9f1" {
+    if !e.since(2018, 1) {
         return;
     }
     const CLIP: &str = "UnityEngine.Experimental.Audio.AudioClipExtensionsInternal";

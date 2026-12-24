@@ -230,6 +230,8 @@ fn link_info(e: &Engine, vm: &mut Runtime, id: i32, next: bool) -> R<Value> {
                 "m_EndPos" => end.clone(),
                 other => return Err(host(format!("unrecognized OffMeshLinkData field {other}"))),
             };
+            let sig = vm.assembly(field.assembly)?.field(field.token)?.ty.clone();
+            let value = crate::native::bind::entity_ids::typed(vm, field.assembly, &sig, value)?;
             record.fields.insert(field, value);
         }
     }

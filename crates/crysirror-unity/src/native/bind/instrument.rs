@@ -3,7 +3,6 @@
 //! the presentation when that camera renders), and the profiling API:
 //! samples, markers and recorders are accepted without a profiler attached;
 //! memory queries report the managed heap.
-mod modern_marker;
 pub(super) mod sampler55;
 use super::on;
 use crate::native::{Engine, R, Shared, host, math::bool_arg};
@@ -60,7 +59,6 @@ pub(super) fn count(e: &Engine, owner: &Value) -> R<Option<Value>> {
 }
 
 pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
-    modern_marker::install(vm, e);
     for owner in ["UnityEngine.Camera", "UnityEngine.Light"] {
         on(vm, e, owner, &["AddCommandBufferImpl", "AddCommandBuffer"], 2, false, |e, vm, a| add(e, vm, &a[0], &a[1], &a[2]));
         on(vm, e, owner, &["AddCommandBuffer", "AddCommandBufferAsyncImpl"], 3, false, |e, vm, a| add(e, vm, &a[0], &a[1], &a[2]));
@@ -145,6 +143,38 @@ pub(crate) fn marker(name: &str) -> isize {
         m.push(name.to_owned());
         m.len() as isize
     }).unwrap_or(0)
+}
+
+/// Handles in one block, and the bytes between two of them.
+const MARKER_BLOCK: usize = 1024;
+const MARKER_STEP: usize = 8;
+
+/// The value managed code holds for a marker. From 6000.7 it reads the
+/// marker record itself; with no listener every callback in it is null, so
+/// the records may overlap in zeroed memory.
+pub(crate) fn marker_pointer(e: &Engine, vm: &mut Runtime, handle: isize) -> R<isize> {
+    if handle <= 0 || !e.since(6000, 7) {
+        return Ok(handle);
+    }
+    let at = handle as usize;
+    let mut blocks = e.marker_blocks.lock().map_err(|_| crate::native::host("profiler marker lock"))?;
+    while blocks.len() <= at / MARKER_BLOCK {
+        let size = MARKER_BLOCK * MARKER_STEP + 128;
+        let block = vm.allocate_domain_storage(size, 16)?;
+        vm.write_native(block, &vec![0; size])?;
+        blocks.push(block);
+    }
+    Ok((blocks[at / MARKER_BLOCK] + at % MARKER_BLOCK * MARKER_STEP) as isize)
+}
+
+/// The handle behind a value from `marker_pointer`.
+pub(crate) fn marker_handle(e: &Engine, pointer: isize) -> isize {
+    let Ok(blocks) = e.marker_blocks.lock() else { return pointer };
+    blocks
+        .iter()
+        .enumerate()
+        .find_map(|(i, b)| (pointer as usize).checked_sub(*b).filter(|o| *o < MARKER_BLOCK * MARKER_STEP).map(|o| (i * MARKER_BLOCK + o / MARKER_STEP) as isize))
+        .unwrap_or(pointer)
 }
 
 /// The handle of a registered name.

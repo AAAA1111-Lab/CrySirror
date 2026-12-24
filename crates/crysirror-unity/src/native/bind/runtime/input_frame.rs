@@ -129,8 +129,24 @@ impl InputState {
         Ok(result)
     }
 
+    /// The axes a new project defines, without keys.
+    #[cfg(test)]
+    pub(crate) fn add_default_axes(&mut self) {
+        for name in ["Horizontal", "Vertical", "Submit", "Cancel", "Mouse X", "Mouse Y", "Mouse ScrollWheel"] {
+            self.axes.push(Axis {
+                name: name.to_owned(), positive: [None; 2], negative: [None; 2], gravity: 3., sensitivity: 3.,
+                snap: true, invert: false, kind: 0, joystick: 0, dead: 0.001, coordinate: 0, raw: 0., value: 0.,
+            });
+        }
+    }
+
     // ResetInputAxes masks one input frame. Keep the physical level for
     // next frame's edge detection, even across repeated calls in one tick.
+    /// Pointer motion of this frame in pixels, y up.
+    pub(crate) fn mouse_motion(&self) -> [f32; 2] {
+        self.mouse_delta.to_array()
+    }
+
     pub(super) fn reset_axes(&mut self) {
         if self.held_before_reset.is_none() {
             self.held_before_reset = Some(std::mem::take(&mut self.keys));

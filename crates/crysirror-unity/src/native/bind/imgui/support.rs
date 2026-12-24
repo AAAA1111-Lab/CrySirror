@@ -220,6 +220,10 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
         g.clips.push(r);
         Ok(None)
     });
+    // 2021.2 separates the input transform; both are the element's.
+    if let Some(push) = crate::native::bind::generated_wrappers::shared(vm, e, C, "Internal_PushParentClip_Injected", 2, true) {
+        on(vm, e, C, &["Internal_PushParentClip_Injected"], 3, true, move |_, vm, a| push(vm, &[a[0].clone(), a[2].clone()]));
+    }
     on(vm, e, C, &["Internal_PopParentClip"], 0, true, |e, _, _| {
         let mut g = gui(e)?;
         if let Some(m) = services()?.parents.pop() {

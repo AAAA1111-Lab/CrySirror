@@ -52,6 +52,21 @@ pub(crate) fn render_type_tag(id: i32) -> R<String> {
     state()?.tags.get(id as usize).cloned().ok_or_else(|| host("invalid shader render-type tag"))
 }
 
+/// A material's value for an upper-case tag of its first sub-shader, or
+/// with `pass` of the first pass that has it.
+pub(crate) fn shader_tag(e: &Engine, vm: &mut Runtime, material: i32, tag: &str, pass: bool) -> R<Option<String>> {
+    if !pass && let Some(v) = state()?.override_tags.get(&material).and_then(|t| t.get(tag)) {
+        return Ok(Some(v.clone()));
+    }
+    let Some(shader) = super::material(e, vm, material)?.shader else { return Ok(None) };
+    let s = info(e, shader)?;
+    let Some(sub) = s.sub_shaders.first() else { return Ok(None) };
+    if pass {
+        return Ok(sub.passes.iter().find_map(|p| p.tags.get(tag).or_else(|| p.state.tags.get(tag))).cloned());
+    }
+    Ok(sub.tags.get(tag).cloned())
+}
+
 /// The parsed form of a Shader object (cached per object).
 pub(crate) fn info(e: &Engine, shader: i32) -> R<Arc<ShaderInfo>> {
     if let Some(i) = e.gfx()?.parsed_shaders.get(&shader) {
@@ -384,7 +399,7 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
     });
     on(vm, e, MA, &["SetOverrideTag"], 2, false, |e, vm, a| {
         let id = e.world()?.id(&a[0])?;
-        let tag = text(vm, &a[1])?;
+        let tag = text(vm, &a[1])?.to_ascii_uppercase();
         let val = if a[2].is_null() { String::new() } else { text(vm, &a[2])? };
         let mut s = state()?;
         let tags = s.override_tags.entry(id).or_default();
@@ -394,7 +409,7 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
     // GetTag: an override tag, the sub-shader's tag, then the fallback's.
     on(vm, e, MA, &["GetTagImpl", "GetTag"], 3, false, |e, vm, a| {
         let id = e.world()?.id(&a[0])?;
-        let tag = text(vm, &a[1])?;
+        let tag = text(vm, &a[1])?.to_ascii_uppercase();
         if let Some(v) = state()?.override_tags.get(&id).and_then(|t| t.get(&tag)).cloned() {
             return e.string(vm, &v);
         }

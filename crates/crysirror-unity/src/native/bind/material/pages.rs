@@ -194,6 +194,22 @@ pub(super) fn flush(e: &Engine, vm: &mut Runtime, id: i32) -> R<()> {
     }
     Ok(())
 }
+/// The CPU copy of a readable texture in guest memory until the next Apply.
+fn map(e: &Engine, vm: &mut Runtime, id: i32) -> R<usize> {
+    require_readable(e, id)?;
+    let view = e.gfx()?.pages.mapped.get(&id).copied();
+    if let Some((address, _)) = view {
+        return Ok(address);
+    }
+    let bytes = textures::raw_data(e, id)?;
+    let address = vm.allocate_domain_storage(bytes.len().max(1), 16)?;
+    if let Err(err) = vm.write_native(address, &bytes) {
+        vm.release_domain_storage(address)?;
+        return Err(err);
+    }
+    e.gfx()?.pages.mapped.insert(id, (address, bytes.len()));
+    Ok(address)
+}
 pub(super) fn install(vm: &mut Runtime, e: &Shared) {
     on(
         vm,
@@ -208,32 +224,27 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
             Ok(None)
         },
     );
-    on(
-        vm,
-        e,
-        T2,
-        &["GetWritableImageData"],
-        1,
-        false,
-        |e, vm, a| {
-            if a[1].as_i32()? != 0 {
-                return Err(host("Texture2D frame index"));
-            }
-            let id = e.world()?.id(&a[0])?;
-            require_readable(e, id)?;
-            if let Some(&(addr, _)) = e.gfx()?.pages.mapped.get(&id) {
-                return Ok(Some(Value::NativeInt(addr as isize)));
-            }
-            let bytes = textures::raw_data(e, id)?;
-            let addr = vm.allocate_domain_storage(bytes.len().max(1), 16)?;
-            if let Err(err) = vm.write_native(addr, &bytes) {
-                vm.release_domain_storage(addr)?;
-                return Err(err);
-            }
-            e.gfx()?.pages.mapped.insert(id, (addr, bytes.len()));
-            Ok(Some(Value::NativeInt(addr as isize)))
-        },
-    );
+    on(vm, e, T2, &["GetWritableImageData"], 1, false, |e, vm, a| {
+        if a[1].as_i32()? != 0 {
+            return Err(host("Texture2D frame index"));
+        }
+        let id = e.world()?.id(&a[0])?;
+        Ok(Some(Value::NativeInt(map(e, vm, id)? as isize)))
+    });
+    // 6000.4: (element, mip level, depth slice) of any texture.
+    on(vm, e, "UnityEngine.Texture", &["GetWritableImageDataImpl"], 3, false, |e, vm, a| {
+        let id = e.world()?.id(&a[0])?;
+        if a[1].as_i32()? != 0 || a[3].as_i32()? != 0 || e.world()?.obj(id)?.class != 28 {
+            return Err(host("writable image data of a texture that is not a Texture2D"));
+        }
+        let mut address = map(e, vm, id)?;
+        let format = props::get_num(e, id, "m_TextureFormat", 4.)? as i32;
+        for mip in 0..a[2].as_i32()? {
+            let (w, h) = mips::size(e, id, mip)?;
+            address += crate::unity6::encoded_size(format, w as u32, h as u32).map_err(anyhow_err)?;
+        }
+        Ok(Some(Value::NativeInt(address as isize)))
+    });
     fn create(e: &Engine, vm: &mut Runtime, mono: &Value, size: [i32; 2], format: i32, mips: i32, linear: bool) -> R<()> {
         let p = Pages::new(size[0], size[1], mips, format)?;
         let mut f = Fields::default();

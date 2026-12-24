@@ -211,6 +211,7 @@ fn submit(
         .next
         .checked_add(1)
         .ok_or_else(|| host("readback handle overflow"))?;
+    let into = into && !matches!(a[a.len() - 2], Value::Null | Value::NativeInt(0));
     let r = stage(vm, src, into.then(|| &a[a.len() - 2]))?;
     if let Err(err) = put_request(vm, &a[a.len() - 1], h) {
         if let Some(base) = r.base {
@@ -354,6 +355,11 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         ("Request_Internal_ComputeBuffer_2_Injected", 4, true, false),
         ("Request_Internal_ComputeBuffer_3_Injected", 3, false, true),
         ("Request_Internal_ComputeBuffer_4_Injected", 5, true, true),
+        // Since 2020.1 every form carries a destination, null without one.
+        ("Request_Internal_ComputeBuffer_1_Injected", 3, false, true),
+        ("Request_Internal_ComputeBuffer_2_Injected", 5, true, true),
+        ("Request_Internal_GraphicsBuffer_1_Injected", 3, false, true),
+        ("Request_Internal_GraphicsBuffer_2_Injected", 5, true, true),
     ] {
         on(vm, e, api, &[name], arity, true, move |e, vm, a| {
             let slice = if slice {
@@ -380,6 +386,10 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         ("Request_Internal_Texture_5_Injected", 4, false, false, true),
         ("Request_Internal_Texture_6_Injected", 5, false, true, true),
         ("Request_Internal_Texture_7_Injected", 11, true, true, true),
+        ("Request_Internal_Texture_1_Injected", 4, false, false, true),
+        ("Request_Internal_Texture_2_Injected", 5, false, true, true),
+        ("Request_Internal_Texture_3_Injected", 10, true, false, true),
+        ("Request_Internal_Texture_4_Injected", 11, true, true, true),
     ] {
         on(vm, e, api, &[name], arity, true, move |e, vm, a| {
             let id = e.world()?.id(&a[0])?;
@@ -413,6 +423,9 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
             submit(e, vm, a, src, into)
         });
     }
+    // Requests complete at the frame start whichever loop runs.
+    on(vm, e, request, &["GetForcePlayerLoopUpdate_Injected"], 1, true, |_, _, _| Ok(boolean(false)));
+    on(vm, e, request, &["SetForcePlayerLoopUpdate_Injected"], 2, true, |_, _, _| Ok(None));
     on(vm, e, api, &["WaitAllRequests"], 0, true, |e, vm, _| {
         complete(e, vm, None)?;
         Ok(None)

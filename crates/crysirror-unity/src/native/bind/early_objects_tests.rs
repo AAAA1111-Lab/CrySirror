@@ -1278,7 +1278,7 @@ fn original_middle_services() -> anyhow::Result<()> {
         let (_, go, _) = r.object("listener")?;
         let target = r.vm.find_method(r.id, GO, "SetActive", 1)?;
         let ptr = r.vm.builtin("System.IntPtr");
-        let methods = r.vm.new_array(ptr, vec![Value::MethodPtr(target)])?;
+        let methods = r.vm.new_array(ptr, vec![Value::MethodPtr(target.into())])?;
         let h = r.vm.create_rooted_gc_handle(methods)?;
         let handle = r.vm.materialize_gc_handle(h)?;
         let object = r.vm.builtin("System.Object");
@@ -1549,17 +1549,17 @@ fn original_five_area_force() -> anyhow::Result<()> {
         Ok(r.e.layouts.vec2(&mut r.vm,&v)?)
     };
     for _ in 0..3 {ensure!(read(&mut r)? == glam::Vec2::ZERO);}
-    super::physics2d::fixed(&r.e)?;
+    super::physics2d::fixed(&r.e, &mut r.vm)?;
     let first=read(&mut r)?;
     ensure!(first.x > 0.01 && first.y.abs()<0.001, "area velocity {first}");
     r.call("UnityEngine.Effector2D","set_colliderMask",&["int"],&[ef,Value::I32(0)])?;
-    super::physics2d::fixed(&r.e)?;
+    super::physics2d::fixed(&r.e, &mut r.vm)?;
     let second=read(&mut r)?;
     ensure!((second-first).length()<0.001, "mask did not exclude {first} -> {second}");
     let cf = r.component(obj, CF)?;
     let f = r.e.layouts.new_vec2(&mut r.vm,glam::Vec2::Y*10.)?;
     r.call(CF,"set_force",&["Vector2"],&[cf,f])?;
-    super::physics2d::fixed(&r.e)?;
+    super::physics2d::fixed(&r.e, &mut r.vm)?;
     let third=read(&mut r)?;
     ensure!(third.y > 0.01 && (third.x-second.x).abs()<0.001, "steady force {third}");
     Ok(())

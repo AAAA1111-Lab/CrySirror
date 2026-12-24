@@ -140,6 +140,16 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
             })
         });
     }
+    // UnityWebRequest.Result: InProgress, Success, ConnectionError,
+    // ProtocolError (DataProcessingError is not told apart).
+    instance(vm, e, "get_result", 0, |_, _, r, _| {
+        integer(match (&r.phase, r.error) {
+            (Phase::Done, OK) => 1,
+            (Phase::Done, HTTP_ERROR) => 3,
+            (Phase::Done, _) => 2,
+            _ => 0,
+        })
+    });
     for (n, which) in [
         ("get_uploadedBytes", 0),
         ("get_downloadedBytes", 1),

@@ -159,7 +159,7 @@ fn install_metadata_2019(vm: &mut Runtime, e: &Shared) {
 }
 
 pub(super) fn install(vm: &mut Runtime, e: &Shared) {
-    if e.unity_version == "2019.4.9f1" {
+    if e.since(2019, 1) {
         install_metadata_2019(vm, e);
     }
     on(

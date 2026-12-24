@@ -187,6 +187,7 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
             10,
             1,
         ),
+        ("ComputeDirectionalShadowMatricesAndCullingPrimitives_Injected", 10, 1),
     ] {
         on(vm, e, CULL, &[name], arity, true, move |e, vm, a| {
             compute(e, vm, a, kind)

@@ -220,7 +220,7 @@ fn key_value(e: &Engine, vm: &mut Runtime, k: &Key) -> R<Value> {
 
 fn keys_from(e: &Engine, vm: &mut Runtime, v: &Value) -> R<Vec<Key>> {
     let mut keys = Vec::new();
-    for item in crate::native::serial::array_items(vm, v)? {
+    for item in super::renamed6000::elements(vm, v)? {
         keys.push(key_from(e, vm, &item)?);
     }
     keys.sort_by(|a, b| a.time.total_cmp(&b.time));
@@ -373,6 +373,21 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         let (p, mut c) = curve(e, vm, &a[0])?;
         c.keys = keys_from(e, vm, &a[1])?;
         e.native_set(p, NativeValue::Curve(c))?;
+        Ok(None)
+    });
+    on(vm, e, AC, &["ClearKeys"], 0, false, |e, vm, a| {
+        let (p, mut c) = curve(e, vm, &a[0])?;
+        c.keys.clear();
+        e.native_set(p, NativeValue::Curve(c))?;
+        Ok(None)
+    });
+    on(vm, e, AC, &["Internal_CopyFrom"], 1, false, |e, vm, a| {
+        let p = ptr(vm, &a[0])?;
+        let source = e.native_get(a[1].as_native_int()?)?;
+        if !matches!(source, NativeValue::Curve(_)) {
+            return Err(host("the copied value is not an AnimationCurve"));
+        }
+        e.native_set(p, source)?;
         Ok(None)
     });
     curve_keys::install(vm, e);

@@ -3,7 +3,7 @@
 //! enter CIL pointer arithmetic, which validates access in that same domain.
 use super::on;
 use crate::native::{Engine, R, Shared, host, lock};
-use crysirror_dotnet::clr::{Runtime, Value};
+use crysirror_dotnet::clr::{Runtime, TypeHandle, Value};
 use std::collections::{HashMap, HashSet};
 
 mod tracked;
@@ -13,6 +13,8 @@ pub(super) use tracked::read_mesh_source;
 const TEMP: i32 = 2;
 const TEMP_JOB: i32 = 3;
 const PERSISTENT: i32 = 4;
+/// Unity 6: memory which lives as long as the scripting domain.
+const DOMAIN: i32 = 6;
 
 #[derive(Default)]
 pub(crate) struct Allocations {
@@ -61,40 +63,87 @@ pub(crate) fn persistent_bytes(e: &crate::native::Engine, vm: &mut Runtime, byte
     Ok(address)
 }
 
+/// Releases a block from `persistent_bytes`; null is allowed.
+pub(crate) fn release_bytes(e: &crate::native::Engine, vm: &mut Runtime, address: usize) -> crate::native::R<()> {
+    if address != 0 && lock(&e.collection_memory, "Unity allocations")?.labels.remove(&address).is_some() {
+        vm.release_domain_storage(address)?;
+    }
+    Ok(())
+}
+
+/// `UnsafeUtility.Malloc(size, alignment, allocator)`.
+pub(super) fn malloc(e: &Engine, vm: &mut Runtime, a: &[Value]) -> R<Option<Value>> {
+    let allocator = a[2].as_i32()?;
+    // The player returns null for invalid/inactive allocator labels.
+    if !matches!(allocator, TEMP | TEMP_JOB | PERSISTENT) && !(allocator == DOMAIN && e.since(6000, 0)) {
+        return Ok(Some(Value::NativeInt(0)));
+    }
+    let size = count(&a[0])?.max(1);
+    let alignment = usize::try_from(a[1].as_i32()?)
+        .map_err(|_| host("negative allocation alignment"))?
+        .max(16);
+    let mut allocations = lock(&e.collection_memory, "Unity allocations")?;
+    allocations
+        .labels
+        .try_reserve(1)
+        .map_err(|_| host("Unity allocation table exhausted"))?;
+    if allocator == TEMP {
+        allocations
+            .temporary
+            .try_reserve(1)
+            .map_err(|_| host("Unity frame allocator exhausted"))?;
+    }
+    let address = vm.allocate_domain_storage(size, alignment)?;
+    allocations.labels.insert(address, allocator);
+    if allocator == TEMP {
+        allocations.temporary.insert(address);
+    }
+    Ok(Some(Value::NativeInt(address as isize)))
+}
+
+/// `UnsafeUtility.Realloc(memory, size, alignment, allocator)`: a larger or
+/// smaller block with the common part copied.
+fn realloc(e: &Engine, vm: &mut Runtime, a: &[Value]) -> R<Option<Value>> {
+    let old = a[0].as_native_int()? as usize;
+    let moved = malloc(e, vm, &a[1..4])?;
+    let Some(Value::NativeInt(new)) = moved else { return Ok(moved) };
+    if old != 0 && new != 0 {
+        if lock(&e.collection_memory, "Unity allocations")?.labels.get(&old) != Some(&a[3].as_i32()?) {
+            return Err(host("Unity native pointer does not belong to this allocator"));
+        }
+        let length = vm.domain_storage_length(old).ok_or_else(|| host("reallocated block is not live"))?;
+        vm.move_guest_memory(new as usize, old, length.min(count(&a[1])?))?;
+        vm.release_domain_storage(old)?;
+        lock(&e.collection_memory, "Unity allocations")?.forget(old);
+    }
+    Ok(moved)
+}
+
+fn holds_container(vm: &mut Runtime, ty: &TypeHandle) -> R<bool> {
+    if ty.is_builtin() || !vm.value_type_handle(ty)? {
+        return Ok(false);
+    }
+    const ATTRIBUTE: &str = "Unity.Collections.LowLevel.Unsafe.NativeContainerAttribute";
+    if vm.assembly(ty.assembly)?.has_custom_attribute(ty.token, ATTRIBUTE)? {
+        return Ok(true);
+    }
+    for field in vm.instance_fields(ty)? {
+        let field = vm.field_type(&field)?;
+        // An enum's value field has a primitive type.
+        if field != *ty && holds_container(vm, &field)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 pub(crate) fn install(vm: &mut Runtime, engine: &Shared) {
     if tracked::install(vm, engine) {
         super::mesh::install_tracked_uploads(vm, engine);
     }
     const TY: &str = "Unity.Collections.LowLevel.Unsafe.UnsafeUtility";
     for owner in [TY, "UnityEngine.UnsafeUtility"] {
-        on(vm, engine, owner, &["Malloc"], 3, true, |e, vm, a| {
-            let allocator = a[2].as_i32()?;
-            // The player returns null for invalid/inactive allocator labels.
-            if !matches!(allocator, TEMP | TEMP_JOB | PERSISTENT) {
-                return Ok(Some(Value::NativeInt(0)));
-            }
-            let size = count(&a[0])?.max(1);
-            let alignment = usize::try_from(a[1].as_i32()?)
-                .map_err(|_| host("negative allocation alignment"))?
-                .max(16);
-            let mut allocations = lock(&e.collection_memory, "Unity allocations")?;
-            allocations
-                .labels
-                .try_reserve(1)
-                .map_err(|_| host("Unity allocation table exhausted"))?;
-            if allocator == TEMP {
-                allocations
-                    .temporary
-                    .try_reserve(1)
-                    .map_err(|_| host("Unity frame allocator exhausted"))?;
-            }
-            let address = vm.allocate_domain_storage(size, alignment)?;
-            allocations.labels.insert(address, allocator);
-            if allocator == TEMP {
-                allocations.temporary.insert(address);
-            }
-            Ok(Some(Value::NativeInt(address as isize)))
-        });
+        on(vm, engine, owner, &["Malloc"], 3, true, malloc);
         on(vm, engine, owner, &["Free"], 2, true, |e, vm, a| {
             let address = a[0].as_native_int()? as usize;
             if address == 0 {
@@ -140,6 +189,16 @@ pub(crate) fn install(vm: &mut Runtime, engine: &Shared) {
             Ok(None)
         },
     );
+    on(vm, engine, TY, &["Realloc"], 4, true, realloc);
+    on(vm, engine, TY, &["MemSwap"], 3, true, |_, vm, a| {
+        let (left, right, length) = (a[0].as_native_int()? as usize, a[1].as_native_int()? as usize, count(&a[2])?);
+        vm.check_guest_range(left, length)?;
+        vm.check_guest_range(right, length)?;
+        let (l, r) = (vm.read_native(left, length)?, vm.read_native(right, length)?);
+        vm.write_native(left, &r)?;
+        vm.write_native(right, &l)?;
+        Ok(None)
+    });
     // Pinning hands out the object's data address under a pinned GC handle.
     for (name, owner) in [("PinGCObjectAndGetAddress", TY), ("PinSystemArrayAndGetAddress", TY), ("PinSystemObjectAndGetAddress", TY)] {
         on(vm, engine, owner, &[name], 2, true, |_, vm, a| {
@@ -169,6 +228,12 @@ pub(crate) fn install(vm: &mut Runtime, engine: &Shared) {
         let ty = vm.type_of_object(&a[0])?.ok_or_else(|| host("IsUnmanaged requires a type"))?;
         Ok(Some(Value::I32(i32::from(vm.value_type_handle(&ty)? && vm.is_reference_free(&ty)?))))
     });
+    // 1: managed references inside, 2: a native container inside.
+    on(vm, engine, TY, &["GetScriptingTypeFlags"], 1, true, |_, vm, a| {
+        let ty = vm.type_of_object(&a[0])?.ok_or_else(|| host("GetScriptingTypeFlags requires a type"))?;
+        let references = !(vm.value_type_handle(&ty)? && vm.is_reference_free(&ty)?);
+        Ok(Some(Value::I32(i32::from(references) | i32::from(holds_container(vm, &ty)?) << 1)))
+    });
     for owner in [TY, "UnityEngine.UnsafeUtility"] {
         on(vm, engine, owner, &["LogError"], 3, true, |e, vm, a| {
             let msg = if a[0].is_null() { String::new() } else { crate::native::text(vm, &a[0])? };
@@ -181,6 +246,15 @@ pub(crate) fn install(vm: &mut Runtime, engine: &Shared) {
         let ty = vm.type_of_object(&a[0])?.ok_or_else(|| host("SizeOfStruct requires a type"))?;
         Ok(Some(Value::I32(vm.unmanaged_size(&ty)?.unwrap_or(0) as i32)))
     });
+    // A player starts with leak detection disabled and records nothing.
+    on(vm, engine, TY, &["GetLeakDetectionMode"], 0, true, |e, _, _| Ok(Some(Value::I32(e.gfx()?.leak_detection.unwrap_or(1)))));
+    on(vm, engine, TY, &["SetLeakDetectionMode"], 1, true, |e, _, a| {
+        e.gfx()?.leak_detection = Some(a[0].as_i32()?);
+        Ok(None)
+    });
+    for (name, arity) in [("CheckForLeaks", 0), ("ForgiveLeaks", 0), ("LeakErase", 2), ("LeakRecord", 3)] {
+        on(vm, engine, TY, &[name], arity, true, |_, _, _| Ok(Some(Value::I32(0))));
+    }
     if engine.unity_version.starts_with("5.6.") {
         safety56::install(vm, engine);
     } else {

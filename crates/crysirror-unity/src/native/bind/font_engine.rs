@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! TextCore `FontEngine` (2019.4): one loaded face at a point size, glyph
+//! TextCore `FontEngine` (2018.4 on): one loaded face at a point size, glyph
 //! lookup and metrics, pair adjustments, MaxRects atlas packing and glyph
 //! rendering into Texture2D atlases or byte buffers, over the shared
 //! `crysirror_text::font_face` capability.
@@ -17,8 +17,9 @@
 //!   white with the glyph value as alpha; byte buffers hold the value,
 //!   bottom row first. Hinting flags are ignored (outlines are unhinted).
 //! - Generation runs synchronously: `isProcessingDone` is true and
-//!   `generationProgress` 1; cancellation has nothing to stop. OpenType
-//!   feature tables beyond pair kerning are not reported (0).
+//!   `generationProgress` 1; cancellation has nothing to stop.
+//! - OpenType records (2021.3) are in `font_engine/open_type.rs`. The game
+//!   has no operating system fonts, so family lookups find none.
 use super::extras::{get_field, put_fields};
 use super::on;
 use super::text::make_struct;
@@ -28,6 +29,8 @@ use crysirror_dotnet::clr::value::ObjectData;
 use crysirror_dotnet::clr::{Runtime, Value};
 use crysirror_text::font_face::{FontFace, GlyphRaster, PackHeuristic, PairAdjustment, Rect, pack_rect};
 use std::sync::Arc;
+
+mod open_type;
 
 const OWNER: &str = "UnityEngine.TextCore.LowLevel.FontEngine";
 const DEFAULT_POINT_SIZE: u32 = 90;
@@ -43,9 +46,13 @@ const INVALID_SHARED_TEXTURE: i32 = 101;
 
 #[derive(Default)]
 pub(crate) struct FontEngineState {
+    /// The face the calls without a handle use.
     face: Option<FontFace>,
+    open: std::collections::HashMap<i64, FontFace>,
+    last_open: i64,
     shared_texture: Option<i32>,
     pairs: Vec<(u16, u16, PairAdjustment)>,
+    records: open_type::Records,
 }
 
 fn state(e: &Engine) -> R<std::sync::MutexGuard<'_, FontEngineState>> {
@@ -56,7 +63,7 @@ fn face(e: &Engine) -> R<FontFace> {
     state(e)?.face.clone().ok_or_else(|| host("no font face is loaded"))
 }
 
-fn load(e: &Engine, bytes: Vec<u8>, size: Option<i32>) -> R<i32> {
+fn load(e: &Engine, bytes: Vec<u8>, size: Option<i32>, index: i32) -> R<i32> {
     if bytes.is_empty() {
         return Ok(INVALID_FILE);
     }
@@ -65,7 +72,8 @@ fn load(e: &Engine, bytes: Vec<u8>, size: Option<i32>) -> R<i32> {
         Some(s) => s as u32,
         None => DEFAULT_POINT_SIZE,
     };
-    match FontFace::parse(Arc::new(bytes), 0, size) {
+    let Ok(index) = u32::try_from(index) else { return Ok(INVALID_FACE) };
+    match FontFace::parse(Arc::new(bytes), index, size) {
         Ok(f) => {
             state(e)?.face = Some(f);
             Ok(SUCCESS)
@@ -75,6 +83,50 @@ fn load(e: &Engine, bytes: Vec<u8>, size: Option<i32>) -> R<i32> {
             Ok(INVALID_FILE)
         }
     }
+}
+
+/// A face opened under its own handle.
+pub(super) struct OpenedFace {
+    pub id: i64,
+    pub index: i32,
+    pub size: i32,
+}
+
+/// Run a current-face call on the face `id` names, or with none to open a
+/// new one. The previous current face is restored.
+pub(super) fn with_face<T>(e: &Engine, id: Option<i64>, call: impl FnOnce() -> R<T>) -> R<(T, Option<OpenedFace>)> {
+    let previous = {
+        let mut s = state(e)?;
+        let face = match id {
+            Some(id) => Some(s.open.get(&id).cloned().ok_or_else(|| host("FontFaceHandle is not open"))?),
+            None => None,
+        };
+        std::mem::replace(&mut s.face, face)
+    };
+    let result = call();
+    let mut s = state(e)?;
+    let face = std::mem::replace(&mut s.face, previous);
+    let result = result?;
+    let mut opened = None;
+    if let Some(face) = face {
+        let id = id.unwrap_or_else(|| {
+            s.last_open += 1;
+            opened = Some(OpenedFace { id: s.last_open, index: face.face_index() as i32, size: face.metrics().point_size as i32 });
+            s.last_open
+        });
+        s.open.insert(id, face);
+    }
+    Ok((result, opened))
+}
+
+pub(super) fn close_face(e: &Engine, id: i64) -> R<i32> {
+    Ok(if state(e)?.open.remove(&id).is_some() { SUCCESS } else { INVALID_FACE })
+}
+
+/// The optional arguments after a font source.
+fn size_and_index(a: &[Value]) -> R<(Option<i32>, i32)> {
+    let at = |i: usize| a.get(i).map(Value::as_i32).transpose();
+    Ok((at(1)?, at(2)?.unwrap_or(0)))
 }
 
 fn file_bytes(e: &Engine, path: &str) -> R<Option<Vec<u8>>> {
@@ -292,29 +344,31 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     on(vm, e, OWNER, &["get_generationProgress"], 0, true, |_, _, _| Ok(Some(Value::F32(1.0))));
     on(vm, e, OWNER, &["GetOpenTypeFontFeatureTable"], 0, true, |_, _, _| Ok(Some(Value::I32(0))));
 
-    for (name, sized) in [("LoadFontFace_Internal", false), ("LoadFontFace_With_Size_Internal", true)] {
-        on(vm, e, OWNER, &[name], 1 + usize::from(sized), true, move |e, vm, a| {
+    // Path, bytes or Font; then the size; then the face index.
+    for (name, extra) in [("LoadFontFace_Internal", 0), ("LoadFontFace_With_Size_Internal", 1), ("LoadFontFace_With_Size_And_FaceIndex_Internal", 2)] {
+        on(vm, e, OWNER, &[name], 1 + extra, true, move |e, vm, a| {
             let path = crate::native::text(vm, &a[0])?;
             let Some(bytes) = file_bytes(e, &path)? else { return Ok(Some(Value::I32(INVALID_FILE_PATH))) };
-            let size = if sized { Some(a[1].as_i32()?) } else { None };
-            Ok(Some(Value::I32(load(e, bytes, size)?)))
+            let (size, index) = size_and_index(a)?;
+            Ok(Some(Value::I32(load(e, bytes, size, index)?)))
         });
     }
-    for (name, sized) in [("LoadFontFace_FromSourceFontFile_Internal", false), ("LoadFontFace_With_Size_FromSourceFontFile_Internal", true)] {
-        on(vm, e, OWNER, &[name], 1 + usize::from(sized), true, move |e, vm, a| {
+    for (name, extra) in [("LoadFontFace_FromSourceFontFile_Internal", 0), ("LoadFontFace_With_Size_FromSourceFontFile_Internal", 1), ("LoadFontFace_With_Size_And_FaceIndex_FromSourceFontFile_Internal", 2)] {
+        on(vm, e, OWNER, &[name], 1 + extra, true, move |e, vm, a| {
             let bytes = if a[0].is_null() { Vec::new() } else { vm.byte_array(a[0].as_object()?)? };
-            let size = if sized { Some(a[1].as_i32()?) } else { None };
-            Ok(Some(Value::I32(load(e, bytes, size)?)))
+            let (size, index) = size_and_index(a)?;
+            Ok(Some(Value::I32(load(e, bytes, size, index)?)))
         });
     }
-    for (name, sized) in [("LoadFontFace_FromFont_Internal", false), ("LoadFontFace_With_Size_FromFont_Internal", true)] {
-        on(vm, e, OWNER, &[name], 1 + usize::from(sized), true, move |e, vm, a| {
+    for (name, extra) in [("LoadFontFace_FromFont_Internal", 0), ("LoadFontFace_With_Size_FromFont_Internal", 1), ("LoadFontFace_With_Size_and_FaceIndex_FromFont_Internal", 2)] {
+        on(vm, e, OWNER, &[name], 1 + extra, true, move |e, vm, a| {
             let bytes = font_asset_bytes(e, &a[0])?;
-            let size = if sized { Some(a[1].as_i32()?) } else { None };
+            let (size, index) = size_and_index(a)?;
             let _ = vm;
-            Ok(Some(Value::I32(load(e, bytes, size)?)))
+            Ok(Some(Value::I32(load(e, bytes, size, index)?)))
         });
     }
+    open_type::install(vm, e);
     on(vm, e, OWNER, &["SetFaceSize_Internal"], 1, true, |e, _, a| {
         let size = a[0].as_i32()?;
         let mut s = state(e)?;
@@ -347,6 +401,13 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
             ("m_StrikethroughThickness", Value::F32(m.strikethrough_thickness)),
             ("m_TabWidth", Value::F32(m.tab_width)),
         ])?;
+        // Added by later releases.
+        for (name, value) in [("m_FaceIndex", f.face_index() as i32), ("m_UnitsPerEM", i32::from(f.units_per_em()))] {
+            let current = crate::native::math::deref(vm, &a[0])?;
+            if get_field(vm, &current, name).is_ok() {
+                put_fields(vm, &a[0], &[(name, Value::I32(value))])?;
+            }
+        }
         Ok(Some(Value::I32(SUCCESS)))
     });
     on(vm, e, OWNER, &["GetGlyphIndex"], 1, true, |e, _, a| {
@@ -491,7 +552,8 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     // A glyph raster texture (white + alpha) resampled into the destination;
     // SDF modes turn its coverage into distances with spread = padding.
     on(vm, e, OWNER, &["RenderBufferToTexture"], 4, true, |e, _, a| {
-        let (Some(src), Some(dst)) = (e.world()?.try_id(&a[0]), e.world()?.try_id(&a[3])) else { return Ok(None) };
+        let ids = { let w = e.world()?; (w.try_id(&a[0]), w.try_id(&a[3])) };
+        let (Some(src), Some(dst)) = ids else { return Ok(None) };
         let p = super::material::cpu_pixels(e, src)?;
         let (sw, sh) = (p.width as usize, p.height as usize);
         let (dw, dh) = super::material::texture_size(e, dst)?;

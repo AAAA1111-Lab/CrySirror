@@ -117,7 +117,7 @@ pub(super) fn explanation(code: i32, detailed: bool) -> String {
 }
 
 pub(super) fn install(vm: &mut Runtime, e: &Shared) {
-    if e.unity_version != "2019.4.9f1" {
+    if !e.since(2019, 1) {
         return;
     }
     on(vm, e, OWNER, &["Baselib_ErrorState_Explain"], 4, true, |_, vm, a| {

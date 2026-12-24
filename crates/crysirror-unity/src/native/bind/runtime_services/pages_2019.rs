@@ -76,7 +76,7 @@ fn u64_arg(v: &Value) -> R<u64> {
 }
 
 pub(super) fn install(vm: &mut Runtime, e: &Shared) {
-    if e.unity_version != "2019.4.9f1" {
+    if !e.since(2019, 1) {
         return;
     }
     let pages = Arc::new(Mutex::new(Pages::default()));

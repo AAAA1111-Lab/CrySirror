@@ -3,62 +3,76 @@ use super::*;
 
 /// SetPixelData copies exactly one level from the caller's array. Unity's
 /// source offset and length are in elements, even for packed or BC formats.
+struct Upload {
+    id: i32,
+    mip: i32,
+    size: [u32; 2],
+    format: i32,
+    /// The bytes of the source the level takes.
+    range: std::ops::Range<usize>,
+}
+
+impl Upload {
+    /// (this, data, mip level, element size, element count, first element)
+    fn read(e: &Engine, a: &[Value]) -> R<Self> {
+        let id = e.world()?.id(&a[0])?;
+        require_readable(e, id)?;
+        let mip = a[2].as_i32()?;
+        let (w, h) = mips::size(e, id, mip)?;
+        let format = props::get_num(e, id, "m_TextureFormat", 4.)? as i32;
+        let bytes = crate::unity6::encoded_size(format, w as u32, h as u32).map_err(anyhow_err)?;
+        let convert = |v: &Value| usize::try_from(v.as_i32()?).map_err(|_| host("negative pixel data range"));
+        let stride = convert(&a[3])?;
+        let src_len = convert(&a[4])?.checked_mul(stride).ok_or_else(|| host("pixel array size overflow"))?;
+        let start = convert(&a[5])?.checked_mul(stride).ok_or_else(|| host("pixel offset overflow"))?;
+        let end = start
+            .checked_add(bytes)
+            .filter(|&end| end <= src_len && stride != 0)
+            .ok_or_else(|| host("SetPixelData source does not contain the complete mip"))?;
+        Ok(Self { id, mip, size: [w as u32, h as u32], format, range: start..end })
+    }
+
+    fn store(self, e: &Engine, raw: Vec<u8>) -> R<Option<Value>> {
+        let [w, h] = self.size;
+        let surface = crate::unity6::decode_texture_level(w, h, self.format, raw.clone()).map_err(anyhow_err)?;
+        let pixels = Pixels { width: surface.width, height: surface.height, rgba: surface.rgba.into(), revision: 0 };
+        let mut gfx = e.gfx()?;
+        let chain = gfx.mip_chains.entry(self.id).or_default();
+        chain.encoded_levels.insert(self.mip as u32, raw);
+        if self.mip == 0 {
+            gfx.texture_edits.insert(self.id, pixels);
+        } else {
+            chain.pending.insert(self.mip as u32, pixels);
+        }
+        Ok(boolean(true))
+    }
+}
+
 pub(super) fn set(e: &Engine, vm: &mut Runtime, a: &[Value], pointer: bool) -> R<Option<Value>> {
-    let id = e.world()?.id(&a[0])?;
-    require_readable(e, id)?;
-    let mip = a[2].as_i32()?;
-    let (w, h) = mips::size(e, id, mip)?;
-    let format = props::get_num(e, id, "m_TextureFormat", 4.)? as i32;
-    let bytes = crate::unity6::encoded_size(format, w as u32, h as u32).map_err(anyhow_err)?;
-    let convert =
-        |v: &Value| usize::try_from(v.as_i32()?).map_err(|_| host("negative pixel data range"));
-    let stride = convert(&a[3])?;
-    let src_len = convert(&a[4])?
-        .checked_mul(stride)
-        .ok_or_else(|| host("pixel array size overflow"))?;
-    let start = convert(&a[5])?
-        .checked_mul(stride)
-        .ok_or_else(|| host("pixel offset overflow"))?;
-    let end = start
-        .checked_add(bytes)
-        .filter(|&end| end <= src_len && stride != 0)
-        .ok_or_else(|| host("SetPixelData source does not contain the complete mip"))?;
+    let upload = Upload::read(e, a)?;
     let raw = if pointer {
         let address = (a[1].as_native_int()? as usize)
-            .checked_add(start)
+            .checked_add(upload.range.start)
             .ok_or_else(|| host("pixel source address overflow"))?;
-        vm.read_native(address, bytes)?
+        vm.read_native(address, upload.range.len())?
     } else {
-        let crysirror_dotnet::clr::value::ObjectData::Array { elements, .. } =
-            vm.heap.get(a[1].as_object()?)?
-        else {
+        let crysirror_dotnet::clr::value::ObjectData::Array { elements, .. } = vm.heap.get(a[1].as_object()?)? else {
             return Err(host("SetPixelData requires an array"));
         };
         elements
             .packed()
-            .and_then(|p| p.bytes().get(start..end))
-            .ok_or_else(|| {
-                host("SetPixelData requires a packed array containing the complete mip")
-            })?
+            .and_then(|p| p.bytes().get(upload.range.clone()))
+            .ok_or_else(|| host("SetPixelData requires a packed array containing the complete mip"))?
             .to_vec()
     };
-    let surface = crate::unity6::decode_texture_level(w as u32, h as u32, format, raw.clone())
-        .map_err(anyhow_err)?;
-    let pixels = Pixels {
-        width: surface.width,
-        height: surface.height,
-        rgba: surface.rgba.into(),
-        revision: 0,
-    };
-    let mut gfx = e.gfx()?;
-    let chain = gfx.mip_chains.entry(id).or_default();
-    chain.encoded_levels.insert(mip as u32, raw);
-    if mip == 0 {
-        gfx.texture_edits.insert(id, pixels);
-    } else {
-        chain.pending.insert(mip as u32, pixels);
-    }
-    Ok(boolean(true))
+    upload.store(e, raw)
+}
+
+/// The source is the bytes of a span.
+pub(super) fn set_image(e: &Engine, a: &[Value], image: Vec<u8>) -> R<Option<Value>> {
+    let upload = Upload::read(e, a)?;
+    let raw = image.get(upload.range.clone()).ok_or_else(|| host("SetPixelData span is shorter than its element count"))?.to_vec();
+    upload.store(e, raw)
 }
 
 enum Sample {

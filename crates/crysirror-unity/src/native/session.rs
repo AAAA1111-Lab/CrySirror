@@ -31,10 +31,11 @@ pub(crate) struct Setup {
 }
 
 /// `TagManager` (class 78): the custom tag names, the layer names and the
-/// sorting layers (name, unique id). Sorting layer entries end with a
+/// sorting layers (name, unique id); Unity 6 appends the rendering layer
+/// names. Sorting layer entries end with a
 /// `locked` flag in the players that serialize one; the layout that
 /// consumes the object exactly is used, and none when neither does.
-pub(super) fn tag_manager(managers: &SerializedFile) -> (Vec<String>, Vec<String>, Vec<(String, u32)>) {
+pub(super) fn tag_manager(managers: &SerializedFile) -> (Vec<String>, Vec<String>, Vec<(String, u32)>, Vec<String>) {
     let Some(info) = managers.objects.iter().find(|o| o.class_id == 78) else { return Default::default() };
     let Ok(bytes) = managers.bytes(info) else { return Default::default() };
     let mut r = Reader::new(&bytes);
@@ -62,9 +63,15 @@ pub(super) fn tag_manager(managers: &SerializedFile) -> (Vec<String>, Vec<String
             }
             v.push((name, id));
         }
-        (r.remaining() == 0).then_some(v)
+        if r.remaining() == 0 {
+            return Some((v, Vec::new()));
+        }
+        let rendering = read(&mut r)?;
+        r.align().ok()?;
+        (r.remaining() == 0).then_some((v, rendering))
     }).unwrap_or_default();
-    (tags, layers, sorting)
+    let (sorting, rendering) = sorting;
+    (tags, layers, sorting, rendering)
 }
 
 mod quit;
@@ -118,6 +125,7 @@ struct Managers {
     tags: Vec<String>,
     layers: Vec<String>,
     sorting_layers: Vec<(String, u32)>,
+    rendering_layers: Vec<String>,
     resources: Vec<(String, crate::PPtr)>,
     resource_file: Option<usize>,
     clock: Clock,
@@ -129,7 +137,7 @@ struct Managers {
 
 impl Managers {
     fn into_engine(self, setup: Setup, files: Files) -> Shared {
-        let Self { tags, layers, sorting_layers, resources, resource_file, build_target,
+        let Self { tags, layers, sorting_layers, rendering_layers, resources, resource_file, build_target,
             clock, quality, nav_settings, input, vfx } = self;
         Arc::new(Engine {
             world: Mutex::new(World::new()),
@@ -144,6 +152,8 @@ impl Managers {
             tags,
             layers,
             sorting_layers,
+            rendering_layers,
+            pipeline_settings: Default::default(),
             build_scenes: setup.build_scenes,
             data_dir: setup.data_dir,
             unity_version: setup.unity_version,
@@ -175,6 +185,7 @@ impl Managers {
             auto: Default::default(),
             compute_buffers: Default::default(),
             readbacks: Default::default(),
+            tasks: Default::default(),
             wrappers: Default::default(),
             command_buffers: Default::default(),
             animators: Default::default(),
@@ -182,10 +193,13 @@ impl Managers {
             vfx: Mutex::new(vfx),
             captures: Mutex::default(),
             probes: Default::default(),
+            late_settings: Default::default(),
+            marker_blocks: Default::default(),
             font_engine: Default::default(),
             services: Default::default(),
             device_settings: Default::default(),
             uir: Default::default(),
+            cancellation: Default::default(),
             dsp: Default::default(),
             legacy_peer: Default::default(),
             devices: Default::default(),
@@ -277,7 +291,7 @@ impl Session {
         } else {
             quit::Profile::for_player(vm, &setup.unity_version, managers.platform)
         };
-        let (tags, layers, sorting_layers) = tag_manager(managers);
+        let (tags, layers, sorting_layers, rendering_layers) = tag_manager(managers);
         let resources = if manager_name == "mainData" {
             if crate::player::legacy12::matches(managers, &setup.unity_version) {
                 crate::player::legacy12::resources(managers)?
@@ -307,7 +321,7 @@ impl Session {
             managers.platform
         };
         let engine = Managers {
-            tags, layers, sorting_layers, resources, resource_file: Some(managers_index),
+            tags, layers, sorting_layers, rendering_layers, resources, resource_file: Some(managers_index),
             build_target: Some(target), clock, quality, nav_settings, input, vfx,
         }.into_engine(setup, files);
         if matches!(engine.unity_version.split('.').next(), Some("1" | "2" | "3" | "4" | "5")) {
@@ -327,6 +341,7 @@ impl Session {
         let name = first.rsplit('/').next().unwrap_or(&first).trim_end_matches(".unity").to_owned();
         let handle = e.world().map_err(anyhow::Error::from)?.new_scene(&name, &first, 0);
         e.world().map_err(anyhow::Error::from)?.active_scene = handle;
+        bind::tasks::start(e, vm).context("install the main-thread synchronization context")?;
         for c in callbacks.iter().filter(|c| c.phase != 0) {
             initialize(vm, c).with_context(|| format!("Unity startup phase {} {}!{}.{}::{}", c.phase, c.assembly, c.namespace, c.class, c.method))?;
         }

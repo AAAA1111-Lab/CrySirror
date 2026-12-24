@@ -207,6 +207,7 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
     integer!(pointer_type, "pointerType", i32);
     integer!(character, "character", u16);
     integer!(key_code, "keyCode", u16);
+    integer!(key_code, "Internal_keyCode", u16);
     on(vm, e, EVENT, &["get_commandName"], 0, false, |e, vm, a| {
         let name = access(e, ptr(vm, &a[0])?, |v| v.command_name.clone())?;
         e.string(vm, &name)

@@ -443,7 +443,7 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
         }
         Ok(Some(Value::Null))
     });
-    if e.unity_version.starts_with("2019.4.") {
+    if e.since(2018, 1) {
         on(
             vm,
             e,

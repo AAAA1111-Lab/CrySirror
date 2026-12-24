@@ -30,9 +30,20 @@ pub(crate) fn put_fields(vm: &mut Runtime, out: &Value, values: &[(&str, Value)]
             .find(|&t| asm.field(t).is_ok_and(|f| f.name == *name && f.flags & 0x10 == 0))
             .ok_or_else(|| host(format!("struct has no field {name}")))?;
         let field = FieldHandle::new(ty.assembly, token, ty.clone());
-        vm.write_byref(&ManagedByRef::StructField { parent: Box::new(r.clone()), field }, value.clone())?;
+        vm.write_byref(&ManagedByRef::StructField { parent: Box::new(r.clone()), field: field.into() }, value.clone())?;
     }
     Ok(())
+}
+
+/// Overwrite the leading elements of a caller's array; returns how many fit.
+pub(crate) fn fill_array(vm: &mut Runtime, array: &Value, values: Vec<Value>) -> R<i32> {
+    let room = vm.array_values(array)?.len();
+    let count = values.len().min(room);
+    let array = array.as_object()?;
+    for (index, value) in values.into_iter().take(count).enumerate() {
+        vm.write_byref(&ManagedByRef::ArrayElement { array, index }, value)?;
+    }
+    Ok(count as i32)
 }
 
 /// Read a named field of a struct value (or of a byref to one).
@@ -414,7 +425,8 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         Ok(None)
     });
     on(vm, e, "UnityEngine.U2D.SpriteAtlas", &["CanBindTo"], 1, false, |e, vm, a| {
-        let (Some(atlas), Some(sprite)) = (e.world()?.try_id(&a[0]), e.world()?.try_id(&a[1])) else { return Ok(boolean(false)) };
+        let ids = { let w = e.world()?; (w.try_id(&a[0]), w.try_id(&a[1])) };
+        let (Some(atlas), Some(sprite)) = ids else { return Ok(boolean(false)) };
         let (af, _) = props::component_fields(e, atlas)?;
         let tag = match props::field(&af, "m_Tag") { Some(managed::Value::String(t)) => t.clone(), _ => return Ok(boolean(false)) };
         let (sf, _) = props::component_fields(e, sprite)?;

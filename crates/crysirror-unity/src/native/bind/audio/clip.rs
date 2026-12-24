@@ -63,6 +63,48 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
                 && m.signature.has_this
                 && m.signature.params.len() == 2
         });
+    // 2023.1 passes sample spans; the sample count is the span's length.
+    for (name, writing) in [("GetData", false), ("SetData", true)] {
+        on(vm, e, CLIP, &[name], 3, true, move |e, vm, a| {
+            let id = e.world()?.id(&a[0])?;
+            if !matches!(a[1], Value::Struct(_)) {
+                return Err(host("AudioClip sample span"));
+            }
+            let mut bytes = vm.span_image(&a[1])?;
+            let ready = prepare_readback(e, id)?;
+            if !ready {
+                if !writing {
+                    bytes.fill(0);
+                    vm.span_assign_image(&a[1], &bytes)?;
+                }
+                return Ok(boolean(false));
+            }
+            {
+                let mut audio = e.audio()?;
+                let pcm = audio.runtime_clips.get_mut(&id).ok_or_else(|| host("AudioClip sample state"))?;
+                let offset = a[2].as_i32()?;
+                if offset < 0 || offset >= pcm.frames {
+                    return Ok(boolean(false));
+                }
+                let start = offset as usize * pcm.channels as usize;
+                let total = pcm.samples.len();
+                if writing {
+                    let samples = std::sync::Arc::make_mut(&mut pcm.samples);
+                    for (i, b) in bytes.chunks_exact(4).enumerate() {
+                        samples[(start + i) % total] = f32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+                    }
+                } else {
+                    for (i, b) in bytes.chunks_exact_mut(4).enumerate() {
+                        b.copy_from_slice(&pcm.samples[(start + i) % total].to_le_bytes());
+                    }
+                }
+            }
+            if !writing {
+                vm.span_assign_image(&a[1], &bytes)?;
+            }
+            Ok(boolean(true))
+        });
+    }
     for (name, writing) in [("GetData", false), ("SetData", true)] {
         on(
             vm,

@@ -24,8 +24,8 @@ use crysirror_dotnet::clr::{Runtime, Value};
 
 pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     for (ty, name) in [("UnityEngine.ContactPoint", "ColliderFromInstanceId"), ("UnityEngine.ContactPoint", "GetColliderByInstanceID")] {
-        on(vm, e, ty, &[name], 1, true, |e, _, a| {
-            let id = a[0].as_i32()?;
+        on(vm, e, ty, &[name], 1, true, |e, vm, a| {
+            let id = super::entity_ids::decode(vm, &a[0])?;
             let w = e.world()?;
             Ok(Some(w.wrapper_opt(w.physics_colliders.contains(&id).then_some(id))))
         });

@@ -608,7 +608,7 @@ pub(crate) fn run_coroutines(engine: &Engine, vm: &mut Runtime, phase: Coroutine
         resume(engine, vm, id)?;
     }
     engine.schedule()?.coroutines.retain(|c| !c.done);
-    Ok(())
+    super::bind::tasks::phase(engine, vm, phase)
 }
 
 pub(crate) fn stop_coroutines(engine: &Engine, owner: i32, which: Option<ObjectRef>) -> R<()> {
@@ -646,6 +646,19 @@ pub(crate) fn run_invokes(engine: &Engine, vm: &mut Runtime) -> R<()> {
     Ok(())
 }
 
+/// `MonoBehaviour.destroyCancellationToken` of a script that created one.
+fn raise_cancellation(engine: &Engine, vm: &mut Runtime, s: i32) -> R<()> {
+    if !engine.cancellation.lock().map_err(|_| host("cancellation lock"))?.remove(&s) {
+        return Ok(());
+    }
+    const BEHAVIOUR: &str = "UnityEngine.MonoBehaviour";
+    let this = engine.world()?.wrapper(s)?;
+    let ty = engine.managed_type(vm, BEHAVIOUR)?;
+    let method = vm.find_method(ty.assembly, BEHAVIOUR, "RaiseCancellation", 0)?;
+    vm.invoke(method, &[this])?;
+    Ok(())
+}
+
 fn destroy_script(engine: &Engine, vm: &mut Runtime, s: i32) -> R<()> {
     let Some((_, _, awoken, enable_called)) = script_state(engine, s)? else { return Ok(()) };
     set_script(engine, s, |x| x.destroying = true)?;
@@ -656,6 +669,7 @@ fn destroy_script(engine: &Engine, vm: &mut Runtime, s: i32) -> R<()> {
     if awoken {
         send(engine, vm, s, "OnDestroy")?;
     }
+    raise_cancellation(engine, vm, s)?;
     stop_coroutines(engine, s, None)?;
     engine.schedule()?.invokes.retain(|i| i.owner != s);
     Ok(())
@@ -803,6 +817,7 @@ fn release_hierarchy(engine: &Engine, vm: &mut Runtime, id: i32, explicit: bool)
                     gfx.cameras.culling_2017.remove(t);
                 }
                 super::bind::sprite_shape::CLASS => {engine.gfx()?.shapes.remove(&t);}
+                super::bind::tilemap::CLASS_TILEMAP => engine.gfx()?.tilemaps.forget(t),
                 198 => super::bind::particles::forget(engine, t)?,
                 240 | 241 => { engine.audio()?.forget_mixer(t); }
                 super::bind::audio::CLASS_AUDIO_CLIP => { engine.audio()?.forget_clip(t); }
@@ -867,6 +882,7 @@ pub(crate) fn frame(engine: &Engine, vm: &mut Runtime) -> R<()> {
     let _scope = engine.scope();
     super::bind::readback::frame(engine, vm)?;
     super::bind::audio::activate_sources(engine, vm)?;
+    super::bind::tilemap::present::frame(engine, vm)?;
     if super::bind::playerloop::run(engine, vm)? {
         super::bind::imgui::on_gui(engine, vm)?;
         run_coroutines(engine, vm, CoroutinePhase::End)?;
@@ -881,7 +897,7 @@ pub(crate) fn frame(engine: &Engine, vm: &mut Runtime) -> R<()> {
         broadcast(engine, vm, "FixedUpdate")?;
         super::bind::animation::fixed_frame(engine, vm)?;
         super::bind::physics::body::fixed(engine, vm)?;
-        super::bind::physics2d::fixed(engine)?;
+        super::bind::physics2d::fixed(engine, vm)?;
         run_coroutines(engine, vm, CoroutinePhase::Fixed)?;
         super::bind::runtime::native_events::legacy_end_phase(engine, vm, 8)
     })?;

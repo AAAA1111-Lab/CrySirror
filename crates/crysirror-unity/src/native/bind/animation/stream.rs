@@ -548,7 +548,7 @@ fn run_job(e: &Engine, vm: &mut Runtime, id: isize, job: isize, data: isize) -> 
     let size = vm.unmanaged_size(&ty)?.unwrap_or(64).max(8);
     let buf = vm.allocate_domain_storage(size, 16)?;
     let result = (|| {
-        vm.write_byref(&crysirror_dotnet::clr::value::ManagedByRef::Native { address: buf, element: ty.clone(), read_only: false }, value)?;
+        vm.write_byref(&crysirror_dotnet::clr::value::ManagedByRef::Native { address: buf, element: ty.clone().into(), read_only: false }, value)?;
         let what = "IAnimationJob.ProcessAnimation";
         crate::native::lifecycle::guarded(e, vm, what, |vm| crate::native::bind::jobs::run_producer(e, vm, job, data as usize, buf as isize, 1).map(|_| None))?;
         Ok(())
@@ -812,6 +812,33 @@ fn transform_handles(vm: &mut Runtime, e: &Shared, ns: &'static str) {
                 let (_, r, p) = e.world()?.world_matrix(t)?.to_scale_rotation_translation();
                 if kind == 0 { vec3_out(e, vm, &a[2], p)? } else { quat_out(e, vm, &a[2], r)? }
             }
+            Ok(None)
+        });
+    }
+    for (name, local) in [("GetLocalToParentMatrixInternal_Injected", true), ("GetLocalToWorldMatrixInternal_Injected", false)] {
+        on(vm, e, scene, &[name], 3, true, move |e, vm, a| {
+            let sid = handle_stream(vm, a)?;
+            let t = bound_transform(e, vm, sid, &a[0], true)?;
+            let m = if local {
+                let l = scene_local(e, t)?;
+                glam::Mat4::from_scale_rotation_translation(l.scale, l.rotation, l.position)
+            } else {
+                e.world()?.world_matrix(t)?
+            };
+            e.layouts.put_mat4(vm, &a[2], m)?;
+            Ok(None)
+        });
+        on(vm, e, ty, &[name], 3, true, move |e, vm, a| {
+            let sid = handle_stream(vm, a)?;
+            let t = bound_transform(e, vm, sid, &a[0], false)?;
+            let s = snapshot(e, sid)?;
+            let m = if local {
+                let l = local_of(e, &s, t)?;
+                glam::Mat4::from_scale_rotation_translation(l.scale, l.rotation, l.position)
+            } else {
+                stream_world(e, &s, t)?
+            };
+            e.layouts.put_mat4(vm, &a[2], m)?;
             Ok(None)
         });
     }

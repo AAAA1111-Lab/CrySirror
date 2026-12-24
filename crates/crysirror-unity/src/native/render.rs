@@ -406,7 +406,8 @@ pub(crate) fn frame(e: &Engine, vm: &mut Runtime) -> R<Frame> {
     if !gui.is_empty() {
         groups.push(Group { key: (2, 0, 0, usize::MAX), parts: gui });
     }
-    let immediate = gl_parts(e, screen)?;
+    let mut immediate = gl_parts(e, screen)?;
+    immediate.extend(super::bind::uir::parts(e, screen)?);
     if !immediate.is_empty() {
         groups.push(Group { key: (0, i32::MIN, i32::MIN, usize::MAX), parts: immediate });
     }

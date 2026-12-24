@@ -10,13 +10,27 @@ pub(crate) mod auto;
 pub(crate) mod camera;
 pub(crate) mod commandbuffer;
 mod early_wrappers;
+mod entity_ids;
+mod rational_time;
+mod unity6;
+mod transform_handle;
+mod renamed6000;
+mod late6000;
+pub(crate) mod late_misc;
 #[cfg(test)]
 mod early_objects_tests;
+#[cfg(test)]
+mod probe_tests;
 mod framework18;
 pub(crate) mod generated_wrappers;
 mod historical_calls;
 mod historical_names;
 mod modern_calls;
+mod release2020;
+mod late2022;
+mod leaves2022;
+mod release2022;
+mod release2023;
 pub(crate) mod native_forms;
 mod tiers;
 pub(crate) mod indirect;
@@ -46,6 +60,7 @@ fn is_2019(version: &str) -> bool {
 }
 
 pub(crate) mod srp;
+mod contacts;
 pub(crate) mod physics;
 pub(crate) mod playerloop;
 pub(crate) mod probes;
@@ -78,8 +93,10 @@ pub(crate) mod uir;
 pub(crate) mod dsp;
 pub(crate) mod devices;
 pub(crate) mod readback;
+pub(crate) mod tasks;
 pub(crate) mod sh;
 pub(crate) mod light_probes;
+pub(crate) mod shader_keywords;
 pub(crate) mod shader_variants;
 pub(crate) mod sorting;
 pub(crate) mod components_extra;
@@ -173,11 +190,23 @@ fn on_type(
             }
             continue;
         }
-        register(vm, engine, ty, name, arity, is_static, f.clone());
-        // A failed lookup leaves only the ordinary registration.
         if release >= 2023 {
-            let _ = generated_wrappers::plan(vm, engine, ty, name, arity, is_static, f.clone());
+            // Handlers registered here take managed arguments. Where a
+            // generated method converts them to pointers, only that method
+            // is bound: its InternalCall has another convention.
+            if generated_wrappers::plan(vm, engine, ty, name, arity, is_static, f.clone()).unwrap_or(false)
+                && name.ends_with("_Injected")
+            {
+                generated_wrappers::remember(engine, ty, name, arity, is_static, f.clone());
+                continue;
+            }
+            if release >= 6000 && generated_wrappers::extended_icall(vm, engine, ty, name, arity, is_static) {
+                let f = f.clone();
+                register(vm, engine, ty, name, arity + 1, is_static, move |e, vm, a| f(e, vm, &a[..a.len() - 1]));
+            }
+            register(vm, engine, ty, name, arity, is_static, f.clone());
         } else {
+            register(vm, engine, ty, name, arity, is_static, f.clone());
             bind_forms(vm, engine, ty, name, arity, is_static, &f);
         }
     }
@@ -281,25 +310,30 @@ fn register(
 ) {
     let label = format!("{ty}::{name}");
     let e = engine.clone();
-    vm.bind_named(ty, name, arity, is_static, move |vm, a| {
-        f(&e, vm, a).map_err(|err| match err {
-            crysirror_dotnet::clr::Error::InvalidProgram(m) => {
-                crysirror_dotnet::clr::Error::InvalidProgram(format!("{m} (in native {label})"))
-            }
-            crysirror_dotnet::clr::Error::Host(m) if !m.contains(" (in native ") => {
-                crysirror_dotnet::clr::Error::Host(format!("{m} (in native {label})"))
-            }
-            crysirror_dotnet::clr::Error::Managed { type_name, message, stack_trace }
-                if stack_trace.is_empty() && type_name.starts_with("UnityEngine.") => {
-                match e.managed_type(vm, &type_name).and_then(|ty| vm.guest_exception(&ty, &message)) {
-                    Ok(exception) => exception,
-                    Err(error) => error,
-                }
-            }
-            other => other,
-        })
-    });
+    vm.bind_named(ty, name, arity, is_static, move |vm, a| f(&e, vm, a).map_err(|err| native_error(&e, vm, &label, err)));
 }
+
+/// Name the native call in a host error and raise Unity's own exceptions
+/// as instances of their managed types.
+fn native_error(e: &Engine, vm: &mut Runtime, label: &str, err: crysirror_dotnet::clr::Error) -> crysirror_dotnet::clr::Error {
+    use crysirror_dotnet::clr::Error;
+    match err {
+        Error::InvalidProgram(m) => Error::InvalidProgram(format!("{m} (in native {label})")),
+        Error::Unsupported(m) if !m.contains(" (in native ") && !m.contains("\n  at ") => Error::Unsupported(format!("{m} (in native {label})")),
+        Error::Host(m) if !m.contains(" (in native ") => Error::Host(format!("{m} (in native {label})")),
+        Error::Managed { type_name, message, stack_trace }
+            if stack_trace.is_empty() && type_name.starts_with("UnityEngine.") =>
+        {
+            match e.managed_type(vm, &type_name).and_then(|ty| vm.guest_exception(&ty, &message)) {
+                Ok(exception) => exception,
+                Err(error) => error,
+            }
+        }
+        other => other,
+    }
+}
+
+pub(crate) use physics::body::joints::is_joint;
 
 pub(crate) fn install(vm: &mut Runtime, engine: &Shared) {
     let binding_spans = binding_spans::install(vm, engine);
@@ -395,6 +429,7 @@ pub(crate) fn install(vm: &mut Runtime, engine: &Shared) {
     dsp::install(vm, engine);
     devices::install(vm, engine);
     readback::install(vm, engine);
+    tasks::install(vm, engine);
     sh::install(vm, engine);
     light_probes::install(vm, engine);
     shader_variants::install(vm, engine);
@@ -405,11 +440,24 @@ pub(crate) fn install(vm: &mut Runtime, engine: &Shared) {
     sprite_data::install(vm, engine);
     sprite_shape::install(vm, engine);
     // Constant-returning player internals no subsystem bound.
+    release2020::install(vm, engine);
+    release2022::install(vm, engine);
+    leaves2022::install(vm, engine);
+    release2023::install(vm, engine);
+    entity_ids::install(vm, engine);
+    rational_time::install(vm, engine);
+    unity6::install(vm, engine);
+    renamed6000::install(vm, engine);
+    late_misc::install(vm, engine);
+    shader_keywords::install(vm, engine);
     modern_calls::install(vm, engine);
+    transform_handle::install(vm, engine);
+    late6000::install(vm, engine);
     historical_names::install(vm, engine);
     historical_calls::install(vm, engine);
     player_stubs::install(vm, engine);
     // Last: only accessors no subsystem bound.
     auto::install(vm, engine);
+    late2022::install(vm, engine);
     generated_wrappers::finish(vm, engine);
 }

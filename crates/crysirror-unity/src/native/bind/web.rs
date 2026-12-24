@@ -102,6 +102,8 @@ struct Handler {
     upload: bool,
     released: bool,
     bundle_crc: Option<u32>,
+    /// Native copy handed out by `InternalGetByteArray`.
+    image: Option<usize>,
     version: Option<[u8; 16]>,
     movie: Option<crysirror_dotnet::clr::heap::RootedObject>,
     bundle: Option<crysirror_dotnet::clr::heap::RootedObject>,

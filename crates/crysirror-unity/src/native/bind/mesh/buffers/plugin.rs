@@ -26,7 +26,7 @@ pub(crate) fn release_stale_views(e: &Engine, vm: &mut Runtime) -> R<()> {
     status
 }
 
-fn index_image(e: &Engine, id: i32, m: &MeshData) -> R<Vec<u8>> {
+pub(super) fn index_image(e: &Engine, id: i32, m: &MeshData) -> R<Vec<u8>> {
     let gfx = e.gfx()?;
     let explicit = gfx.mesh_buffers.get(&id).filter(|b| b.explicit_index);
     let width = if m.index_format == 0 { 2 } else { 4 };

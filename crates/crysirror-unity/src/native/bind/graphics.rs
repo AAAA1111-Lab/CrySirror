@@ -6,8 +6,10 @@
 //! Other material blits currently copy the source and report the shader once.
 mod weather;
 mod instances5;
+mod render_params;
 pub(super) mod vertex_lights_56;
 mod copy;
+pub(super) use copy::copy as copy_texture;
 pub(crate) mod offscreen;
 pub(super) use offscreen::render_meshes_to_target;
 use super::{on, on_defaulted};
@@ -355,7 +357,7 @@ fn render_buffer_target(vm: &mut Runtime, v: &Value) -> R<Option<i32>> {
     let Value::Struct(s) = v else { return Ok(None) };
     for (f, value) in s.fields.into_iter() {
         if vm.assembly(f.assembly)?.field(f.token)?.name == "m_RenderTextureInstanceID" {
-            return Ok(Some(value.as_i32()?).filter(|&id| id != 0));
+            return Ok(Some(super::entity_ids::decode(vm, &value)?).filter(|&id| id != 0));
         }
     }
     Ok(None)
@@ -586,6 +588,7 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
                     _ => {}
                 }
             }
+            super::entity_ids::fit(vm, &mut s)?;
             put(vm, &a[0], Value::Struct(Box::new(s)))?;
             Ok(None)
         });
@@ -644,9 +647,9 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         (&["Internal_DrawProcedural_Injected", "Internal_DrawProceduralIndirect_Injected"], 10),
         (&["Internal_DrawProceduralIndexed_Injected", "Internal_DrawProceduralIndexedIndirect_Injected"], 11),
     ] {
-        // GPU-generated geometry (compute buffers) is not available on the CPU.
-        on(vm, e, G, names, arity, true, |_, _, _| Ok(None));
+        render_params::shader_geometry(vm, e, names, arity);
     }
+    render_params::install(vm, e);
     on(vm, e, G, &["Internal_DrawMeshMatrix"], 5, true, |e, vm, a| {
         let args = crate::native::math::deref(vm, &a[0])?;
         let Value::Struct(s) = args else { return Ok(None) };

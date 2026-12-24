@@ -479,7 +479,8 @@ fn install_misc(vm: &mut Runtime, e: &Shared) {
         on(vm, e, C, names, arity, false, |e, vm, a| {
             let id = me(e, a)?;
             let h = props::get_num(e, id, "crysirror.scene", 0.0)? as i32;
-            let v = crate::native::bind::text::make_struct(e, vm, "UnityEngine.SceneManagement.Scene", &[("m_Handle", Value::I32(h))])?;
+            let ty = e.managed_type(vm, "UnityEngine.SceneManagement.Scene")?;
+            let v = crate::native::bind::scenes::handle::scene_value(vm, ty, h)?;
             put(vm, &a[1], v)?;
             Ok(None)
         });
@@ -487,7 +488,8 @@ fn install_misc(vm: &mut Runtime, e: &Shared) {
     on(vm, e, C, &["set_scene_Injected", "INTERNAL_set_scene"], 1, false, |e, vm, a| {
         let id = me(e, a)?;
         let v = crate::native::math::deref(vm, &a[1])?;
-        let h = crate::native::bind::extras::get_field(vm, &v, "m_Handle")?.as_i32()?;
+        let h = crate::native::bind::extras::get_field(vm, &v, "m_Handle")?;
+        let h = crate::native::bind::entity_ids::decode(vm, &h)?;
         props::update_fields(e, id, |f| props::set_field(f, "crysirror.scene", crate::managed::Value::Int(i64::from(h))))?;
         Ok(None)
     });

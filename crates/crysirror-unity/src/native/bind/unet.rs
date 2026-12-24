@@ -98,7 +98,7 @@ pub(super) fn install(vm: &mut Runtime, version: &str) {
         5 => 1 | 8,
         2017 => 1,
         2018 => 2,
-        2019 => 4,
+        2019..=2021 => 4,
         _ => return,
     };
     let domain = Arc::new(Mutex::new(Domain::default()));

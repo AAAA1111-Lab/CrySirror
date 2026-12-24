@@ -359,12 +359,15 @@ fn end(e: &Engine, _: &mut Runtime, a: &[Value]) -> R<Option<Value>> {
 }
 /// How a draw's render-type state map is keyed: 2018 property ids of the
 /// material RenderType tag, 2019 `ShaderTagId` ids of the same tag.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) enum RenderTypeKey {
     Property,
     Tag,
+    /// 2020.2: an upper-case sub-shader (or, if set, pass) tag name.
+    Named(String, bool),
 }
 /// One DrawRenderers request over a live cull.
+#[derive(Clone)]
 pub(super) struct DrawRequest {
     pub(super) handle: isize,
     pub(super) flags: i32,
@@ -375,6 +378,13 @@ pub(super) struct DrawRequest {
     pub(super) override_id: i32,
     pub(super) states: BTreeMap<i32, State>,
     pub(super) keyed: RenderTypeKey,
+}
+impl DrawRequest {
+    pub(super) fn selects(&self, o: &Item) -> bool {
+        self.layers & 1i32.wrapping_shl(o.layer as u32) != 0
+            && self.render_mask & o.render_mask != 0
+            && (self.queues.0..=self.queues.1).contains(&o.queue)
+    }
 }
 fn draws(e: &Engine, vm: &mut Runtime, a: &[Value]) -> R<Option<Value>> {
     validate(e, member(vm, &a[0], "m_Ptr")?.as_native_int()?)?;
@@ -412,30 +422,25 @@ fn draws(e: &Engine, vm: &mut Runtime, a: &[Value]) -> R<Option<Value>> {
     Ok(None)
 }
 pub(super) fn execute_draw(e: &Engine, vm: &mut Runtime, r: DrawRequest) -> R<()> {
-    let DrawRequest { handle, flags, origin, queues: (lo, hi), layers, render_mask: rendermask, override_id, states, keyed } = r;
     let g = e.gfx()?;
     let p = &g.srp;
-    let c = p.get(handle)?;
+    let c = p.get(r.handle)?;
     let mut selected = c
         .objects
         .iter()
-        .filter(|o| {
-            layers & 1i32.wrapping_shl(o.layer as u32) != 0
-                && rendermask & o.render_mask != 0
-                && (lo..=hi).contains(&o.queue)
-        })
+        .filter(|o| r.selects(o))
         .collect::<Vec<_>>();
     selected.sort_by(|a, b| {
-        let q = if flags & 2 != 0 {
+        let q = if r.flags & 2 != 0 {
             a.queue.cmp(&b.queue)
         } else {
             std::cmp::Ordering::Equal
         };
-        let d = |o: &Item| o.center.distance_squared(origin);
+        let d = |o: &Item| o.center.distance_squared(r.origin);
         q.then_with(|| {
-            if flags & 4 != 0 {
+            if r.flags & 4 != 0 {
                 d(b).total_cmp(&d(a))
-            } else if flags & 8 != 0 {
+            } else if r.flags & 8 != 0 {
                 d(a).total_cmp(&d(b))
             } else {
                 a.id.cmp(&b.id)
@@ -446,6 +451,7 @@ pub(super) fn execute_draw(e: &Engine, vm: &mut Runtime, r: DrawRequest) -> R<()
     let (cam, vp, target) = (c.camera, c.vp, g.active_render_texture);
     let read_only = p.pass.as_ref().is_some_and(|p| p.read_only);
     drop(g);
+    let DrawRequest { override_id, states, keyed, .. } = r;
     if let Some(target) = target {
         let mut draws = vec![];
         for id in ids {
@@ -456,11 +462,14 @@ pub(super) fn execute_draw(e: &Engine, vm: &mut Runtime, r: DrawRequest) -> R<()
                     .flatten()
                     .next()
             {
-                let (f, _) = props::component_fields(e, mat)?;
-                if let Some(tag) = f.string("RenderType") {
+                let tag = match &keyed {
+                    RenderTypeKey::Named(name, pass) => material::shader_tag(e, vm, mat, name, *pass)?,
+                    _ => material::shader_tag(e, vm, mat, "RENDERTYPE", false)?,
+                };
+                if let Some(tag) = tag {
                     let key = match keyed {
-                        RenderTypeKey::Property => e.gfx()?.property_id(tag),
-                        RenderTypeKey::Tag => material::tag_id(tag)?,
+                        RenderTypeKey::Property => e.gfx()?.property_id(&tag),
+                        _ => material::tag_id(&tag)?,
                     };
                     if let Some(&v) = states.get(&key) {
                         s = v
@@ -593,28 +602,30 @@ pub(super) fn camera_operation(e: &Engine, vm: &mut Runtime, name: &str, cam: i3
     }
     Ok(())
 }
+fn camera_count(e: &Engine, vm: &mut Runtime, a: &[Value]) -> R<Option<Value>> {
+    validate(e, member(vm, &a[0], "m_Ptr")?.as_native_int()?)?;
+    Ok(Some(Value::I32(e.gfx()?.srp.cameras_2019.len() as i32)))
+}
+fn camera_at(e: &Engine, vm: &mut Runtime, a: &[Value]) -> R<Option<Value>> {
+    validate(e, member(vm, &a[0], "m_Ptr")?.as_native_int()?)?;
+    let index = a[1].as_i32()?;
+    let id = e.gfx()?.srp.cameras_2019.get(index as usize).copied();
+    if let Some(id) = id {
+        Ok(Some(e.world()?.wrapper(id)?))
+    } else {
+        // Retail 0x72f14d formats and reports the index, then returns
+        // a null object (distinct from using an expired context).
+        e.warn(format!("Index {index} is out of bounds"));
+        Ok(Some(Value::Null))
+    }
+}
 /// 2019 manager pulls the host camera snapshot through its context
 /// object. Exact retail KKS wrappers 0x96a380/0x96a3b0 dereference m_Ptr,
 /// then index/count its active render-loop camera array.
 pub(super) fn install_2019_frontend(vm: &mut Runtime, e: &Shared) {
     const CTX_2019: &str = "UnityEngine.Rendering.ScriptableRenderContext";
-    on(vm, e, CTX_2019, &["GetNumberOfCameras_Internal_Injected"], 1, true, |e, vm, a| {
-        validate(e, member(vm, &a[0], "m_Ptr")?.as_native_int()?)?;
-        Ok(Some(Value::I32(e.gfx()?.srp.cameras_2019.len() as i32)))
-    });
-    on(vm, e, CTX_2019, &["GetCamera_Internal_Injected"], 2, true, |e, vm, a| {
-        validate(e, member(vm, &a[0], "m_Ptr")?.as_native_int()?)?;
-        let index = a[1].as_i32()?;
-        let id = e.gfx()?.srp.cameras_2019.get(index as usize).copied();
-        if let Some(id) = id {
-            Ok(Some(e.world()?.wrapper(id)?))
-        } else {
-            // Retail 0x72f14d formats and reports the index, then returns
-            // a null object (distinct from using an expired context).
-            e.warn(format!("Index {index} is out of bounds"));
-            Ok(Some(Value::Null))
-        }
-    });
+    on(vm, e, CTX_2019, &["GetNumberOfCameras_Internal_Injected"], 1, true, camera_count);
+    on(vm, e, CTX_2019, &["GetCamera_Internal_Injected"], 2, true, camera_at);
     // Retail RVA 0x96a150 validates the camera object and its cached
     // native pointer, then calls a bare return at 0x0868e0. Editor
     // gizmos are not drawn by this installed player. Neither the
@@ -701,43 +712,48 @@ fn submit_2019(e: &Engine, vm: &mut Runtime, a: &[Value]) -> R<Option<Value>> {
         std::mem::take(&mut g.srp.pending_2019)
     };
     for command in commands {
-        match command {
-            Queued2019::Buffer(snapshot) => commandbuffer::execute_snapshot(e, vm, snapshot)?,
-            Queued2019::Camera(cam) => {
-                let v = camera::view(e, cam)?;
-                let mut g = e.gfx()?;
-                g.gl.model_view = v.world_to_camera;
-                g.gl.projection = v.projection;
-                g.gl.viewport = v.pixel;
-                g.srp.camera = Some(cam);
+        replay(e, vm, command)?;
+    }
+    call(e, vm, a, "Submit_Internal")
+}
+
+pub(super) fn replay(e: &Engine, vm: &mut Runtime, command: Queued2019) -> R<()> {
+    match command {
+        Queued2019::Buffer(snapshot) => commandbuffer::execute_snapshot(e, vm, snapshot)?,
+        Queued2019::Camera(cam) => {
+            let v = camera::view(e, cam)?;
+            let mut g = e.gfx()?;
+            g.gl.model_view = v.world_to_camera;
+            g.gl.projection = v.projection;
+            g.gl.viewport = v.pixel;
+            g.srp.camera = Some(cam);
+        }
+        Queued2019::Skybox(cam) => {
+            if e.world()?.objects.contains_key(&cam) {
+                e.gfx()?.srp.draws.sky.insert(cam);
             }
-            Queued2019::Skybox(cam) => {
-                if e.world()?.objects.contains_key(&cam) {
-                    e.gfx()?.srp.draws.sky.insert(cam);
-                }
+        }
+        Queued2019::Draw(request) => execute_draw(e, vm, request)?,
+        Queued2019::Shadows(key, light) => draw_shadows(e, vm, key, light)?,
+        Queued2019::BeginPass(size, attachments, depth) => begin_indexed(e, size, attachments, depth)?,
+        Queued2019::SubPass(colors, inputs, read_only) => subpass_indexed(e, &colors, &inputs, read_only)?,
+        // 72BC70: closing a subpass keeps the pass and its targets.
+        Queued2019::EndSubPass => {
+            if e.gfx()?.srp.pass.is_none() {
+                return Err(host("EndSubPass without render pass"));
             }
-            Queued2019::Draw(request) => execute_draw(e, vm, request)?,
-            Queued2019::Shadows(key, light) => draw_shadows(e, vm, key, light)?,
-            Queued2019::BeginPass(size, attachments, depth) => begin_indexed(e, size, attachments, depth)?,
-            Queued2019::SubPass(colors, inputs, read_only) => subpass_indexed(e, &colors, &inputs, read_only)?,
-            // 72BC70: closing a subpass keeps the pass and its targets.
-            Queued2019::EndSubPass => {
-                if e.gfx()?.srp.pass.is_none() {
-                    return Err(host("EndSubPass without render pass"));
-                }
-            }
-            Queued2019::EndPass => end_pass(e)?,
-            Queued2019::Stereo(name, cam) => camera_operation(e, vm, name, cam, false)?,
-            Queued2019::RenderObject => {
-                for id in crate::native::lifecycle::receivers(e, vm, "OnRenderObject")? {
-                    if crate::native::lifecycle::receives(e, id)? {
-                        crate::native::lifecycle::send(e, vm, id, "OnRenderObject")?;
-                    }
+        }
+        Queued2019::EndPass => end_pass(e)?,
+        Queued2019::Stereo(name, cam) => camera_operation(e, vm, name, cam, false)?,
+        Queued2019::RenderObject => {
+            for id in crate::native::lifecycle::receivers(e, vm, "OnRenderObject")? {
+                if crate::native::lifecycle::receives(e, id)? {
+                    crate::native::lifecycle::send(e, vm, id, "OnRenderObject")?;
                 }
             }
         }
     }
-    call(e, vm, a, "Submit_Internal")
+    Ok(())
 }
 
 pub(super) fn install(vm: &mut Runtime, e: &Shared) {
@@ -755,14 +771,27 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
         on(vm, e, CTX, &[name], n, false, move |e, vm, a| {
             call(e, vm, a, name)
         });
+        // 2018.3 passes the context struct as an explicit first argument.
+        on(vm, e, CTX, &[&format!("{name}_Injected")], n + 1, true, move |e, vm, a| {
+            let mut a = a.to_vec();
+            if name == "DrawShadows_Internal" {
+                a[1] = crate::native::math::deref(vm, &a[1])?;
+            }
+            call(e, vm, &a, name)
+        });
     }
     for (name, n) in [
         ("INTERNAL_CALL_DrawRenderers_Internal", 4),
         ("INTERNAL_CALL_DrawRenderers_StateBlock_Internal", 5),
         ("INTERNAL_CALL_DrawRenderers_StateMap_Internal", 6),
+        ("DrawRenderers_Internal_Injected", 4),
+        ("DrawRenderers_StateBlock_Internal_Injected", 5),
+        ("DrawRenderers_StateMap_Internal_Injected", 6),
     ] {
         on(vm, e, CTX, &[name], n, true, draws)
     }
+    on(vm, e, CTX, &["GetNumberOfCameras_Internal_Injected"], 1, true, camera_count);
+    on(vm, e, CTX, &["GetCamera_Internal_Injected"], 2, true, camera_at);
     on(vm, e, CTX, &["BeginRenderPassInternal"], 6, true, begin);
     on(vm, e, CTX, &["BeginSubPassInternal"], 4, true, subpass);
     on(vm, e, CTX, &["EndRenderPassInternal"], 1, true, end);

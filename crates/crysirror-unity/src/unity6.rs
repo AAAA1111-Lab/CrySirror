@@ -52,6 +52,37 @@ pub fn texture_2d(f: &Fields, resolve: StreamResolver) -> Result<ImageSurface> {
     TextureLevel::select(f, 0)?.decode(resolve)
 }
 
+/// Texels of the 16-bit, half and float formats; colours outside the unit
+/// range clamp to the 8-bit surface.
+fn numeric_texels(data: &[u8], format: i32) -> Vec<u8> {
+    let (channels, size, channel): (usize, usize, fn(&[u8]) -> f32) = match format {
+        9 | 72 | 73 | 74 => ([1, 2, 3, 4][(format - 71).max(0) as usize], 2, |b| f32::from(u16::from_le_bytes([b[0], b[1]])) / 65535.),
+        15..=17 => (1 << (format - 15), 2, |b| half::f16::from_le_bytes([b[0], b[1]]).to_f32()),
+        18..=20 => (1 << (format - 18), 4, |b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])),
+        _ => (2, 1, |b| f32::from(b[0]) / 255.),
+    };
+    let mut out = Vec::with_capacity(data.len() / (channels * size) * 4);
+    for texel in data.chunks_exact(channels * size) {
+        let mut pixel = [0, 0, 0, 255];
+        for (to, from) in pixel.iter_mut().zip(texel.chunks_exact(size)) {
+            *to = (channel(from).clamp(0., 1.) * 255.).round() as u8;
+        }
+        out.extend(pixel);
+    }
+    out
+}
+
+#[test]
+fn numeric_texels_convert_every_channel_layout() {
+    let floats = |v: &[f32]| v.iter().flat_map(|f| f.to_le_bytes()).collect::<Vec<_>>();
+    assert_eq!(numeric_texels(&floats(&[1., 0.5, -1., 2.]), 20), [255, 128, 0, 255]);
+    assert_eq!(numeric_texels(&floats(&[1., 0.]), 18), [255, 0, 0, 255, 0, 0, 0, 255]);
+    assert_eq!(numeric_texels(&half::f16::ONE.to_le_bytes(), 15), [255, 0, 0, 255]);
+    assert_eq!(numeric_texels(&[255, 255], 9), [255, 0, 0, 255]);
+    assert_eq!(numeric_texels(&[255, 255, 0, 0, 255, 255], 73), [255, 0, 255, 255]);
+    assert_eq!(numeric_texels(&[7, 9], 62), [7, 9, 0, 255]);
+}
+
 pub(crate) fn decode_texture_level(w: u32, h: u32, format: i32, data: Vec<u8>) -> Result<ImageSurface> {
     let block = |b: Block| -> Result<ImageSurface> { crysirror_image::block_compressed::decode(b, w, h, &data) };
     let mut surface = match format {
@@ -80,6 +111,7 @@ pub(crate) fn decode_texture_level(w: u32, h: u32, format: i32, data: Vec<u8>) -
         }
         14 => ImageSurface { width: w, height: h, rgba: data.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0], p[3]]).collect() },
         63 => ImageSurface { width: w, height: h, rgba: data.iter().flat_map(|&r| [r, 0, 0, 255]).collect() },
+        9 | 15..=20 | 62 | 72..=74 => ImageSurface { width: w, height: h, rgba: numeric_texels(&data, format) },
         24 => block(Block::Bc6hUnsigned)?,
         25 => block(Block::Bc7)?,
         26 => block(Block::Bc4)?,

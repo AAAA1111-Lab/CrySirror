@@ -82,7 +82,7 @@ pub(crate) fn restore(
         let v = convert(engine, vm, &target, value, cx, depth + 1)
             .map_err(|e| host(format!("field {}.{name}: {e}", vm.type_name(ty).unwrap_or_default())))?;
         if let Some(v) = v {
-            vm.write_byref(&ManagedByRef::Field { object: obj, field: field.clone() }, v)?;
+            vm.write_byref(&ManagedByRef::Field { object: obj, field: field.clone().into() }, v)?;
         }
     }
     Ok(())

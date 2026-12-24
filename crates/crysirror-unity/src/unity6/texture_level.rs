@@ -36,9 +36,12 @@ pub(crate) fn mip_count(fields: &Fields) -> i64 {
 pub(crate) fn encoded_size(format: i32, w: u32, h: u32) -> Result<usize> {
     let (block, bytes) = match format {
         1 | 63 => (1, 1),
-        2 | 7 => (1, 2),
+        2 | 7 | 9 | 13 | 15 | 62 => (1, 2),
         3 => (1, 3),
-        4 | 5 | 14 => (1, 4),
+        4 | 5 | 14 | 16 | 18 | 72 => (1, 4),
+        73 => (1, 6),
+        17 | 19 | 74 => (1, 8),
+        20 => (1, 16),
         10 | 26 => (4, 8),
         11 | 12 | 24 | 25 | 27 => (4, 16),
         _ => bail!("unsupported Unity texture format {format}"),

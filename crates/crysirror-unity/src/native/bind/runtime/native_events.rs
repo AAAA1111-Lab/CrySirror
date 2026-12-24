@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 //! 2018.2 InputModule. The managed callback takes (mode, count, data).
-//! 2017.4 and 2019.4 have independent packet/callback ABIs.
+//! 2017.4 and 2018.3 on have independent packet/callback ABIs.
 use super::*;
 mod legacy17;
 mod legacy19;
+mod devices;
 const TY: &str = "UnityEngineInternal.Input.NativeInputSystem";
 const HEADER: usize = 20;
 const MAX_BYTES: usize = 4 * 1024 * 1024;

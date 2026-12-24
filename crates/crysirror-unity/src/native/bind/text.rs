@@ -760,6 +760,7 @@ pub(crate) fn make_struct(e: &Engine, vm: &mut Runtime, name: &str, values: &[(&
             s.fields.insert(f, v.clone());
         }
     }
+    super::entity_ids::fit(vm, &mut s)?;
     Ok(Value::Struct(Box::new(s)))
 }
 
@@ -1311,7 +1312,7 @@ fn install_text_native_2019(vm: &mut Runtime, e: &Shared) {
 }
 
 pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
-    if e.unity_version == "2019.4.9f1" {
+    if e.since(2019, 1) {
         install_text_native_2019(vm, e);
     }
     const FT: &str = "UnityEngine.Font";

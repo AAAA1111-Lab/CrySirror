@@ -60,6 +60,7 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
             ("enableCollision", "m_EnableCollision", P::Bool(false)),
             ("breakForce", "m_BreakForce", P::Float(INF)),
             ("breakTorque", "m_BreakTorque", P::Float(INF)),
+            ("breakAction", "m_BreakAction", P::Int(3)),
         ]),
         ("UnityEngine.AnchoredJoint2D", &[
             ("anchor", "m_Anchor", P::Vec2([0.0, 0.0])),
@@ -124,6 +125,9 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
             ("forceVariation", "m_ForceVariation", P::Float(0.0)),
             ("drag", "m_Drag", P::Float(0.0)),
             ("angularDrag", "m_AngularDrag", P::Float(0.0)),
+            // Named after the solver's term from 6000.4.
+            ("linearDamping", "m_Drag", P::Float(0.0)),
+            ("angularDamping", "m_AngularDrag", P::Float(0.0)),
             ("forceTarget", "m_ForceTarget", P::Int(1)),
         ]),
         ("UnityEngine.BuoyancyEffector2D", &[
@@ -131,6 +135,8 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
             ("density", "m_Density", P::Float(2.0)),
             ("linearDrag", "m_LinearDrag", P::Float(1.0)),
             ("angularDrag", "m_AngularDrag", P::Float(1.0)),
+            ("linearDamping", "m_LinearDrag", P::Float(1.0)),
+            ("angularDamping", "m_AngularDrag", P::Float(1.0)),
             ("flowAngle", "m_FlowAngle", P::Float(0.0)),
             ("flowMagnitude", "m_FlowMagnitude", P::Float(0.0)),
             ("flowVariation", "m_FlowVariation", P::Float(0.0)),
@@ -150,6 +156,9 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
             ("distanceScale", "m_DistanceScale", P::Float(1.0)),
             ("drag", "m_Drag", P::Float(0.0)),
             ("angularDrag", "m_AngularDrag", P::Float(0.0)),
+            // Named after the solver's term from 6000.4.
+            ("linearDamping", "m_Drag", P::Float(0.0)),
+            ("angularDamping", "m_AngularDrag", P::Float(0.0)),
             ("forceSource", "m_ForceSource", P::Int(0)),
             ("forceTarget", "m_ForceTarget", P::Int(1)),
             ("forceMode", "m_ForceMode", P::Int(0)),

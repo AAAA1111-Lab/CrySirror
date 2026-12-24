@@ -146,6 +146,9 @@ pub struct ShaderInfo {
     pub properties: Vec<Property>,
     /// `Dependency "name" = "shader"` entries as (name, shader name).
     pub dependencies: Vec<(String, String)>,
+    /// Keywords any variant declares: the shader's own table since 2021.2,
+    /// else the names its programs use.
+    pub keywords: Vec<String>,
 }
 
 /// A ShaderLab `Properties` entry (SerializedProperty).
@@ -361,7 +364,18 @@ impl ShaderInfo {
         let dependencies = structs(form, "m_Dependencies")
             .filter_map(|d| Some((d.string("from")?.to_owned(), d.string("to")?.to_owned())))
             .collect();
-        Ok(Self { name: form.string("m_Name").unwrap_or("").to_owned(), fallback: form.string("m_FallbackName").unwrap_or("").to_owned(), sub_shaders, texture_defaults, properties, dependencies })
+        let keywords = match form.array("m_KeywordNames") {
+            Some(names) => names.iter().filter_map(|n| match n { Value::String(s) => Some(s.clone()), _ => None }).collect(),
+            None => sub_shaders
+                .iter()
+                .flat_map(|s: &SubShader| &s.passes)
+                .flat_map(|p| p.vertex.iter().chain(&p.fragment))
+                .flat_map(|s| s.keywords.iter().cloned())
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect(),
+        };
+        Ok(Self { name: form.string("m_Name").unwrap_or("").to_owned(), fallback: form.string("m_FallbackName").unwrap_or("").to_owned(), sub_shaders, texture_defaults, properties, dependencies, keywords })
     }
 }
 

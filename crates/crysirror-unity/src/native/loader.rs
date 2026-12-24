@@ -163,7 +163,7 @@ pub(crate) fn drain(engine: &Engine, vm: &mut Runtime) -> R<()> {
                 Restore::Historical(fields) => {
                     for (field, value) in fields {
                         let value = value.materialize(vm)?;
-                        vm.write_byref(&ManagedByRef::Field { object: wrapper, field }, value)?;
+                        vm.write_byref(&ManagedByRef::Field { object: wrapper, field: field.into() }, value)?;
                     }
                 }
             }
@@ -545,6 +545,10 @@ pub(crate) fn instantiate(
             let source = w.obj(old)?.particle_source.clone();
             w.obj_mut(id)?.particle_source = source;
         }
+        drop(w);
+        if class == super::bind::tilemap::CLASS_TILEMAP {
+            engine.gfx()?.tilemaps.copy(old, id);
+        }
         map.insert(old, id);
     }
     // Phase 2: links.
@@ -676,7 +680,7 @@ fn copy_fields(
     super::session::trace_phase(engine, vm, "before_serialize", |vm| serial::before_serialize(engine, vm, src, ty))?;
     let fields = crysirror_dotnet::clr::unity::serialized_field_handles(vm, ty)?;
     for f in fields {
-        let v = vm.read_byref(&ManagedByRef::Field { object: src, field: f.clone() })?;
+        let v = vm.read_byref(&ManagedByRef::Field { object: src, field: f.clone().into() })?;
         if let Value::Object(source) = &v
             && let ObjectData::Instance { ty: actual, .. } = vm.heap.get(*source)?
             && !actual.is_builtin()
@@ -700,7 +704,7 @@ fn copy_fields(
             }
         }
         let v = copy_value(engine, vm, v, map, depth + 1)?;
-        vm.write_byref(&ManagedByRef::Field { object: dst, field: f }, v)?;
+        vm.write_byref(&ManagedByRef::Field { object: dst, field: f.into() }, v)?;
     }
     super::session::trace_phase(engine, vm, "after_deserialize", |vm| serial::after_deserialize(engine, vm, dst, ty))
 }
@@ -943,7 +947,7 @@ fn installed_inline_behavior_keeps_its_constructor_owner_across_restore_and_clon
         let ObjectData::Instance { ty, .. } = vm.heap.get(obj)? else { panic!() };
         let ty = ty.clone();
         let field = serial::field_map(vm, &ty)?[name].clone();
-        vm.read_byref(&ManagedByRef::Field { object: obj, field })?.as_object()
+        vm.read_byref(&ManagedByRef::Field { object: obj, field: field.into() })?.as_object()
     }
     let modules = std::path::PathBuf::from(std::env::var("UNITY_MODULES_2018")?);
     let mut vm = Runtime::with_game_config(Default::default());

@@ -430,7 +430,7 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
             _ => return Err(host("AssetBundleCreateRequest")),
         };
         let (result,skip)=e.with_op(id, |o| (o.result.as_ref().map_or(Value::Null, |r| Value::Object(r.object())),o.skip_bundle_checks))?;
-        if (e.unity_version.starts_with("2018.2.")||e.unity_version=="2019.4.9f1")&&!skip&&!result.is_null()&&!patch::compatible(e,&result)?{
+        if e.since(2018, 1)&&!skip&&!result.is_null()&&!patch::compatible(e,&result)?{
             e.warn("asset bundle serialized for an incompatible player");
             return Ok(Some(Value::Null))
         }

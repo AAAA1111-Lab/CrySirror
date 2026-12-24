@@ -235,6 +235,7 @@ pub(super) fn buffer(e: &Engine, vm: &mut Runtime, id: i32, depth: bool, out: &V
             _ => {}
         }
     }
+    super::entity_ids::fit(vm, &mut s)?;
     put(vm, out, Value::Struct(Box::new(s)))
 }
 

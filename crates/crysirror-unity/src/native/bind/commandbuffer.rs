@@ -77,8 +77,8 @@ fn record(e: &Engine, vm: &mut Runtime, buffer: &Value, name: &str, args: &[Valu
 fn target_texture(vm: &mut Runtime, v: &Value) -> R<Option<i32>> {
     let Value::Struct(s) = v else { return Ok(None) };
     for (f, value) in s.fields.iter() {
-        if vm.assembly(f.assembly)?.field(f.token)?.name == "m_InstanceID" {
-            return Ok(Some(value.as_i32()?).filter(|&id| id != 0));
+        if matches!(vm.assembly(f.assembly)?.field(f.token)?.name.as_str(), "m_InstanceID" | "m_EntityId") {
+            return Ok(Some(super::entity_ids::decode(vm, value)?).filter(|&id| id != 0));
         }
     }
     Ok(None)
@@ -204,7 +204,8 @@ pub(super) fn snapshot(e: &Engine, vm: &mut Runtime, buffer: &Value) -> R<Vec<Co
 pub(super) fn execute_snapshot(e: &Engine, vm: &mut Runtime, commands: Vec<Command>) -> R<()> {
     for Command { name, args, _roots } in commands {
         let prop = |e: &Engine, v: &Value| -> R<String> { Ok(e.gfx()?.property_name(v.as_i32()?)) };
-        match name.as_str() {
+        // Generated wrappers record under their public name.
+        match name.strip_suffix("_Injected").unwrap_or(&name) {
             "SignalGPUFence" => e.buffers()?.fences.signal(args[0].as_native_int()?)?,
             "WaitOnGPUFence_Internal" => e.buffers()?.fences.wait(args[0].as_native_int()?)?,
             "SetGlobalFloat" | "SetGlobalInt" if args.len() == 2 => {
@@ -215,7 +216,7 @@ pub(super) fn execute_snapshot(e: &Engine, vm: &mut Runtime, commands: Vec<Comma
                 };
                 e.gfx()?.global_floats.insert(key, v);
             }
-            "SetGlobalVector_Injected" | "SetGlobalColor_Injected" | "INTERNAL_CALL_SetGlobalVector" | "INTERNAL_CALL_SetGlobalColor" => {
+            "SetGlobalVector" | "SetGlobalColor" | "INTERNAL_CALL_SetGlobalVector" | "INTERNAL_CALL_SetGlobalColor" => {
                 let (k, v) = if name.starts_with("INTERNAL") { (&args[1], &args[2]) } else { (&args[0], &args[1]) };
                 let key = prop(e, k)?;
                 let value = if name.contains("Color") { glam::Vec4::from_array(e.layouts.color(vm, v)?) } else { e.layouts.vec4(vm, v)? };
@@ -235,8 +236,53 @@ pub(super) fn execute_snapshot(e: &Engine, vm: &mut Runtime, commands: Vec<Comma
                     g.global_keywords.push(k);
                 }
             }
+            "Internal_DrawRendererList" | "DrawRendererList" => super::srp::draw_list(e, vm, &args[0])?,
             _ => {}
         }
+    }
+    Ok(())
+}
+
+/// Record the generated methods of 2023.2 and later with their managed
+/// operands; their InternalCalls only see pointers to temporary spans.
+fn record_generated(vm: &mut Runtime, e: &Shared, ty: &crysirror_dotnet::clr::TypeHandle) -> R<()> {
+    use super::generated_wrappers as wrappers;
+    let mut calls = Vec::new();
+    {
+        let asm = vm.assembly(ty.assembly)?;
+        let def = asm.type_def(ty.token)?;
+        for m in def.methods.iter().filter_map(|t| asm.method(*t).ok()) {
+            if m.signature.has_this && m.signature.generic_arity == 0 && wrappers::injected(asm, &def.methods, m).is_some() {
+                calls.push((m.name.clone(), m.signature.params.clone(), m.signature.return_type.clone()));
+            }
+        }
+    }
+    for (name, params, ret) in calls {
+        let arity = params.len();
+        if wrappers::is_planned(e, CB, &name, arity, false) || vm.has_any_binding(CB, &format!("{name}_Injected"), arity + 1, true) {
+            continue;
+        }
+        let mut types = Vec::with_capacity(arity);
+        for p in &params {
+            let t = vm.signature_type(ty.assembly, p, &[], &[])?;
+            types.push(vm.type_name(&t)?);
+        }
+        let key = crysirror_dotnet::clr::runtime::MethodKey { type_name: CB.into(), name: name.clone(), parameter_types: types, is_static: false };
+        if vm.has_exact_binding(&key) {
+            continue;
+        }
+        let result = if ret == TypeSig::Void { None } else { Some(vm.signature_type(ty.assembly, &ret, &[], &[])?) };
+        let engine = std::sync::Arc::downgrade(e);
+        vm.bind(key, move |vm, a| {
+            let e = engine.upgrade().ok_or_else(|| host("the engine is gone"))?;
+            record(&e, vm, &a[0], &name, &a[1..])?;
+            Ok(match (&ret, &result) {
+                (TypeSig::Bool, _) => Some(Value::I32(1)),
+                (TypeSig::I, _) => Some(Value::NativeInt(1)),
+                (_, Some(t)) => Some(vm.default_value(t)?),
+                (_, None) => None,
+            })
+        });
     }
     Ok(())
 }
@@ -308,6 +354,9 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         }
     }
     let asm_id = ty.assembly;
+    if super::generated_wrappers::applies(&e.unity_version) && record_generated(vm, e, &ty).is_err() {
+        return;
+    }
     for (name, arity, is_static, ret) in members {
         if vm.has_named_binding(CB, &name, arity, is_static) {
             continue;

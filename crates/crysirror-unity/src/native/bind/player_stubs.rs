@@ -14,6 +14,9 @@
 //! Rows apply to the versions in their bit mask (1: 2017.4, 2: 2018.2,
 //! 4: 2019.4) and never replace a binding that already exists, so they
 //! are installed after every other module.
+//! A release without its own table takes the constants of its neighbours:
+//! 2018.1 those 2017.4 and 2018.2 share, and 2018.3 onwards those of 2019.4.
+//! Only constants carry over; "not registered" is specific to one player.
 use super::on;
 use crate::native::Shared;
 use crysirror_dotnet::clr::{Runtime, Value};
@@ -133,7 +136,9 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
             Err(retail_unavailable())
         });
     }
-    let bit = version_bit(&e.unity_version);
+    let sampled = version_bit(&e.unity_version);
+    let bit = if sampled == 0 && e.since(2018, 3) { 4 } else { sampled };
+    let shared = sampled == 0 && e.unity_version.starts_with("2018.1.");
     // 2019.4 347820/347840/347860: the string-returning JNI calls build a
     // managed string from an empty literal rather than returning null.
     let jni = win64_jni_2019(vm, e);
@@ -153,7 +158,9 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         } else {
             bit
         };
-        if mask & mask_bit == 0 || vm.has_any_binding(ty, name, usize::from(arity), is_static) {
+        let applies = if shared { mask & 3 == 3 } else { mask & mask_bit != 0 };
+        let carried = sampled == 0 && !jni;
+        if !applies || (carried && matches!(stub, Stub::Missing)) || vm.has_any_binding(ty, name, usize::from(arity), is_static) {
             continue;
         }
         on(vm, e, ty, &[name], usize::from(arity), is_static, move |_, _, _| {

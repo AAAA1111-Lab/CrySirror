@@ -119,7 +119,7 @@ impl Engine {
             o.progress = 1.0;
             (o.wrapper.as_ref().map(|w| w.object()), o.native_owner.is_some())
         })?;
-        let result = (|| {
+        let result: R<()> = (|| {
             if let Some(w) = wrapper {
                 let ty = vm.runtime_type(&Value::Object(w))?;
                 if let Some(m) = crate::player_scene::message(vm, &ty, "InvokeCompletionEvent").map_err(anyhow_err)? {
@@ -134,7 +134,8 @@ impl Engine {
             let mut t = self.ops.lock().map_err(|_| host("operation lock"))?;
             if let Some(op) = t.0.get_mut(&id) { op.wrapper = None; }
         }
-        result
+        result?;
+        super::tasks::operation_done(self, vm, id)
     }
 }
 

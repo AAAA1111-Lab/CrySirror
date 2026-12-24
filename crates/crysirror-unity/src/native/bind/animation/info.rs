@@ -177,12 +177,13 @@ fn clip_info(
         };
         for f in &layout.fields {
             let v = match vm.assembly(f.assembly)?.field(f.token)?.name.as_str() {
-                "m_ClipInstanceID" => Value::I32(id),
+                "m_ClipInstanceID" | "m_ClipEntityId" => Value::I32(id),
                 "m_Weight" => Value::F32(weight),
                 n => return Err(host(format!("unknown AnimatorClipInfo field {n}"))),
             };
             s.fields.insert(f.clone(), v);
         }
+        crate::native::bind::entity_ids::fit(vm, &mut s)?;
         out.push(Value::Struct(s));
     }
     Ok(out)
@@ -208,7 +209,7 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
     // These release players implement the logging-only name accessor by
     // returning the empty managed string, independent of layer/state. Its
     // native entry is RVA 0x757e40 in 2018.2 and 0x347820 in 2019.4.
-    if e.unity_version == "2018.2.21f1" || e.unity_version == "2019.4.9f1" {
+    if e.since(2018, 1) {
         on(
             vm,
             e,

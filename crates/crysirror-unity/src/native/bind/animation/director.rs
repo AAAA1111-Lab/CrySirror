@@ -193,7 +193,7 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
             get_reference(e,vm,&owner,&a[1],&a[2])
         });
     }
-    if e.unity_version == "2019.4.9f1" {
+    if e.since(2018, 1) {
         on(vm, e, "UnityEngine.ExposedPropertyResolver", &["ResolveReferenceBindingsInternal_Injected"], 3, true, |e, vm, a| {
             let id = i32::try_from(a[0].as_native_int()?).map_err(|_| host("unknown exposed property table"))?;
             let director = {

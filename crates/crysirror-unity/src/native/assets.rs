@@ -196,6 +196,13 @@ impl Files {
         Ok(self.shader_catalog.as_ref().and_then(|(file, entries)| entries.get(name).map(|p| (*file, *p))))
     }
 
+    /// No player behind these files: every built-in lookup finds nothing.
+    #[cfg(test)]
+    pub(crate) fn without_player(&mut self) {
+        self.data_dir = "Data".to_owned();
+        self.shader_catalog = Some((0, HashMap::new()));
+    }
+
     fn data_path(&self, name: &str) -> Result<VfsPath> {
         Ok(VfsPath::new(Mount::Asset, &format!("{}/{}", self.data_dir, name))?)
     }

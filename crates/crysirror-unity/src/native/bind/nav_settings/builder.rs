@@ -48,6 +48,7 @@ fn make(e: &Engine, vm: &mut Runtime, ty: &str, mut value: impl FnMut(&mut Runti
             s.fields.insert(field, v);
         }
     }
+    crate::native::bind::entity_ids::fit(vm, &mut s)?;
     Ok(Value::Struct(s))
 }
 
@@ -64,6 +65,13 @@ pub(super) fn int(map: &HashMap<String, Value>, name: &str) -> i32 {
     match map.get(name) {
         Some(Value::I32(v)) => *v,
         _ => 0,
+    }
+}
+
+fn object_id(vm: &mut Runtime, map: &HashMap<String, Value>, names: &[&str]) -> R<i32> {
+    match names.iter().find_map(|n| map.get(*n)) {
+        Some(v) => crate::native::bind::entity_ids::decode(vm, v),
+        None => Ok(0),
     }
 }
 
@@ -309,8 +317,8 @@ fn update(e: &Engine, vm: &mut Runtime, data: &Value, settings: &Value, sources:
             size: e.layouts.vec3(vm, f.get("m_Size").ok_or_else(|| host("NavMeshBuildSource.m_Size"))?)?,
             shape: int(&f, "m_Shape"),
             area: int(&f, "m_Area"),
-            object: int(&f, "m_InstanceID"),
-            component: int(&f, "m_ComponentID"),
+            object: object_id(vm, &f, &["m_InstanceID", "m_EntityId"])?,
+            component: object_id(vm, &f, &["m_ComponentID"])?,
         });
     }
     let id = e.world()?.id(data)?;
@@ -345,7 +353,7 @@ fn markups(vm: &mut Runtime, array: &Value) -> R<Vec<(i32, bool, i32, bool)>> {
     let mut out = Vec::new();
     for v in vm.array_values(array)? {
         let f = named(vm, &v)?;
-        out.push((int(&f, "m_InstanceID"), int(&f, "m_OverrideArea") != 0, int(&f, "m_Area"), int(&f, "m_IgnoreFromBuild") != 0));
+        out.push((object_id(vm, &f, &["m_InstanceID", "m_EntityId"])?, int(&f, "m_OverrideArea") != 0, int(&f, "m_Area"), int(&f, "m_IgnoreFromBuild") != 0));
     }
     Ok(out)
 }
@@ -374,7 +382,7 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
                     "m_Size" => e.layouts.new_vec3(vm, s.size)?,
                     "m_Shape" => Value::I32(s.shape),
                     "m_Area" => Value::I32(s.area),
-                    "m_InstanceID" => Value::I32(s.object),
+                    "m_InstanceID" | "m_EntityId" => Value::I32(s.object),
                     "m_ComponentID" => Value::I32(s.component),
                     _ => return Ok(None),
                 }))

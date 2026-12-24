@@ -11,9 +11,10 @@ mod legacy_texture55;
 mod legacy_globals55;
 mod legacy_global_texture55;
 pub(crate) use introspection::tag_id;
-pub(crate) use introspection::{info as shader_info, render_type_tag};
+pub(crate) use introspection::{info as shader_info, render_type_tag, shader_tag};
 mod sprite_data;
 mod sprite_shapes;
+pub(crate) use sprite_shapes::physics_paths;
 mod pixel_data;
 pub(crate) mod pages;
 pub(crate) mod mips;
@@ -69,6 +70,49 @@ pub(crate) fn asset_fields(e: &Engine, id: i32) -> R<(Fields, Option<usize>)> {
         Kind::Asset(a) => Ok((a.fields.clone().unwrap_or_default(), a.source.map(|s| s.file))),
         _ => Err(host("not an asset")),
     }
+}
+
+/// Named extra textures of a sprite (normal and mask maps), 2019.3 on.
+pub(super) fn secondary(e: &Engine, vm: &mut Runtime, sprite: i32) -> R<Vec<(String, Value)>> {
+    let (rows, file) = props::with_fields(e, sprite, |f, file| {
+        (props::field(f, "m_RD.secondaryTextures").cloned(), file)
+    })?;
+    let Some(managed::Value::Array(rows)) = rows else { return Ok(Vec::new()) };
+    let mut out = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let managed::Value::Struct(row) = row else { continue };
+        let texture = props::resolve_pointer(e, vm, file, row.pptr("texture"))?;
+        out.push((row.string("name").unwrap_or_default().to_owned(), texture));
+    }
+    Ok(out)
+}
+
+fn secondary_textures(vm: &mut Runtime, e: &Shared) {
+    const SPRITE: &str = "UnityEngine.Sprite";
+    on(vm, e, SPRITE, &["GetSecondaryTextureCount"], 0, false, |e, vm, a| {
+        let id = e.world()?.id(&a[0])?;
+        Ok(Some(Value::I32(secondary(e, vm, id)?.len() as i32)))
+    });
+    on(vm, e, SPRITE, &["GetSecondaryTexture"], 1, false, |e, vm, a| {
+        let id = e.world()?.id(&a[0])?;
+        let index = usize::try_from(a[1].as_i32()?).unwrap_or(usize::MAX);
+        Ok(Some(secondary(e, vm, id)?.into_iter().nth(index).map_or(Value::Null, |(_, t)| t)))
+    });
+    on(vm, e, SPRITE, &["GetSecondaryTextures"], 1, false, |e, vm, a| {
+        let id = e.world()?.id(&a[0])?;
+        let rows = secondary(e, vm, id)?;
+        let mut out = Vec::with_capacity(rows.len());
+        for (name, texture) in rows {
+            let name = e.string(vm, &name)?.unwrap_or(Value::Null);
+            out.push(super::text::make_struct(e, vm, "UnityEngine.SecondarySpriteTexture", &[("name", name), ("texture", texture)])?);
+        }
+        super::extras::fill_array(vm, &a[1], out).map(|n| Some(Value::I32(n)))
+    });
+}
+
+/// Bytes of a texture's raw data, all levels.
+pub(super) fn raw_size(e: &Engine, id: i32) -> R<usize> {
+    Ok(textures::raw_data(e, id)?.len())
 }
 
 pub(crate) fn new_asset(e: &Engine, vm: &mut Runtime, wrapper: crysirror_dotnet::clr::ObjectRef, class: i32, name: &str, fields: Fields) -> R<i32> {
@@ -168,6 +212,25 @@ pub(crate) fn find_shader(e: &Engine, vm: &mut Runtime, name: &str) -> R<Option<
             }
         }
     }
+    // The panel renderer implements the UI Toolkit shaders itself and only
+    // needs the objects its materials name.
+    if name.starts_with("Hidden/Internal-UIR") || name.starts_with("Hidden/UIE-") || name.starts_with("Hidden/Internal-UIE") {
+        let ty = e.managed_type(vm, "UnityEngine.Shader")?;
+        let shader = vm.new_object(&ty)?;
+        let _root = vm.root(shader)?;
+        let id = new_asset(e, vm, shader, CLASS_SHADER, name, Fields::default())?;
+        let info = crate::shader::ShaderInfo {
+            name: name.to_owned(),
+            fallback: String::new(),
+            sub_shaders: Vec::new(),
+            texture_defaults: Default::default(),
+            properties: Vec::new(),
+            dependencies: Vec::new(),
+            keywords: Vec::new(),
+        };
+        e.gfx()?.parsed_shaders.insert(id, info.into());
+        return Ok(Some(id));
+    }
     Ok(None)
 }
 
@@ -178,6 +241,11 @@ pub(crate) fn shader_field_name(f: &Fields) -> String {
         .or_else(|| f.string("m_Name"))
         .unwrap_or("")
         .to_owned()
+}
+
+/// The stored bytes of a readable texture, bottom row first.
+pub(super) fn raw_texels(e: &Engine, id: i32) -> R<Vec<u8>> {
+    textures::raw_data(e, id)
 }
 
 /// Pixels of a texture (decoding serialized data once).
@@ -538,7 +606,32 @@ pub(crate) struct SpriteInfo {
     pub pivot: Vec2,
     pub ppu: f32,
     pub texture: Option<i32>,
+}
 
+impl SpriteInfo {
+    /// Drawn rectangle (x0, y0, x1, y1) around the pivot, in units; a packed
+    /// sprite covers only its trimmed texture rectangle.
+    pub(crate) fn simple_rect(&self) -> [f32; 4] {
+        let (x, y) = (-self.pivot.x * self.rect[2] / self.ppu, -self.pivot.y * self.rect[3] / self.ppu);
+        if self.texture_rect[2] > 0.0 && self.texture_rect[3] > 0.0 {
+            let (x, y) = (x + self.texture_offset.x / self.ppu, y + self.texture_offset.y / self.ppu);
+            return [x, y, x + self.texture_rect[2] / self.ppu, y + self.texture_rect[3] / self.ppu];
+        }
+        [x, y, x + self.rect[2] / self.ppu, y + self.rect[3] / self.ppu]
+    }
+}
+
+/// Borrow a TextAsset in place. Only the mutable managed byte[] needs
+/// an independent copy. A Vec<Value> per byte dwarfs binary TextAssets.
+pub(super) fn script_bytes<'a>(world: &'a world::World, this: &Value) -> R<&'a [u8]> {
+    let Kind::Asset(asset) = &world.obj(world.id(this)?)?.kind else {
+        return Err(host("not a TextAsset"));
+    };
+    Ok(match asset.fields.as_ref().and_then(|f| f.get("m_Script")) {
+        Some(managed::Value::String(s)) => s.as_bytes(),
+        Some(managed::Value::Bytes(b)) => b,
+        _ => &[],
+    })
 }
 
 pub(crate) fn sprite(e: &Engine, vm: &mut Runtime, id: i32) -> R<SpriteInfo> {
@@ -550,7 +643,7 @@ pub(crate) fn sprite(e: &Engine, vm: &mut Runtime, id: i32) -> R<SpriteInfo> {
     let off = render.offset;
     let border = fl("m_Border", &[0.0; 4]);
     let pivot = fl("m_Pivot", &[0.5, 0.5]);
-    let ppu = props::floats(props::field(&f, "m_PixelsToUnits"), 1).map_or(100.0, |v| v[0]);
+    let ppu = f.float("m_PixelsToUnits").unwrap_or(100.0) as f32;
     let color = props::resolve_pointer(e, vm, render.file, render.color)?;
     let texture = e.world()?.try_id(&color);
     Ok(SpriteInfo {
@@ -847,8 +940,32 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         g.gl.pass_material = Some(id);
         Ok(boolean(true))
     });
-    on(vm, e, MA, &["get_enableInstancing", "get_doubleSidedGI"], 0, false, |_, _, _| Ok(boolean(false)));
-    on(vm, e, MA, &["set_enableInstancing", "set_doubleSidedGI", "set_globalIlluminationFlags"], 1, false, |_, _, _| Ok(None));
+    on(vm, e, MA, &["get_enableInstancing"], 0, false, |e, vm, a| {
+        let id = e.world()?.id(&a[0])?;
+        Ok(boolean(material(e, vm, id)?.instancing))
+    });
+    on(vm, e, MA, &["set_enableInstancing"], 1, false, |e, vm, a| {
+        let id = e.world()?.id(&a[0])?;
+        let on = bool_arg(&a[1])?;
+        update_material(e, vm, id, |m| m.instancing = on)?;
+        Ok(None)
+    });
+    on(vm, e, MA, &["get_doubleSidedGI"], 0, false, |e, vm, a| {
+        let id = e.world()?.id(&a[0])?;
+        Ok(boolean(material(e, vm, id)?.double_sided_gi))
+    });
+    on(vm, e, MA, &["set_doubleSidedGI"], 1, false, |e, vm, a| {
+        let id = e.world()?.id(&a[0])?;
+        let on = bool_arg(&a[1])?;
+        update_material(e, vm, id, |m| m.double_sided_gi = on)?;
+        Ok(None)
+    });
+    on(vm, e, MA, &["set_globalIlluminationFlags"], 1, false, |e, vm, a| {
+        let id = e.world()?.id(&a[0])?;
+        let flags = managed::Value::Int(a[1].as_i32()?.into());
+        props::update_fields(e, id, |f| props::set_field(f, "m_LightmapFlags", flags))?;
+        Ok(None)
+    });
     on(vm, e, MA, &["GetTagImpl", "GetTag"], 3, false, |_, _, a| Ok(Some(a[3].clone())));
     on(vm, e, MA, &["GetFirstPropertyNameIdByAttribute"], 1, false, |_, _, _| Ok(Some(Value::I32(-1))));
     on(vm, e, MA, &["SetBufferImpl"], 2, false, |_, _, _| Ok(None));
@@ -1349,7 +1466,7 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     on(vm, e, SP, &["get_vertices", "GetVertices"], 0, false, move |e, vm, a| quad(e, vm, &a[0], 0));
     on(vm, e, SP, &["get_uv", "GetUV"], 0, false, move |e, vm, a| quad(e, vm, &a[0], 1));
     on(vm, e, SP, &["get_triangles", "GetTriangles"], 0, false, move |e, vm, a| quad(e, vm, &a[0], 2));
-    let create_sprite = |e: &Engine, vm: &mut Runtime, texture: &Value, rect: &Value, pivot: &Value, ppu: f32, border: Option<&Value>| -> R<Option<Value>> {
+    let create_sprite = |e: &Engine, vm: &mut Runtime, texture: &Value, rect: &Value, pivot: &Value, ppu: f32, border: Option<&Value>, shape: bool| -> R<Option<Value>> {
         let tex = e.world()?.try_id(texture);
         let r = e.layouts.rect(vm, rect)?;
         let p = e.layouts.vec2(vm, pivot)?;
@@ -1370,6 +1487,9 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
             managed::Value::PPtr(crate::PPtr { file_id: props::INSTANCE_FILE, path_id: tex.map_or(0, i64::from) }),
         ));
         f.0.push(("m_RD".into(), managed::Value::Struct(rd)));
+        if shape {
+            sprite_shapes::request_fallback(&mut f);
+        }
         let ty = e.managed_type(vm, "UnityEngine.Sprite")?;
         let obj = vm.new_object(&ty)?;
         let id = new_asset(e, vm, obj, CLASS_SPRITE, "", f)?;
@@ -1377,10 +1497,30 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         Ok(Some(Value::Object(obj)))
     };
     // 2017.4: INTERNAL_CALL_Create(texture, ref rect, ref pivot, ppu, extrude, meshType, ref border, generateFallbackPhysicsShape)
-    on(vm, e, SP, &["INTERNAL_CALL_Create"], 8, true, move |e, vm, a| create_sprite(e, vm, &a[0], &a[1], &a[2], f32_arg(&a[3])?, Some(&a[6])));
-    on(vm, e, SP, &["CreateSprite_Injected"], 8, true, move |e, vm, a| create_sprite(e, vm, &a[0], &a[1], &a[2], f32_arg(&a[3])?, Some(&a[6])));
-    on(vm, e, SP, &["CreateSprite_Injected", "CreateSpriteWithoutTextureScripting_Injected"], 7, true, move |e, vm, a| create_sprite(e, vm, &a[0], &a[1], &a[2], f32_arg(&a[3])?, None));
-    on(vm, e, SP, &["CreateSpriteWithoutTextureScripting_Injected"], 4, true, move |e, vm, a| create_sprite(e, vm, &a[3], &a[0], &a[1], f32_arg(&a[2])?, None));
+    on(vm, e, SP, &["INTERNAL_CALL_Create"], 8, true, move |e, vm, a| create_sprite(e, vm, &a[0], &a[1], &a[2], f32_arg(&a[3])?, Some(&a[6]), bool_arg(&a[7])?));
+    on(vm, e, SP, &["CreateSprite_Injected"], 8, true, move |e, vm, a| create_sprite(e, vm, &a[0], &a[1], &a[2], f32_arg(&a[3])?, Some(&a[6]), bool_arg(&a[7])?));
+    // Since 2022.1 the last operand is the array of secondary textures.
+    on(vm, e, SP, &["CreateSprite_Injected", "CreateSpriteInternal_Injected"], 9, true, move |e, vm, a| {
+        let made = create_sprite(e, vm, &a[0], &a[1], &a[2], f32_arg(&a[3])?, Some(&a[6]), bool_arg(&a[7])?)?;
+        if let Some(sprite) = made.as_ref().filter(|_| !a[8].is_null()) {
+            let mut rows = Vec::new();
+            for row in vm.array_values(&a[8])? {
+                let (name, texture) = (super::extras::get_field(vm, &row, "name")?, super::extras::get_field(vm, &row, "texture")?);
+                let name = if name.is_null() { String::new() } else { text(vm, &name)? };
+                let id = e.world()?.try_id(&texture).map_or(0, i64::from);
+                rows.push(managed::Value::Struct(Fields(vec![
+                    ("texture".into(), managed::Value::PPtr(crate::PPtr { file_id: props::INSTANCE_FILE, path_id: id })),
+                    ("name".into(), managed::Value::String(name)),
+                ])));
+            }
+            let id = e.world()?.id(sprite)?;
+            props::update_fields(e, id, |f| props::set_field(f, "m_RD.secondaryTextures", managed::Value::Array(rows)))?;
+        }
+        Ok(made)
+    });
+    secondary_textures(vm, e);
+    on(vm, e, SP, &["CreateSprite_Injected", "CreateSpriteWithoutTextureScripting_Injected"], 7, true, move |e, vm, a| create_sprite(e, vm, &a[0], &a[1], &a[2], f32_arg(&a[3])?, None, false));
+    on(vm, e, SP, &["CreateSpriteWithoutTextureScripting_Injected"], 4, true, move |e, vm, a| create_sprite(e, vm, &a[3], &a[0], &a[1], f32_arg(&a[2])?, None, false));
 
     const DU: &str = "UnityEngine.Sprites.DataUtility";
     // 2017: static DataUtility calls; 2018+: Sprite instance calls.
@@ -1417,18 +1557,6 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     });
 
     const TA: &str = "UnityEngine.TextAsset";
-    // Borrow the script in place. Only the mutable managed byte[] needs
-    // an independent copy. A Vec<Value> per byte dwarfs binary TextAssets.
-    fn script_bytes<'a>(world: &'a world::World, this: &Value) -> R<&'a [u8]> {
-        let Kind::Asset(asset) = &world.obj(world.id(this)?)?.kind else {
-            return Err(host("not a TextAsset"));
-        };
-        Ok(match asset.fields.as_ref().and_then(|f| f.get("m_Script")) {
-            Some(managed::Value::String(s)) => s.as_bytes(),
-            Some(managed::Value::Bytes(b)) => b,
-            _ => &[],
-        })
-    }
     on(vm, e, TA, &["get_bytes", "GetPreviewBytes"], 0, false, |e, vm, a| {
         let b = script_bytes(&*e.world()?, &a[0])?.to_vec();
         Ok(Some(Value::Object(vm.new_byte_array(b)?)))
