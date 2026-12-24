@@ -70,7 +70,7 @@ fn host_menu_selection_reaches_tjs_callback_without_canvas_pointer_input() {
 }
 
 #[test]
-fn unsupported_popup_ex_is_not_reported_as_a_cancelled_selection() {
+fn empty_popup_ex_is_not_reported_as_a_cancelled_selection() {
     let (_dir, mut runtime) = fixture(
         r#"
         Plugins.link("windowEx.dll");
@@ -84,9 +84,33 @@ fn unsupported_popup_ex_is_not_reported_as_a_cancelled_selection() {
     let text = format!("{error:#}");
     assert!(text.contains("MenuItem.popupEx"), "{text}");
     assert!(
-        text.contains("native synchronous popup continuation"),
+        text.contains("empty popup menu"),
         "{text}"
     );
     let log = runtime.inspect()["sessions"][0]["native"]["log_tail"].to_string();
     assert!(!log.contains("popup_was_falsely_acknowledged"), "{log}");
+}
+
+#[test]
+fn popup_ex_resumes_with_the_original_item_and_cancel_returns_void() {
+    let (_dir, mut runtime) = fixture(r#"
+        Plugins.link("windowEx.dll");
+        var w = new Window(), root = new MenuItem(w, "Options");
+        var choice = new MenuItem(w, "Load");
+        root.add(choice);
+        if (root.popupEx(0,10,20,w,null,[choice]) !== choice) throw "wrong popup result";
+        Debug.message("picked-choice");
+        if (root.popupEx(0,10,20,w) !== void) throw "cancel";
+        Debug.message("cancelled-popup");
+    "#);
+    runtime.tick(0, InputFrame::default()).unwrap();
+    let menus = &runtime.host.engine.ui.menus;
+    let bar = (32769..=33792).find(|&id| menus.context_open(1,id) == Some(true)).unwrap();
+    let first = menus.get(1,bar).unwrap().items[0].id;
+    runtime.host.engine.ui.activate_menu_item(1,bar,first).unwrap();
+    runtime.tick(16, InputFrame::default()).unwrap();
+    assert!(runtime.inspect().to_string().contains("picked-choice"));
+    runtime.host.engine.ui.menus.close(1,bar).unwrap();
+    runtime.tick(32, InputFrame::default()).unwrap();
+    assert!(runtime.inspect().to_string().contains("cancelled-popup"));
 }

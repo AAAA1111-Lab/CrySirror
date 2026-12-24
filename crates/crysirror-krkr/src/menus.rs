@@ -237,7 +237,7 @@ pub fn sync(host: &mut KrkrHost) -> Result<()> {
         .map(|(id, w)| (*id, w.visible))
         .collect();
     let key = (host.menus_revision, windows, host.canvas);
-    if host.menu_popups.is_empty() && host.menus_synced.as_ref() == Some(&key) {
+    if host.menus_synced.as_ref() == Some(&key) {
         return Ok(());
     }
     host.menus_synced = Some(key);
@@ -269,12 +269,6 @@ pub fn sync(host: &mut KrkrHost) -> Result<()> {
             host.ui_op(json!({"op":"set_menu","menu":spec}));
         }
         host.menus_last = Some(value);
-    }
-    for (root, position) in std::mem::take(&mut host.menu_popups) {
-        let spec = spec(host, root, true)?;
-        let id = spec.id;
-        host.ui_op(json!({"op":"set_menu","menu":spec}));
-        host.ui_op(json!({"op":"open_menu","id":id,"position":position}));
     }
     Ok(())
 }
@@ -377,12 +371,7 @@ pub fn install(rt: &mut Rt) {
                 }
                 Ok(Variant::Void)
             }),
-            ("popup", |_, _, _| {
-                Err(unsupported(
-                    "MenuItem.popup",
-                    "native synchronous popup continuation; use the engine UI.openMenu API for asynchronous menus",
-                ))
-            }),
+            ("popup", |rt, t, a| popup(rt, t, a, false)),
         ],
     );
     properties(
@@ -546,4 +535,254 @@ pub fn install(rt: &mut Rt) {
             ),
         ],
     );
+}
+
+/// Modal state owns script roots until the engine closes the scoped context tree.
+pub(crate) struct Popup {
+    pub(crate) roots: Vec<usize>,
+    id: u32,
+    flags: u32,
+    extended: bool,
+    choices: std::collections::BTreeMap<u32, usize>,
+}
+
+fn from_list(
+    rt: &Rt,
+    list: ObjectHandle,
+    popup: &mut Popup,
+    depth: u8,
+) -> Result<Vec<MenuItemSpec>> {
+    if depth > 16 {
+        return Err(TjsError::runtime("popupEx menu depth"));
+    }
+    let values = rt
+        .array_elements(list)
+        .ok_or_else(|| TjsError::runtime("popupEx expects an array"))?;
+    let mut items = Vec::new();
+    for value in values {
+        let Some(h) = value.object_handle() else {
+            continue;
+        };
+        let h = rt.bound_this(h).unwrap_or(h);
+        if popup.roots.len() > 1024 {
+            return Err(TjsError::runtime("popupEx menu item limit"));
+        }
+        let id = 0x4000 + popup.roots.len() as u32;
+        popup.roots.push(h.0);
+        popup.choices.insert(id, h.0);
+        if rt.host().menus.contains_key(&h.0) {
+            let mut spec = item(rt.host(), h.0, depth)?;
+            fn retain(host: &KrkrHost, popup: &mut Popup, tree: &mut MenuItemSpec) -> Result<()> {
+                let handle = host
+                    .menus
+                    .iter()
+                    .find(|(_, m)| m.id == tree.id)
+                    .map(|(h, _)| *h)
+                    .ok_or_else(|| TjsError::runtime("unknown popupEx item"))?;
+                if popup.roots.len() > 1024 {
+                    return Err(TjsError::runtime("popupEx menu item limit"));
+                }
+                tree.id = 0x4000 + popup.roots.len() as u32;
+                popup.roots.push(handle);
+                popup.choices.insert(tree.id, handle);
+                for child in &mut tree.children {
+                    retain(host, popup, child)?;
+                }
+                Ok(())
+            }
+            spec.id = id;
+            for child in &mut spec.children {
+                retain(rt.host(), popup, child)?;
+            }
+            items.push(spec);
+            continue;
+        }
+        let get = |key: &str| rt.object_member(h, key);
+        let enabled = |key: &str| match get(key) {
+            Variant::Void => true,
+            v => v.is_truthy(),
+        };
+        if !enabled("visible") {
+            continue;
+        }
+        let caption = get("caption").to_tjs_string()?;
+        let group = get("group").to_integer()?.max(0) as u32;
+        let children = match get("children").object_handle() {
+            Some(list) => from_list(rt, list, popup, depth + 1)?,
+            None => vec![],
+        };
+        items.push(MenuItemSpec {
+            id,
+            label: label(&caption),
+            enabled: enabled("enabled"),
+            visible: true,
+            checked: get("checked").is_truthy(),
+            radio: group > 0,
+            group,
+            separator: caption == "-",
+            shortcut: String::new(),
+            children,
+        });
+    }
+    Ok(items)
+}
+
+pub(crate) fn popup(
+    rt: &mut Rt,
+    t: Option<ObjectHandle>,
+    a: Vec<Variant>,
+    extended: bool,
+) -> Result<Variant> {
+    let method = if extended {
+        "MenuItem.popupEx"
+    } else {
+        "MenuItem.popup"
+    };
+    let root = this_of(rt, t, method)?;
+    if !extended && a.len() < 3 {
+        return Err(TjsError::bad_param_count());
+    }
+    if !rt.host().can_suspend {
+        return Err(unsupported(method, "a resumable script boundary"));
+    }
+    if rt.host().popup.is_some() {
+        return Err(TjsError::runtime("another context menu is active"));
+    }
+    let mut menu = spec(rt.host(), root.0, true)?;
+    let flags = crate::natives::int(&a, 0, 0)? as u32;
+    let mut popup = Popup {
+        roots: vec![root.0],
+        flags,
+        extended,
+        id: menu.id,
+        choices: Default::default(),
+    };
+    if extended {
+        if let Some(list) = a.get(5).and_then(Variant::object_handle) {
+            menu.items = from_list(rt, list, &mut popup, 0)?;
+        }
+    }
+    if !menu
+        .items
+        .iter()
+        .any(|item| item.visible && !item.separator)
+    {
+        return Err(TjsError::runtime(format!("{method}: empty popup menu")));
+    }
+    menu.visible = true;
+    menu.validate()
+        .map_err(|e| TjsError::runtime(e.to_string()))?;
+    let input = rt.host().input;
+    let mut pos = [input.pointer_x as f32, input.pointer_y as f32];
+    let mut window = ObjectHandle(state(rt, root)?.window);
+    if extended && let Some(w) = a.get(3).and_then(Variant::object_handle) {
+        window = rt.bound_this(w).unwrap_or(w);
+    }
+    let inner = rt
+        .host()
+        .windows
+        .get(&window.0)
+        .ok_or_else(|| TjsError::runtime("popup window missing"))?
+        .inner;
+    let canvas = rt.host().canvas;
+    let origin = ["left", "top"].map(|k| {
+        if extended {
+            crate::plugin_ports::window_ex::window_number(rt, window, k) as f32
+        } else {
+            0.
+        }
+    });
+    let convert = |n: usize, v: f32| (v - origin[n]) * canvas[n] as f32 / inner[n].max(1) as f32;
+    let extent = [
+        menu.popup_width,
+        menu.row_height * menu.items.iter().filter(|i| i.visible).count() as f32,
+    ];
+    for i in 0..2 {
+        if let Some(value) = a.get(i + 1).filter(|v| !matches!(v, Variant::Void)) {
+            pos[i] = convert(i, value.to_integer()? as f32);
+        }
+        let align = (flags >> (2 + 2 * i)) & 3;
+        if align == 1 {
+            pos[i] -= extent[i] / 2.;
+        } else if align == 2 {
+            pos[i] -= extent[i];
+        }
+        pos[i] = pos[i].clamp(0., (canvas[i] as f32 - extent[i]).max(0.));
+    }
+    if extended && let Some(rect) = a.get(4).and_then(Variant::object_handle) {
+        let mut bounds = [0.; 4];
+        for (i, name) in ["left", "top", "right", "bottom"].iter().enumerate() {
+            bounds[i] = convert(i % 2, rt.object_member(rect, name).to_integer()? as f32);
+        }
+        if pos[0] < bounds[2]
+            && pos[0] + extent[0] > bounds[0]
+            && pos[1] < bounds[3]
+            && pos[1] + extent[1] > bounds[1]
+        {
+            pos[1] = if bounds[3] + extent[1] <= canvas[1] as f32 {
+                bounds[3]
+            } else {
+                (bounds[1] - extent[1]).max(0.)
+            };
+        }
+    }
+    rt.host_mut().ui_op(json!({"op":"set_menu","menu":menu}));
+    rt.host_mut()
+        .ui_op(json!({"op":"open_menu","id":popup.id,"position":pos}));
+    rt.host_mut().popup = Some(popup);
+    rt.request_suspend();
+    Ok(Variant::Void)
+}
+
+pub(crate) fn poll(
+    rt: &mut Rt,
+    host: &mut dyn crysirror_core::service::HostServices,
+    client: crysirror_core::state::ClientId,
+) -> anyhow::Result<bool> {
+    use crysirror_core::service::EngineQuery;
+    let Some(id) = rt.host().popup.as_ref().map(|p| p.id) else {
+        return Ok(true);
+    };
+    let open: Option<bool> =
+        serde_json::from_slice(&host.query_engine(client, EngineQuery::ContextMenuOpen(id))?)?;
+    if open != Some(false) {
+        return Ok(false);
+    }
+    let events: Vec<crysirror_scene::ui::UiEvent> =
+        serde_json::from_slice(&host.query_engine(client, EngineQuery::MenuEvents)?)?;
+    let popup = rt.host_mut().popup.take().unwrap();
+    rt.host_mut().ui_op(json!({"op":"remove_menu","id":id}));
+    let mut result = if popup.extended {
+        Variant::Void
+    } else {
+        Variant::Integer(0)
+    };
+    for event in events {
+        if event.menu_bar != Some(id) || event.widget.owner != client.0 {
+            rt.host_mut().pending_menu_events.push_back(event);
+            continue;
+        }
+        let item = event.widget.id;
+        if popup.extended {
+            let handle = popup.choices.get(&item).copied().or_else(|| {
+                rt.host()
+                    .menus
+                    .iter()
+                    .find(|(_, m)| m.id == item)
+                    .map(|(h, _)| *h)
+            });
+            if let Some(handle) = handle {
+                result = Variant::Object(ObjectHandle(handle));
+            }
+        } else if popup.flags & 0x100 != 0 {
+            result = Variant::Integer(i64::from(item));
+        } else {
+            result = Variant::Integer(1);
+            if popup.flags & 0x80 == 0 {
+                rt.host_mut().pending_menu_events.push_back(event);
+            }
+        }
+    }
+    rt.set_resume_value(result);
+    Ok(true)
 }

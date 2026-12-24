@@ -216,7 +216,7 @@ before startup scripts, in filename order.
 | `windowExProgress.dll` | Progress widgets with message updates and cancellation. | Uses the host event loop. |
 | `clipboardEx.dll`, `clipboardExFixAsText.dll` | Presenter Unicode text, per-client TJS and bitmap snapshots, format queries and watcher notifications. | Private formats stay in the current client. |
 | `krkrsteam.dll`, `dmmcloud.dll` | Offline startup and service detection. | No Steamworks or DMM cloud provider. |
-| `menu.dll` | Menu bars and menu items. | Synchronous modal popup calls are unavailable. |
+| `menu.dll` | Menu bars and modal `popup` and `popupEx` through shared client context menus. `popupEx` returns the selected script object or void on dismissal. | Positioning uses the virtual window. Native menu bitmaps and system commands are unavailable. |
 | `win32dialog.dll` | Message boxes and modal text-edit templates, including initialization, command callbacks, edit text, OK and Cancel. The script receives the chosen button ID. | The supported template has one editable field, a caption or label, OK and Cancel, and optionally a third push button. |
 | `extrans.dll`, `extNagano.dll` | `wave`, `mosaic`, `turn`, `rotatezoom`, `rotatevanish`, `rotateswap`, `ripple` and the Nagano `scanline`, `rgbfade`, `spin` effects. | Requires a renderer with scanline support. |
 | `kaichoTrans.dll` | `blur` and `dim` transitions. | — |

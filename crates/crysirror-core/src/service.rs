@@ -1400,6 +1400,8 @@ pub enum EngineQuery {
     UiSubtreeEvents(u32),
     UiEvents,
     MenuEvents,
+    /// Optional visibility of this client’s retained context menu.
+    ContextMenuOpen(u32),
     /// Only `dialog_result` events (modal message dialog choices).
     DialogEvents,
 }

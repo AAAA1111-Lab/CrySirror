@@ -1393,6 +1393,7 @@ impl HostServices for SharedHost {
                     .map_err(|e| Error::Io(e.to_string()))?,
             ),
             Q::UiSubtreeEvents(root) => serde_json::to_value(self.engine.ui.drain_subtree_events(client.0,root)),
+            Q::ContextMenuOpen(id) => serde_json::to_value(self.engine.ui.menus.context_open(client.0, id)),
             Q::UiEvents | Q::MenuEvents | Q::DialogEvents => {
                 serde_json::to_value(self.engine.ui.drain_events(
                     client.0,

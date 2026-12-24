@@ -265,7 +265,7 @@ pub struct KrkrHost {
     pub parsers: BTreeMap<usize, crate::kag::ParserState>,
     pub menus: BTreeMap<usize, crate::menus::MenuState>,
     pub menus_last: Option<Value>,
-    pub menu_popups: Vec<(usize, [f32; 2])>,
+    pub(crate) popup: Option<crate::menus::Popup>,
     /// Bumped by every menu state change; `menus::sync` rebuilds specs only
     /// when it (or a menu window's visibility/canvas) changed.
     pub menus_revision: u64,
@@ -444,7 +444,7 @@ impl KrkrHost {
                 .expect("fixed capacity"),
             menus: BTreeMap::new(),
             menus_last: None,
-            menu_popups: vec![],
+            popup: None,
             menus_revision: 0,
             dialog_pending: None,
             input_prompt: None,
@@ -1177,7 +1177,7 @@ impl TjsHost for KrkrHost {
             .chain(self.menus.keys())
             .chain(self.transitions.0.keys())
             .chain(self.transitions.0.values())
-            .chain(self.menu_popups.iter().map(|(h, _)| h))
+            .chain(self.popup.iter().flat_map(|p| p.roots.iter()))
             .chain(self.image_job.iter().map(|(h, ..)| h));
         out.extend(ids.map(|h| ObjectHandle(*h)));
         for pending in &self.composite_pending { out.extend(pending.layers()); }

@@ -102,7 +102,7 @@
 //! * **a window message channel** — the `on*` extended events
 //!   (`WINDOW_EX_EVENTS` below), `Window.setMessageHook`'s hooks and
 //!   `Pad.registerExEvent`'s `onClose`;
-//! * **Win32 menu backing** — `MenuItem.popupEx`, and the menu-bar update the
+//! * **Win32 menu backing** — the menu-bar update the
 //!   `MenuItem` icon properties perform after storing their value;
 //! * **a `Pad` class** (krkr2 `src/core/utils/PadIntf.cpp`) and a
 //!   `Debug.console` object (console.dll): `NCB_ATTACH_CLASS_WITH_HOOK`
@@ -863,7 +863,7 @@ fn rect_object(runtime: &mut Runtime<KrkrHost>, x: i64, y: i64, w: i64, h: i64) 
 /// Reads one of `Window`'s own numeric members (`left`, `top`, `width`,
 /// `innerWidth`, …) through the dispatch path, so the engine's native
 /// properties answer like they do for script.
-fn window_number(runtime: &mut Runtime<KrkrHost>, window: ObjectHandle, name: &str) -> i64 {
+pub(crate) fn window_number(runtime: &mut Runtime<KrkrHost>, window: ObjectHandle, name: &str) -> i64 {
     runtime
         .resolve_object_member(window, name)
         .ok()
@@ -1535,19 +1535,11 @@ fn menu_item_property_set(
 }
 
 fn menu_item_popup_ex(
-    _runtime: &mut Runtime<KrkrHost>,
-    _this_obj: Option<ObjectHandle>,
-    _args: Vec<Variant>,
+    runtime: &mut Runtime<KrkrHost>,
+    this_obj: Option<ObjectHandle>,
+    args: Vec<Variant>,
 ) -> Result<Variant> {
-    // `popupEx(flags, x, y, window, rect, menulist)` (`main.cpp:1369-1408`)
-    // builds and tracks a Win32 popup, returning the selected MenuItem object.
-    // No host popup was displayed here, so returning void would incorrectly
-    // acknowledge a user cancellation. Menu bars do not supply this synchronous
-    // popup continuation.
-    Err(crate::natives::unsupported(
-        "MenuItem.popupEx",
-        "native synchronous popup continuation",
-    ))
+    crate::menus::popup(runtime, this_obj, args, true)
 }
 
 // ---------------------------------------------------------------------------

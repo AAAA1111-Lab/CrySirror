@@ -27,7 +27,7 @@ ASF audio and system codec configuration. Other limitations include
 sample-by-sample DSP parameter ramps, non-flat PSD adjustment stacks,
 PackinOne temporary files, live script object proxies, additional OLE classes,
 Steam and DMM online services, native window hooks, arbitrary dialog templates,
-modal popups and resourceRW icon and version helpers.
+system menu bitmaps and resourceRW icon and version helpers.
 
 Wamsoft graphics plug-ins use offscreen captures. `krkrgles` lacks native GL
 access, effect groups and stencil masks. `krkrlive2d` supports one foreground

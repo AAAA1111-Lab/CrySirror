@@ -354,6 +354,10 @@ impl MenuSystem {
         }
         Ok(())
     }
+    pub fn context_open(&self, owner: u32, bar: u32) -> Option<bool> {
+        let menu = self.clients.get(&owner)?.get(&bar)?;
+        Some(menu.spec.context && menu.spec.visible && menu.position.is_some())
+    }
     pub fn get(&self, owner: u32, bar: u32) -> Option<&MenuSpec> {
         self.clients.get(&owner)?.get(&bar).map(|m| &m.spec)
     }
