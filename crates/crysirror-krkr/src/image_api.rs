@@ -451,6 +451,8 @@ mod save_format_tests{
 pub(crate) struct PairPreparation{
     pub target:usize,pub source:usize,
     inputs:[Option<ImageInput>;2],
+    // Ordered pair passes that consume the captured target before the final pass.
+    preceding: Vec<(ImageInput, std::sync::Arc<[u8]>)>,
     captures:[Option<crysirror_core::image_processing::ImageJob>;2],
     effects:std::sync::Arc<[u8]>,
 }
@@ -471,7 +473,17 @@ fn poll_pair(rt:&mut Rt,host:&mut dyn HostServices,client:ClientId)->anyhow::Res
         }
     }
     let [destination,source]=pair.inputs;
-    let input=ImageInput::Raster{destination:Box::new(destination.unwrap()),source:Box::new(source.unwrap())};
+    let mut destination = destination.unwrap();
+    for (texture, effects) in pair.preceding {
+        destination = ImageInput::Process {
+            input: Box::new(ImageInput::Raster {
+                destination: Box::new(destination),
+                source: Box::new(texture),
+            }),
+            effects,
+        };
+    }
+    let input=ImageInput::Raster{destination:Box::new(destination),source:Box::new(source.unwrap())};
     let job=rt.host().images.as_ref().ok_or_else(||anyhow::anyhow!("image service absent"))?.begin_process(input,pair.effects)?;
     rt.host_mut().image_job=Some((pair.target,job,[false;2],true));Ok(true)
 }
@@ -494,7 +506,7 @@ pub fn clip_alpha(rt:&mut Rt,t:Option<ObjectHandle>,args:Vec<Variant>)->Result<V
     let spec=crysirror_image::alpha_clip::AlphaClipRect{destination,source:source_rect,clip,clear,multiply_rgb:d.kind==12,self_source:target==source,clear_empty_alpha_only:true};
     let effects=serde_json::to_vec(&[crysirror_image::effects::ImageEffect::AlphaClipRect{spec}]).map_err(|e|TjsError::runtime(e.to_string()))?;
     let host = rt.host_mut();
-    host.image_pair=Some(PairPreparation{target:target.0,source:source.0,inputs:[d.image_source,s.image_source],captures:[None,None],effects:effects.into()});
+    host.image_pair=Some(PairPreparation{target:target.0,source:source.0,inputs:[d.image_source,s.image_source],captures:[None,None],preceding:vec![],effects:effects.into()});
     // onPaint often draws the unmasked source into the destination first.
     // The Canvas worker needs to see those writes, but the presenter must
     // keep the previous finished picture until this redraw returns.
@@ -510,20 +522,47 @@ pub(crate) fn begin_pair(rt:&mut Rt,target:ObjectHandle,source:ObjectHandle,effe
     let d=rt.host().layer(target)?.clone();let s=rt.host().layer(source)?.clone();
     if !d.has_image||!s.has_image{return Err(TjsError::runtime(format!("{what} requires drawable images")));}
     let effects=serde_json::to_vec(&[effect]).map_err(|e|TjsError::runtime(e.to_string()))?;
-    rt.host_mut().image_pair=Some(PairPreparation{target:target.0,source:source.0,inputs:[d.image_source,s.image_source],captures:[None,None],effects:effects.into()});
+    rt.host_mut().image_pair=Some(PairPreparation{target:target.0,source:source.0,inputs:[d.image_source,s.image_source],captures:[None,None],preceding:vec![],effects:effects.into()});
     rt.request_suspend();Ok(Variant::Void)
 }
-/// Queue a two-input effect whose second input is a known image (a decoded
-/// storage asset) rather than a layer, and suspend until it commits.
-pub(crate) fn begin_with_input(rt:&mut Rt,target:ObjectHandle,source:ImageInput,effect:crysirror_image::effects::ImageEffect,what:&str)->Result<Variant>{
-    if !rt.host().can_suspend{return Err(unsupported(what,"a resumable native boundary"));}
-    if rt.host().image_job.is_some()||rt.host().image_pair.is_some(){return Err(TjsError::runtime("native image operation already pending"));}
-    let d=rt.host().layer(target)?.clone();
-    if !d.has_image{return Err(TjsError::runtime(format!("{what} requires a drawable image")));}
-    let effects=serde_json::to_vec(&[effect]).map_err(|e|TjsError::runtime(e.to_string()))?;
-    // usize::MAX never names a layer; the explicit second input is used as is.
-    rt.host_mut().image_pair=Some(PairPreparation{target:target.0,source:usize::MAX,inputs:[d.image_source,Some(source)],captures:[None,None],effects:effects.into()});
-    rt.request_suspend();Ok(Variant::Void)
+/// Capture the destination once. Every later pair consumes the previous
+/// immutable product in the same worker job and only the last result is published.
+pub(crate) fn begin_with_inputs(
+    rt: &mut Rt,
+    target: ObjectHandle,
+    passes: Vec<(ImageInput, crysirror_image::effects::ImageEffect)>,
+    what: &str,
+) -> Result<()> {
+    if !rt.host().can_suspend {
+        return Err(unsupported(what, "a resumable native boundary"));
+    }
+    if rt.host().image_job.is_some() || rt.host().image_pair.is_some() {
+        return Err(TjsError::runtime("native image operation already pending"));
+    }
+    let layer = rt.host().layer(target)?;
+    if !layer.has_image {
+        return Err(TjsError::runtime(format!("{what} requires a drawable image")));
+    }
+    if passes.len() > crysirror_core::image_processing::IMAGE_GRAPH_MAX_DEPTH / 2 {
+        return Err(TjsError::runtime("texture passes exceed image graph depth"));
+    }
+    let mut preceding = Vec::with_capacity(passes.len());
+    for (input, effect) in passes {
+        let bytes = serde_json::to_vec(&[effect]).map_err(|e| TjsError::runtime(e.to_string()))?;
+        preceding.push((input, std::sync::Arc::<[u8]>::from(bytes)));
+    }
+    let (source, effects) = preceding.pop().ok_or_else(|| TjsError::runtime("empty image passes"))?;
+    let inputs = [layer.image_source.clone(), Some(source)];
+    rt.host_mut().image_pair = Some(PairPreparation {
+        target: target.0,
+        source: usize::MAX,
+        inputs,
+        captures: [None, None],
+        preceding,
+        effects,
+    });
+    rt.request_suspend();
+    Ok(())
 }
 
 /// Prepare native mask coverage before consuming an input receipt. The same

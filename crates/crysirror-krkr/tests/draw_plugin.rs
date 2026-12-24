@@ -10,6 +10,7 @@ fn fixture(source: &str) -> (tempfile::TempDir, Runtime) {
     let d = tempfile::tempdir().unwrap();
     std::fs::create_dir(d.path().join("assets")).unwrap();
     image::RgbaImage::from_pixel(4, 4, image::Rgba([255, 0, 0, 255])).save(d.path().join("assets/tex.png")).unwrap();
+    image::RgbaImage::from_pixel(4, 4, image::Rgba([0, 0, 255, 255])).save(d.path().join("assets/blue.png")).unwrap();
     std::fs::write(d.path().join("assets/box.svg"), r#"<svg><rect x="0" y="0" width="4" height="4" style="fill:red"/></svg>"#).unwrap();
     std::fs::write(d.path().join("assets/startup.tjs"), source).unwrap();
     let p=serde_json::from_value(json!({"schema":2,"name":"vector plugin","content_revision":"1","canvas":[32,32],"assets":"assets","clients":[{"name":"native","adapter":"krkr","game":"synthetic-vector","config":{"canvas":[32,32]}}]})).unwrap();
@@ -247,4 +248,25 @@ fn agg_primitives_redraw_the_layer_from_svg_and_transforms() {
     assert_eq!(px(&p, 12, 2), [255, 0, 0, 255]);
     assert_eq!(px(&p, 2, 2), [0; 4]);
     assert_eq!(px(&p, 18, 18), [0; 4]);
+}
+
+#[test]
+fn repeated_texture_after_another_brush_preserves_native_paint_order() {
+    let (_d, mut r) = fixture(r#"
+ Plugins.link('layerExDraw.dll');
+ var w=new Window();var root=new Layer(w,null);var l=new Layer(w,root);l.setImageSize(12,4);l.clear(0);
+ var a=new GdiPlus.Appearance();
+ a.addBrush(%[type:GdiPlus.BrushTypeTextureFill,image:'tex.png'],0,0);
+ a.addBrush(0xff00ff00,2,0);
+ a.addBrush(%[type:GdiPlus.BrushTypeTextureFill,image:'blue.png'],4,0);
+ a.addBrush(%[type:GdiPlus.BrushTypeTextureFill,image:'tex.png'],6,0);
+ l.drawRectangle(a,0,0,4,4);
+ Debug.message('multitexture-complete');
+ "#);
+    run_until(&mut r, "multitexture-complete");
+    let p = pixels(&r, 2);
+    assert_eq!(px(&p, 1, 1), [255, 0, 0, 255]);
+    assert_eq!(px(&p, 3, 1), [0, 255, 0, 255]);
+    assert_eq!(px(&p, 5, 1), [0, 0, 255, 255]);
+    assert_eq!(px(&p, 7, 1), [255, 0, 0, 255]);
 }

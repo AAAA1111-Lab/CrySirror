@@ -418,7 +418,7 @@ fn submit(rt: &mut Rt, h: ObjectHandle, nodes: Vec<VectorNode>, bitmap: Option<S
             crate::image_api::begin_chain(rt, Some(h), vec![effect])?;
         }
         Some(Source::Asset(img)) => {
-            crate::image_api::begin_with_input(rt, h, img.input, ImageEffect::VectorScenePair { nodes }, what)?;
+            crate::image_api::begin_with_inputs(rt, h, vec![(img.input, ImageEffect::VectorScenePair { nodes })], what)?;
         }
         Some(Source::Layer(src, _)) => {
             crate::image_api::begin_pair(rt, h, src, ImageEffect::VectorScenePair { nodes }, what)?;
@@ -426,19 +426,29 @@ fn submit(rt: &mut Rt, h: ObjectHandle, nodes: Vec<VectorNode>, bitmap: Option<S
     }
     Ok(())
 }
-fn merge_bitmap(slot: &mut Option<Source>, next: Option<Source>) -> Result<()> {
-    let Some(next) = next else { return Ok(()) };
-    let same = match (&*slot, &next) {
-        (None, _) => true,
-        (Some(Source::Asset(a)), Source::Asset(b)) => a.path == b.path,
-        (Some(Source::Layer(a, _)), Source::Layer(b, _)) => a == b,
-        _ => false,
-    };
-    if !same {
-        return Err(unsupported("several texture images in one draw", "one second image input per shared draw"));
+/// Keep consecutive brushes sharing a texture in one scene. A solid brush
+/// can stay with either neighbour, but a later A after B must start a new pass.
+fn submit_appearance(rt: &mut Rt, h: ObjectHandle, infos: &[Info], nodes: Vec<VectorNode>, what: &str) -> Result<()> {
+    use crysirror_image::effects::ImageEffect;
+    debug_assert_eq!(nodes.len(), infos.len());
+    let mut passes = Vec::new();
+    let mut group = Vec::new();
+    let mut texture: Option<&Img> = None;
+    for (info, node) in infos.iter().zip(nodes) {
+        if let Some(next) = info.texture() {
+            if let Some(prev) = texture.filter(|prev| prev.path != next.path) {
+                passes.push((prev.input.clone(), ImageEffect::VectorScenePair { nodes: std::mem::take(&mut group) }));
+            }
+            texture = Some(next);
+        }
+        group.push(node);
     }
-    *slot = Some(next);
-    Ok(())
+    if let Some(last) = texture {
+        passes.push((last.input.clone(), ImageEffect::VectorScenePair { nodes: group }));
+        crate::image_api::begin_with_inputs(rt, h, passes, what)
+    } else {
+        submit(rt, h, group, None, what)
+    }
 }
 /// LayerExDraw::_drawPath: every brush fills and every pen strokes the path
 /// with its offset, in order; the result is the union of transformed bounds.
@@ -456,14 +466,13 @@ fn render(rt: &mut Rt, h: ObjectHandle, infos: &[Info], commands: Vec<C>, even_o
     if infos.is_empty() || commands.is_empty() {
         return Ok((rect_object(rt, [0.; 4])?, None));
     }
-    let (mut nodes, mut bounds, mut bitmap) = (vec![], None::<[f32; 4]>, None);
+    let (mut nodes, mut bounds) = (vec![], None::<[f32; 4]>);
     for info in infos {
         let m = vector::append_affine(vector::translation(info.offset[0], info.offset[1]).map_err(err)?, base).map_err(err)?;
         let (fill, stroke) = match &info.paint {
             Paint::Fill(b) => (Some(b.brush.clone()), None),
             Paint::Pen(p) => (None, Some(p.stroke.clone())),
         };
-        merge_bitmap(&mut bitmap, info.texture().map(|t| Source::Asset(t.clone())))?;
         let found = match &stroke {
             Some(s) => crysirror_image::vector_scene::painted_bounds(&commands, m, Some(s)).map_err(err)?,
             None => Some(vector::fill_bounds(&commands, m).map_err(err)?),
@@ -474,7 +483,7 @@ fn render(rt: &mut Rt, h: ObjectHandle, infos: &[Info], commands: Vec<C>, even_o
         nodes.push(VectorNode::Path { commands: commands.clone(), transform: m, fill, stroke, even_odd, anti_alias: aa });
     }
     let result = rect_object(rt, bounds.unwrap_or([0.; 4]))?;
-    submit(rt, h, nodes, bitmap, what)?;
+    submit_appearance(rt, h, infos, nodes, what)?;
     Ok((result, bounds))
 }
 fn appearance(rt: &Rt, v: &Variant) -> Result<Vec<Info>> {
@@ -669,21 +678,20 @@ fn draw_vector_text(rt: &mut Rt, h: ObjectHandle, infos: &[Info], run: TextRun, 
     if commands.is_empty() || infos.is_empty() {
         return rect_object(rt, [0.; 4]);
     }
-    let (mut nodes, mut bounds, mut bitmap) = (vec![], None::<[f32; 4]>, None);
+    let (mut nodes, mut bounds) = (vec![], None::<[f32; 4]>);
     for info in infos {
         let m = vector::append_affine(vector::translation(info.offset[0], info.offset[1]).map_err(err)?, base).map_err(err)?;
         let (fill, stroke) = match &info.paint {
             Paint::Fill(b) => (Some(b.brush.clone()), None),
             Paint::Pen(p) => (Some(VectorBrush::Solid { color: [0, 0, 0, 255] }), Some(p.stroke.clone())),
         };
-        merge_bitmap(&mut bitmap, info.texture().map(|t| Source::Asset(t.clone())))?;
         if let Some(found) = crysirror_image::vector_scene::painted_bounds(&commands, m, stroke.as_ref()).map_err(err)? {
             bounds = Some(bounds.map_or(found, |old| vector::union_bounds(old, found)));
         }
         nodes.push(VectorNode::Path { commands: commands.clone(), transform: m, fill, stroke, even_odd: false, anti_alias: aa });
     }
     let result = rect_object(rt, bounds.unwrap_or([0.; 4]))?;
-    submit(rt, h, nodes, bitmap, "drawString")?;
+    submit_appearance(rt, h, infos, nodes, "drawString")?;
     Ok(result)
 }
 /// Outline commands of each line (lines are laid out at multiples of the
