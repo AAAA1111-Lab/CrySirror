@@ -1065,3 +1065,32 @@ fn loopback_server_requires_a_separate_grant_and_dispatches_on_the_vm() {
     drop(rt);
     assert!(TcpListener::bind(("127.0.0.1",port)).is_ok());
 }
+
+#[test]
+fn window_messenger_routes_direct_broadcast_and_deferred_messages() {
+    run(&[("startup.tjs",br#"
+        Plugins.link("messenger.dll");Plugins.link("msgreceiver.dll");
+        var a=new Window(),b=new Window(),calls=0;
+        if(!a.HWND||a.HWND==b.HWND)throw "ids";
+        b.messageEnable=true;
+        b.receive=function(data,w,l){global.calls+=data+w+l;};
+        b.registerUserMessageReceiver(0,123,"receive",4);
+        a.sendUserMessage(123,1,2);
+        if(calls!=7)throw "broadcast";
+        b.sendUserMessage(123,1,2);
+        if(calls!=7)throw "self";
+        b.registerUserMessageReceiver(1,123);
+        a.sendUserMessageDirect(b.HWND,123,2,3);
+        if(calls!=7)throw "unregister";
+        b.onCopyData=function(s){if(s=="value")global.calls++;};
+        b.onMessageReceived=function(k,s){if(k=="K"&&s=="value")global.calls++;};
+        wmrStart(b);a.sendMessageDirect(b.HWND,"K","value");wmrStop(b);
+        a.sendMessage("K","value");
+        if(calls!=10)throw "copydata";
+        b.registerUserMessageReceiver(0,"test",function(d,w,l){
+            if(d+w+l==6 && global.calls==11)Debug.message("messenger-ok");
+        },1);
+        a.postUserMessageDirect(b.HWND,"test",2,3);
+        calls++;
+    "#.to_vec())],json!({}),"messenger-ok");
+}

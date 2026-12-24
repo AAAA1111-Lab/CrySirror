@@ -1214,7 +1214,11 @@ fn install_window(rt: &mut Rt) {
         class, "HWND",
         |rt, t| {
             window_of(rt, t)?;
-            Ok(Variant::Integer(0))
+            // Local messaging uses opaque, per-session IDs, never OS pointers.
+            let id = if rt.host().loaded_plugins.contains("messenger.dll") || rt.host().loaded_plugins.contains("msgreceiver.dll") {
+                crate::messenger::id(rt, this_of(rt, t, "Window.HWND")?)
+            } else { 0 };
+            Ok(Variant::Integer(id))
         },
         read_only,
     );

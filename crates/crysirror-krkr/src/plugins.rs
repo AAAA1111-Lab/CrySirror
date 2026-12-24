@@ -101,6 +101,8 @@ const FACADES: &[Facade] = &[
     facade!("msdfrender.dll", "Layer glyph bitmaps from rendered layers (SDF/MSDF contrast, province glyph compositing, font ascent)", |rt, _| { crate::msdf_plugin::install(rt); Ok(()) }),
     facade!("scriptsex.dll", "Scripts reflection/struct helpers", |rt, _| crate::plugin_ports::scripts_ex::install_scripts_ex(rt)),
     facade!("addfont.dll", "System.addFont asynchronous shared client font registration, portable outline measurement and rendering", |rt, _| { crate::natives::install_add_font(rt); Ok(()) }),
+    facade!("messenger.dll", "Managed Window user messages and copy-data events", |rt, _| crate::messenger::install(rt)),
+    facade!("msgreceiver.dll", "Managed Window copy-data registration", |rt, _| {crate::messenger::install_receiver(rt); Ok(())}),
     facade!("windowex.dll", "windowEx virtual-window profile", |rt, _| { crate::plugin_ports::window_ex::install(rt); Ok(()) }),
     facade!("win32dialog.dll", "WIN32Dialog template/state profile", |rt, _| { crate::plugin_ports::win32_dialog::install(rt); Ok(()) }),
     // Transition providers: no TJS members; beginTransition validates
