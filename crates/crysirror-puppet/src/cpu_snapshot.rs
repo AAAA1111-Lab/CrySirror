@@ -34,7 +34,7 @@ pub struct MeshSnapshot {
 impl MeshSnapshot {
     pub fn new(frame: PuppetFrame, textures: Vec<SnapshotTexture>) -> Result<Self> {
         frame.validate()?;
-        ensure!(frame.layers.is_empty(), "CPU mesh captures do not support offscreen layers");
+
         ensure!(
             frame.textures.len() == textures.len(),
             "snapshot texture table mismatch"
@@ -94,6 +94,32 @@ impl MeshSnapshot {
             bytes <= 48 * 1024 * 1024,
             "snapshot target working-memory budget"
         );
+        if !self.frame.layers.is_empty() {
+            // Resolve offscreen dependencies in postorder on the same worker.
+            // Count the whole tree before allocating any flattened surfaces.
+            fn count_layers(f:&PuppetFrame)->usize {
+                f.layers.len()+f.layers.iter().map(count_layers).sum::<usize>()
+            }
+            ensure!(count_layers(&self.frame)<=128 && count_layers(&self.frame)<=128*1024*1024/bytes,
+                "snapshot offscreen layer budget");
+            let mut flat=(*self.frame).clone();
+            let mut textures=self.textures.to_vec();
+            for (i,layer) in std::mem::take(&mut flat.layers).into_iter().enumerate(){
+                check()?;
+                let child=Self::new(layer,self.textures.to_vec())?;
+                let image=child.render_inner(size,check,rectangles)?;
+                textures.push(SnapshotTexture{size,rgba:image.rgba.into()});
+                flat.textures.push(format!("offscreen-{i}"));
+            }
+            for p in &mut flat.parts {
+                if p.texture as usize>=self.textures.len(){
+                    for (uv,point) in p.uvs.iter_mut().zip(&p.positions){
+                        *uv=[point[0]/flat.size[0],point[1]/flat.size[1]];
+                    }
+                }
+            }
+            return Self::new(flat,textures)?.render_inner(size,check,rectangles);
+        }
         let mut target = vec![[0f32; 4]; bytes / 4];
         let transfer = crysirror_image::color::srgb8_transfer();
         let table: [f32; 256] = std::array::from_fn(|i| {
@@ -619,6 +645,23 @@ mod tests {
         let image = snapshot(vec![mask, drawn]).render([4, 4], &|| Ok(())).unwrap();
         let alpha: Vec<u8> = image.rgba.chunks_exact(4).map(|p| p[3]).collect();
         assert_eq!(&alpha[..4], [0, 0, 255, 255]);
+    }
+    #[test]
+    fn mixed_inside_and_outside_mask_scopes_intersect() {
+        let mut inside=quad([1.;4]);
+        inside.visible=false;
+        for v in &mut inside.positions {v[0]=v[0].min(2.);}
+        let mut outside=quad([1.;4]);
+        outside.visible=false;
+        for v in &mut outside.positions {v[1]=v[1].min(2.);}
+        let original=snapshot(vec![inside,outside,quad([1.;4])]);
+        let frame=(*original.frame).clone().with_mask_stacks(vec![
+            vec![],vec![],vec![(false,vec![0]),(true,vec![1])]
+        ]).unwrap();
+        let snap=MeshSnapshot::new(frame,original.textures.to_vec()).unwrap();
+        let image=snap.render([4,4],&||Ok(())).unwrap();
+        let alpha:Vec<_>=image.rgba.chunks_exact(4).map(|p|p[3]).collect();
+        assert_eq!(alpha,[0,0,0,0,0,0,0,0,255,255,0,0,255,255,0,0]);
     }
     #[test]
     fn malformed_masks_limits_and_cancellation_are_explicit() {

@@ -302,9 +302,22 @@ fn stencil_sources(
     layer_infos: &HashMap<&[u64], &eluna::EmoteDrawFrameInfo>,
     sprite: &EmoteStaticSprite,
 ) -> (Vec<Vec<u64>>, Vec<Vec<u64>>, bool) {
-    let mut empty_inside = false;
-    let mut inside = Vec::new();
-    let mut outside = Vec::new();
+    let (groups,empty_inside)=stencil_groups(scene,layer_infos,sprite);
+    let mut inside=Vec::new();
+    let mut outside=Vec::new();
+    for (invert,keys) in groups{
+        if invert{outside.extend(keys)}else{inside.extend(keys)}
+    }
+    (inside,outside,empty_inside)
+}
+
+fn stencil_groups(
+    scene:&EmoteStaticScene,
+    layer_infos:&HashMap<&[u64],&eluna::EmoteDrawFrameInfo>,
+    sprite:&EmoteStaticSprite,
+)->(Vec<(bool,Vec<Vec<u64>>)>,bool){
+    let mut groups=Vec::new();
+    let mut empty_inside=false;
     let mut cursor = stencil_parent(&sprite.draw_frame_info, layer_infos);
     let mut visited = HashSet::new();
     while let Some(key) = cursor {
@@ -322,11 +335,11 @@ fn stencil_sources(
             } else {
                 vec![info.native_draw_key.clone()]
             };
-            if info.stencil_phase == 1 { inside.extend(sources) } else { outside.extend(sources) }
+            if !sources.is_empty(){groups.push((info.stencil_phase==2,sources));}
         }
         cursor = stencil_parent(info, layer_infos);
     }
-    (inside, outside, empty_inside)
+    (groups,empty_inside)
 }
 
 fn part_id(s: &EmoteStaticSprite) -> String {

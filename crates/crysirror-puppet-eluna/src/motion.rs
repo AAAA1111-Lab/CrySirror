@@ -231,21 +231,10 @@ impl MotionModel {
                     "motion mesh exceeds vertex limit"
                 );
             }
-            let (inside, outside, empty_inside) = super::stencil_sources(&scene, &infos, sprite);
-            ensure!(
-                inside.is_empty() || outside.is_empty(),
-                "mixed inside/outside motion mask chain unsupported"
-            );
-            ensure!(
-                inside.len() <= 1 && outside.len() <= 1,
-                "nested motion mask intersections require a shared mask-composition pass"
-            );
-            ensure!(
-                !sprite.draw_frame_info.stencil_wipe_enabled,
-                "motion stencil wipe requires a shared wipe-mask pass"
-            );
-            let invert = inside.is_empty() && !outside.is_empty();
-            masks.push((if invert { outside } else { inside }, invert, empty_inside));
+            let (groups,empty_inside)=super::stencil_groups(&scene,&infos,sprite);
+            ensure!(!sprite.draw_frame_info.stencil_wipe_enabled,
+                "motion stencil wipe requires a shared wipe-mask pass");
+            masks.push((groups,empty_inside));
             keys.insert(sprite.draw_frame_info.native_draw_key.clone(), parts.len());
             let mut part = super::sprite_part(sprite, slot)?;
             if let Some(rect) = sprite.draw_frame_info.clip_rect {
@@ -270,19 +259,23 @@ impl MotionModel {
             }
             parts.push(part);
         }
-        let empty = masks.iter().any(|(_, _, empty)| *empty).then(|| super::append_empty_stencil(&mut parts));
-        for (part, (references, invert, empty_inside)) in parts.iter_mut().zip(masks) {
-            if let Some(index) = empty.filter(|_| empty_inside) {
-                part.masks = vec![index];
-                part.invert_mask = false;
-                continue;
+        let empty=masks.iter().any(|(_,zero)|*zero).then(||super::append_empty_stencil(&mut parts));
+        let mut stacks=Vec::with_capacity(parts.len());
+        for (i,(groups,zero)) in masks.into_iter().enumerate(){
+            let mut stack=Vec::new();
+            if parts[i].visible {
+                if let Some(id)=empty.filter(|_|zero){
+                    stack.push((false,vec![id]));
+                }else{
+                    for (invert,group) in groups{
+                        let ids=group.iter().map(|key|keys.get(key).copied().context("motion mask source missing")).collect::<Result<Vec<_>>>()?;
+                        stack.push((invert,ids));
+                    }
+                }
             }
-            part.masks = references
-                .iter()
-                .map(|k| keys.get(k).copied().context("motion mask source missing"))
-                .collect::<Result<_>>()?;
-            part.invert_mask = invert;
+            stacks.push(stack);
         }
+        if empty.is_some(){stacks.push(vec![]);}
         ensure!(
             parts.iter().map(|p| p.positions.len()).sum::<usize>() <= MAX_VERTICES,
             "motion total vertex limit exceeded"
@@ -299,7 +292,7 @@ impl MotionModel {
                 .map(|t| format!("motion-texture-{}", t.resource))
                 .collect(),
         };
-        Ok((frame.into_canvas(size, affine)?, scene))
+        Ok((frame.into_canvas(size, affine)?.with_mask_stacks(stacks)?, scene))
     }
 }
 /// An independent 60 Hz motion clock. Completion is an edge, delivered once.
@@ -853,7 +846,8 @@ impl MotionWorkers {
                 sample.previous.as_deref(),
             )?;
             let mut frame = frame;
-            frame.coverage_masks = sample.coverage_masks;
+            if frame.layers.is_empty(){frame.coverage_masks=sample.coverage_masks;}
+            else{let textures=frame.textures.clone();frame.bind_layers(&textures,sample.coverage_masks);}
             frame.validate()?;
             cancel.check()?;
             Ok(MotionStep { frame, scene: Arc::new(scene) })

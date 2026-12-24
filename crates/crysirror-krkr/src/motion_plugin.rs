@@ -1059,7 +1059,7 @@ pub fn poll(rt: &mut Rt, host: &mut dyn HostServices, client: ClientId) -> anyho
                 p.step = Some((job.key.clone(), step.scene));
             }
             let mut frame = step.frame;
-            frame.textures = job.resource.textures.paths.clone();
+            frame.bind_layers(&job.resource.textures.paths, frame.coverage_masks);
             frame.validate()?;
             let layer = rt
                 .host()

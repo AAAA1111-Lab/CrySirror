@@ -19,6 +19,7 @@ pub mod livliv;
 pub mod cpu_snapshot;
 pub mod cubism_blend;
 mod eval;
+mod mask_stack;
 mod source;
 
 pub use bake::{bake, BakeOptions, BakeReport, BakedTexture};

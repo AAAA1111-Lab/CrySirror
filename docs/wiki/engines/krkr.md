@@ -12,7 +12,7 @@
 
 Known gaps: native saves inside active ExtKAGParser while loops; lossy WebP output; SWF playback on hosts without the Flash feature; scroll and zoom-fade subtree
 transitions on the Vita and Switch shader packages; `motionplayer.dll` `PlayFlagJoin`,
-the `outline` edge, nested or mixed inside/outside mask chains, stencil wipes,
+the `outline` edge, stencil wipes,
 `initPhysics` rules, `serialize`/`unserialize` and per-layer action tags; layerExDraw compound and
 outset pens, anisotropic path-gradient focus, multi-image draws, metafile recording and
 encoder options beyond JPEG quality. Decorative hatch tiles, synthetic font
