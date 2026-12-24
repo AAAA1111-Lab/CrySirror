@@ -496,6 +496,7 @@ mod tests {
         let mut host = Capture(Vec::new());
         let camera = Vec3::new(0., 7., 16.);
         let frame = Frame {
+            object_lights: Default::default(),
             wind: Vec::new(),
             points: vec![lights::test_light()],
             anisotropic: 1,

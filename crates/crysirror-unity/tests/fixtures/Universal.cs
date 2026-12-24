@@ -52,6 +52,9 @@ public static class Probe {
         var light = new GameObject("light").AddComponent<Light>();
         light.type = LightType.Directional;
         light.intensity = 2;
+        var point = new GameObject("point").AddComponent<Light>();
+        point.type = LightType.Point;
+        point.range = 10;
         var body = new GameObject("body");
         var mesh = new Mesh { vertices = new[] { Vector3.zero, Vector3.up, Vector3.right }, triangles = new[] { 0, 1, 2 } };
         body.AddComponent<MeshFilter>().sharedMesh = mesh;

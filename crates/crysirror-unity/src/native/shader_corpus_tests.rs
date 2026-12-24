@@ -182,6 +182,7 @@ fn installed_shader_passes_translate() -> Result<()> {
     let mut names = super::trees::player_file_names(&*storage, &data_dir)?;
     names.push("Resources/unity default resources".into());
     let (mut ok, mut unsupported) = (0usize, 0usize);
+    let mut shadowed = 0usize;
     let mut failures: std::collections::BTreeMap<String, (usize, String)> = Default::default();
     let validate = |wgsl: &str| -> Result<()> {
         let m = naga::front::wgsl::parse_str(wgsl).map_err(|e| anyhow::anyhow!("{}", e.emit_to_string(wgsl)))?;
@@ -241,7 +242,16 @@ fn installed_shader_passes_translate() -> Result<()> {
                             let f = Shader::parse(program(&blob, ps.blob_index)?)?;
                             let varyings = Linkage::varyings(&v.outputs, &f.inputs);
                             let vt = v.to_wgsl(0, &Linkage { inputs: Default::default(), outputs: varyings.clone(), reversed_depth: true })?;
-                            let ft = f.to_wgsl(1, &Linkage { inputs: varyings, outputs: Default::default(), reversed_depth: false })?;
+                            let link = Linkage { inputs: varyings, outputs: Default::default(), reversed_depth: false };
+                            let ft = f.to_wgsl(1, &link)?;
+                            // The sun's shadow map may be read from the engine's mask.
+                            if let Some(map) = ps.textures.iter().find(|t| t.name == "_MainLightShadowmapTexture") {
+                                let options = crysirror_dxbc::wgsl::Options { visibility: Some(map.slot), ..Default::default() };
+                                let masked = crysirror_dxbc::wgsl::translate_pixel(&f, 1, &link, options)?;
+                                ensure!(!masked.wgsl.contains("textureSampleCompare") || ps.textures.len() > 1, "an unread shadow map");
+                                validate(&masked.wgsl).context("masked fragment")?;
+                                shadowed += 1;
+                            }
                             validate(&vt.wgsl).context("vertex")?;
                             validate(&ft.wgsl).context("fragment")?;
                             for i in &ft.inputs {
@@ -275,6 +285,7 @@ fn installed_shader_passes_translate() -> Result<()> {
     }
     eprintln!("{seen:?}");
     let failed: usize = failures.values().map(|f| f.0).sum();
+    eprintln!("{shadowed} variants read the sun shadow mask");
     eprintln!("pass variants: {ok} translated, {failed} failed, {unsupported} need features WebGPU lacks");
     for (k, (n, ex)) in failures.iter().take(30) {
         eprintln!("{n:6} {k}  e.g. {ex}");

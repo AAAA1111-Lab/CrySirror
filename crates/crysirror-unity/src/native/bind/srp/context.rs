@@ -8,6 +8,8 @@ pub(crate) struct Commands {
     pub(crate) order: BTreeMap<i32, Vec<i32>>,
     /// Light modes each renderer of a camera was drawn with.
     pub(crate) modes: BTreeMap<i32, std::collections::HashMap<i32, Vec<std::sync::Arc<Vec<String>>>>>,
+    /// Light indices of a camera's renderers, through the cull's index map.
+    pub(crate) lights: BTreeMap<i32, std::collections::HashMap<i32, std::sync::Arc<[i32]>>>,
 }
 impl Commands {
     /// The modes of one renderer, in draw order without repeats.
@@ -478,7 +480,7 @@ pub(super) fn execute_draw(e: &Engine, vm: &mut Runtime, r: DrawRequest) -> R<()
     let (cam, vp) = (c.camera, c.vp);
     let read_only = p.pass.as_ref().is_some_and(|p| p.read_only);
     drop(g);
-    let DrawRequest { override_id, states, keyed, modes: r_modes, .. } = r;
+    let DrawRequest { handle, override_id, states, keyed, modes: r_modes, .. } = r;
     if let Some(target) = target {
         let mut draws = vec![];
         for id in ids {
@@ -525,7 +527,18 @@ pub(super) fn execute_draw(e: &Engine, vm: &mut Runtime, r: DrawRequest) -> R<()
                 drawn.entry(*id).or_default().push(modes.clone());
             }
         }
-        g.srp.draws.order.entry(cam).or_default().extend(ids);
+        let p = &mut g.srp;
+        if let Some(cull) = p.culls.get(&handle) {
+            let drawn: std::collections::HashSet<i32> = ids.iter().copied().collect();
+            let lights = p.draws.lights.entry(cam).or_default();
+            for o in cull.objects.iter().filter(|o| drawn.contains(&o.id)) {
+                let own: Vec<i32> = o.lights.iter().filter_map(|&i| cull.map.get(i).copied()).filter(|n| *n >= 0).collect();
+                if !own.is_empty() {
+                    lights.insert(o.id, own.into());
+                }
+            }
+        }
+        p.draws.order.entry(cam).or_default().extend(ids);
     }
     Ok(())
 }
@@ -551,6 +564,9 @@ pub(super) fn call(e: &Engine, vm: &mut Runtime, a: &[Value], name: &str) -> R<O
                 for (id, modes) in drawn {
                     all.entry(id).or_default().extend(modes);
                 }
+            }
+            for (cam, lights) in commands.lights {
+                p.submitted.lights.entry(cam).or_default().extend(lights);
             }
             for (cam, items) in commands.order {
                 p.submitted.order.entry(cam).or_default().extend(items);

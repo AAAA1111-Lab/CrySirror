@@ -73,6 +73,7 @@ fn animated_array_drives_vertex_displacement() -> Result<()> {
         .enumerate()
     {
         let frame = Frame {
+            object_lights: Default::default(),
             wind: vec![],
             points: vec![],
             anisotropic: 1,

@@ -121,6 +121,12 @@ fn original_release_probe() -> anyhow::Result<()> {
             let asset = vm.invoke_static(probe, "Probe", "Pipeline", &[])?.context("pipeline asset")?;
             bind::srp::render_once(&engine, &mut vm, asset).with_context(|| format!("{name} on {version}"))?;
             eprintln!("{}", engine.log.lock().map(|log| log.join("\n")).unwrap_or_default());
+            if name == "Universal" {
+                let g = engine.gfx()?;
+                let lit = g.srp.submitted.lights.values().flat_map(|l| l.values()).any(|l| !l.is_empty());
+                let count = g.global_vectors.get("_AdditionalLightsCount").copied();
+                ensure!(lit, "{name} on {version}: no additional light reaches a renderer; count {count:?}, drawn {:?}", g.srp.submitted.order);
+            }
             let result = vm.invoke_static(probe, "Probe", "Finish", &[]).with_context(|| format!("{name} on {version}"))?;
             ensure!(result.context("probe result")?.as_i32()? == 1, "{name} on {version}");
         }

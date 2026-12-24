@@ -145,7 +145,7 @@ fn dim_of(code: u32) -> Result<TextureDim> {
     })
 }
 
-fn decls(p: &Program) -> Result<Decls> {
+fn decls(p: &Program, visibility: Option<u32>) -> Result<Decls> {
     let mut d = Decls {
         temps: 0,
         indexable: Vec::new(),
@@ -210,7 +210,7 @@ fn decls(p: &Program) -> Result<Decls> {
             _ => {}
         }
     }
-    for slot in compared {
+    for slot in compared.into_iter().filter(|s| Some(*s) != visibility) {
         if let Some(t) = d.textures.get_mut(&slot) {
             t.1 = SampleType::Depth;
         }
@@ -247,6 +247,7 @@ struct Emitter<'a> {
     /// Registers in the array a relatively indexed input reads.
     input_count: u32,
     indexed_inputs: bool,
+    options: Options,
 }
 
 #[derive(Default)]
@@ -482,6 +483,10 @@ impl Emitter<'_> {
                 };
                 format!("textureSampleGrad({t}, {s}, {coord}{layer}, {ddx}.{n}, {ddy}.{n}{off})")
             }
+            // The mask holds the result of the comparison for each pixel.
+            70 | 71 if self.options.visibility == Some(slot) => {
+                format!("textureLoad({t}, screen_pixel(vec2<i32>(textureDimensions({t}))), 0).x")
+            }
             70 | 71 => {
                 ensure!(depth, "comparison sampling of a non-depth texture");
                 let reference = self.scalar(rest.first().context("sample_c reference")?, Ty::F)?;
@@ -499,7 +504,8 @@ impl Emitter<'_> {
             other => bail!("sample opcode {other}"),
         };
         let gathered = i.opcode == 109;
-        let (v, ty) = if gathered && depth { (call, Ty::F) } else { self.texel(call, sample, res) };
+        let masked = matches!(i.opcode, 70 | 71) && !depth;
+        let (v, ty) = if gathered && depth { (call, Ty::F) } else { self.texel(call, if masked { SampleType::Depth } else { sample }, res) };
         let v = if gathered && depth { let sw = swz(res.swizzle()); if sw == "xyzw" { v } else { format!("({v}).{sw}") } } else { v };
         self.store(dst, &v, ty, i.saturate)
     }
@@ -908,7 +914,7 @@ pub fn translate(
     group: u32,
     linkage: &Linkage,
 ) -> Result<Translation> {
-    translate_stage(p, inputs, outputs, group, linkage, false)
+    translate_stage(p, inputs, outputs, group, linkage, Options::default())
 }
 
 /// Fragment stage for a target using SrcAlpha / OneMinusSrcAlpha RGB
@@ -916,10 +922,24 @@ pub fn translate(
 /// (e.g. log2(0) * 0 in a disabled layer) would otherwise poison the HDR
 /// destination via NaN * 0. Keep the alpha, depth and discard semantics.
 pub fn translate_straight_alpha(shader: &crate::Shader, group: u32, linkage: &Linkage) -> Result<Translation> {
+    translate_pixel(shader, group, linkage, Options { straight_alpha: true, ..Default::default() })
+}
+
+/// Adaptations of a pixel stage to the pass which draws it.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Options {
+    /// See [`translate_straight_alpha`].
+    pub straight_alpha: bool,
+    /// A shadow map slot supplied as a screen-sized visibility mask, bottom
+    /// row first: comparison samples read the pixel's own visibility.
+    pub visibility: Option<u32>,
+}
+
+pub fn translate_pixel(shader: &crate::Shader, group: u32, linkage: &Linkage, options: Options) -> Result<Translation> {
     if shader.program.stage != Stage::Pixel {
-        bail!("straight alpha requires a pixel stage");
+        bail!("straight alpha and screen visibility require a pixel stage");
     }
-    translate_stage(&shader.program, &shader.inputs, &shader.outputs, group, linkage, true)
+    translate_stage(&shader.program, &shader.inputs, &shader.outputs, group, linkage, options)
 }
 
 fn translate_stage(
@@ -928,8 +948,9 @@ fn translate_stage(
     outputs: &[SigElement],
     group: u32,
     linkage: &Linkage,
-    straight_alpha: bool,
+    options: Options,
 ) -> Result<Translation> {
+    let straight_alpha = options.straight_alpha;
     let (entry, attr) = match p.stage {
         Stage::Vertex => ("vs_main", "@vertex"),
         Stage::Pixel => ("fs_main", "@fragment"),
@@ -942,8 +963,8 @@ fn translate_stage(
     if inputs.iter().chain(outputs).any(|e| e.semantic.eq_ignore_ascii_case("SV_RenderTargetArrayIndex") || e.semantic.eq_ignore_ascii_case("SV_ViewportArrayIndex")) {
         bail!("unsupported: per-primitive render target layer or viewport selection");
     }
-    let d = decls(p)?;
-    let mut e = Emitter { p, d, out: String::new(), depth: 0, tmp: 0, switches: Vec::new(), input_count: inputs.iter().map(|e| e.register + 1).max().unwrap_or(0), indexed_inputs: false };
+    let d = decls(p, options.visibility)?;
+    let mut e = Emitter { p, d, out: String::new(), depth: 0, tmp: 0, switches: Vec::new(), input_count: inputs.iter().map(|e| e.register + 1).max().unwrap_or(0), indexed_inputs: false, options };
     // Body first: it fixes which temporaries exist.
     for i in &e.p.instructions {
         e.instruction(i).with_context(|| format!("opcode {}", i.opcode))?;
@@ -1062,6 +1083,18 @@ fn translate_stage(
         for k in 0..count.min(4 - first) {
             copy_in.push(format!("v{}.{} = {t}.{};", el.register, LANES[first + k], LANES[k]));
         }
+    }
+    if options.visibility.is_some() {
+        let position = match ins.iter().position(|io| io.element.semantic.eq_ignore_ascii_case("SV_POSITION")) {
+            Some(n) => format!("i{n}"),
+            None => {
+                in_fields.push("@builtin(position) screen_position: vec4<f32>".into());
+                "screen_position".into()
+            }
+        };
+        writeln!(w, "var<private> screen: vec2<f32>;")?;
+        writeln!(w, "fn screen_pixel(size: vec2<i32>) -> vec2<i32> {{ return clamp(vec2<i32>(i32(screen.x), size.y - 1 - i32(screen.y)), vec2<i32>(0), size - 1); }}")?;
+        copy_in.push(format!("screen = input.{position}.xy;"));
     }
     if indexed_inputs {
         writeln!(w, "var<private> inputs: array<vec4<u32>, {input_count}>;")?;

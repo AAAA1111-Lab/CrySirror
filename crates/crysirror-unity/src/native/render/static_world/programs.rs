@@ -52,6 +52,8 @@ pub(super) struct Translated {
     grab_names: Vec<String>,
     texture_defaults: std::collections::BTreeMap<String, String>,
     gamma_properties: BTreeSet<String>,
+    /// The fragment stage's shadow map slot, read from the sun shadow mask.
+    visibility: Option<u32>,
 }
 
 /// Shaders, translations and uploaded packages, cached by identity.
@@ -431,11 +433,12 @@ impl Programs {
             let straight = blend.src.property.is_none() && blend.src.value == 5.
                 && blend.dst.property.is_none() && blend.dst.value == 10.
                 && blend.op.property.is_none() && blend.op.value == 0.;
-            let fragment = if straight {
-                crysirror_dxbc::wgsl::translate_straight_alpha(&f, 1, &link)
-            } else {
-                f.to_wgsl(1, &link)
-            }.with_context(|| format!("{} fragment", info.name))?;
+            let visibility = match choice {
+                PassChoice::Pipeline(..) => ps.textures.iter().find(|t| MAIN_SHADOW_MAPS.contains(&t.name.as_str())).map(|t| t.slot),
+                _ => None,
+            };
+            let options = crysirror_dxbc::wgsl::Options { straight_alpha: straight, visibility };
+            let fragment = crysirror_dxbc::wgsl::translate_pixel(&f, 1, &link, options).with_context(|| format!("{} fragment", info.name))?;
             let queue_tag = info.sub_shaders[si].tags.get("QUEUE").or_else(|| pass.tags.get("QUEUE")).cloned();
             let grab_names = info.sub_shaders[si].passes.iter().filter(|p| p.kind == 2 && !p.texture_name.is_empty()).map(|p| p.texture_name.clone()).collect();
             // ShaderLab Color and [Gamma] properties are supplied in sRGB.
@@ -443,7 +446,7 @@ impl Programs {
             let gamma_properties = info.properties.iter()
                 .filter(|p| p.ty == 0 || p.flags & 8 != 0 || p.attributes.iter().any(|a| a == "Gamma"))
                 .map(|p| p.name.clone()).collect();
-            Ok(Translated { vertex, fragment, vs, ps, gamma_properties, state: pass.state.clone(), queue_tag, grab_names, texture_defaults: info.texture_defaults.clone() })
+            Ok(Translated { vertex, fragment, vs, ps, gamma_properties, visibility, state: pass.state.clone(), queue_tag, grab_names, texture_defaults: info.texture_defaults.clone() })
         })();
         let value = match result {
             Ok(t) => Some(Arc::new(t)),
@@ -467,6 +470,8 @@ impl Programs {
 pub(crate) struct Frame {
     wind: Vec<wind::Zone>,
     points: Vec<lights::Point>,
+    /// Additional light indices of each renderer a pipeline draws.
+    object_lights: std::collections::HashMap<i32, Arc<[i32]>>,
     anisotropic: i64,
     soft_particles: bool,
     scene: i32,
@@ -577,6 +582,7 @@ impl Frame {
         let quality = super::super::super::bind::auto::static_fields(e, "UnityEngine.QualitySettings")?.0;
         let anisotropic = quality.int("anisotropicTextures").unwrap_or(1);
         let points = lights::points(e, linear, super::linear_intensity(e)?)?;
+        let object_lights = e.gfx()?.srp.submitted.lights.get(&cam).cloned().unwrap_or_default();
         Ok(Self {
             wind: wind::zones(e)?,
             view: view.world_to_camera,
@@ -602,6 +608,7 @@ impl Frame {
                 BuildHasherDefault::<std::collections::hash_map::DefaultHasher>::default().hash_one((&e.gfx()?.global_keywords, shadows.is_some(), !points.is_empty(), anisotropic))
             },
             points,
+            object_lights,
             anisotropic,
             soft_particles: quality.bool("softParticles").unwrap_or(false),
         })
@@ -620,6 +627,50 @@ fn ortho_params(p: Mat4) -> Vec4 {
     } else {
         Vec4::ZERO
     }
+}
+
+/// The sun's shadow map in the scriptable pipelines.
+const MAIN_SHADOW_MAPS: [&str; 2] = ["_MainLightShadowmapTexture", "_DirectionalShadowmapTexture"];
+
+/// Shadow constants of a variant whose shadow map is the visibility mask:
+/// every cascade maps to the middle of the map, or for `behind` (surfaces
+/// the mask does not describe) beyond its far plane, which is lit.
+fn mask_constant(words: &mut [u32], p: &Param, light: Option<super::DirectionalLight>, behind: bool) -> bool {
+    match p.name.as_str() {
+        "_MainLightWorldToShadow" | "_WorldToShadow" => {
+            let z = if behind { 0. } else { 0.5 };
+            let m = Mat4::from_cols(Vec4::ZERO, Vec4::ZERO, Vec4::ZERO, Vec4::new(0.5, 0.5, z, 1.));
+            if p.array == 0 {
+                write(words, p, &Value::M(m));
+            } else {
+                write_array(words, p, &m.to_cols_array().repeat(p.array as usize));
+            }
+            true
+        }
+        // The mask already carries the strength; one sample suffices.
+        "_MainLightShadowParams" | "_MainLightShadowData" => {
+            let casts = light.is_some_and(|l| l.shadow.is_some());
+            write(words, p, &Value::V(Vec4::new(f32::from(u8::from(casts)), 0., 0., 0.)));
+            true
+        }
+        _ => false,
+    }
+}
+
+/// The additional lights reaching a renderer, by the names of 2019.1 and
+/// later and of the lightweight pipeline before them.
+fn light_indices(words: &mut [u32], p: &Param, lights: &[i32]) -> bool {
+    let count = lights.len().min(8) as f32;
+    let index = |i: usize| lights.get(i).map_or(0., |&n| n as f32);
+    match p.name.as_str() {
+        "unity_LightData" => write(words, p, &Value::V(Vec4::new(0., count, 1., 0.))),
+        "unity_LightIndicesOffsetAndCount" => write(words, p, &Value::V(Vec4::new(0., count, 0., 0.))),
+        "unity_LightIndices" if p.array != 0 => write_array(words, p, &std::array::from_fn::<_, 8, _>(index)),
+        "unity_4LightIndices0" => write(words, p, &Value::V(Vec4::from_array(std::array::from_fn(index)))),
+        "unity_4LightIndices1" => write(words, p, &Value::V(Vec4::from_array(std::array::from_fn(|i| index(i + 4))))),
+        _ => return false,
+    }
+    true
 }
 
 fn frame_texture(name: &str, grabs: &[String]) -> Option<sp::SceneTexture> {
@@ -663,9 +714,6 @@ fn builtin(name: &str, f: &Frame, light: Option<super::DirectionalLight>, object
         "unity_MatrixInvV" => Value::M(f.view.inverse()),
         "unity_MatrixInvP" => Value::M(f.camera_projection.inverse()),
         "unity_MatrixInvVP" => Value::M((f.camera_projection * f.view).inverse()),
-        // Index list start and length of additional lights, then whether the
-        // main light reaches the object.
-        "unity_LightData" => Value::V(Vec4::new(0., 0., 1., 0.)),
         "unity_ProbesOcclusion" => Value::V(Vec4::ONE),
         "_MainLightShadowParams" => Value::V(Vec4::new(light.and_then(|l| l.shadow).unwrap_or(0.), 0., 0., 0.)),
         "glstate_matrix_projection" => Value::M(f.projection),
@@ -990,7 +1038,7 @@ pub(crate) fn draw(
     let lights = r.translated.vs.keywords.contains("VERTEXLIGHT_ON").then(|| {
         lights::Packed::new(&frame.points, layer, center, size)
     });
-    let uniforms = lit_constants(e, &r.translated, frame, light, object, &m, local_probe, wind.as_ref(), lights.as_ref(), reflection)?;
+    let uniforms = lit_constants(e, &r.translated, Some(renderer.0), frame, light, object, &m, local_probe, wind.as_ref(), lights.as_ref(), reflection)?;
     // Blend shape frames in the package's (channel, frame) order.
     let skin = deformation.map(|d| {
         let shapes = data.skin.as_ref().map_or(&[][..], |s| &s.shapes[..]);
@@ -1006,11 +1054,13 @@ pub(crate) fn draw(
 
 
 fn constants(e: &Engine, t: &Translated, frame: &Frame, object: Mat4, m: &MaterialData, local_probe: Option<[f32; 27]>, wind: Option<&wind::Sample>, lights: Option<&lights::Packed>, reflection: reflections::Blend) -> Result<Vec<sp::UniformData>> {
-    lit_constants(e, t, frame, frame.directionals.scene, object, m, local_probe, wind, lights, reflection)
+    lit_constants(e, t, None, frame, frame.directionals.scene, object, m, local_probe, wind, lights, reflection)
 }
 
-fn lit_constants(e: &Engine, t: &Translated, frame: &Frame, light: Option<super::DirectionalLight>, object: Mat4, m: &MaterialData, local_probe: Option<[f32; 27]>, wind: Option<&wind::Sample>, lights: Option<&lights::Packed>, reflection: reflections::Blend) -> Result<Vec<sp::UniformData>> {
+fn lit_constants(e: &Engine, t: &Translated, renderer: Option<i32>, frame: &Frame, light: Option<super::DirectionalLight>, object: Mat4, m: &MaterialData, local_probe: Option<[f32; 27]>, wind: Option<&wind::Sample>, lights: Option<&lights::Packed>, reflection: reflections::Blend) -> Result<Vec<sp::UniformData>> {
     // Constants, per draw and frame.
+    let additional = renderer.and_then(|id| frame.object_lights.get(&id)).map_or(&[][..], |l| &l[..]);
+    let behind = crate::shader::queue_of(t.queue_tag.as_deref(), m.render_queue) > 2500;
     let gfx = e.gfx()?;
     let sizes = |id: i32| {
         let id = gfx.pages.resolve(id);
@@ -1031,7 +1081,8 @@ fn lit_constants(e: &Engine, t: &Translated, frame: &Frame, light: Option<super:
             let mut words = vec![0u32; *size as usize * 4];
             if let Some(cb) = sub.buffers.iter().find(|c| c.slot == *slot) {
                 for p in &cb.params {
-                    if lights.is_some_and(|l| l.write(&mut words, p)) { continue; }
+                    if lights.is_some_and(|l| l.write(&mut words, p)) || light_indices(&mut words, p, additional) { continue; }
+                    if t.visibility.is_some() && mask_constant(&mut words, p, light, behind) { continue; }
                     if p.array != 0 && let Some(data) = m.arrays.get(&p.name).or_else(|| gfx.global_arrays.get(&p.name)) {
                         write_array(&mut words, p, data);
                         continue;
@@ -1071,9 +1122,18 @@ fn resolve(
     let sky = matches!(choice, PassChoice::Sky(_));
     let pipeline = matches!(choice, PassChoice::Pipeline(..));
     if pipeline {
-        // The sun's shadows come from the engine's screen-space mask.
-        if ["_MAIN_LIGHT_SHADOWS", "_MAIN_LIGHT_SHADOWS_CASCADE"].iter().filter(|k| keywords.remove(**k)).count() != 0 && receive_shadows {
-            keywords.insert("_MAIN_LIGHT_SHADOWS_SCREEN".into());
+        // The sun's shadows come from the engine's screen-space mask, which
+        // variants without that feature read through their shadow map.
+        const MAPPED: [&str; 2] = ["_MAIN_LIGHT_SHADOWS", "_MAIN_LIGHT_SHADOWS_CASCADE"];
+        const SCREEN: &str = "_MAIN_LIGHT_SHADOWS_SCREEN";
+        if !receive_shadows {
+            keywords.retain(|k| k != SCREEN && !MAPPED.contains(&k.as_str()));
+        } else if let PassChoice::Pipeline(si, pi) = choice
+            && MAPPED.iter().any(|k| keywords.contains(*k))
+            && material::shader_info(e, shader_id)?.sub_shaders.get(si).and_then(|s| s.passes.get(pi)).is_some_and(|p| p.fragment.iter().any(|v| v.keywords.contains(SCREEN)))
+        {
+            keywords.retain(|k| !MAPPED.contains(&k.as_str()));
+            keywords.insert(SCREEN.into());
         }
         keywords.extend(frame.fog_keyword.map(str::to_owned));
     } else if !sky {
@@ -1228,7 +1288,8 @@ fn resolve(
                 .unwrap_or((1, 1, 0, 1))
             });
             let srgb = frame.linear && id.is_some() && color_space == 1;
-            let scene = frame_texture(&param.name, &t.grab_names);
+            let masked = group == 1 && t.visibility == Some(param.slot);
+            let scene = if masked { Some(sp::SceneTexture::ShadowMask) } else { frame_texture(&param.name, &t.grab_names) };
             // Only missing environment data uses the flat ambient fallback.
             // A declared property
             // falls back to its default texture; other (global) textures
@@ -1236,7 +1297,7 @@ fn resolve(
             // confirmed against the player for globals that are never set).
             let fallback = if param.name.starts_with("unity_SpecCube") || param.name == "_GlossyEnvironmentCubeMap" {
                 [frame.ambient[0].w, frame.ambient[1].w, frame.ambient[2].w, 1.]
-            } else if param.name == "_ScreenSpaceOcclusionTexture" {
+            } else if masked || param.name == "_ScreenSpaceOcclusionTexture" {
                 [1.; 4]
             } else {
                 shader::default_texture_value(t.texture_defaults.get(&param.name).map_or("gray", String::as_str))
