@@ -83,6 +83,34 @@ int csq_call(void* p,const char* name,int reference,uint64_t budget) {
         sq_pushroottable(v);if(SQ_FAILED(sq_call(v,1,SQFalse,SQFalse))){s->last();sq_settop(v,top);return -1;}sq_settop(v,top);return 0;
     } FAILED
 }
+// Prepare a callable and its root-table receiver. Rust marshals arguments
+// individually and restores the entry stack on both success and failure.
+int csq_prepare(void* p,const char* text,size_t size,int mode,int ref,uint64_t budget) {
+    ENTRY {
+        auto v=s->vm;_ss(v)->crysirror_budget=budget;s->error[0]=0;
+        if(mode==0) {
+            if(SQ_FAILED(sq_compilebuffer(v,text,size,"script",SQTrue)))return -1;
+        } else if(mode==1) {
+            sq_pushroottable(v);sq_pushstring(v,text,size);
+            if(SQ_FAILED(sq_get(v,-2))){s->fail("Squirrel function is absent");return -1;}
+            sq_remove(v,-2);
+        } else {
+            if(ref<0 || (size_t)ref>=s->refs.size()){s->fail("Squirrel function index");return -1;}
+            sq_pushobject(v,s->refs[ref]);
+        }
+        sq_pushroottable(v);
+        return 0;
+    } FAILED
+}
+int csq_apply(void* p,int argc) {
+    ENTRY {
+        if(SQ_FAILED(sq_call(s->vm,argc+1,SQTrue,SQFalse))){s->last();return -1;}
+        return 0;
+    } FAILED
+}
+int csq_restore(void* p,int top) {
+    ENTRY {sq_settop(s->vm,top);return 0;} FAILED
+}
 int csq_top(void* p){return (int)sq_gettop(static_cast<Instance*>(p)->vm);}
 int csq_kind(void* p,int index){auto v=static_cast<Instance*>(p)->vm;switch(sq_gettype(v,index)){
     case OT_NULL:return 0;case OT_BOOL:return 1;case OT_INTEGER:return 2;case OT_FLOAT:return 3;case OT_STRING:return 4;case OT_TABLE:return 5;case OT_ARRAY:return 6;case OT_CLOSURE:return 7;case OT_NATIVECLOSURE:return 7;default:return -1;}}

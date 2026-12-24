@@ -2,12 +2,12 @@
 //! Squirrel source VM without file, OS or device access. Every invocation has
 //! an instruction allowance and a 32 MiB native arena. Host values are bounded
 //! logical JSON values; retained closures are opaque per-session indices.
-use anyhow::{bail, ensure, Context, Result};
-use serde_json::{json, Value};
+use anyhow::{Context, Result, bail, ensure};
+use serde_json::{Value, json};
 use std::{
-    ffi::{c_char, c_int, c_void, CStr, CString},
+    ffi::{CStr, CString, c_char, c_int, c_void},
     marker::PhantomData,
-    panic::{catch_unwind, AssertUnwindSafe},
+    panic::{AssertUnwindSafe, catch_unwind},
     ptr::NonNull,
     rc::Rc,
 };
@@ -21,6 +21,16 @@ unsafe extern "C" {
     fn csq_call(p: *mut c_void, name: *const c_char, reference: c_int, budget: u64) -> c_int;
     fn csq_error(p: *mut c_void) -> *const c_char;
     fn csq_fail(p: *mut c_void, text: *const c_char);
+    fn csq_prepare(
+        p: *mut c_void,
+        text: *const c_char,
+        size: usize,
+        mode: c_int,
+        reference: c_int,
+        budget: u64,
+    ) -> c_int;
+    fn csq_apply(p: *mut c_void, argc: c_int) -> c_int;
+    fn csq_restore(p: *mut c_void, top: c_int) -> c_int;
     fn csq_top(p: *mut c_void) -> c_int;
     fn csq_kind(p: *mut c_void, index: c_int) -> c_int;
     fn csq_integer(p: *mut c_void, index: c_int) -> i64;
@@ -65,7 +75,7 @@ impl Interpreter {
         }
         Ok(())
     }
-    pub fn eval(&mut self, text: &str, budget: u64) -> Result<()> {
+    fn validate_source(text: &str) -> Result<()> {
         ensure!(text.len() <= 256 * 1024, "Squirrel source budget");
         // Bound recursive compiler nesting, excluding quoted strings/comments.
         let (mut depth, mut quote, mut escape, mut block, mut line) =
@@ -108,6 +118,79 @@ impl Interpreter {
             }
             i += 1;
         }
+        Ok(())
+    }
+    fn prepared<T>(
+        &mut self,
+        target: crate::Callable<'_>,
+        budget: u64,
+        action: impl FnOnce(*mut c_void) -> Result<T>,
+    ) -> Result<T> {
+        use crate::Callable::*;
+        let (text, mode, reference) = match target {
+            Source(text) => {
+                Self::validate_source(text)?;
+                (text, 0, -1)
+            }
+            Global(name) => {
+                ensure!(
+                    !name.is_empty() && name.len() <= 4096,
+                    "Squirrel function name"
+                );
+                (name, 1, -1)
+            }
+            Closure(id) => ("", 2, id.try_into()?),
+        };
+        let raw = self.raw.as_ptr();
+        // The VM is held exclusively. The stack and all references belong to
+        // this session. No input slices or result pointers outlive the call.
+        let top = unsafe { csq_top(raw) };
+        let result = self
+            .check(unsafe {
+                csq_prepare(
+                    raw,
+                    text.as_ptr().cast(),
+                    text.len(),
+                    mode,
+                    reference,
+                    budget,
+                )
+            })
+            .and_then(|_| action(raw));
+        let restore = unsafe { csq_restore(raw, top) };
+        let result = result?;
+        self.check(restore)?;
+        Ok(result)
+    }
+    /// Compile without running, retaining the closure for this session.
+    pub fn compile(&mut self, text: &str) -> Result<u32> {
+        self.prepared(crate::Callable::Source(text), 0, |raw| {
+            let id = unsafe { csq_ref(raw, -2) };
+            ensure!(id >= 0, "Squirrel closure budget");
+            Ok(id as u32)
+        })
+    }
+    /// Invoke with logical arguments and copy the result out before unwinding.
+    pub fn invoke(
+        &mut self,
+        target: crate::Callable<'_>,
+        args: &[Value],
+        budget: u64,
+    ) -> Result<Value> {
+        ensure!(args.len() <= 64, "Squirrel argument count");
+        self.prepared(target, budget, |raw| {
+            for arg in args {
+                push(raw, arg, 0)?;
+            }
+            if unsafe { csq_apply(raw, args.len() as i32) } < 0 {
+                let message = unsafe { CStr::from_ptr(csq_error(raw)) }.to_string_lossy();
+                bail!("{message}");
+            }
+            read(raw, -1, 0, &mut 0)
+        })
+    }
+    pub fn eval(&mut self, text: &str, budget: u64) -> Result<()> {
+        Self::validate_source(text)?;
         self.check(unsafe { csq_eval(self.raw.as_ptr(), text.as_ptr().cast(), text.len(), budget) })
     }
     pub fn call(&mut self, name: &str, budget: u64) -> Result<()> {
