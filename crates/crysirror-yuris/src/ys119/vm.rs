@@ -84,6 +84,14 @@ const COMMANDS: [&str; 60] = [
 pub(super) const BGM_CHANNEL: u32 = 0x7900;
 pub(super) const WAV_CHANNEL: u32 = 0x7910;
 const MOVIE_MEDIA: u32 = 0;
+/// KAKU's 2×2 permutations (`byte_48CEA0`, filled at start-up). Entries
+/// 16 and 17 repeat pixel 2 and drop pixel 3, as the release table does.
+const KAKU_PERM: [[u8; 4]; 24] = [
+    [0, 1, 2, 3], [0, 1, 3, 2], [0, 2, 1, 3], [0, 2, 3, 1], [0, 3, 1, 2], [0, 3, 2, 1],
+    [1, 0, 2, 3], [1, 0, 3, 2], [1, 2, 0, 3], [1, 2, 3, 0], [1, 3, 0, 2], [1, 3, 2, 0],
+    [2, 0, 1, 3], [2, 0, 3, 1], [2, 1, 0, 3], [2, 1, 3, 0], [2, 2, 0, 1], [2, 2, 1, 0],
+    [3, 0, 1, 2], [3, 0, 2, 1], [3, 1, 0, 2], [3, 1, 2, 0], [3, 2, 0, 1], [3, 2, 1, 0],
+];
 const MOVIE_LAYER: u32 = 0x07A0_0000;
 const DEPTH: usize = 256;
 /// Resume points `dword_7505C4..DC`: POSITION_001 (0), POSITION_002 (1),
@@ -113,6 +121,32 @@ struct Sys {
     middle: bool,
     wheel: i8,
     movie: bool,
+    /// `GetLocalTime` fields (year, month, day, weekday, hour, minute,
+    /// second, ms): the latest host sample and the one taken at start-up.
+    local: [i64; 8],
+    boot: [i64; 8],
+}
+/// MSVCRT `printf("%f")`, including its non-finite spellings.
+fn msvc_f(v: f64) -> String {
+    if v.is_nan() {
+        if v.is_sign_negative() { "-1.#IND00".into() } else { "1.#QNAN0".into() }
+    } else if v.is_infinite() {
+        if v < 0. { "-1.#INF00".into() } else { "1.#INF00".into() }
+    } else {
+        format!("{v:.6}")
+    }
+}
+/// `_mbbtombc` of the bytes the two formats print (CP932 full-width
+/// forms at U+FF01 + offset for these; other ASCII has its own table).
+fn widen(c: char) -> char {
+    match c {
+        '0'..='9' | '-' | '.' | '#' | 'A'..='Z' => char::from_u32(0xFF01 + (c as u32 - 0x21)).unwrap(),
+        c => c,
+    }
+}
+fn civil_fields(t: &crysirror_core::service::CivilTime) -> [i64; 8] {
+    let weekday = crysirror_core::service::civil_weekday(t.year, t.month, t.day).map_or(0, i64::from);
+    [i64::from(t.year), i64::from(t.month), i64::from(t.day), weekday, i64::from(t.hour), i64::from(t.minute), i64::from(t.second), i64::from(t.millisecond)]
 }
 impl System for Sys {
     fn int(&self, id: u32) -> i64 {
@@ -147,9 +181,14 @@ impl System for Sys {
             _ => false,
         })
     }
-    fn clock(&self, _: i64) -> i64 {
-        // No compiled script of this generation reads the clock yet.
-        -1
+    /// Variable 0 (reader `sub_42F458`): fields 0–7 read the local time,
+    /// 8–15 the start-up sample (`sub_466464`); other offsets read −1.
+    fn clock(&self, field: i64) -> i64 {
+        match field {
+            0..=7 => self.local[field as usize],
+            8..=15 => self.boot[field as usize - 8],
+            _ => -1,
+        }
     }
 }
 
@@ -210,6 +249,9 @@ pub(super) struct Machine {
     pub keyboard: bool,
     mouse: bool,
     sys: Sys,
+    civil: Option<Box<dyn crysirror_core::service::CivilTimeQuery>>,
+    civil_ready: bool,
+    civil_unavailable: bool,
     pub pointer: (i32, i32),
     /// `yu-ris.dat` options (`dword_67B4B8..`): music volume, voice/effect
     /// volume, text speed (1..5), animation speed (1..3, `@01007`), face,
@@ -298,6 +340,9 @@ impl Machine {
             keyboard: false,
             mouse: false,
             sys: Sys::default(),
+            civil: None,
+            civil_ready: false,
+            civil_unavailable: false,
             pointer: (0, 0),
             options: [1; 8],
             config_block: Vec::new(),
@@ -544,6 +589,42 @@ impl Machine {
     /// One engine frame (`sub_4665F4`), without the native UI part.
     pub fn tick(&mut self, host: &mut dyn HostServices, now: u64) -> Result<()> {
         self.now = now;
+        // Local time: the first sample is also the start-up time; scripts
+        // start once it exists. Later samples refresh once per tick.
+        if self.civil.is_none() && !self.civil_unavailable {
+            match host.begin_civil_time(self.id) {
+                Ok(job) => self.civil = Some(job),
+                // A host without local time reads −1 like an invalid field.
+                Err(crysirror_core::Error::Unsupported(what)) => {
+                    eprintln!("YSTB 119 clock variable unavailable: {what}");
+                    self.civil_unavailable = true;
+                    self.civil_ready = true;
+                    self.sys.local = [-1; 8];
+                    self.sys.boot = [-1; 8];
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
+        let state = match &mut self.civil {
+            Some(job) => job.poll()?,
+            None => crysirror_core::service::CivilTimeState::Pending,
+        };
+        match state {
+            crysirror_core::service::CivilTimeState::Pending => {}
+            crysirror_core::service::CivilTimeState::Ready(t) => {
+                ensure!(t.client == self.id, "foreign YSTB 119 local time");
+                self.sys.local = civil_fields(&t);
+                if !self.civil_ready {
+                    self.sys.boot = self.sys.local;
+                    self.civil_ready = true;
+                }
+                self.civil = None;
+            }
+            crysirror_core::service::CivilTimeState::Failed(e) => bail!("YSTB 119 local time: {e}"),
+        }
+        if !self.civil_ready {
+            return Ok(());
+        }
         self.poll_audio(host)?;
         self.poll_bitmap(host)?;
         self.movie_poll(host)?;
@@ -907,6 +988,14 @@ impl Machine {
                     self.word(&latin(s.text(a)?))?;
                 }
             }
+            // `sub_43C448`: the first value printed with `%I64d` (integer
+            // kind) or `%f`, each byte widened by `_mbbtombc`.
+            op::VWORD => {
+                self.pc = next;
+                let (a, _) = i.args.first().context("YSTB 119 VWORD without a value")?;
+                let text = if a.kind == 0 { self.int(s, a)?.to_string() } else { msvc_f(self.float(s, a)?) };
+                self.word(&text.chars().map(widen).collect::<String>())?;
+            }
             op::POSITION_001..=op::POSITION_005 => {
                 self.pc = next;
                 match i.op - op::POSITION_001 {
@@ -1138,7 +1227,9 @@ impl Machine {
     /// `sub_460A2C`: CG color/geometry edits of a layer's bitmap, in order.
     /// SAI 2, MEI 3, AKA 4, MONO 5, VER 7, HOR 8, MOZA 11, KAKU 13 and REV
     /// 16 edit pixels; the engine leaves KAI 6, DIVY 9, DIVX 10, BOKA 12 and
-    /// the loops 14/15 unimplemented.
+    /// the loops 14/15 unimplemented. The engine's bitmaps are bottom-up
+    /// BGR DIBs; MOZA and KAKU sweep in that row order. The CG parser
+    /// always selects mode 0 of MOZA (centre) and KAKU (sweeps).
     fn cg_effects(&mut self, host: &mut dyn HostServices, at: (u16, u16), effects: &[(u8, i32)]) -> Result<()> {
         let mut list = Vec::new();
         let curve = |v: i32| -> Vec<u8> {
@@ -1146,9 +1237,33 @@ impl Machine {
                 .map(|x| if v >= 128 { x + (((v - 128) * (255 - x)) >> 7) } else { x - ((x * (128 - v)) >> 7) } as u8)
                 .collect()
         };
+        let [w, h] = {
+            let l = self.grid.get(at)?;
+            [l.w.max(0) as u32, l.h.max(0) as u32]
+        };
         for &(code, v) in effects {
             match code {
                 2 if v == 128 => {}
+                // `sub_460C9C`: the same mean-based saturation as 0.5xx SAIDO.
+                2 => list.push(json!({"kind":"bitmap_filter","spec":{"filter":{"filter":"saturation","value":v}}})),
+                // `sub_4613C4`: channel mean below the value is black.
+                5 => list.push(json!({"kind":"bitmap_filter","spec":{"filter":{"filter":"mean_threshold","threshold":v}}})),
+                11 if v <= 1 => {}
+                // `sub_4617B0` mode 0: quadrants from (w/2, h/2) of the
+                // bottom-up DIB, in the order +x+y, +x−y, −x+y, −x−y there.
+                11 => list.push(json!({"kind":"bitmap_filter","spec":{"filter":{"filter":"mosaic","size":v,
+                    "origin":[w / 2, (h as i32 - 1 - (h / 2) as i32).max(0)],"sweeps":[[1,-1],[1,1],[-1,-1],[-1,1]]}}})),
+                13 if v <= 1 => {}
+                // `sub_463FC8` mode 0: v/2 passes, drawing the scripts' rand().
+                13 => {
+                    let passes = (v / 2) as u32;
+                    let seed = self.seed;
+                    for _ in 0..crysirror_image::bitmap_filter::block_shuffle_draws(w, h, passes) {
+                        self.rand();
+                    }
+                    list.push(json!({"kind":"bitmap_filter","spec":{"filter":{"filter":"block_shuffle","passes":passes,"seed":seed,
+                        "perm":KAKU_PERM,"bottom_up":true}}}));
+                }
                 3 if v == 0x80_8080 => {}
                 3 => list.push(json!({"kind":"rgb_lookup","spec":{
                     "red":curve((v >> 16) & 0xFF),"green":curve((v >> 8) & 0xFF),"blue":curve(v & 0xFF),
@@ -1161,7 +1276,7 @@ impl Machine {
                 7 | 8 if v != 0 => list.push(json!({"kind":"flip","horizontal":code == 8,"vertical":code == 7})),
                 16 if v != 0 => list.push(json!({"kind":"invert"})),
                 6 | 7 | 8 | 9 | 10 | 12 | 14 | 15 | 16 => {}
-                c => bail!("YSTB 119 CG effect {c} is not supported yet"),
+                c => bail!("YSTB 119 CG effect {c}"),
             }
         }
         if list.is_empty() {
