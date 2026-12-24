@@ -176,6 +176,7 @@ fn join(j: VectorLineJoin) -> tiny_skia::LineJoin {
         VectorLineJoin::Miter => tiny_skia::LineJoin::Miter,
         VectorLineJoin::Round => tiny_skia::LineJoin::Round,
         VectorLineJoin::Bevel => tiny_skia::LineJoin::Bevel,
+        VectorLineJoin::MiterClip => tiny_skia::LineJoin::MiterClip,
     }
 }
 /// The stroke as filled path-space outlines (union semantics).

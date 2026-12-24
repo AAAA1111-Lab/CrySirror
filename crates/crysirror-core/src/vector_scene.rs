@@ -170,9 +170,12 @@ pub enum VectorEndCap {
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum VectorLineJoin {
+    /// Sharp corner, bevelled when the miter limit is exceeded.
     Miter,
     Round,
     Bevel,
+    /// Sharp corner, cut at the miter limit when it is exceeded.
+    MiterClip,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
