@@ -44,6 +44,10 @@ pub enum Command {
     /// Resolve an immutable mesh against the current group's premultiplied
     /// target at this point in the command stream.
     Backdrop(Box<dyn Fn([u32; 2], &[u8], &dyn Fn() -> Result<()>) -> Result<Draw> + Send + Sync>),
+    /// Draw in place into the current group's target with its own stencil
+    /// plane (2D mesh batches); the active stencil test, if any, is passed
+    /// as the host stencil clip.
+    Paint(Box<dyn Fn(Paint) -> Result<()> + Send + Sync>),
     /// Write the mask's alpha test into the current target's stencil and
     /// enable the test, or disable it with `None`.
     Stencil(Option<(Mask, u8)>),
@@ -65,6 +69,17 @@ pub enum Command {
 /// Replay `commands` like the GLES adaptor: every target is RGBA8 as
 /// stored by the blend unit, groups left open at the end are discarded and
 /// the stencil test applies to layer draws only.
+/// The target handed to [`Command::Paint`].
+pub struct Paint<'a> {
+    pub size: [u32; 2],
+    pub rgba: &'a mut [u8],
+    /// The paint's own stencil plane, persistent per target group.
+    pub stencil: &'a mut [u8],
+    /// The adaptor's stencil test plane (1 where drawing is allowed).
+    pub test: Option<&'a [u8]>,
+    pub check: &'a dyn Fn() -> Result<()>,
+}
+
 pub fn render_commands(
     size: [u32; 2],
     clear: [u8; 4],
@@ -85,6 +100,9 @@ pub fn render_commands(
     let mut out = clear.repeat(pixels);
     let mut plane: Option<Vec<u8>> = None;
     let mut testing = false;
+    // Stencil planes of in-place paints, one per open group.
+    let mut paint_stencil: Option<Vec<u8>> = None;
+    let mut paint_stack: Vec<Option<Vec<u8>>> = Vec::new();
     for command in commands {
         check()?;
         let composite;
@@ -93,6 +111,21 @@ pub fn render_commands(
             Command::Backdrop(resolve) => {
                 composite = resolve(size, &out, check)?;
                 &composite
+            }
+            Command::Paint(paint) => {
+                let own = paint_stencil.get_or_insert_with(|| vec![0; pixels]);
+                // A cleared plane fails every fragment.
+                let cleared;
+                let test = if !testing {
+                    None
+                } else if let Some(p) = plane.as_deref() {
+                    Some(p)
+                } else {
+                    cleared = vec![0u8; pixels];
+                    Some(&cleared[..])
+                };
+                paint(Paint { size, rgba: &mut out, stencil: own, test, check })?;
+                continue;
             }
             Command::Stencil(None) => {
                 testing = false;
@@ -123,6 +156,7 @@ pub fn render_commands(
                     "offscreen stack limit"
                 );
                 stack.push((std::mem::replace(&mut out, vec![0; len]), plane.take()));
+                paint_stack.push(paint_stencil.take());
                 continue;
             }
             Command::Composite {
@@ -139,6 +173,7 @@ pub fn render_commands(
                 };
                 let mut img = std::mem::replace(&mut out, parent);
                 plane = old;
+                paint_stencil = paint_stack.pop().flatten();
                 gl_effect::apply(effects, size, &mut img, *seed, &mut remaining, check)?;
                 if let Some(m) = mask {
                     m.validate()?;

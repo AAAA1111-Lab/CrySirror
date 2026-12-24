@@ -7,6 +7,7 @@ pub mod css_color;
 pub mod gradient_noise;
 pub mod clip_triangle;
 pub mod density;
+pub mod mesh2d;
 pub mod mip_sampler;
 pub mod texture_batch;
 pub mod label_image;

@@ -2,6 +2,7 @@
 //! Canonical engine shader sources and assembly, independent of graphics devices.
 pub mod glsl_filter;
 pub mod glsl_program;
+pub mod kzgpu;
 pub mod native;
 pub mod wgsl {include!(concat!(env!("OUT_DIR"),"/wgsl.rs"));}
 #[derive(Clone)]

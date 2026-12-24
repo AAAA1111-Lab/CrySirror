@@ -7,7 +7,7 @@ use crate::{
     vector_geometry::{Affine2, invert_affine, transform_point, transform_rect, validate_affine},
 };
 use anyhow::{Context, Result, ensure};
-pub use groups::{Command, Mask, render_commands};
+pub use groups::{Command, Mask, Paint, render_commands};
 use std::sync::Arc;
 
 #[derive(Clone, Copy)]
