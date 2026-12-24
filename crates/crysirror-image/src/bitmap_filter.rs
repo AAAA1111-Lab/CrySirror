@@ -31,6 +31,32 @@ pub enum BitmapFilter {
     /// Per-channel lightness `0xRRGGBB`, neutral 0x80 each (kernel
     /// 0x406848): above 0x80 toward 255, below toward 0, in 1/128 steps.
     Lightness { color: u32 },
+    /// Two-level tone: white where the integer mean of R, G and B is at
+    /// least `threshold`, else black; alpha is kept (YU-RIS 2003 MONO,
+    /// `sub_4613C4`).
+    MeanThreshold { threshold: i32 },
+    /// Block averages of `size`×`size` cells swept from `origin` in each
+    /// `sweeps` direction in turn (`[dx, dy]`, each ±1). A sweep's cells
+    /// start on the origin row/column and extend `size` pixels in its
+    /// direction, so later sweeps re-average the shared row and column.
+    /// Per-channel integer means over the in-bounds pixels; alpha is kept
+    /// (YU-RIS 2003 MOZA, `sub_4617B0`). Whole surface only.
+    Mosaic { size: u32, origin: [i32; 2], sweeps: Vec<[i8; 2]> },
+    /// Per pass `p < passes`, a forward then a backward sweep of 2×2 RGB
+    /// shuffles: forward over block rows from `p` (step 2) and columns from
+    /// `p`, backward from the far corner inset by `p`. Each block draws one
+    /// MSVC `rand()` from `seed` and takes permutation `perm[rand % 24]`
+    /// (slot i receives old pixel `perm[i]`; slots 0,1 are the first row
+    /// of the block in sweep order, 2,3 the next). `bottom_up` sweeps rows
+    /// from the last image row, as on a bottom-up DIB (YU-RIS 2003 KAKU,
+    /// `sub_463FC8` mode 0). Whole surface only.
+    BlockShuffle { passes: u32, seed: u32, perm: Vec<[u8; 4]>, bottom_up: bool },
+}
+
+/// `rand()` draws of a `BlockShuffle` over a `w`×`h` surface.
+pub fn block_shuffle_draws(w: u32, h: u32, passes: u32) -> u64 {
+    let steps = |n: u32, p: u32| if p + 1 < n { u64::from((n - 1 - p).div_ceil(2)) } else { 0 };
+    (0..passes).map(|p| 2 * steps(w, p) * steps(h, p)).sum()
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -44,8 +70,18 @@ pub struct BitmapFilterSpec {
 
 impl BitmapFilterSpec {
     pub fn validate(&self) -> Result<()> {
-        if let BitmapFilter::Diffusion { passes, .. } = self.filter {
-            ensure!(passes <= 4096, "diffusion pass count");
+        match &self.filter {
+            BitmapFilter::Diffusion { passes, .. } => ensure!(*passes <= 4096, "diffusion pass count"),
+            BitmapFilter::BlockShuffle { passes, perm, .. } => {
+                ensure!(*passes <= 4096 && perm.len() == 24 && perm.iter().flatten().all(|i| *i < 4), "block shuffle spec");
+                ensure!(self.region.is_none(), "block shuffle covers the whole surface");
+            }
+            BitmapFilter::Mosaic { size, sweeps, .. } => {
+                ensure!((1..=4096).contains(size) && sweeps.len() <= 8, "mosaic spec");
+                ensure!(sweeps.iter().all(|d| d.iter().all(|v| v.abs() == 1)), "mosaic sweep direction");
+                ensure!(self.region.is_none(), "mosaic covers the whole surface");
+            }
+            _ => {}
         }
         Ok(())
     }
@@ -64,7 +100,31 @@ impl BitmapFilterSpec {
         let (w, h) = (image.width, image.height);
         let Some([x0, y0, x1, y1]) = self.bounds(w, h) else { return Ok(out) };
         let stride = w as usize * 4;
+        match &self.filter {
+            BitmapFilter::MeanThreshold { threshold } => {
+                for y in y0..=y1 {
+                    check()?;
+                    for x in x0..=x1 {
+                        let p = y * stride + x * 4;
+                        let mean = (i32::from(out.rgba[p]) + i32::from(out.rgba[p + 1]) + i32::from(out.rgba[p + 2])) / 3;
+                        let v = if mean < *threshold { 0 } else { 255 };
+                        out.rgba[p..p + 3].fill(v);
+                    }
+                }
+                return Ok(out);
+            }
+            BitmapFilter::Mosaic { size, origin, sweeps } => {
+                mosaic(&mut out.rgba, w as i64, h as i64, i64::from(*size), *origin, sweeps, check)?;
+                return Ok(out);
+            }
+            BitmapFilter::BlockShuffle { passes, seed, perm, bottom_up } => {
+                block_shuffle(&mut out.rgba, w as usize, h as usize, *passes, *seed, perm, *bottom_up, check)?;
+                return Ok(out);
+            }
+            _ => {}
+        }
         match self.filter {
+            BitmapFilter::MeanThreshold { .. } | BitmapFilter::Mosaic { .. } | BitmapFilter::BlockShuffle { .. } => {}
             BitmapFilter::Sepia => {
                 // Release kernel 0x433f84 (BGRA order there).
                 for y in y0..=y1 {
@@ -220,6 +280,90 @@ impl BitmapFilterSpec {
         }
         Ok(out)
     }
+}
+
+fn mosaic(rgba: &mut [u8], w: i64, h: i64, n: i64, [ox, oy]: [i32; 2], sweeps: &[[i8; 2]], check: &dyn Fn() -> Result<()>) -> Result<()> {
+    let (ox, oy) = (i64::from(ox), i64::from(oy));
+    for &[dx, dy] in sweeps {
+        let (dx, dy) = (i64::from(dx), i64::from(dy));
+        let mut by = oy;
+        while (0..h).contains(&by) {
+            check()?;
+            let mut bx = ox;
+            while (0..w).contains(&bx) {
+                // The in-bounds cell: n steps from (bx, by) in (dx, dy).
+                let span = |o: i64, d: i64, len: i64| {
+                    let far = (o + (n - 1) * d).clamp(0, len - 1);
+                    if d > 0 { o..=far } else { far..=o }
+                };
+                let (xs, ys) = (span(bx, dx, w), span(by, dy, h));
+                let (mut sum, mut count) = ([0i64; 3], 0i64);
+                for y in ys.clone() {
+                    for x in xs.clone() {
+                        let p = ((y * w + x) * 4) as usize;
+                        for c in 0..3 {
+                            sum[c] += i64::from(rgba[p + c]);
+                        }
+                        count += 1;
+                    }
+                }
+                let mean = sum.map(|v| (v / count) as u8);
+                for y in ys.clone() {
+                    for x in xs.clone() {
+                        let p = ((y * w + x) * 4) as usize;
+                        rgba[p..p + 3].copy_from_slice(&mean);
+                    }
+                }
+                bx += n * dx;
+            }
+            by += n * dy;
+        }
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn block_shuffle(rgba: &mut [u8], w: usize, h: usize, passes: u32, seed: u32, perm: &[[u8; 4]], bottom_up: bool, check: &dyn Fn() -> Result<()>) -> Result<()> {
+    let mut state = seed;
+    let mut rand = || {
+        state = state.wrapping_mul(214_013).wrapping_add(2_531_011);
+        ((state >> 16) & 0x7fff) as usize
+    };
+    // Row `m` in sweep order (memory order of the original surface).
+    let row = |m: usize| if bottom_up { h - 1 - m } else { m };
+    let shuffle = |rgba: &mut [u8], x: usize, m: usize, r: usize| {
+        let at = [(row(m), x), (row(m), x + 1), (row(m + 1), x), (row(m + 1), x + 1)].map(|(y, x)| (y * w + x) * 4);
+        let old: [[u8; 3]; 4] = at.map(|p| [rgba[p], rgba[p + 1], rgba[p + 2]]);
+        for (i, p) in at.iter().enumerate() {
+            rgba[*p..*p + 3].copy_from_slice(&old[usize::from(perm[r][i])]);
+        }
+    };
+    for p in 0..passes as usize {
+        check()?;
+        // Forward: block rows p, p+2, … < h-1, columns p, p+2, … < w-1.
+        let mut m = p;
+        while m + 1 < h {
+            let mut x = p;
+            while x + 1 < w {
+                let r = rand() % 24;
+                shuffle(rgba, x, m, r);
+                x += 2;
+            }
+            m += 2;
+        }
+        // Backward: from the far corner inset by p, rows (h-2-k, h-1-k).
+        let mut k = p;
+        while k + 2 <= h {
+            let mut c = p;
+            while c + 2 <= w {
+                let r = rand() % 24;
+                shuffle(rgba, w - 2 - c, h - 2 - k, r);
+                c += 2;
+            }
+            k += 2;
+        }
+    }
+    Ok(())
 }
 
 /// Literal port of the release alpha-ramp kernel. `q` uses C division
@@ -505,6 +649,36 @@ mod tests {
         assert_eq!(alpha_trim_bounds(&rgba, 4, 4, 0, 15), [2, 1, 2, 1]);
         assert_eq!(alpha_trim_bounds(&rgba, 4, 4, 0, 8 | 2), [2, 1, 3, 3]);
         assert_eq!(alpha_trim_bounds(&rgba, 4, 4, 9, 15), [-1, -1, -1, -1]);
+    }
+
+    #[test]
+    fn mean_threshold_and_mosaic_follow_the_2003_kernels() {
+        let img = surface(2, 1, vec![10, 20, 30, 7, 200, 210, 220, 9]);
+        let spec = BitmapFilterSpec { filter: BitmapFilter::MeanThreshold { threshold: 20 }, region: None };
+        assert_eq!(spec.apply(&img, &|| Ok(())).unwrap().rgba, vec![255, 255, 255, 7, 255, 255, 255, 9]);
+        let spec = BitmapFilterSpec { filter: BitmapFilter::MeanThreshold { threshold: 21 }, region: None };
+        assert_eq!(spec.apply(&img, &|| Ok(())).unwrap().rgba[..4], [0, 0, 0, 7]);
+        // 3×1, size 2 from x = 1: +x averages columns 1..2, then −x
+        // re-averages column 1 with column 0.
+        let img = surface(3, 1, vec![0, 0, 0, 1, 10, 10, 10, 1, 21, 21, 21, 1]);
+        let spec = BitmapFilterSpec { filter: BitmapFilter::Mosaic { size: 2, origin: [1, 0], sweeps: vec![[1, 1], [-1, 1]] }, region: None };
+        let out = spec.apply(&img, &|| Ok(())).unwrap().rgba;
+        assert_eq!(out.chunks(4).map(|p| p[0]).collect::<Vec<_>>(), [7, 7, 15]);
+    }
+
+    #[test]
+    fn block_shuffle_draw_count_matches_its_sweeps() {
+        let img = surface(5, 4, (0..80).collect());
+        let ident = vec![[0, 1, 2, 3]; 24];
+        let spec = BitmapFilterSpec { filter: BitmapFilter::BlockShuffle { passes: 2, seed: 1, perm: ident, bottom_up: true }, region: None };
+        assert_eq!(spec.apply(&img, &|| Ok(())).unwrap().rgba, img.rgba);
+        // Pass 0: 2×2 blocks forward and back; pass 1: 2×1 each.
+        assert_eq!(block_shuffle_draws(5, 4, 2), 2 * 4 + 2 * 2);
+        let swap = vec![[1, 0, 2, 3]; 24];
+        let spec = BitmapFilterSpec { filter: BitmapFilter::BlockShuffle { passes: 1, seed: 1, perm: swap, bottom_up: false }, region: None };
+        let out = spec.apply(&surface(2, 2, (0..16).collect()), &|| Ok(())).unwrap().rgba;
+        // Forward and backward both swap the first row's pair: unchanged.
+        assert_eq!(out, (0..16).collect::<Vec<u8>>());
     }
 
     #[test]
