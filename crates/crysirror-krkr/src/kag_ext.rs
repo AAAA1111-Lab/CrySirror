@@ -623,18 +623,19 @@ pub(super) fn restore_saved_arguments(
     owner: ObjectHandle,
     data: ObjectHandle,
     exb: bool,
+    retained: usize,
 ) -> Result<()> {
     let source = member(rt, data, "macroArgs")?;
     let values = rt
         .array_elements(source)
         .ok_or_else(|| error("native macroArgs must be Array"))?
         .to_vec();
-    if values.len() > 1024 {
+    if retained > values.len() || values.len() > 1024 {
         return Err(error("native macroArgs stack budget"));
     }
     let base = rt.alloc_dictionary_object();
     let mut frames = vec![Variant::Object(base)];
-    for value in values {
+    for value in values.into_iter().take(retained) {
         let source = value.object_handle().ok_or_else(|| error("native macroArgs object required"))?;
         let frame = if exb {
             let values = exb_pairs(rt, source)?;

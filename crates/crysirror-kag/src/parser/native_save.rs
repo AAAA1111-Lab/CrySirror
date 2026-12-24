@@ -536,12 +536,11 @@ impl KagParser {
         if value.calls.len() > 128
             || args.len() > 1024
             || value.macro_depth != args.len()
-            || value.macro_base != value.macro_depth
+            || value.macro_base > value.macro_depth
+            || value.macro_depth - value.macro_base > self.options.max_macro_depth
             || !(1..=1024).contains(&value.local_count)
         {
-            return Err(KagError::host(
-                "native Ext save bounds or current active macro unsupported",
-            ));
+            return Err(KagError::host("native Ext save bounds"));
         }
         let mut calls = Vec::new();
         let mut base = 0;
@@ -658,7 +657,9 @@ impl KagParser {
         snapshot.current_label = label;
         snapshot.call_stack = calls;
         snapshot.macro_stack.clear();
-        snapshot.macro_params = args.last().cloned().unwrap_or_default();
+        // Both Ext and Exb ClearBuffer call BreakConditionAndMacro before
+        // reloading the saved label. Only arguments owned by callers survive.
+        snapshot.macro_params = args[..base].last().cloned().unwrap_or_default();
         snapshot.condition_stack = if value.loops.is_empty() {
             value.current.conditions.to_frames()
         } else {

@@ -623,7 +623,12 @@ fn ext_original_call_macro_save_roundtrips_typed_values_and_label_rewind() {
             if(this.callStackDepth!=1||this.localVariablesDepth!=2||this.mp.alias.list[0]!=7)throw new Exception('restore callback ownership');
             global.restoreCallbacks++;
         };
+        // A save inside a callee macro drops just that scope on label rewind.
+        saved.macroArgs.add(%[alias:%[list:[123]]]);
+        saved.macroArgStackDepth=3;
         parser.restore(saved);
+        var rewound=parser.store();
+        if(rewound.macroArgStackDepth!=2||rewound.macroArgs.count!=2||saved.macroArgs.count!=3)throw "macro scope rewind";
         if(global.restoreCallbacks!=1||!parser.multiLineTagEnabled||!parser.ignoreCR||parser.lf.localData[0]!=3)throw new Exception('restored owner values');
         var names=[];
         while((tag=parser.getNextTag())!==void){

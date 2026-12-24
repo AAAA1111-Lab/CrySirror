@@ -420,11 +420,11 @@ pub(super) fn restore(
         staged.restore_native_ext_control(control.clone(), args.clone(), macros.clone())?;
         extended::restore_values(host.rt, host.owner, data, &mut staged, multiline, numeric)
             .map_err(|e| host.wrap(e))?;
-        extended::restore_saved_arguments(host.rt, host.owner, data, exb)
+        extended::restore_saved_arguments(host.rt, host.owner, data, exb, control.macro_base)
             .map_err(|e| host.wrap(e))?;
         staged.reload_native_scenario_with(
             control.current.storage.clone(),
-            args.last().cloned().unwrap_or_default(),
+            args[..control.macro_base].last().cloned().unwrap_or_default(),
             host,
         )?;
         staged.restore_native_ext_control(control, args, macros)?;

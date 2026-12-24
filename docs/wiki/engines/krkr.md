@@ -10,7 +10,7 @@
 | [AMBITIOUS MISSION After Episode 1 Kaguya & Atena](https://vndb.org/v42712) | Story | The first story click rendered a scene on Windows with Vulkan. |
 | [AMBITIOUS MISSION After Episode 2 Yae & Nijimu & Charl](https://vndb.org/v46789) | Story | The second episode also passed the first story click on Windows. |
 
-Known gaps: ExtKAGParser restores with active current macro arguments; lossy WebP output; SWF playback on hosts without the Flash feature; scroll and zoom-fade subtree
+Known gaps: lossy WebP output; SWF playback on hosts without the Flash feature; scroll and zoom-fade subtree
 transitions on the Vita and Switch shader packages; `motionplayer.dll` `PlayFlagJoin`,
 the `outline` edge,
 `initPhysics` rules, `serialize`/`unserialize` and per-layer action tags; layerExDraw compound and
