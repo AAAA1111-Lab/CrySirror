@@ -233,9 +233,16 @@
 //! | `0x30` voice play | 1,432 | `arg1` = voice name (`NN_NNNNN_NNN`) | 0x40EFCE resolves the name and stores the current voice at `scene+0x6C94` |
 //! | `0x31` voice stop | 1,220 | `arg1` = -1 (1,172) or a voice name (48) | 0x40F0A9 takes the negative path for the whole family |
 //!
-//! The declared reading: BGM loops (the native flag is a constant 1) and SE and
-//! voice are one-shot; the channels are BGM 0 / SE 1 / voice 2 (a port
-//! convention, not a native measurement). The native fade ramps have no shared
+//! All three start commands loop until stopped. Read in `snskdl.exe` (SHA-256
+//! `3aafb764…`): `0x2E` passes the loop counter -1 (0x40F054) to the effect
+//! player 0x464180, which stores it in the track at +0x68 (0x4642EB); `0x32`
+//! calls the same player with its own second argument, so it is the one-shot
+//! form. `0x30` starts a kind 5 voice (0x40F1FB), and the voice player sets the
+//! same field to 0 for kind 4 and to -1 for every other kind
+//! (0x469216..0x46921D). `0x2C` loops unless the name starts with `*`, which is
+//! dropped and means play once (0x40EF2C..0x40EF37). A `0x2E` name that already
+//! loops starts nothing (0x40F03F). The channels are BGM 0 / SE 1 / voice 2 (a
+//! port convention, not a native measurement). The native fade ramps have no shared
 //! timed ramp: a BGM stop submits the fade target as one `SetAudioGain 0`
 //! before `StopAudio` only when the channel is live, and every note records the
 //! native fade in tenths. A name that does not resolve to a mounted audio
@@ -1044,6 +1051,8 @@ pub struct Machine {
     /// can submit `SetAudioGain` only on a live channel (the shared model
     /// refuses a gain on an absent voice).
     audio_live: [bool; AUDIO_CHANNELS],
+    /// The effect name `0x2E` loops; starting it again changes nothing.
+    looping_effect: Option<String>,
     /// The lazily opened `data/Graphics.bsa` capability stream the Game-scene
     /// background objects (`0x1e` `bg*`) read through. `None` until the first
     /// background lookup; `graphics_missing` records a host without the volume
@@ -1114,6 +1123,7 @@ impl Machine {
             save_requests: Vec::new(),
             audio: AudioCatalog::default(),
             audio_live: [false; AUDIO_CHANNELS],
+            looping_effect: None,
             graphics: None,
             graphics_missing: false,
             background_object: None,
@@ -1624,6 +1634,7 @@ impl Machine {
         host.submit(self.client, &commands)
             .context("Bishop audio channel reset")?;
         self.audio_live = [false; AUDIO_CHANNELS];
+        self.looping_effect = None;
         Ok(())
     }
 
@@ -3076,8 +3087,9 @@ impl Machine {
         Ok(())
     }
 
-    /// One audio play (`0x2C`/`0x2E`/`0x30`): resolve the staged name and
-    /// submit its `PlayAudio` on the family channel.
+    /// One audio start (`0x2C`/`0x2E`/`0x30`): resolve the staged name and
+    /// submit its `PlayAudio` on the family channel. All three loop until
+    /// stopped, except a BGM name with a leading `*` (module § "Audio family").
     fn exec_audio_play(
         &mut self,
         program: &BsxProgram,
@@ -3086,13 +3098,25 @@ impl Machine {
         role: AudioRole,
     ) -> Result<()> {
         let at = instruction.offset as usize;
-        let name = self.audio_name_argument(program, instruction, role)?;
+        let staged = self.audio_name_argument(program, instruction, role)?;
+        let (name, looping) = match staged.strip_prefix('*') {
+            Some(once) if role == AudioRole::Bgm => (once.to_owned(), false),
+            _ => (staged, true),
+        };
+        if role == AudioRole::Se && self.looping_effect.as_deref() == Some(name.as_str()) {
+            self.note_once_keyed(
+                instruction,
+                "audio",
+                format!("SE `{name}` already loops; the engine starts nothing"),
+            );
+            return Ok(());
+        }
         let fade_tenths = if role == AudioRole::Bgm {
             self.audio_integer_argument(1)
         } else {
             None
         };
-        match self.audio.play_command(role, &name) {
+        match self.audio.play_command(role, &name, looping) {
             Ok(command) => {
                 let asset = match &command {
                     Command::PlayAudio { voice, .. } => voice.asset.relative().to_owned(),
@@ -3105,6 +3129,9 @@ impl Machine {
                     )
                 })?;
                 self.mark_audio_live(role.channel(), true);
+                if role == AudioRole::Se {
+                    self.looping_effect = Some(name.clone());
+                }
                 let fade = fade_tenths.map_or_else(
                     || "none staged".to_string(),
                     |tenths| {
@@ -3122,11 +3149,7 @@ impl Machine {
                          shared PlayAudio carries no timed ramp)",
                         role.label(),
                         role.channel(),
-                        if role.looping() {
-                            "looping, the native 0x2c loop flag"
-                        } else {
-                            "one shot"
-                        },
+                        if looping { "looping" } else { "once" },
                     ),
                 );
             }
@@ -3261,6 +3284,9 @@ impl Machine {
             .and_then(|index| self.audio_live.get_mut(index))
         {
             *slot = live;
+        }
+        if channel == crate::audio::SE_CHANNEL && !live {
+            self.looping_effect = None;
         }
     }
 

@@ -632,10 +632,20 @@ archive entry:
 | --- | ---: | --- | --- |
 | `0x2C` BGM play | 452 | `arg2` = BGM name (all `bgmNN`; `bgm04` ×115), `arg1` = 5 | 0x40ED6F resolves the name through 0x403EA0, logs the UTF-16 `BGM : %s` at 0x5749AC, stores the name id at `scene+0x6C74`, and scales `arg1` by 0.1 (`0x57E9A8`) |
 | `0x2D` BGM stop | 213 | `arg1` = 5 (212) or 10 (1) | 0x40EE04 sets `scene+0x6C74 = -1` and scales `arg1` by 0.1 |
-| `0x2E` SE play | 811 | `arg1` = SE name (all `seNNNNN`; `se09232` ×210) | 0x40EE4B resolves the name and plays the entry |
+| `0x2E` looping SE start | 811 | `arg1` = SE name (all `seNNNNN`; `se09232` ×210) | 0x40EE4B resolves the name and plays the entry |
 | `0x2F` SE stop | 474 | `arg1` = −1 at every site | 0x40EF0A takes the negative path for the whole family |
-| `0x30` voice play | 1,432 | `arg1` = voice name (`NN_NNNNN_NNN`; `03_03999_008` ×23) | 0x40EFCE resolves the name and stores the current voice at `scene+0x6C94` |
+| `0x30` looping voice start | 1,432 | `arg1` = voice name (`NN_NNNNN_NNN`; `03_03999_008` ×23) | 0x40EFCE resolves the name and stores the current voice at `scene+0x6C94` |
 | `0x31` voice stop | 1,220 | `arg1` = −1 (1,172) or a voice name (48) | 0x40F0A9 takes the negative path for the whole family |
+
+Loop behaviour, read in `snskdl.exe` (SHA-256
+`3aafb764b0ec05703c016f36a80e57eed9a4b7da1c94d632cee7f838f9881ca2`): `0x2E`
+pushes the loop counter -1 (0x40F054) into the effect player 0x464180, which
+stores it in the track at +0x68 (0x4642EB); the one-shot `0x32` calls the same
+player with its own second argument (0x40F31D). `0x30` starts a kind 5 voice
+(0x40F1FB), and the voice player stores 0 for kind 4 and -1 for any other kind
+in the same field (0x469216..0x46921D). A BGM name starting with `*` plays once
+(0x40EF2C..0x40EF37). A `0x2E` name that already loops starts nothing
+(0x40F03F).
 
 The volumes (retail index, measured): `bgm.bsa` 17 entries `bgm01.ogg` …
 `bgm17.ogg`; `sesys.bsa` 4 entries `achievement.ogg`/`cancel.ogg`/
