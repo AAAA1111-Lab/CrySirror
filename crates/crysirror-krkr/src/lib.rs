@@ -21,6 +21,7 @@
 #![allow(clippy::result_large_err)]
 #[cfg(not(target_arch = "wasm32"))]
 mod sqlite_plugin;
+mod script_plugins;
 mod province;
 mod native_pad;
 mod fftgraph;

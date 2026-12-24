@@ -151,6 +151,8 @@ const FACADES: &[Facade] = &[
     facade!("psd.dll", "PSD class and psd:// layer media over the shared crysirror_image::psd decoder", |rt, _| crate::psd_plugin::install(rt)),
     #[cfg(not(target_arch = "wasm32"))]
     facade!("sqlite3.dll", "Sqlite and SqliteStatement on scoped databases", |rt, _| { crate::sqlite_plugin::install(rt); Ok(()) }),
+    facade!("javascript.dll", "Scripts.execJS and execStorageJS via per-session Boa", |rt, _| crate::script_plugins::javascript(rt)),
+    facade!("squirrel.dll", "Scripts SQ execution through crysirror-squirrel", |rt, _| crate::script_plugins::squirrel(rt)),
     facade!("xmlhttprequest.dll", "XMLHttpRequest with explicit callback dispatch over authorized HTTP", |rt, _| { crate::http_plugin::xhr::install(rt); Ok(()) }),
     facade!("httprequest.dll", "HttpRequest over the engine's owner-authorized HTTP service", |rt, _| { crate::http_plugin::install(rt); Ok(()) }),
     facade!("kaichotrans.dll", "shared GPU subtree byte-domain blur and grayscale/blur/negative rule dim transitions"),

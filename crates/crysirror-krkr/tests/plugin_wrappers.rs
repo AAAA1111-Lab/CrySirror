@@ -900,3 +900,33 @@ fn multitrack_descriptions_open_register_and_mask() {
         "multitrack passed",
     );
 }
+
+#[test]
+fn javascript_context_returns_values_functions_and_scoped_storage() {
+    run(&[("startup.tjs",br#"
+        Plugins.link("javascript.dll");
+        var x=Scripts.execStorageJS("script.js");
+        if(x.list[0]!=42||x.list[1]!="ok"||!x.good)throw "JS value";
+        jsglobal.base=29;
+        if(Scripts.execJS("base+1")!=30||jsglobal.plus(13)!=42)throw "JS global";
+        var twice=Scripts.execJS("(x=>2*x)");
+        if(twice(7)!=14)throw "JS callback";
+        var caught=false;try{Scripts.execJS("throw new Error('guest')");}catch(e){caught=true;}
+        if(!caught)throw "JS exception";
+        Debug.message("boa-ok");
+    "#.to_vec()),("script.js",br#"var base=40;function plus(n){return base+n;}({list:[plus(2),"ok"],good:true})"#.to_vec())],json!({}),"boa-ok");
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn squirrel_context_compiles_calls_and_returns_arrays() {
+    run(&[("startup.tjs",br#"
+        Plugins.link("squirrel.dll");
+        Scripts.execStorageSQ("script.nut");
+        var answer=Scripts.callSQ("sum",20,22);
+        if(answer[0]!=42||answer[1]!="ok")throw "SQ result";
+        var f=Scripts.loadSQ("return vargv[0].x * 2;");
+        if(f(%[x:3])!=6 || Scripts.execSQ("return 2+3;")!=5)throw "SQ args";
+        Debug.message("sq-ok");
+    "#.to_vec()),("script.nut",br#"function sum(a,b){return [a+b,"ok"];}"#.to_vec())],json!({}),"sq-ok");
+}
