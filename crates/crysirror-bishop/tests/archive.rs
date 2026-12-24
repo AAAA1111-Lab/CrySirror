@@ -47,8 +47,8 @@ fn dir(name: &str) -> Item {
 }
 
 /// Build a complete BSA: 16-byte header, data area, then the index at the
-/// tail. Version 1 keeps fixed 0x20-byte names in 0x28-byte records; versions
-/// 2 and 3 use 12-byte records and a name area after the entry array.
+/// tail. Versions 1 and 2 keep fixed 0x20-byte names in 0x28-byte records;
+/// version 3 uses 12-byte records and a name area after the entry array.
 fn build_bsa(version: u16, items: &[Item]) -> Vec<u8> {
     let mut extents: Vec<(u64, u64)> = Vec::new();
     let mut data = Vec::new();
@@ -81,11 +81,11 @@ fn build_bsa(version: u16, items: &[Item]) -> Vec<u8> {
     out.extend_from_slice(&data);
     let index_offset = out.len() as u32;
     let mut files = 0usize;
-    if version == 1 {
+    if version < 3 {
         for item in items {
             let mut record = [0u8; 0x28];
             let name = item_name(item);
-            assert!(name.len() < 0x20, "V1 name must fit the fixed field");
+            assert!(name.len() < 0x20, "the name must fit the fixed field");
             record[..name.len()].copy_from_slice(name.as_bytes());
             if let Item::File { .. } = item {
                 let (offset, size) = extents[files];
@@ -392,21 +392,23 @@ fn bishop_unknown_archive_profile_rejected() {
 }
 
 #[test]
-fn bishop_bsa_v1_index_reads_fixed_names() {
-    let bytes = build_bsa(
-        1,
-        &[
-            dir("map"),
-            file("date.txt", b"date"),
-            Item::Up,
-            file("root.bin", b"root"),
-        ],
-    );
-    let index = BsaFormat::read_index(source(bytes).as_ref(), NAMES_LIMIT).unwrap();
-    assert_eq!(index.version, 1);
-    let paths: Vec<_> = index.entries.iter().map(|e| e.path.as_str()).collect();
-    assert_eq!(paths, ["map/date.txt", "root.bin"]);
-    assert_eq!(index.entries[0].size, 4);
+fn bishop_bsa_v1_and_v2_indexes_read_fixed_names() {
+    for version in [1u16, 2] {
+        let bytes = build_bsa(
+            version,
+            &[
+                dir("map"),
+                file("date.txt", b"date"),
+                Item::Up,
+                file("root.bin", b"root"),
+            ],
+        );
+        let index = BsaFormat::read_index(source(bytes).as_ref(), NAMES_LIMIT).unwrap();
+        assert_eq!(index.version, version);
+        let paths: Vec<_> = index.entries.iter().map(|e| e.path.as_str()).collect();
+        assert_eq!(paths, ["map/date.txt", "root.bin"]);
+        assert_eq!(index.entries[0].size, 4);
+    }
 }
 
 #[test]

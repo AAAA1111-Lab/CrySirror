@@ -16,6 +16,7 @@ Reference: [`docs/native-api/bishop.md`](../../docs/native-api/bishop.md)
 | --- | --- | --- | --- |
 | `bishop-bsa-v3` | header `BSArc` + `c` @4, version i16 @8 = 3, index at the tail with 12-byte entries and a NUL-terminated name area | all 15 sample `data/*.bsa` | read path implemented |
 | `bishop-bsa-v1` | version 1, 0x28-byte entries with fixed 0x20-byte names (GARbro `ArcBSA.cs`) | no retail archive | read path implemented, never reached |
+| `bishop-bsa-v2` | version 2, the same 0x28-byte entries as version 1 (`snskdl.exe` 0x47D330, 0x47D3DC) | `sesys.bsa` of 三射面談, 学園3 and しりこん☆まじっく, read by bsxx-rs | read path implemented |
 | `bishop-bsx-3.3` | header `BSXScript 3.3\0`, payload at the declared offset | `data/bsxx.dat`, 4,573,162 B | container opens; instruction effects `Open` |
 | `bishop-packed` | six all-zero section names with `0xE0000040` characteristics, entry RVA inside `.data`, entropy 7.9949 | `kkmp.exe` / `kkmp.exe.org` | recognised; the engine registry is unreadable, so the denominator comes from the unpacked image (private analysis output) |
 | `bishop-canvas-d3d9` | `Canvas.dll` exports `InitDIB`/`Render`/`ResizeScreen`, delay-loads `d3d9.dll` | `data/Canvas.dll` | boundary recognised; the host owns the window and the GPU |

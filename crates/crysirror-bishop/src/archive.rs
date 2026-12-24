@@ -24,9 +24,9 @@ pub const FORMAT_ID: &str = "bishop/bsa";
 /// (`Graphics.bsa`, 869 entries) uses 13 KiB.
 pub const NAMES_LIMIT: u32 = 16 << 20;
 const HEADER_LEN: u64 = 16;
-const V2_ENTRY_LEN: u64 = 12;
-const V1_ENTRY_LEN: u64 = 0x28;
-const V1_NAME_LEN: usize = 0x20;
+const V3_ENTRY_LEN: u64 = 12;
+const FIXED_ENTRY_LEN: u64 = 0x28;
+const FIXED_NAME_LEN: usize = 0x20;
 
 /// One file record of a BSA index, in native units.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -43,8 +43,14 @@ pub struct Index {
     pub entries: Vec<IndexEntry>,
 }
 
-/// `bishop/bsa` archive format. Versions 1 and 2/3 share the header; only the
-/// entry array shape differs (fixed 0x20-byte names versus a name area).
+/// `bishop/bsa` archive format. All versions share the header; versions 1 and 2
+/// store fixed 0x20-byte names in 0x28-byte entries, version 3 stores 12-byte
+/// entries and a name area.
+///
+/// Evidence for version 2: `snskdl.exe` (SHA-256 `3aafb764…`) derives its
+/// version 1 index class from the version 2 one, and both share the reader at
+/// 0x47D330, which reads 0x28 bytes per entry (0x47D3DC). The 12-byte read
+/// (0x47D80E) is in the version 3 class only.
 pub struct BsaFormat;
 
 impl BsaFormat {
@@ -78,10 +84,11 @@ impl BsaFormat {
             header[0xE],
             header[0xF],
         ]));
-        let entry_len = if version == 1 {
-            V1_ENTRY_LEN
+        let fixed_names = version < 3;
+        let entry_len = if fixed_names {
+            FIXED_ENTRY_LEN
         } else {
-            V2_ENTRY_LEN
+            V3_ENTRY_LEN
         };
         let index_bytes = count
             .checked_mul(entry_len)
@@ -99,7 +106,7 @@ impl BsaFormat {
         read_exact_at(source, index_offset, &mut block)?;
         let names_base = index_offset + index_bytes;
         let mut names = Vec::new();
-        if version > 1 {
+        if !fixed_names {
             let available = len - names_base;
             ensure!(
                 available <= u64::from(names_limit),
@@ -116,26 +123,26 @@ impl BsaFormat {
         let mut directories: Vec<String> = Vec::new();
         let mut paths: BTreeMap<String, u64> = BTreeMap::new();
         for i in 0..count {
-            let (name_bytes, offset, size) = if version == 1 {
-                let at = usize::try_from(i * V1_ENTRY_LEN).context("BSA index offset")?;
+            let (name_bytes, offset, size) = if fixed_names {
+                let at = usize::try_from(i * FIXED_ENTRY_LEN).context("BSA index offset")?;
                 let field = block
-                    .get(at..at + V1_NAME_LEN)
-                    .context("BSA V1 name field is truncated")?;
+                    .get(at..at + FIXED_NAME_LEN)
+                    .context("BSA fixed name field is truncated")?;
                 let end = field
                     .iter()
                     .position(|&b| b == 0)
-                    .unwrap_or(V1_NAME_LEN);
+                    .unwrap_or(FIXED_NAME_LEN);
                 (
                     &field[..end],
                     u32::from_le_bytes(block[at + 0x20..at + 0x24].try_into()?),
                     u32::from_le_bytes(block[at + 0x24..at + 0x28].try_into()?),
                 )
             } else {
-                let at = usize::try_from(i * V2_ENTRY_LEN).context("BSA index offset")?;
+                let at = usize::try_from(i * V3_ENTRY_LEN).context("BSA index offset")?;
                 let name_offset = i32::from_le_bytes(
                     block
                         .get(at..at + 4)
-                        .context("BSA V2 name offset is truncated")?
+                        .context("BSA V3 name offset is truncated")?
                         .try_into()?,
                 );
                 ensure!(name_offset >= 0, "BSA name offset {name_offset} is negative");
