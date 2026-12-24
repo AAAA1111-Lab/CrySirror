@@ -1382,13 +1382,14 @@ fn gles_capture_uses_texture_snapshot_and_clips_in_layer_coordinates() {
            dest.getMainPixel(2,0)!=0x112233) throw "clip or snapshot";
         gl.unpremultiply=true;
         src.fillRect(0,0,1,1,0x80000000);
+        var mask=new GLESTexture(); mask.load(src);
         gl.capture(dest,function(width,height,texture) {
             gl.beginMaskClip();
             gl.beginEffect();
             gl.copyLayer(texture,0,0);
             gl.endEffect([%[cmd:"grayscale"]],128);
-            gl.endMaskClip(src,0,0);
-            gl.beginStencilClip(src,1,0,129);
+            gl.endMaskClip(mask,0,0);
+            gl.beginStencilClip(mask,1,0,129);
             gl.copyLayer(texture,1,0);
             gl.endStencilClip();
         },tex,0);
@@ -1542,7 +1543,7 @@ fn clip_load_returns_false_on_malformed_input_and_clear_resets_error() {
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn clip_media_exposes_named_readers_and_masked_layer_pixels() -> anyhow::Result<()> {
-    let db = rusqlite::Connection::open_in_memory()?;
+    let mut db = rusqlite::Connection::open_in_memory()?;
     db.execute_batch(
         "CREATE TABLE Canvas AS SELECT 2 CanvasWidth, 1 CanvasHeight, 1 CanvasRootFolder, 72 CanvasResolution;
          CREATE TABLE Mipmap AS SELECT 4 MainId, 5 BaseMipmapInfo;

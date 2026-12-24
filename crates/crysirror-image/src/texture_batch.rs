@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: MPL-2.0
 //! CPU texture batches for offscreen targets, with separate RGB and alpha factors.
+pub mod gl_effect;
 mod groups;
 use crate::{
     mip_sampler::bilinear_at,
     vector_geometry::{Affine2, invert_affine, transform_point, transform_rect, validate_affine},
 };
 use anyhow::{Context, Result, ensure};
-pub use groups::{Command, Filter, Mask, Tint, render_commands};
+pub use groups::{Command, Mask, render_commands};
 use std::sync::Arc;
 
 #[derive(Clone, Copy)]
@@ -30,6 +31,7 @@ pub struct Draw {
     /// Destination left, top, width and height.
     pub clip: Option<[i32; 4]>,
 }
+/// One fragment through the adaptor's blend state, in 0..=255 units.
 fn apply(out: &mut [u8], s: [f32; 4], mode: Blend) {
     let a = s[3] / 255.;
     for i in 0..4 {
@@ -76,7 +78,7 @@ fn render_one(
     [w, h]: [u32; 2],
     out: &mut [u8],
     draw: &Draw,
-    stencil: Option<&(Mask, u8)>,
+    stencil: Option<&[u8]>,
     remaining: &mut u64,
     check: &dyn Fn() -> Result<()>,
 ) -> Result<()> {
@@ -113,7 +115,8 @@ fn render_one(
     for y in y0..y1 {
         check()?;
         for x in x0..x1 {
-            if stencil.is_some_and(|(m, threshold)| m.alpha(x, y) < *threshold) {
+            let i = y as usize * w as usize + x as usize;
+            if stencil.is_some_and(|bits| bits.get(i) != Some(&1)) {
                 continue;
             }
             let [u, v] = transform_point(inv, [x as f32 + 0.5, y as f32 + 0.5]);

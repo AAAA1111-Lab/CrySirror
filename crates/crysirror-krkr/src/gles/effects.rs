@@ -2,167 +2,176 @@
 //! wamsoft/krkrgles 84b98bf21d8be6899c8a8abc4f4acd17f5688463
 //! GLES.cpp, GLClip.cpp and GLEffect.cpp command arguments.
 use super::*;
-use crysirror_image::{
-    effects::ImageEffect as E,
-    psd::BlendMode as B,
-    texture_batch::{Filter, Mask, Tint},
+use crysirror_image::texture_batch::{
+    Mask,
+    gl_effect::{self as gl, Stage},
 };
 
-fn commands(rt: &Rt, a: &[V], seed: u32) -> Result<Vec<Filter>> {
-    let list = rt
-        .array_elements(object(a)?)
-        .ok_or_else(|| err("effect array"))?;
-    if list.len() > 64 {
-        return Err(err("filter limit"));
+fn table(stages: &mut Vec<Stage>, fused: bool) -> &mut [[u8; 256]; 3] {
+    if !fused {
+        stages.push(Stage::Lookup(Box::new([std::array::from_fn(|i| i as u8); 3])));
+    }
+    match stages.last_mut() {
+        Some(Stage::Lookup(t)) => t,
+        _ => unreachable!(),
+    }
+}
+fn compose(t: &mut [[u8; 256]; 3], next: [&[u8; 256]; 3]) {
+    for (c, n) in t.iter_mut().zip(next) {
+        for v in c.iter_mut() {
+            *v = n[*v as usize];
+        }
+    }
+}
+
+/// GLEffectChain::compile: consecutive table commands share one lookup,
+/// consecutive pointwise commands share passes of at most 32 operations.
+/// Unknown commands and non-dictionary entries are skipped like the
+/// plug-in, which only logs them.
+fn commands(rt: &Rt, a: &[V]) -> Result<Vec<Stage>> {
+    let Some(list) = a
+        .first()
+        .and_then(V::object_handle)
+        .and_then(|h| rt.array_elements(h))
+    else {
+        return Ok(vec![]);
+    };
+    if list.len() > 4096 {
+        return Err(err("effect command limit"));
     }
     let mut out = Vec::new();
-    for (i, entry) in list.iter().enumerate() {
-        let h = entry
-            .object_handle()
-            .ok_or_else(|| err("effect dictionary"))?;
-        let seed = seed.wrapping_add(i as u32);
-        let int = |key: &str, default: i32| -> Result<i32> {
+    #[derive(PartialEq)]
+    enum Run {
+        None,
+        Lookup,
+        Point,
+    }
+    let mut run = Run::None;
+    for entry in list.iter() {
+        let Some(h) = entry.object_handle() else {
+            continue;
+        };
+        let has = |key: &str| !matches!(rt.object_member(h, key), V::Void);
+        let int = |key: &str, default: i64| -> Result<i32> {
             match rt.object_member(h, key) {
-                V::Void => Ok(default),
-                n => i32::try_from(n.to_integer()?).map_err(err),
+                V::Void => Ok(default as i32),
+                n => Ok(n.to_integer()? as i32),
             }
         };
         let real = |key: &str, default: f64| -> Result<f64> {
-            let v = rt.object_member(h, key);
-            if matches!(v, V::Void) {
-                return Ok(default);
+            match rt.object_member(h, key) {
+                V::Void => Ok(default),
+                n => n.to_real(),
             }
-            let n = v.to_real()?;
-            if !n.is_finite() {
-                return Err(err("non-finite effect parameter"));
-            }
-            Ok(n)
         };
-        let byte = |key: &str, default: i32| int(key, default).map(|v| v.clamp(0, 255) as u8);
         let cmd = rt.object_member(h, "cmd").to_tjs_string()?;
-        let mut count = 1;
-        let effect = match cmd.as_str() {
-            "grayscale" => E::Grayscale,
-            "gamma" => {
-                let mut gamma = [1.; 3];
-                let mut floor = [0; 3];
-                let mut ceiling = [255; 3];
-                if !matches!(rt.object_member(h, "value"), V::Void) {
-                    gamma = [real("value", 1.)? as f32; 3];
-                } else {
-                    for (i, c) in ["r", "g", "b"].iter().enumerate() {
-                        gamma[i] = real(&format!("{c}gamma"), 1.)? as f32;
-                        floor[i] = int(&format!("{c}floor"), 0)?;
-                        ceiling[i] = int(&format!("{c}ceil"), 255)?;
-                    }
-                }
-                E::Gamma {
-                    gamma,
-                    floor,
-                    ceiling,
-                }
+        let point = |out: &mut Vec<Stage>, run: &mut Run, op: i32, p: [f32; 4]| {
+            let full = matches!(out.last(), Some(Stage::Pointwise(v)) if v.len() >= gl::MAX_OPS);
+            if *run != Run::Point || full {
+                out.push(Stage::Pointwise(Vec::new()));
             }
-            "light" => E::BrightnessContrast {
-                brightness: int("brightness", 0)?,
-                contrast: int("contrast", 0)?,
-            },
+            *run = Run::Point;
+            if let Some(Stage::Pointwise(v)) = out.last_mut() {
+                v.push((op, p));
+            }
+        };
+        match cmd.as_str() {
+            "gamma" | "adjustGamma" => {
+                let channels = if has("value") {
+                    let t = gl::gamma_table(real("value", 1.)?, 0, 255);
+                    [t; 3]
+                } else {
+                    let mut t = [[0; 256]; 3];
+                    for (i, c) in ["r", "g", "b"].iter().enumerate() {
+                        t[i] = gl::gamma_table(
+                            real(&format!("{c}gamma"), 1.)?,
+                            int(&format!("{c}floor"), 0)?,
+                            int(&format!("{c}ceil"), 255)?,
+                        );
+                    }
+                    t
+                };
+                let t = table(&mut out, run == Run::Lookup);
+                compose(t, [&channels[0], &channels[1], &channels[2]]);
+                run = Run::Lookup;
+            }
+            "light" => {
+                let l = gl::light_table(int("brightness", 0)?, int("contrast", 0)?);
+                let t = table(&mut out, run == Run::Lookup);
+                compose(t, [&l; 3]);
+                run = Run::Lookup;
+            }
             "lut" => {
-                let table = rt
+                let t = table(&mut out, run == Run::Lookup);
+                run = Run::Lookup;
+                let Some(entries) = rt
                     .object_member(h, "table")
                     .object_handle()
                     .and_then(|t| rt.array_elements(t))
-                    .filter(|v| v.len() == 256)
-                    .ok_or_else(|| err("256-entry table required"))?;
-                let mut lut = Box::new([0; 256]);
-                for (k, v) in table.iter().enumerate() {
-                    lut[k] = v.to_integer()?.clamp(0, 255) as u8;
+                else {
+                    continue;
+                };
+                let mut l = [0u8; 256];
+                for (k, v) in l.iter_mut().enumerate() {
+                    *v = match entries.get(k) {
+                        Some(n) => n.to_integer()?.clamp(0, 255) as u8,
+                        None => k as u8,
+                    };
                 }
-                out.push(Filter::Lookup(lut));
-                continue;
+                compose(t, [&l; 3]);
             }
-            "colorize" => E::Colorize {
-                hue: byte("hue", 0)?,
-                saturation: byte("sat", int("saturation", 0)?)?,
-                blend: real("blend", 1.)?,
-            },
-            "modulate" => E::HslModulate {
-                hue: int("hue", 0)?,
-                saturation: int("sat", int("saturation", 0)?)?,
-                luminance: int("lum", int("luminance", 0)?)?,
-                rect: None,
-            },
-            "noise" => E::Noise {
-                seed,
-                amplitude: byte("level", 0)?,
-                monochrome: false,
-            },
-            "generateWhiteNoise" => E::WhiteNoise { seed },
+            "grayscale" => point(&mut out, &mut run, gl::GRAYSCALE, [0.; 4]),
+            "colorize" => {
+                let hue = int("hue", 0)? as f32 / 255.;
+                let sat = int("sat", int("saturation", 0)?.into())? as f32 / 255.;
+                let blend = (real("blend", 1.)? as f32).clamp(0., 1.);
+                point(&mut out, &mut run, gl::COLORIZE, [hue, sat, blend, 0.]);
+            }
+            "modulate" => {
+                let hue = (f64::from(int("hue", 0)?) / 360.) as f32;
+                let sat = (f64::from(int("sat", int("saturation", 0)?.into())?) / 100.) as f32;
+                let lum = (f64::from(int("lum", int("luminance", 0)?.into())?) / 100.) as f32;
+                point(&mut out, &mut run, gl::MODULATE, [hue, sat, lum, 0.]);
+            }
+            "noise" => point(
+                &mut out,
+                &mut run,
+                gl::NOISE,
+                [int("level", 0)? as f32, 0., 0., 0.],
+            ),
+            "generateWhiteNoise" | "whiteNoise" => {
+                point(&mut out, &mut run, gl::WHITE_NOISE, [0.; 4])
+            }
             "overcolor" => {
-                let [alpha, r, g, b] = (value(rt, h, "color")? as u32).to_be_bytes();
-                let op = int("type", 2)?;
-                let mode = match op {
-                    1 | 2 | 12 | 13 => B::Normal,
-                    3 | 14 => B::LinearDodge,
-                    4 | 15 => B::LinearBurn,
-                    5 | 16 => B::Multiply,
-                    8 | 21 | 22 => B::ColorDodge,
-                    9 | 25 => B::Darken,
-                    10 | 24 => B::Lighten,
-                    11 | 17 => B::Screen,
-                    18 => B::Overlay,
-                    19 => B::HardLight,
-                    20 => B::SoftLight,
-                    23 => B::ColorBurn,
-                    26 | 27 => B::Difference,
-                    28 => B::Exclusion,
-                    _ => return Err(err("unknown overcolor operation")),
-                };
-                let opacity = if matches!(op,3..=5|8..=11) {
-                    255
-                } else {
-                    ((u32::from(alpha) * u32::from(byte("opacity", 255)?) + 127) / 255) as u8
-                };
-                let operation = match op {
-                    1 => Tint::Replace,
-                    12 => Tint::AddAlpha,
-                    22 | 27 => Tint::ScaleSource,
-                    _ => Tint::Mix,
-                };
-                out.push(Filter::Tint {
-                    rgb: [r, g, b],
-                    opacity,
-                    mode,
-                    operation,
-                });
-                continue;
+                let color = int("color", 0)? as u32;
+                let [a, r, g, b] = color.to_be_bytes().map(|v| f32::from(v) / 255.);
+                let a = a * (int("opacity", 255)? as f32 / 255.);
+                let op = gl::OVERCOLOR_BASE.wrapping_add(int("type", 2)?);
+                point(&mut out, &mut run, op, [r, g, b, a]);
             }
             "boxBlur" => {
-                let r = int("area", int("radius", 1)?)?.clamp(0, 64);
-                count = int("iter", 1)?.max(1) as usize;
-                E::BoxBlur {
-                    rect: None,
-                    area: [-r, -r, r, r],
-                    alpha_weighted: true,
-                }
+                run = Run::None;
+                let radius = int("area", int("radius", 1)?.into())?;
+                out.push(Stage::Blur {
+                    weights: gl::box_weights(radius),
+                    iterations: int("iter", 1)?.max(1) as usize,
+                });
             }
-            "gaussianBlur" => E::GaussianBlur {
-                sigma: (real("radius", 1.)?.abs() * 0.5 + 0.25).min(16.) as f32,
-            },
-            _ => return Err(err(format!("unknown effect {cmd}"))),
-        };
-        effect.validate().map_err(err)?;
-        if out.len() + count > 64 {
-            return Err(err("effect iteration limit"));
+            "gaussianBlur" => {
+                run = Run::None;
+                let weights = gl::gaussian_weights(real("radius", 1.)? as f32).map_err(err)?;
+                out.push(Stage::Blur {
+                    weights,
+                    iterations: 1,
+                });
+            }
+            _ => {}
         }
-        out.extend((0..count).map(|_| Filter::Image(Box::new(effect.clone()))));
-    }
-    if out.len() > 64 {
-        return Err(err("filter limit"));
     }
     Ok(out)
 }
 
-fn mask(rt: &Rt, a: &[V]) -> Result<Mask> {
+fn mask(rt: &mut Rt, a: &[V]) -> Result<Mask> {
     let src = object(a)?;
     let (size, source) = match rt.host().gles.textures.get(&src.0) {
         Some(t) => t.clone(),
@@ -187,7 +196,16 @@ pub(super) fn install(rt: &mut Rt, h: H) {
         rt.register_object_native(h, name, move |rt: &mut Rt, t, a: Vec<V>| {
             let h = this_of(rt, t, name)?;
             let is_mask = name.ends_with("MaskClip");
-            let seed = rt.host().now as u32;
+            record(rt, h)?;
+            // Resolve layer inputs before borrowing the capture.
+            let input = match name {
+                "beginStencilClip" => Some(mask(rt, &a)?),
+                "endMaskClip" => match a.first() {
+                    Some(v) if object_arg(v).is_some() => Some(mask(rt, &a)?),
+                    _ => None,
+                },
+                _ => None,
+            };
             let c = record(rt, h)?;
             if c.draws.len() + c.meshes.len() >= 1024 {
                 return Err(err("capture command budget"));
@@ -202,26 +220,26 @@ pub(super) fn install(rt: &mut Rt, h: H) {
                     Command::Begin
                 }
                 "beginStencilClip" => {
-                    let mask = mask(rt, &a)?;
+                    let mask = input.ok_or_else(|| err("missing mask"))?;
                     bytes = mask.source.len();
                     Command::Stencil(Some((mask, arg(&a, 3)?.to_integer()?.clamp(1, 255) as u8)))
                 }
                 "endStencilClip" => Command::Stencil(None),
                 _ => {
-                    if c.stack.last() != Some(&is_mask) {
-                        return Err(err("unbalanced capture group"));
+                    if name == "endEffect" && a.is_empty() {
+                        return Err(TjsError::bad_param_count());
+                    }
+                    // Both end calls pop the shared capture stack and ignore
+                    // it when empty.
+                    if c.stack.is_empty() {
+                        return Ok(V::Void);
                     }
                     let clip = c.clip;
-                    let seed = seed.wrapping_add(c.draws.len() as u32);
                     let blend = blend(value(rt, h, "__blendMode")?)?;
-                    let (mask, effects, opacity) = if is_mask {
-                        let m = if matches!(a.first(), None | Some(V::Void | V::Null)) {
-                            None
-                        } else {
-                            Some(mask(rt, &a)?)
-                        };
+                    let (mask, effects, opacity, seed) = if is_mask {
+                        let m = input;
                         bytes = m.as_ref().map_or(0, |m| m.source.len());
-                        (m, vec![], 255)
+                        (m, vec![], 255, 0.)
                     } else {
                         let opacity = a
                             .get(1)
@@ -230,11 +248,20 @@ pub(super) fn install(rt: &mut Rt, h: H) {
                             .transpose()?
                             .unwrap_or(255)
                             .clamp(0, 255) as u8;
-                        (None, commands(rt, &a, seed)?, opacity)
+                        let effects = commands(rt, &a)?;
+                        // mEffectSeed advances once per endEffect for the
+                        // adaptor's lifetime.
+                        let seed = match rt.object_member(h, "__effectSeed") {
+                            V::Real(v) => v as f32,
+                            _ => 0.,
+                        } + 1.;
+                        rt.set_object_member(h, "__effectSeed", V::Real(f64::from(seed)));
+                        (None, effects, opacity, seed)
                     };
                     Command::Composite {
                         mask,
                         effects,
+                        seed,
                         opacity,
                         blend,
                         clip,

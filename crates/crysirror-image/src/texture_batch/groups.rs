@@ -2,7 +2,7 @@
 //! Ordered offscreen composites. All sources remain immutable until the
 //! complete batch has passed the cancellation fence.
 use super::*;
-use crate::{ImageSurface, effects::ImageEffect, psd::BlendMode};
+use super::gl_effect::{self, Stage};
 
 pub struct Mask {
     pub size: [u32; 2],
@@ -19,36 +19,24 @@ impl Mask {
         );
         Ok(())
     }
-    pub(super) fn alpha(&self, x: i32, y: i32) -> u8 {
+    /// Bilinear mask alpha in 0..=1 at a fragment centre. `inclusive`
+    /// accepts the far edge like the mask-composite shader; the stencil quad
+    /// covers a half-open rectangle.
+    pub(super) fn alpha(&self, x: i32, y: i32, inclusive: bool) -> f32 {
         let [w, h] = self.size;
         let (u, v) = (x as f32 - self.origin[0], y as f32 - self.origin[1]);
-        if u < -0.5 || v < -0.5 || u >= w as f32 - 0.5 || v >= h as f32 - 0.5 {
-            return 0;
+        let (fw, fh) = (w as f32 - 0.5, h as f32 - 0.5);
+        let inside = |t: f32, e: f32| t >= -0.5 && if inclusive { t <= e } else { t < e };
+        if !inside(u, fw) || !inside(v, fh) {
+            return 0.;
         }
         let sample = |i: i32, j: i32| {
             let x = i.clamp(0, w as i32 - 1) as usize;
             let y = j.clamp(0, h as i32 - 1) as usize;
             [self.source[4 * (y * w as usize + x) + 3] as f32; 4]
         };
-        bilinear_at(u, v, sample)[3].round() as u8
+        bilinear_at(u, v, sample)[3] / 255.
     }
-}
-
-pub enum Filter {
-    Image(Box<ImageEffect>),
-    Lookup(Box<[u8; 256]>),
-    Tint {
-        rgb: [u8; 3],
-        opacity: u8,
-        mode: BlendMode,
-        operation: Tint,
-    },
-}
-pub enum Tint {
-    Mix,
-    Replace,
-    AddAlpha,
-    ScaleSource,
 }
 
 pub enum Command {
@@ -56,71 +44,27 @@ pub enum Command {
     /// Resolve an immutable mesh against the current group's premultiplied
     /// target at this point in the command stream.
     Backdrop(Box<dyn Fn([u32; 2], &[u8], &dyn Fn() -> Result<()>) -> Result<Draw> + Send + Sync>),
+    /// Write the mask's alpha test into the current target's stencil and
+    /// enable the test, or disable it with `None`.
     Stencil(Option<(Mask, u8)>),
+    /// Redirect drawing to a cleared offscreen target with its own stencil.
     Begin,
+    /// Filter the innermost offscreen target as stored, then draw it into
+    /// its parent without the stencil test.
     Composite {
         mask: Option<Mask>,
-        effects: Vec<Filter>,
+        effects: Vec<Stage>,
+        /// Noise seed of this composite.
+        seed: f32,
         opacity: u8,
         blend: Blend,
         clip: Option<[i32; 4]>,
     },
 }
 
-impl Filter {
-    fn apply(&self, mut img: ImageSurface, check: &dyn Fn() -> Result<()>) -> Result<ImageSurface> {
-        if let Self::Image(op) = self {
-            let next = img.apply_effect_cancellable(op, check)?;
-            ensure!(
-                (next.width, next.height) == (img.width, img.height),
-                "capture dimensions changed"
-            );
-            return Ok(next);
-        }
-        for row in img.rgba.chunks_exact_mut(img.width as usize * 4) {
-            check()?;
-            for p in row.chunks_exact_mut(4) {
-                match self {
-                    Self::Lookup(table) => {
-                        for c in &mut p[..3] {
-                            *c = table[*c as usize];
-                        }
-                    }
-                    Self::Tint {
-                        rgb,
-                        opacity,
-                        mode,
-                        operation,
-                    } => {
-                        let a = u32::from(*opacity);
-                        let scale = |x: u8| ((u32::from(x) * a + 127) / 255) as u8;
-                        let d = [p[0], p[1], p[2]];
-                        let result = match operation {
-                            Tint::Replace => rgb.map(scale),
-                            Tint::AddAlpha => {
-                                std::array::from_fn(|i| (d[i] - scale(d[i])).saturating_add(rgb[i]))
-                            }
-                            Tint::ScaleSource => {
-                                crate::layer_blend::color(*mode, d, rgb.map(scale))
-                            }
-                            Tint::Mix => {
-                                let src = crate::layer_blend::color(*mode, d, *rgb);
-                                std::array::from_fn(|i| {
-                                    ((u32::from(d[i]) * (255 - a) + u32::from(src[i]) * a + 127)
-                                        / 255) as u8
-                                })
-                            }
-                        };
-                        p[..3].copy_from_slice(&result);
-                    }
-                    Self::Image(_) => unreachable!(),
-                }
-            }
-        }
-        Ok(img)
-    }
-}
-
+/// Replay `commands` like the GLES adaptor: every target is RGBA8 as
+/// stored by the blend unit, groups left open at the end are discarded and
+/// the stencil test applies to layer draws only.
 pub fn render_commands(
     size: [u32; 2],
     clear: [u8; 4],
@@ -134,10 +78,13 @@ pub fn render_commands(
         w > 0 && h > 0 && len <= 64 << 20 && commands.len() <= 2048,
         "texture command budget"
     );
+    let pixels = len / 4;
     let mut remaining = 128u64 << 20;
-    let mut stack = Vec::new();
-    let mut out = clear.repeat(len / 4);
-    let mut stencil = None;
+    // Parent targets with their stencil planes; `None` is a cleared plane.
+    let mut stack: Vec<(Vec<u8>, Option<Vec<u8>>)> = Vec::new();
+    let mut out = clear.repeat(pixels);
+    let mut plane: Option<Vec<u8>> = None;
+    let mut testing = false;
     for command in commands {
         check()?;
         let composite;
@@ -147,11 +94,27 @@ pub fn render_commands(
                 composite = resolve(size, &out, check)?;
                 &composite
             }
-            Command::Stencil(mask) => {
-                if let Some((m, _)) = mask {
-                    m.validate()?;
+            Command::Stencil(None) => {
+                testing = false;
+                continue;
+            }
+            Command::Stencil(Some((m, threshold))) => {
+                m.validate()?;
+                remaining = remaining
+                    .checked_sub(pixels as u64)
+                    .context("stencil pixel limit")?;
+                let limit = f32::from(*threshold.max(&1)) / 255.;
+                let mut bits = vec![0u8; pixels];
+                for y in 0..h as i32 {
+                    check()?;
+                    for x in 0..w as i32 {
+                        if m.alpha(x, y, false) >= limit {
+                            bits[(y as usize) * w as usize + x as usize] = 1;
+                        }
+                    }
                 }
-                stencil = mask.as_ref();
+                plane = Some(bits);
+                testing = true;
                 continue;
             }
             Command::Begin => {
@@ -159,58 +122,58 @@ pub fn render_commands(
                     stack.len() < 16 && (stack.len() + 2) * len <= 128 << 20,
                     "offscreen stack limit"
                 );
-                stack.push((out, stencil.take()));
-                out = vec![0; len];
+                stack.push((std::mem::replace(&mut out, vec![0; len]), plane.take()));
                 continue;
             }
             Command::Composite {
                 mask,
                 effects,
+                seed,
                 opacity,
                 blend,
                 clip,
             } => {
-                ensure!(effects.len() <= 64, "capture filter limit");
-                remaining = remaining
-                    .checked_sub((effects.len() + 1) as u64 * (len / 4) as u64)
-                    .context("filter pixel limit")?;
-                let (parent, old) = stack.pop().context("missing offscreen group")?;
-                straight_pixels(&mut out, w, check)?;
-                let mut img = ImageSurface {
-                    width: w,
-                    height: h,
-                    rgba: out,
+                let Some((parent, old)) = stack.pop() else {
+                    // endEffect and endMaskClip ignore an empty capture stack.
+                    continue;
                 };
-                for effect in effects {
-                    img = effect.apply(img, check)?;
-                }
+                let mut img = std::mem::replace(&mut out, parent);
+                plane = old;
+                gl_effect::apply(effects, size, &mut img, *seed, &mut remaining, check)?;
                 if let Some(m) = mask {
                     m.validate()?;
-                    for (y, row) in img.rgba.chunks_exact_mut(w as usize * 4).enumerate() {
-                        check()?;
-                        for (x, p) in row.chunks_exact_mut(4).enumerate() {
-                            p[3] = ((u32::from(p[3]) * u32::from(m.alpha(x as i32, y as i32))
-                                + 127)
-                                / 255) as u8;
+                }
+                remaining = remaining
+                    .checked_sub(pixels as u64)
+                    .context("composite pixel limit")?;
+                let [l, t, cw, ch] = clip.unwrap_or([0, 0, w as i32, h as i32]);
+                let x0 = l.max(0);
+                let y0 = t.max(0);
+                let x1 = l.saturating_add(cw.max(0)).min(w as i32);
+                let y1 = t.saturating_add(ch.max(0)).min(h as i32);
+                let a = f32::from(*opacity) / 255.;
+                for y in y0..y1.max(y0) {
+                    check()?;
+                    for x in x0..x1.max(x0) {
+                        let at = (y as usize * w as usize + x as usize) * 4;
+                        let mut s: [f32; 4] = std::array::from_fn(|c| f32::from(img[at + c]));
+                        if let Some(m) = mask {
+                            s[3] *= m.alpha(x, y, true);
                         }
+                        s[3] *= a;
+                        super::apply(&mut out[at..at + 4], s, *blend);
                     }
                 }
-                out = parent;
-                stencil = old;
-                composite = Draw {
-                    size,
-                    source: img.rgba.into(),
-                    matrix: [1., 0., 0., 1., 0., 0.],
-                    opacity: *opacity,
-                    blend: *blend,
-                    clip: *clip,
-                };
-                &composite
+                continue;
             }
         };
-        render_one(size, &mut out, draw, stencil, &mut remaining, check)?;
+        // A cleared plane fails every fragment.
+        let gate = testing.then(|| plane.as_deref().unwrap_or(&[]));
+        render_one(size, &mut out, draw, gate, &mut remaining, check)?;
     }
-    ensure!(stack.is_empty(), "unclosed offscreen group");
+    if let Some((root, _)) = stack.into_iter().next() {
+        out = root;
+    }
     if straight {
         straight_pixels(&mut out, w, check)?;
     }

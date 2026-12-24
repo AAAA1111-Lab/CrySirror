@@ -100,7 +100,8 @@ fn blend(n: i64) -> Result<Blend> {
         7 => Blend::Min,
         8 => Blend::Max,
         9 => Blend::Screen,
-        _ => return Err(err("invalid blend mode")),
+        // ApplyBlendMode treats every other value as bmAlpha.
+        _ => Blend::Alpha,
     })
 }
 fn draw(rt: &mut Rt, h: H, a: &[V], copy: bool) -> Result<V> {
@@ -189,9 +190,7 @@ fn capture(rt: &mut Rt, t: Option<H>, a: Vec<V>) -> Result<V> {
         .take()
         .ok_or_else(|| err("capture cancelled"))?;
     result?;
-    if !batch.stack.is_empty() {
-        return Err(err("unclosed capture group"));
-    }
+    // unwindEffects discards groups left open by the callback.
     if !rt.object_valid(owner) || !rt.object_valid(target) {
         return Err(err("capture object invalidated"));
     }

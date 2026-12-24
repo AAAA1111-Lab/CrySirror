@@ -27,8 +27,10 @@ JS debugger, Squirrel VM snapshots and live TJS callbacks, XML DOM mutation and 
 Steam and DMM online services, non-client window hooks, arbitrary dialog templates,
 system menu bitmaps and growth of the PE resource section.
 
-Wamsoft graphics plug-ins use offscreen captures. `krkrgles` lacks native GL
-access. Noise, blur and translucent effect groups may differ from GPU output. `krkrlive2d` lacks proprietary driver packages. `krkrlivliv` uses simplified poses without keyform files, full-body
+Wamsoft graphics plug-ins use offscreen captures. `krkrgles` evaluates its
+GL blend, effect, mask and stencil passes on the CPU with the plug-in's shader
+arithmetic; it exposes no GL entry points (`GLGetProcAddress`), and a capture
+callback cannot read a Layer whose image is still being prepared. `krkrlive2d` lacks proprietary driver packages. `krkrlivliv` uses simplified poses without keyform files, full-body
 rigs or spring chains. `krkreffekseer` lacks custom materials, distortion,
 lighting, scene depth sampling and sound. `krkrthreepp` has primitive meshes
 and direct lighting without VRM, skinning or environment maps.
