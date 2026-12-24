@@ -389,6 +389,69 @@ impl TextSystem {
         out.advance = pen_x;
         Ok(out)
     }
+    /// One glyph outline in pixels (y down, pen origin on the baseline) at
+    /// the given variation coordinates, read through skrifa.
+    pub fn glyph_outline(
+        &self,
+        alias: &str,
+        size: f32,
+        glyph_id: u32,
+        variations: &[([u8; 4], f32)],
+    ) -> Result<Vec<crysirror_core::vector_scene::PathCommand>> {
+        use crysirror_core::vector_scene::PathCommand as C;
+        use skrifa::{
+            MetadataProvider,
+            instance::Size,
+            outline::{DrawSettings, pen::PathElement},
+        };
+        ensure!(size.is_finite() && (0.5..=2048.0).contains(&size), "glyph outline size");
+        ensure!(self.precomputed_face(alias)?.is_none(), "bitmap font has no outlines");
+        let (bytes, index) = self.font_source(alias)?;
+        let font = skrifa::FontRef::from_index(&bytes, index).context("outline face")?;
+        let location = font.axes().location(
+            variations.iter().map(|(t, v)| (skrifa::Tag::new(t), *v)),
+        );
+        let Some(glyph) = font.outline_glyphs().get(skrifa::GlyphId::new(glyph_id)) else {
+            return Ok(Vec::new());
+        };
+        let mut path: Vec<PathElement> = Vec::new();
+        glyph
+            .draw(DrawSettings::unhinted(Size::new(size), &location), &mut path)
+            .map_err(|e| anyhow::anyhow!("glyph outline: {e:?}"))?;
+        ensure!(path.len() <= 65_536, "glyph outline command budget");
+        let mut out = Vec::with_capacity(path.len() + 1);
+        let mut open = false;
+        for element in path {
+            match element {
+                PathElement::MoveTo { x, y } => {
+                    if open {
+                        out.push(C::Close);
+                    }
+                    out.push(C::Move { to: [x, -y] });
+                    open = true;
+                }
+                PathElement::LineTo { x, y } => out.push(C::Line { to: [x, -y] }),
+                PathElement::QuadTo { cx0, cy0, x, y } => {
+                    out.push(C::Quad { control: [cx0, -cy0], to: [x, -y] })
+                }
+                PathElement::CurveTo { cx0, cy0, cx1, cy1, x, y } => out.push(C::Cubic {
+                    control1: [cx0, -cy0],
+                    control2: [cx1, -cy1],
+                    to: [x, -y],
+                }),
+                PathElement::Close => {
+                    if open {
+                        out.push(C::Close);
+                    }
+                    open = false;
+                }
+            }
+        }
+        if open {
+            out.push(C::Close);
+        }
+        Ok(out)
+    }
     /// `fvar` axes and named instances, with names from the `name` table.
     pub fn variations(&self, alias: &str) -> Result<crysirror_core::service::FontVariations> {
         use rustybuzz::ttf_parser::{self, Tag};

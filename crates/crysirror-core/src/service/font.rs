@@ -272,6 +272,18 @@ pub trait FontLibrary: Send + Sync {
     fn outline_text(&self, _request: &ShapeRequest) -> Result<OutlineText> {
         Err(crate::Error::Unsupported("scoped glyph outlines"))
     }
+    /// Outline of one glyph in pixels at `size` pixels per em: the origin is
+    /// the pen position on the baseline and y grows downwards. `variations`
+    /// are user-unit axis coordinates. Contours are closed.
+    fn glyph_outline(
+        &self,
+        _alias: &str,
+        _size: f32,
+        _glyph_id: u32,
+        _variations: &[([u8; 4], f32)],
+    ) -> Result<alloc::vec::Vec<crate::vector_scene::PathCommand>> {
+        Err(crate::Error::Unsupported("scoped glyph outline"))
+    }
     /// Variable-font axes and named instances of an authorized face.
     fn variations(&self, _alias: &str) -> Result<FontVariations> {
         Err(crate::Error::Unsupported("scoped font variation metadata"))

@@ -452,6 +452,9 @@ impl FontLibrary for ClientFonts {
     fn shape(&self, request: &crysirror_core::service::ShapeRequest) -> crysirror_core::Result<Vec<crysirror_core::service::ShapedGlyph>> {
         self.text.shape(request).map_err(err)
     }
+    fn glyph_outline(&self, alias: &str, size: f32, glyph_id: u32, variations: &[([u8; 4], f32)]) -> crysirror_core::Result<Vec<crysirror_core::vector_scene::PathCommand>> {
+        self.text.glyph_outline(alias, size, glyph_id, variations).map_err(err)
+    }
     fn variations(&self, alias: &str) -> crysirror_core::Result<crysirror_core::service::FontVariations> {
         self.text.variations(alias).map_err(err)
     }
