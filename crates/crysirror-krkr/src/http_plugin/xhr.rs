@@ -13,20 +13,23 @@ pub(crate) fn install(rt: &mut Rt) {
             .filter(|x| *x != rt.global_handle())
             .unwrap_or_else(|| rt.alloc_ordinary_object());
         rt.add_object_class_info(h, "XMLHttpRequest");
-        members(rt, h);
-        rt.host_mut().http.requests.insert(
-            h.0,
-            Request {
-                xhr_async: Some(true),
-                ..Default::default()
-            },
-        );
+        attach(rt, h, false);
         Ok(Variant::Object(h))
     });
     rt.add_object_class_info(class, "XMLHttpRequest");
     rt.set_global_member("XMLHttpRequest", Variant::Object(class));
 }
 
+pub(crate) fn attach(rt: &mut Rt, h: ObjectHandle, ole: bool) {
+    members(rt, h, ole);
+    rt.host_mut().http.requests.insert(
+        h.0,
+        Request {
+            xhr_async: Some(true),
+            ..Default::default()
+        },
+    );
+}
 fn invalid() -> TjsError {
     TjsError::runtime("INVALID_STATE_ERR")
 }
@@ -37,7 +40,7 @@ fn string(v: &Variant) -> Result<String> {
         Err(TjsError::runtime("invalid parameter type"))
     }
 }
-fn members(rt: &mut Rt, h: ObjectHandle) {
+fn members(rt: &mut Rt, h: ObjectHandle, ole: bool) {
     rt.register_object_native_with_arg_count(
         h,
         "open",
@@ -107,11 +110,14 @@ fn members(rt: &mut Rt, h: ObjectHandle) {
             Ok(Variant::Void)
         },
     );
-    rt.register_object_native(h, "send", |rt: &mut Rt, t, mut a: Vec<Variant>| {
+    rt.register_object_native(h, "send", move |rt: &mut Rt, t, mut a: Vec<Variant>| {
         let h = instance(rt, t, "XMLHttpRequest.send")?;
         let r = request(rt, h);
         if !r.sync_waiting && r.ready_state != OPEN {
             return Err(invalid());
+        }
+        if ole && let Some(Variant::String(text)) = a.first() {
+            a[0] = Variant::Octet(text.as_bytes().to_vec());
         }
         if !matches!(a.first(), None | Some(Variant::Void | Variant::Octet(_))) {
             return Err(TjsError::runtime("expected octet data"));
@@ -169,7 +175,11 @@ fn members(rt: &mut Rt, h: ObjectHandle) {
             .push_log(format!("XMLHttpRequest headers: {names}"));
         Ok(Variant::Void)
     });
-    for name in ["readyState", "status", "statusText", "responseText"] {
+    let mut properties = vec!["readyState", "status", "statusText", "responseText"];
+    if ole {
+        properties.push("responseBody");
+    }
+    for name in properties {
         rt.register_object_native_property(
             h,
             name,
@@ -183,6 +193,7 @@ fn members(rt: &mut Rt, h: ObjectHandle) {
                     "readyState" => Variant::Integer(r.ready_state),
                     "status" => Variant::Integer(r.status),
                     "statusText" => Variant::String(r.status_text.clone()),
+                    "responseText" if ole => Variant::String(super::decode(&r.output, &r.encoding)),
                     _ => Variant::Octet(r.output.clone()),
                 })
             },

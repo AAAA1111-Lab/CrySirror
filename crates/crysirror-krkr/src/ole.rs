@@ -1,0 +1,425 @@
+// SPDX-License-Identifier: MPL-2.0
+//! WIN32OLE dispatch (krkr2 dec49af9, win32ole/main.cpp) and the class
+//! factories described in krkr2_extra_plugin a2b1f666 oleclass/manual.tjs.
+//! No registry, native automation objects, process launch or arbitrary paths.
+use crate::natives::{Rt, this_of};
+use crysirror_tjs2::{
+    Result, TjsError,
+    runtime::{ObjectHandle as H, Variant as V},
+};
+
+#[derive(Clone, Copy)]
+enum Kind {
+    Dictionary,
+    Stream,
+    Http,
+}
+fn kind(name: &str) -> Option<Kind> {
+    Some(match name.to_ascii_lowercase().as_str() {
+        "scripting.dictionary" | "{ee09b103-97e0-11cf-978f-00a02463e06f}" => Kind::Dictionary,
+        "adodb.stream" | "{00000566-0000-0010-8000-00aa006d2ea4}" => Kind::Stream,
+        "microsoft.xmlhttp" | "msxml2.xmlhttp" | "msxml2.xmlhttp.3.0" | "msxml2.xmlhttp.6.0" => {
+            Kind::Http
+        }
+        _ => return None,
+    })
+}
+fn error(s: &str) -> TjsError {
+    TjsError::runtime(format!("WIN32OLE: {s}"))
+}
+fn arg(a: &[V], n: usize) -> Result<&V> {
+    a.get(n).ok_or_else(TjsError::bad_param_count)
+}
+pub(crate) fn install(rt: &mut Rt) -> Result<()> {
+    crate::offline_plugins::install_win32ole(rt);
+    let scripts = rt
+        .global_member("Scripts")
+        .object_handle()
+        .ok_or_else(|| error("Scripts unavailable"))?;
+    for (name, base) in [
+        ("createOleClass", "WIN32OLE"),
+        ("createActiveXClass", "ActiveX"),
+    ] {
+        rt.register_object_native(scripts, name, move |rt: &mut Rt, _, a: Vec<V>| {
+            let prog = arg(&a, 0)?.to_tjs_string()?;
+            if base == "WIN32OLE" && kind(&prog).is_none() {
+                return Err(error("unregistered ProgID"));
+            }
+            let ctor = rt.alloc_native_constructor(move |rt: &mut Rt, _, mut args: Vec<V>| {
+                args.insert(0, V::String(prog.clone()));
+                rt.construct(rt.global_member(base), args)
+            });
+            Ok(V::Object(ctor))
+        });
+    }
+    Ok(())
+}
+pub(crate) fn bind(rt: &mut Rt, h: H, prog: &str) -> Result<bool> {
+    let Some(k) = kind(prog) else {
+        return Ok(false);
+    };
+    let (methods, props): (&[&'static str], &[&'static str]) = match k {
+        Kind::Dictionary => {
+            let entries = rt.alloc_array_object(vec![]);
+            rt.set_object_member(h, "__ole_entries", V::Object(entries));
+            rt.set_object_member(h, "__ole_compare", V::Integer(0));
+            (
+                &[
+                    "Add",
+                    "Item",
+                    "Exists",
+                    "Remove",
+                    "RemoveAll",
+                    "Keys",
+                    "Items",
+                ],
+                &["CompareMode", "Count"],
+            )
+        }
+        Kind::Stream => {
+            if rt.host().ole_streams.len() >= 128 {
+                return Err(error("stream limit"));
+            }
+            rt.host_mut().ole_streams.insert(
+                h.0,
+                Stream {
+                    data: vec![],
+                    pos: 0,
+                    open: false,
+                    ty: 2,
+                    charset: "Unicode".into(),
+                },
+            );
+            (
+                &[
+                    "Open",
+                    "Close",
+                    "Read",
+                    "Write",
+                    "ReadText",
+                    "WriteText",
+                    "SetEOS",
+                    "LoadFromFile",
+                    "SaveToFile",
+                ],
+                &["Type", "Position", "State", "EOS", "Size", "Charset"],
+            )
+        }
+        Kind::Http => {
+            crate::http_plugin::xhr::attach(rt, h, true);
+            (
+                &[
+                    "open",
+                    "send",
+                    "abort",
+                    "setRequestHeader",
+                    "getResponseHeader",
+                    "executeCallback",
+                ],
+                &[
+                    "readyState",
+                    "status",
+                    "statusText",
+                    "responseText",
+                    "responseBody",
+                ],
+            )
+        }
+    };
+    if !matches!(k, Kind::Http) {
+        for &name in methods {
+            rt.register_object_native(h, name, move |rt: &mut Rt, t, a: Vec<V>| {
+                let h = this_of(rt, t, name)?;
+                dispatch(rt, h, k, name, false, &a)
+            });
+        }
+        for &name in props {
+            rt.register_object_native_property(
+                h,
+                name,
+                move |rt, t| {
+                    let h = this_of(rt, t, name)?;
+                    dispatch(rt, h, k, name, false, &[])
+                },
+                move |rt, t, v| {
+                    let h = this_of(rt, t, name)?;
+                    dispatch(rt, h, k, name, true, &[v]).map(drop)
+                },
+            );
+        }
+    }
+    for op in ["invoke", "get", "set"] {
+        rt.register_object_native(h, op, move |rt: &mut Rt, t, mut a: Vec<V>| {
+            let h = this_of(rt, t, op)?;
+            let name = arg(&a, 0)?.to_tjs_string()?;
+            a.remove(0);
+            if matches!(k, Kind::Http) {
+                if op != "set" {
+                    if let Some(&p) = props.iter().find(|p| p.eq_ignore_ascii_case(&name)) {
+                        return rt.resolve_object_member(h, p);
+                    }
+                    if let Some(&m) = methods.iter().find(|m| m.eq_ignore_ascii_case(&name)) {
+                        return rt.call_object_method(h, m, a);
+                    }
+                }
+                return Err(error("unknown XMLHTTP member"));
+            }
+            dispatch(rt, h, k, &name, op == "set", &a)
+        });
+    }
+    Ok(true)
+}
+fn dispatch(rt: &mut Rt, h: H, k: Kind, name: &str, set: bool, a: &[V]) -> Result<V> {
+    let n = name.to_ascii_lowercase();
+    if matches!(k, Kind::Stream) {
+        return stream(rt, h, &n, set, a);
+    }
+    // TJS owns the array so object/closure values participate in normal GC,
+    // including dictionaries that reference themselves.
+    let array = rt
+        .object_member(h, "__ole_entries")
+        .object_handle()
+        .ok_or_else(|| error("invalid dictionary"))?;
+    let mode = rt.object_member(h, "__ole_compare").to_integer()?;
+    let pairs = rt
+        .array_elements(array)
+        .ok_or_else(|| error("invalid entries"))?;
+    if !pairs.len().is_multiple_of(2) {
+        return Err(error("invalid entries"));
+    }
+    let find = |key: &V| {
+        pairs
+            .chunks_exact(2)
+            .position(|p| match (&p[0], key) {
+                (V::String(a), V::String(b)) if mode == 1 => a.to_lowercase() == b.to_lowercase(),
+                (a, b) => a.discern_eq(b),
+            })
+            .map(|i| 2 * i)
+    };
+    match (n.as_str(), set) {
+        ("count", false) => return Ok(V::Integer((pairs.len() / 2) as i64)),
+        ("comparemode", false) => return Ok(V::Integer(mode)),
+        ("comparemode", true) => {
+            let v = arg(a, 0)?.to_integer()?;
+            if !pairs.is_empty() || !(0..=1).contains(&v) {
+                return Err(error("invalid CompareMode"));
+            }
+            rt.set_object_member(h, "__ole_compare", V::Integer(v));
+        }
+        ("keys" | "items", false) => {
+            let values = pairs
+                .iter()
+                .skip(usize::from(n == "items"))
+                .step_by(2)
+                .cloned()
+                .collect();
+            return Ok(V::Object(rt.alloc_array_object(values)));
+        }
+        ("removeall", false) => {
+            rt.array_clear(array);
+        }
+        ("exists", false) => return Ok(V::Integer(find(arg(a, 0)?).is_some().into())),
+        ("item", _) | ("add" | "remove", false) | ("key", true) => {
+            let key = arg(a, 0)?;
+            let idx = find(key);
+            if n == "item"
+                && !set
+                && a.len() == 1
+                && let Some(i) = idx
+            {
+                return Ok(pairs[i + 1].clone());
+            }
+            if n == "add" && idx.is_some() {
+                return Err(error("duplicate key"));
+            }
+            let value = if n == "remove" || (n == "item" && !set && a.len() == 1) {
+                V::Void
+            } else {
+                arg(a, 1)?.clone()
+            };
+            if let Some(i) = idx {
+                if n == "key" && find(&value).is_some_and(|j| j != i) {
+                    return Err(error("duplicate key"));
+                }
+                let mut changed = pairs.to_vec();
+                match n.as_str() {
+                    "remove" => {
+                        changed.drain(i..i + 2);
+                    }
+                    "key" => changed[i] = value,
+                    _ => changed[i + 1] = value,
+                }
+                rt.array_clear(array);
+                for v in changed {
+                    rt.array_push(array, v);
+                }
+            } else {
+                if matches!(n.as_str(), "remove" | "key") {
+                    return Err(error("missing key"));
+                }
+                if pairs.len() >= 131072 {
+                    return Err(error("dictionary limit"));
+                }
+                rt.array_push(array, key.clone());
+                rt.array_push(array, value);
+            }
+        }
+        _ => return Err(error("unknown or read-only Dictionary member")),
+    }
+    Ok(V::Void)
+}
+pub(crate) struct Stream {
+    data: Vec<u8>,
+    pos: usize,
+    open: bool,
+    ty: i64,
+    charset: String,
+}
+const LIMIT: usize = 32 << 20;
+fn encoding(s: &str) -> Result<&'static encoding_rs::Encoding> {
+    if s.eq_ignore_ascii_case("unicode") {
+        return Ok(encoding_rs::UTF_16LE);
+    }
+    encoding_rs::Encoding::for_label(s.as_bytes()).ok_or_else(|| error("unknown charset"))
+}
+fn stream(rt: &mut Rt, h: H, n: &str, set: bool, a: &[V]) -> Result<V> {
+    let s = rt
+        .host_mut()
+        .ole_streams
+        .get_mut(&h.0)
+        .ok_or_else(|| error("invalid stream"))?;
+    match (n, set) {
+        ("state", false) => return Ok(V::Integer(s.open.into())),
+        ("type", false) => return Ok(V::Integer(s.ty)),
+        ("type", true) if s.pos == 0 => {
+            let v = arg(a, 0)?.to_integer()?;
+            if !matches!(v, 1 | 2) {
+                return Err(error("invalid type"));
+            }
+            s.ty = v;
+        }
+        ("charset", false) => return Ok(V::String(s.charset.clone())),
+        ("charset", true) if s.pos == 0 => {
+            let v = arg(a, 0)?.to_tjs_string()?;
+            encoding(&v)?;
+            s.charset = v;
+        }
+        ("open", false) if !s.open && a.is_empty() => s.open = true,
+        _ if !s.open => return Err(error("closed stream")),
+        ("close", false) => {
+            s.open = false;
+            s.pos = 0;
+            s.data = vec![];
+        }
+        ("position", false) => return Ok(V::Integer(s.pos as i64)),
+        ("position", true) => {
+            let p = arg(a, 0)?.to_integer()?;
+            if !(0..=LIMIT as i64).contains(&p) {
+                return Err(error("invalid position"));
+            }
+            s.pos = p as usize;
+            if s.pos > s.data.len() {
+                s.data.resize(s.pos, 0)
+            }
+        }
+        ("size", false) => return Ok(V::Integer(s.data.len() as i64)),
+        ("eos", false) => return Ok(V::Integer((s.pos == s.data.len()).into())),
+        ("seteos", false) => s.data.truncate(s.pos),
+        ("loadfromfile", false) => {
+            let path = arg(a, 0)?.to_tjs_string()?;
+            let data = rt.read_storage_binary(&path, "")?;
+            if data.len() > LIMIT {
+                return Err(error("stream limit"));
+            }
+            let s = rt
+                .host_mut()
+                .ole_streams
+                .get_mut(&h.0)
+                .ok_or_else(|| error("invalid stream"))?;
+            s.data = data;
+            s.pos = 0;
+        }
+        ("savetofile", false) => {
+            let path = arg(a, 0)?.to_tjs_string()?;
+            let mode = a.get(1).map(V::to_integer).transpose()?.unwrap_or(1);
+            let bytes = s.data.clone();
+            let storage = rt.host().storage()?;
+            if !matches!(mode, 1 | 2)
+                || (mode == 1 && (storage.save_exists(&path) || storage.resolve(&path).is_some()))
+            {
+                return Err(error("cannot create file"));
+            }
+            crate::binary_stream::commit(rt, &path, &bytes)?;
+            if let Some(s) = rt.host_mut().ole_streams.get_mut(&h.0) {
+                s.pos = 0;
+            }
+        }
+        ("read", false) if s.ty == 1 => {
+            let count = a.first().map(V::to_integer).transpose()?.unwrap_or(-1);
+            if count < -1 {
+                return Err(error("invalid count"));
+            }
+            let start = s.pos;
+            s.pos = if count < 0 {
+                s.data.len()
+            } else {
+                start.saturating_add(count as usize).min(s.data.len())
+            };
+            return Ok(V::Octet(s.data[start..s.pos].to_vec()));
+        }
+        ("readtext", false) if s.ty == 2 => {
+            if a.first().map(V::to_integer).transpose()?.unwrap_or(-1) != -1 {
+                return Err(error("only adReadAll supported"));
+            }
+            let text = encoding(&s.charset)?
+                .decode(&s.data[s.pos..])
+                .0
+                .into_owned();
+            s.pos = s.data.len();
+            return Ok(V::String(text));
+        }
+        ("write" | "writetext", false) => {
+            let data = match (n, s.ty, arg(a, 0)?) {
+                ("write", 1, V::Octet(bytes)) => bytes.clone(),
+                ("writetext", 2, V::String(text)) => {
+                    let mut text = text.clone();
+                    match a.get(1).map(V::to_integer).transpose()?.unwrap_or(0) {
+                        1 => text.push_str("\r\n"),
+                        0 => (),
+                        _ => return Err(error("invalid write mode")),
+                    }
+                    let enc = encoding(&s.charset)?;
+                    let mut data = vec![];
+                    if enc == encoding_rs::UTF_16LE || enc == encoding_rs::UTF_16BE {
+                        let le = enc == encoding_rs::UTF_16LE;
+                        if s.pos == 0 {
+                            data.extend(if le { [255, 254] } else { [254, 255] })
+                        }
+                        data.extend(
+                            text.encode_utf16()
+                                .flat_map(|u| if le { u.to_le_bytes() } else { u.to_be_bytes() }),
+                        );
+                    } else {
+                        if s.pos == 0 && enc == encoding_rs::UTF_8 {
+                            data.extend([239, 187, 191]);
+                        }
+                        data.extend_from_slice(&enc.encode(&text).0);
+                    }
+                    data
+                }
+                _ => return Err(error("stream type mismatch")),
+            };
+            let end = s.pos.saturating_add(data.len());
+            if end > LIMIT {
+                return Err(error("stream limit"));
+            }
+            if s.data.len() < end {
+                s.data.resize(end, 0);
+            }
+            s.data[s.pos..end].copy_from_slice(&data);
+            s.pos = end;
+        }
+        _ => return Err(error("invalid Stream operation")),
+    }
+    Ok(V::Void)
+}

@@ -196,7 +196,7 @@ mod tests {
     }
 }
 
-/// win32ole.dll `WIN32OLE` / `ActiveX` (krkr2 trunk `win32ole/main.cpp`). There is no COM: every object behaves
+/// win32ole.dll `WIN32OLE` / `ActiveX` (krkr2 trunk `win32ole/main.cpp`). Unmapped ProgIDs behave
 /// as on a Windows installation where the ProgID/CLSID cannot be created —
 /// construction succeeds and logs, `invoke`/`set`/`get` fail with
 /// `Unknown failure : FFFFFFFF`, `missing` declines (ordinary member
@@ -229,6 +229,7 @@ pub(crate) fn install_win32ole(rt: &mut Rt) {
                     rt.set_object_member(h, &format!("__ole_{field}"), Variant::Integer(value));
                 }
             }
+            if !activex && crate::ole::bind(rt, h, &name)? { return Ok(Variant::Object(h)); }
             let step = if activex {
                 "CreateControl failed"
             } else if name.starts_with('{') {

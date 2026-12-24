@@ -971,3 +971,38 @@ fn flash_player_draws_authored_swf_and_releases_the_session() {
         Debug.message("flash-ok");
     "#.to_vec()),("test.swf",swf)],json!({}),"flash-ok");
 }
+
+#[test]
+fn portable_ole_dispatch_handles_objects_streams_and_unknown_ids() {
+    run(&[("startup.tjs",br#"
+        Plugins.link("win32ole.dll");
+        var d = new WIN32OLE("Scripting.Dictionary");
+        d.CompareMode=1;
+        d.Add("Key", [42]);
+        if(d.Count!=1 || d.get("ITEM","key")[0]!=42 || !d.Exists("KEY"))throw "lookup";
+        var duplicate=false;
+        try{d.invoke("Add","key",6);}catch(e){duplicate=true;}
+        if(!duplicate)throw "duplicate";
+        d.set("Key","key","next");
+        d.set("Item","NEXT",9);
+        if(d.Keys()[0]!="next" || d.Items()[0]!=9)throw "replace";
+        d.RemoveAll();
+        if(d.Count)throw "clear";
+        Plugins.link("oleclass.dll");
+        var Stream=Scripts.createOleClass("ADODB.Stream");
+        var s=new Stream();
+        s.Charset="utf-8";s.Open();s.WriteText("abc");
+        if(s.Size!=6||!s.EOS)throw "write";
+        s.Position=0;s.Type=1;s.Position=3;
+        if(s.Read()!=<% 61 62 63 %>)throw "read";
+        s.Position=0;s.Type=2;
+        if(s.ReadText()!="abc")throw "charset";
+        s.SaveToFile("savedata/stream.dat",2);s.Close();s.Open();
+        s.LoadFromFile("savedata/stream.dat");
+        if(s.ReadText()!="abc")throw "save";
+        s.Close();
+        var xhr=new WIN32OLE("Msxml2.XMLHTTP.6.0");
+        if(xhr.get("readystate")!=0)throw "xmlhttp";
+        Debug.message("portable-ole-ok");
+    "#.to_vec())],json!({}),"portable-ole-ok");
+}

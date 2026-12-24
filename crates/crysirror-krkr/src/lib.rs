@@ -96,6 +96,7 @@ mod plugin_ports;
 mod surfaces;
 mod system_plugins;
 mod offline_plugins;
+mod ole;
 mod get_sample;
 mod http_plugin;
 mod wrapper_plugins;
