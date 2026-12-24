@@ -207,6 +207,7 @@ pub struct KrkrHost {
     pub(crate) memfile: crate::memfile_plugin::State,
     pub(crate) minizip: crate::minizip_plugin::State,
     pub(crate) sigcheck: crate::sigcheck_plugin::State,
+    pub(crate) layer_save: crate::layer_ex_save::State,
     pub(crate) fps_limit: crate::host_plugins::FpsLimit,
     pub(crate) expat: BTreeMap<usize, crate::expat_plugin::Outcome>,
     pub(crate) exposures: BTreeMap<usize, crysirror_image::exposure::Exposure>,
@@ -375,6 +376,7 @@ impl KrkrHost {
             minizip: Default::default(),
             exposures: Default::default(),
             sigcheck: Default::default(),
+            layer_save: Default::default(),
             fps_limit: Default::default(),
             expat: Default::default(),
             videos: Default::default(),
@@ -1163,6 +1165,7 @@ impl TjsHost for KrkrHost {
         self.line_parser.gc_roots(out);
         self.binary_stream.gc_roots(out);
         self.sigcheck.gc_roots(out);
+        self.layer_save.gc_roots(out);
         self.text_render.gc_roots(out);
         self.psbfile.gc_roots(out);
         self.draws.gc_roots(out);
@@ -1185,6 +1188,7 @@ impl TjsHost for KrkrHost {
         self.minizip.invalidate(handle.0);
         self.exposures.remove(&handle.0);
         self.sigcheck.invalidate(handle.0);
+        self.layer_save.invalidate(handle.0);
         self.expat.remove(&handle.0);
         self.text_render.invalidate(handle.0);
     }

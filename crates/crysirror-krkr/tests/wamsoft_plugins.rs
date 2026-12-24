@@ -438,3 +438,71 @@ fn expat_parser_calls_back_with_expat_granularity() {
     );
     finish(&mut runtime, "expat-complete");
 }
+
+#[test]
+fn layer_ex_save_analyses_writers_and_window_saves() {
+    let (_dir, mut runtime) = fixture(
+        r#"
+        function check(ok, what) { if(!ok) throw new Exception(what); }
+        Plugins.link("layerExSave.dll");
+        var w = new Window(); var base = new Layer(w, null);
+        var l = new Layer(w, base); l.setImageSize(6, 4);
+        l.fillRect(0, 0, 6, 4, 0x00000000); l.fillRect(1, 1, 3, 2, 0xff336699);
+        var r = l.getCropRect();
+        check(r.x == 1 && r.y == 1 && r.w == 3 && r.h == 2, "crop " + r.x + "," + r.y + "," + r.w + "," + r.h);
+        var empty = new Layer(w, base); empty.setImageSize(2, 2); empty.fillRect(0, 0, 2, 2, 0);
+        check(empty.getCropRect() === void, "blank crop");
+        var other = new Layer(w, base); other.assignImages(l); other.fillRect(5, 3, 1, 1, 0xff000000);
+        r = other.getDiffRect(l);
+        check(r.x == 5 && r.y == 3 && r.w == 1 && r.h == 1, "diff rect");
+        check(other.getDiffPixel(l) == 1, "diff count");
+        check(other.getDiffPixel(l, void, 0xff00ff00) == 1, "diff fill count");
+        check(other.getMainPixel(5, 3) == 0x00ff00, "diff fill");
+        check(l.getFingerPrintValue() != other.getFingerPrintValue(), "fingerprint");
+        check((l.getAverageColor(1, 1, 3, 2) & 0xffffffff) == 0x996633ff && l.getAverageColor(1, 1, 3, 2) < 0, "average " + "%08x".sprintf(l.getAverageColor(1, 1, 3, 2)));
+        check(!l.isBlank(0, 0, 6, 4) && empty.isBlank(0, 0, 2, 2), "blank");
+        var v = l.getShrinkVectorOctet(2, 2);
+        check(v.length == 16, "shrink vector");
+        var sum = Math.octetVectorSum(v, v);
+        check(sum[1] == 0 && sum[6] == 0 && sum[0] == sum[2], "vector sum");
+        var o = new Layer(w, base); o.setImageSize(3, 1);
+        o.fillRect(0, 0, 3, 1, 0x00000000); o.fillRect(0, 0, 1, 1, 0xffc86432);
+        o.oozeColor(2);
+        check(o.getMainPixel(2, 0) == 0xc86432 && o.getMaskPixel(2, 0) == 0, "ooze");
+        o.clearAlpha(0, 0x123456);
+        check(o.getMainPixel(1, 0) == 0x123456, "clear alpha");
+        var bad = false; try { o.oozeColor(0); } catch(e) { bad = e.message == "Invalid level count."; }
+        check(bad, "ooze level");
+
+        l.saveLayerImagePng("savedata/crop.png", %[offs_x:3, offs_y:4]);
+        l.saveLayerImageTlg5("savedata/crop.tlg", %[mode:"alpha"]);
+        var p = new Layer(w, base); p.loadImages("savedata/crop.png");
+        check(p.imageWidth == 6 && p.getMainPixel(2, 2) == 0x336699 && p.getMaskPixel(0, 0) == 0, "png reload");
+        var t = new Layer(w, base); t.loadImages("savedata/crop.tlg");
+        check(t.imageWidth == 6 && t.getMainPixel(2, 2) == 0x336699 && t.getMaskPixel(2, 2) == 255, "tlg reload");
+        var oct = l.saveLayerImagePngOctet(0);
+        check(typeof oct == "Octet" && oct.length > 8, "png octet");
+
+        var progress = [], done = [];
+        w.onSaveLayerImageProgress = function(h, p, layer, name) { progress.add(name + ":" + p); };
+        w.onSaveLayerImageDone = function(h, canceled, layer, name) {
+            done.add(name + ":" + canceled + ":" + layer.name);
+            if (done.count == 2) {
+                check(done.find("savedata/async.png:0:saveLayer:savedata/async.png") >= 0, "png done " + done.join(","));
+                check(done.find("savedata/async.tlg:0:saveLayer:savedata/async.tlg") >= 0, "tlg done " + done.join(","));
+                check(progress.find("savedata/async.tlg:100") >= 0, "tlg progress " + progress.join(","));
+                var a = new Layer(w, base); a.loadImages("savedata/async.tlg");
+                check(a.getMainPixel(2, 2) == 0x336699, "async tlg reload");
+                Debug.message("layer-save-complete");
+            }
+        };
+        check(w.startSaveLayerImage(l, "savedata/async.png") == 0, "handler 0");
+        check(w.startSaveLayerImage(l, "savedata/async.tlg", %[k:"v"]) == 1, "handler 1");
+        w.stopSaveLayerImage(w.startSaveLayerImage(l, "savedata/stopped.tlg"));
+        w.cancelSaveLayerImage(99);
+    "#,
+    );
+    // Players register the shared archive image formats (TLG among them).
+    crysirror_formats_arc::register_images(&mut runtime.assets.decoders).unwrap();
+    finish(&mut runtime, "layer-save-complete");
+}

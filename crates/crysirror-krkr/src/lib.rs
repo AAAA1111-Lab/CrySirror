@@ -77,6 +77,7 @@ mod memfile_plugin;
 mod media;
 mod minizip_plugin;
 mod sigcheck_plugin;
+mod layer_ex_save;
 mod host_plugins;
 mod expat_plugin;
 mod wv_decoder;

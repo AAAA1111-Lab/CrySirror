@@ -284,13 +284,17 @@ pub(crate) fn save_layer_image(rt:&mut Rt,t:Option<ObjectHandle>,args:Vec<Varian
 }
 
 /// Legacy bookmarks append the saved variables after a BMP. PackinOne
-/// bookmarks use their own JPEG or PNG boundary.
+/// bookmarks use their own JPEG or PNG boundary. TLG files written into
+/// savedata (layerExSave) carry nothing after the image.
 pub(crate) fn load_save_thumbnail(
     rt: &mut Rt,
     layer: ObjectHandle,
     name: &str,
     mut bytes: Vec<u8>,
 ) -> Result<Variant> {
+    if crysirror_image::tlg_size(&bytes).is_some() {
+        return crate::psbfile_plugin::load_encoded_image(rt, layer, name, bytes);
+    }
     let end = if bytes.starts_with(b"BM") {
         let field = |at: usize| {
             let value = bytes.get(at..at + 4)?.try_into().ok()?;

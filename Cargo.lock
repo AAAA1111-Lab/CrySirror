@@ -2690,9 +2690,11 @@ version = "0.2.0"
 dependencies = [
  "anyhow",
  "byteorder",
+ "crc32fast",
  "crysirror-core",
  "crysirror-resource",
  "encoding_rs",
+ "flate2",
  "half",
  "image 0.24.9",
  "miniz_oxide 0.7.4",

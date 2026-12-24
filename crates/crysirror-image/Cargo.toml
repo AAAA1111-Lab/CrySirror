@@ -19,4 +19,6 @@ tiny-skia = { version = "=0.12.0", default-features = false, features = ["std", 
 byteorder = "1"
 miniz_oxide = "=0.7.4"
 encoding_rs = "0.8"
+crc32fast = "1.5"
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 texture2ddecoder = "0.1.2"

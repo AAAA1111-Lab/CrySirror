@@ -130,6 +130,7 @@ const FACADES: &[Facade] = &[
     facade!("console.dll", "No parent console: logs the native attach failure", |rt, _| { crate::host_plugins::install_console(rt); Ok(()) }),
     facade!("shellexecute.dll", "Window/System program launches declined with native failure values", |rt, _| { crate::host_plugins::install_shell_execute(rt); Ok(()) }),
     facade!("process.dll", "Process launches declined with native failure values", |rt, _| { crate::host_plugins::install_process(rt); Ok(()) }),
+    facade!("layerexsave.dll", "Layer analyses, PNG/TLG5 writers and asynchronous Window saves over shared layer_save code", |rt, _| { crate::layer_ex_save::install(rt); Ok(()) }),
     facade!("sigcheck.dll", "Window signature checks on engine workers over the shared RSA-PSS/SHA-256 verifier", |rt, _| { crate::sigcheck_plugin::install(rt); Ok(()) }),
     facade!("systemex.dll", "System environment/URL/registry/known-folder members over per-client overlays and the save capability root", |rt, _| { crate::system_ex::install_plugin(rt); Ok(()) }),
     facade!("psd.dll", "PSD class and psd:// layer media over the shared crysirror_image::psd decoder", |rt, _| crate::psd_plugin::install(rt)),
