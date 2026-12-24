@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! krkr2_extra_plugin a2b1f666, javascript and squirrel Main.cpp.
 //! Contexts live on their TJS owner, never in global/static VM slots.
+mod sq_data;
+mod threads;
 use crate::natives::Rt;
 use boa_engine::{Context, JsString, JsValue, Source, object::JsObject};
 use crysirror_squirrel::{Callable, Interpreter};
@@ -17,8 +19,13 @@ pub(crate) struct State {
     callbacks: BTreeMap<usize, (JsObject, Option<JsObject>)>,
     objects: BTreeMap<usize, JsObject>,
     sq: Option<Interpreter>,
+    jobs: Vec<threads::Job>,
+    driving: bool,
 }
 impl State {
+    pub(crate) fn roots(&self, out: &mut Vec<H>) {
+        out.extend(self.jobs.iter().map(|j| H(j.owner)));
+    }
     pub(crate) fn invalidate(&mut self, id: usize) {
         self.callbacks.remove(&id);
         self.objects.remove(&id);
@@ -138,6 +145,8 @@ pub(crate) fn squirrel(rt: &mut Rt) -> Result<()> {
         Interpreter::new(|_| anyhow::bail!("no host syscall on this Squirrel session"))
             .map_err(err)?,
     );
+    threads::install(rt, scripts)?;
+    sq_data::install(rt, scripts);
     for name in [
         "execSQ",
         "execStorageSQ",

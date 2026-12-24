@@ -23,6 +23,20 @@ impl Interpreter {
     ) -> anyhow::Result<Self> {
         anyhow::bail!("Squirrel browser backend is not connected")
     }
+    pub fn fork(&mut self, _: &str, _: &[serde_json::Value]) -> anyhow::Result<u32> {
+        anyhow::bail!("Squirrel browser backend is not connected")
+    }
+    pub fn step(
+        &mut self,
+        _: u32,
+        _: &serde_json::Value,
+        _: u64,
+    ) -> anyhow::Result<(bool, serde_json::Value)> {
+        anyhow::bail!("Squirrel browser backend is not connected")
+    }
+    pub fn cancel(&mut self, _: u32) -> anyhow::Result<()> {
+        anyhow::bail!("Squirrel browser backend is not connected")
+    }
     pub fn compile(&mut self, _: &str) -> anyhow::Result<u32> {
         anyhow::bail!("Squirrel browser backend is not connected")
     }
@@ -49,6 +63,21 @@ impl Interpreter {
 mod tests {
     use super::*;
     use serde_json::{Value, json};
+    #[test]
+    fn suspended_frames_retain_locals_and_share_the_owner_root() {
+        let mut vm = Interpreter::new(|_| Ok(Value::Null)).unwrap();
+        vm.eval("x <- 10;", 10000).unwrap();
+        let id = vm
+            .fork(
+                "local a=vargv[0]; local b=suspend(a);return x+a+b;",
+                &[json!(2)],
+            )
+            .unwrap();
+        assert_eq!(vm.step(id, &Value::Null, 10000).unwrap(), (true, json!(2)));
+        vm.eval("x = 20;", 10000).unwrap();
+        assert_eq!(vm.step(id, &json!(3), 10000).unwrap(), (false, json!(25)));
+        assert!(vm.step(id, &Value::Null, 10000).is_err());
+    }
     #[test]
     fn closures_arguments_and_return_values_are_session_local() {
         let mut vm = Interpreter::new(|_| Ok(Value::Null)).unwrap();

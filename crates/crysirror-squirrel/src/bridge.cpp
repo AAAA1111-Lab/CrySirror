@@ -31,12 +31,20 @@ void* sq_vm_realloc(void* p,SQUnsignedInteger,SQUnsignedInteger n) {
 }
 using Callback=int(*)(void*,void*);
 struct Instance {
+    struct Job { HSQUIRRELVM vm=nullptr; HSQOBJECT object{}; int params=0; } jobs[64];
     Arena arena; HSQUIRRELVM vm=nullptr; Callback callback; void* context;
     std::vector<HSQOBJECT> refs; bool poisoned=false; char error[4096]{};
     Instance(Callback cb,void* ctx):callback(cb),context(ctx){}
     void fail(const char* message){std::snprintf(error,sizeof(error),"%s",message?message:"Squirrel error");}
     void last(){sq_getlasterror(vm);const char* message=nullptr;if(SQ_SUCCEEDED(sq_getstring(vm,-1,&message)))fail(message);else fail("Squirrel execution failed");sq_pop(vm,1);}
 };
+// Only host-driven child stacks can suspend. A suspended root would make
+// its caller's stack restoration invalid. Children have no host context.
+static SQInteger yield_child(HSQUIRRELVM vm) {
+    if(sq_getforeignptr(vm))return sq_throwerror(vm,"suspend requires a scheduled thread");
+    if(sq_gettop(vm)==1)sq_pushnull(vm);
+    return sq_suspendvm(vm);
+}
 static SQInteger host_call(HSQUIRRELVM vm) {
     auto s=static_cast<Instance*>(sq_getforeignptr(vm));
     if(!s || s->poisoned)return sq_throwerror(vm,"script host unavailable");
@@ -56,6 +64,11 @@ void* csq_new(Callback callback,void* context) {
     try {
         s->vm=sq_open(256);if(!s->vm)throw std::bad_alloc();sq_setforeignptr(s->vm,s);sq_setcompilererrorhandler(s->vm,compiler_error);
         sq_pushroottable(s->vm);sq_pushstring(s->vm,"__host",-1);sq_newclosure(s->vm,host_call,0);sq_newslot(s->vm,-3,SQFalse);sq_pop(s->vm,1);
+        sq_pushroottable(s->vm);
+        sq_pushstring(s->vm,"suspend",-1);
+        sq_newclosure(s->vm,yield_child,0);
+        sq_rawset(s->vm,-3);
+        sq_pop(s->vm,1);
         // Keep scripts single-owner and prevent environment/error-hook mutation.
         for(auto name:{"newthread","seterrorhandler","setdebughook","compilestring","getstackinfos"}) {
             sq_pushroottable(s->vm);sq_pushstring(s->vm,name,-1);sq_deleteslot(s->vm,-2,SQFalse);sq_pop(s->vm,1);
@@ -65,7 +78,7 @@ void* csq_new(Callback callback,void* context) {
 }
 void csq_free(void* p) {
     auto s=static_cast<Instance*>(p);if(!s)return;Guard guard(&s->arena);
-    if(!s->poisoned){try{for(auto &r:s->refs)sq_release(s->vm,&r);sq_close(s->vm);}catch(...){}}
+    if(!s->poisoned){try{for(auto &j:s->jobs)if(j.vm)sq_release(s->vm,&j.object);for(auto &r:s->refs)sq_release(s->vm,&r);sq_close(s->vm);}catch(...){}}
     while(s->arena.head){auto b=s->arena.head;unlink_block(b);std::free(b);}delete s;
 }
 const char* csq_error(void* p){return static_cast<Instance*>(p)->error;}
@@ -100,6 +113,66 @@ int csq_prepare(void* p,const char* text,size_t size,int mode,int ref,uint64_t b
         }
         sq_pushroottable(v);
         return 0;
+    } FAILED
+}
+// Pinned child VMs are owned by this instance, share its arena and instruction
+// counter, and never appear as foreign pointers in the guest root table.
+int csq_fork(void* p,int argc) {
+    ENTRY {
+        auto v=s->vm;
+        if(argc<0 || argc>64 || sq_gettop(v)<argc+2) return -1;
+        int slot=0;
+        while(slot<64 && s->jobs[slot].vm) ++slot;
+        if(slot==64){s->fail("Squirrel thread budget");return -1;}
+        auto child=sq_newthread(v,256);
+        if(!child){s->fail("Squirrel thread allocation");return -1;}
+        // The new thread is now on top, above closure, receiver and arguments.
+        for(int i=-argc-3;i<=-2;++i) sq_move(child,v,i);
+        auto &job=s->jobs[slot];
+        sq_getstackobj(v,-1,&job.object);
+        sq_addref(v,&job.object);
+        job.vm=child;
+        job.params=argc+1;
+        return slot;
+    } FAILED
+}
+int csq_end(void* p,int slot) {
+    ENTRY {
+        if(slot<0 || slot>=64)return -1;
+        auto &job=s->jobs[slot];
+        if(job.vm){sq_release(s->vm,&job.object);job.vm=nullptr;}
+        return 0;
+    } FAILED
+}
+// The caller provides a wake value on the owner stack. The yielded or
+// returned value is moved back before Rust restores that stack.
+int csq_step(void* p,int slot,uint64_t budget) {
+    ENTRY {
+        if(slot<0 || slot>=64 || !s->jobs[slot].vm || sq_gettop(s->vm)<1){
+            s->fail("inactive Squirrel thread");return -1;
+        }
+        auto &job=s->jobs[slot];
+        auto child=job.vm;
+        _ss(child)->crysirror_budget=budget;
+        SQRESULT result;
+        if(sq_getvmstate(child)==SQ_VMSTATE_SUSPENDED){
+            sq_move(child,s->vm,-1);
+            result=sq_wakeupvm(child,SQTrue,SQTrue,SQFalse,SQFalse);
+        }else if(job.params>0){
+            result=sq_call(child,job.params,SQTrue,SQFalse);
+            job.params=0;
+        }else {s->fail("Squirrel thread already finished");return -1;}
+        if(SQ_FAILED(result)){
+            sq_getlasterror(child);
+            const char* msg=nullptr;
+            if(SQ_SUCCEEDED(sq_getstring(child,-1,&msg)))s->fail(msg);
+            else s->fail("Squirrel thread failed");
+            sq_pop(child,1);
+            return -1;
+        }
+        sq_move(s->vm,child,-1);
+        sq_pop(child,1);
+        return sq_getvmstate(child)==SQ_VMSTATE_SUSPENDED?1:0;
     } FAILED
 }
 int csq_apply(void* p,int argc) {

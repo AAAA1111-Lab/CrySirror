@@ -943,6 +943,19 @@ fn squirrel_context_compiles_calls_and_returns_arrays() {
         if(answer[0]!=42||answer[1]!="ok")throw "SQ result";
         var f=Scripts.loadSQ("return vargv[0].x * 2;");
         if(f(%[x:3])!=6 || Scripts.execSQ("return 2+3;")!=5)throw "SQ args";
+        var done=0;
+        Scripts.registerSQ("entry",%[n:2]);
+        if(Scripts.execSQ("return entry.n;")!=2||Scripts.compareSQ(3,4)>=0)throw "register";
+        Scripts.unregisterSQ("entry");
+        Scripts.saveSQ("savedata/state.nut",%[a:[10,"hello"]],true);
+        if(Scripts.execStorageSQ("savedata/state.nut").a[1]!="hello")throw "saved table";
+        var job=Scripts.forkSQ("local n=vargv[0];wait(2);local s=wait(\"go\");return s==\"go\" ? n+1 : 0;",41);
+        if(Scripts.driveSQ(0)!=1||job.getStatus()!=5)throw "initial wait";
+        Scripts.driveSQ(3);
+        if(Scripts.threadCountSQ!=1||job.getStatus()!=5)throw "trigger wait";
+        Scripts.triggerSQ("go");
+        Scripts.driveSQ(0,function(t){done=t.getExitCode();});
+        if(done!=42||Scripts.getThreadCountSQ()!=0)throw "completion";
         Debug.message("sq-ok");
     "#.to_vec()),("script.nut",br#"function sum(a,b){return [a+b,"ok"];}"#.to_vec())],json!({}),"sq-ok");
 }

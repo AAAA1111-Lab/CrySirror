@@ -1197,6 +1197,7 @@ impl TjsHost for KrkrHost {
                 _ => {}
             }
         }
+        self.scripts.roots(out);
         self.csv.gc_roots(out);
         out.extend(self.piled_copy_completion.into_iter().flatten());
         self.line_parser.gc_roots(out);

@@ -16,6 +16,9 @@ unsafe extern "C" {
         cb: extern "C" fn(*mut c_void, *mut c_void) -> c_int,
         ctx: *mut c_void,
     ) -> *mut c_void;
+    fn csq_fork(p: *mut c_void, argc: c_int) -> c_int;
+    fn csq_step(p: *mut c_void, slot: c_int, budget: u64) -> c_int;
+    fn csq_end(p: *mut c_void, slot: c_int) -> c_int;
     fn csq_free(p: *mut c_void);
     fn csq_eval(p: *mut c_void, text: *const c_char, size: usize, budget: u64) -> c_int;
     fn csq_call(p: *mut c_void, name: *const c_char, reference: c_int, budget: u64) -> c_int;
@@ -188,6 +191,48 @@ impl Interpreter {
             }
             read(raw, -1, 0, &mut 0)
         })
+    }
+    /// Retain a compiled child on the same owner. No code runs before step.
+    pub fn fork(&mut self, text: &str, args: &[Value]) -> Result<u32> {
+        ensure!(args.len() <= 64, "Squirrel argument count");
+        self.prepared(crate::Callable::Source(text), 0, |raw| {
+            for a in args {
+                push(raw, a, 0)?;
+            }
+            // SAFETY: prepared owns closure, receiver and all declared arguments.
+            let id = unsafe { csq_fork(raw, args.len() as i32) };
+            if id < 0 {
+                bail!(
+                    "{}",
+                    unsafe { CStr::from_ptr(csq_error(raw)) }.to_string_lossy()
+                )
+            }
+            Ok(id as u32)
+        })
+    }
+    /// Advance to suspension (true) or completion (false). Terminal and
+    /// failed children release their arena reference before returning.
+    pub fn step(&mut self, id: u32, wake: &Value, budget: u64) -> Result<(bool, Value)> {
+        let raw = self.raw.as_ptr();
+        let slot = i32::try_from(id)?;
+        // SAFETY: the exclusive owner restores the stack on every result.
+        let top = unsafe { csq_top(raw) };
+        let result = (|| -> Result<_> {
+            push(raw, wake, 0)?;
+            let status = unsafe { csq_step(raw, slot, budget) };
+            self.check(status)?;
+            Ok((status == 1, read(raw, -1, 0, &mut 0)?))
+        })();
+        let restore = unsafe { csq_restore(raw, top) };
+        if !matches!(&result, Ok((true, _))) || restore < 0 {
+            self.cancel(id)?;
+        }
+        self.check(restore)?;
+        result
+    }
+    pub fn cancel(&mut self, id: u32) -> Result<()> {
+        // SAFETY: csq_end validates the slot and releases it at most once.
+        self.check(unsafe { csq_end(self.raw.as_ptr(), id.try_into()?) })
     }
     pub fn eval(&mut self, text: &str, budget: u64) -> Result<()> {
         Self::validate_source(text)?;
