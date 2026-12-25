@@ -743,6 +743,7 @@ impl KrkrVm {
             }
             if !crate::visual_plugins::poll(self.rt.as_mut().unwrap())? {return Ok(false);}
             if !crate::gles::poll(self.rt.as_mut().unwrap())? {return Ok(false);}
+            if !crate::gpu_canvas::poll(self.rt.as_mut().unwrap())? {return Ok(false);}
             if !crate::psbfile_plugin::poll(self.rt.as_mut().unwrap(), h, self.client)? {
                 return Ok(false);
             }

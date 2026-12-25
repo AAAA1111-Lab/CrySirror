@@ -31,6 +31,8 @@ crysirror-video = { path = "../crysirror-video" }
 eluna = { package = "crysirror-codec-emote", path = "../crysirror-codec-emote" }
 crysirror-scene.workspace = true
 crysirror-tasks.workspace = true
+# GLSL reflection and the kzgpu built-in program sources (gpu_canvas).
+crysirror-shaders.workspace = true
 crysirror-puppet.workspace = true
 crysirror-puppet-eluna.workspace = true
 crysirror-puppet-live2d.workspace = true

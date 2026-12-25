@@ -471,7 +471,10 @@ fn call(rt: &mut Rt, h: H, a: &[V], op: &str) -> Result<V> {
             if !rt.host().visuals.livliv.contains_key(&h.0) {
                 return Ok(V::Integer(0));
             }
-            if crate::gles::active(rt).is_none() {
+            // TVPGpuDrawMesh2D draws into the innermost drawing Canvas
+            // (GPU mode) or the GLES capture.
+            let canvas = crate::gpu_canvas::drawing(rt);
+            if !canvas && crate::gles::active(rt).is_none() {
                 return Ok(V::Integer(0));
             }
             let m = matrix(rt, h);
@@ -487,11 +490,19 @@ fn call(rt: &mut Rt, h: H, a: &[V], op: &str) -> Result<V> {
                 batches.extend(batch(&list, &mt, &m).map(|b| (b, mt)));
             }
             if !batches.is_empty() {
-                crate::gles::paint(
-                    rt,
-                    Box::new(move |t, clip| {
-                        for (b, tex) in &batches {
-                            let refs: Vec<&Texture> = tex.list.iter().collect();
+                let draw = move |target: &mut mesh2d::Target, check: &dyn Fn() -> anyhow::Result<()>| {
+                    for (b, tex) in &batches {
+                        let refs: Vec<&Texture> = tex.list.iter().collect();
+                        mesh2d::draw(target, b, &refs, check)?;
+                    }
+                    Ok(())
+                };
+                if canvas {
+                    crate::gpu_canvas::paint_mesh(rt, Box::new(draw))?;
+                } else {
+                    crate::gles::paint(
+                        rt,
+                        Box::new(move |t, clip| {
                             let mut target = mesh2d::Target {
                                 width: t.size[0],
                                 height: t.size[1],
@@ -501,11 +512,10 @@ fn call(rt: &mut Rt, h: H, a: &[V], op: &str) -> Result<V> {
                                 clip,
                                 stencil_clip: t.test.map(|s| (s, 1)),
                             };
-                            mesh2d::draw(&mut target, b, &refs, t.check)?;
-                        }
-                        Ok(())
-                    }),
-                )?;
+                            draw(&mut target, t.check)
+                        }),
+                    )?;
+                }
             }
             return Ok(V::Integer(1));
         }

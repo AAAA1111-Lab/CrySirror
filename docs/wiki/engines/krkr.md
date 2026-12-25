@@ -30,7 +30,11 @@ system menu bitmaps and growth of the PE resource section.
 Wamsoft graphics plug-ins use offscreen captures. `krkrgles` evaluates its
 GL blend, effect, mask and stencil passes on the CPU with the plug-in's shader
 arithmetic; it exposes no GL entry points (`GLGetProcAddress`), and a capture
-callback cannot read a Layer whose image is still being prepared. Puppet secondary motion (Live2D, E-mote, LivLiv) runs on the shared
+callback cannot read a Layer whose image is still being prepared. The Kirikiri Z
+GPU-mode `Canvas` classes run the kzgpu built-in programs on a shared CPU worker; draws with
+script GLSL programs, `Canvas.drawText`, Texture mipmap chains, `VertexBuffer.lock`,
+argument write-back (`Matrix32.transform`, `Matrix44.mulVector`, `Matrix44.project`) and
+`Window.GPUDrawDevice` are unavailable. Puppet secondary motion (Live2D, E-mote, LivLiv) runs on the shared
 [puppet physics crate](../../../crates/crysirror-puppet-physics/README.md). `krkrlive2d` lacks proprietary driver packages. `krkrlivliv` runs the full LivLiv character; its text watermark is drawn
 through `Window.mainWindow` and a Layer, so a game without a main window cannot load such a package. `krkreffekseer` lacks custom materials, distortion,
 lighting, scene depth sampling and sound. `krkrthreepp` has primitive meshes

@@ -1684,3 +1684,109 @@ fn resource_rw_icon_and_version_helpers_roundtrip() {
         Debug.message("resources-ok");
     "#.to_vec())],json!({}),"resources-ok");
 }
+
+#[test]
+fn gpu_canvas_draws_fills_textures_offscreens_and_stencil_clips() {
+    run(
+        &[(
+            "startup.tjs",
+            br#"
+        var w=new Window(), root=new Layer(w,null), dest=new Layer(w,root);
+        dest.setImageSize(8,8);
+        var b=new Bitmap(2,2), k=new Bitmap(2,2);
+        var px=[0xff0000,0x00ff00,0x0000ff,0xffffff];
+        for(var i=0;i<4;i++){
+            b.setPixel(i%2,i\2,0xff000000|px[i]); b.setMaskPixel(i%2,i\2,255);
+            k.setPixel(i%2,i\2,0xff0000ff); k.setMaskPixel(i%2,i\2,255);
+        }
+        var t=new Texture(b), blue=new Texture(k), off=new Offscreen(2,2), shot=new Bitmap(2,2);
+        if(t.width!=2 || t.memoryWidth!=2 || t.isGray || !t.isPowerOfTwo) throw "texture";
+        var m=new Matrix32(); m.setTranslate(4,0); m.scale(2,2);
+        if(m.m11!=2 || m.m31!=4) throw "matrix32 "+m.m11+" "+m.m31;
+        var m4=new Matrix44(); m4.setTranslate(1,2,3);
+        if(m4.m41!=1 || m4.m43!=3) throw "matrix44";
+        var gc=new GLCompositor(w), c=gc.canvas;
+        gc.capture(dest,function(width,height){
+            if(width!=8 || height!=8 || c.width!=8) throw "size";
+            c.fill(2,2,0xff102030);
+            c.matrix.setTranslate(4,0);
+            c.drawTexture(t);
+            c.renderTarget=off;
+            c.matrix.reset();
+            c.fill(2,2,0xff00ff00);
+            c.renderTarget=void;
+            c.matrix.setTranslate(0,4);
+            c.drawTexture(off);
+            c.matrix.setTranslate(2,4);
+            c.drawTransition(t,blue,0.5);
+            c.matrix.reset();
+            c.capture(shot,4,0,2,2);
+            c.beginStencilClip(t,6,6);
+            c.fill(8,8,0xffaabbcc);
+            c.endStencilClip();
+        },void,0xff000000);
+        var at=function(x,y){return dest.getMainPixel(x,y)&0xffffff;};
+        if(at(0,0)!=0x102030 || at(1,1)!=0x102030 || at(2,2)!=0) throw "fill "+at(0,0);
+        if(at(4,0)!=0xff0000 || at(5,0)!=0x00ff00 || at(4,1)!=0x0000ff || at(5,1)!=0xffffff) throw "texture "+at(4,0)+" "+at(5,0);
+        if(at(0,4)!=0x00ff00 || at(1,5)!=0x00ff00) throw "offscreen "+at(0,4);
+        var x=at(2,4);
+        // The crossfade program weights the second image b/a/(1-b+b/a): 2/3 at phase 0.5.
+        if(((x>>16)&255)<84 || ((x>>16)&255)>86 || (x&255)<169 || (x&255)>171) throw "transition "+x;
+        if((shot.getPixel(1,0)&0xffffff)!=0x00ff00 || (shot.getPixel(0,1)&0xffffff)!=0x0000ff) throw "capture";
+        if(at(6,6)!=0xaabbcc || at(7,7)!=0xaabbcc || at(5,6)!=0 || at(6,5)!=0) throw "stencil "+at(6,6)+" "+at(5,6);
+        Debug.message("gpu-canvas-ok");
+    "#
+            .to_vec(),
+        )],
+        json!({}),
+        "gpu-canvas-ok",
+    );
+}
+
+#[test]
+fn gpu_canvas_hosts_mesh_plugins_and_effects() {
+    let png = crysirror_image::encode_png_pixels(1, 1, &[230, 20, 60, 255]).unwrap();
+    let model = br#"{
+        "format":"livliv-model","version":4,"name":"red","canvas":[256,256],
+        "anchors":{"head":{"cx":128,"cy":80,"rx":40,"ry":48},"face":[88,40,168,130],
+            "neck_y":130,"top_y":20,"bottom_y":250,"hair_root_y":40},
+        "layers":[{"id":"body","name":"body","group":"body","texture":"textures/red.png","x":64,"y":120,"w":128,"h":130}]
+    }"#;
+    run(
+        &[
+            ("avatar/model.json", model.to_vec()),
+            ("avatar/textures/red.png", png),
+            (
+                "startup.tjs",
+                br#"
+            Plugins.link("krkrlivliv.dll");
+            var w=new Window(), root=new Layer(w,null), dest=new Layer(w,root);
+            dest.setImageSize(64,64);
+            var p=new LivLivPlayer();
+            p.load("avatar/model.json");
+            p.progress(16);
+            var gc=new GLCompositor(w), c=gc.canvas;
+            gc.capture(dest,function(width,height) {
+                p.fit(0,0,32,64);
+                // The plug-in mesh takes the Canvas matrix.
+                c.matrix.setTranslate(32,0);
+                if(!p.render()) throw "render";
+                c.matrix.reset();
+                c.beginEffect();
+                c.fill(8,8,0xff4080c0);
+                c.endEffect([%[cmd:"grayscale"]]);
+            },null,0);
+            var lit=0, left=0;
+            for(var y=0;y<64;y++) for(var x=0;x<64;x++) if(dest.getMainPixel(x,y)&0xff0000) { lit++; if(x<32 && y>=8) left++; }
+            if(lit<100 || left!=0) throw "mesh "+lit+" "+left;
+            var g=dest.getMainPixel(2,2)&0xffffff;
+            if(g==0 || (g&255)!=((g>>8)&255) || (g&255)!=((g>>16)&255)) throw "effect "+g;
+            Debug.message("gpu-mesh-ok");
+        "#
+                .to_vec(),
+            ),
+        ],
+        json!({}),
+        "gpu-mesh-ok",
+    );
+}

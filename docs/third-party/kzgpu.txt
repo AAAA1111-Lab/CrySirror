@@ -12,6 +12,15 @@ CrySirror uses:
   include/kzgpu/kzgpu_mesh2d.h and src/GpuMesh2D.cpp (the mesh batch
   constants, blend table, stencil operations and shader arithmetic).
 
+- crates/crysirror-image/src/gpu_raster.rs: the device pipeline state the
+  Canvas uses (blend table, stencil, scissor, culling) and the built-in
+  Canvas programs' arithmetic, evaluated on the CPU.
+- crates/crysirror-krkr/src/gpu_canvas*: the TJS Canvas, Texture,
+  Offscreen, ShaderProgram, VertexBuffer, VertexBinder, Matrix32, Matrix44
+  and GLCompositor classes, ported from wamsoft/krkrz
+  d54e9bb1137398dac189b75db122dc0e3b2c300e common/visual/gpu and
+  common/visual/opengl (Kirikiri Z licence, docs/third-party/krkrz.txt).
+
 No kzgpu C/C++ code or SDL_GPU runtime is compiled or executed.
 
 MIT License

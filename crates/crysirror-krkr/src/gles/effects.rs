@@ -28,7 +28,7 @@ fn compose(t: &mut [[u8; 256]; 3], next: [&[u8; 256]; 3]) {
 /// consecutive pointwise commands share passes of at most 32 operations.
 /// Unknown commands and non-dictionary entries are skipped like the
 /// plug-in, which only logs them.
-fn commands(rt: &Rt, a: &[V]) -> Result<Vec<Stage>> {
+pub(crate) fn commands(rt: &Rt, a: &[V]) -> Result<Vec<Stage>> {
     let Some(list) = a
         .first()
         .and_then(V::object_handle)

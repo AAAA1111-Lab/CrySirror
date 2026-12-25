@@ -102,6 +102,7 @@ mod http_plugin;
 mod httpserv;
 mod visual_plugins;
 mod gles;
+mod gpu_canvas;
 mod resource_rw;
 mod tft_save;
 mod messenger;

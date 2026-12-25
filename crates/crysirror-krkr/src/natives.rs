@@ -34,6 +34,8 @@ pub fn install(rt: &mut Rt) {
     crate::menus::install(rt);
     install_window(rt);
     crate::native_rect::install(rt);
+    // krkrz GPU-mode Canvas classes (TVPCreateNativeClass_Gpu*).
+    crate::gpu_canvas::install(rt);
     font_class::install(rt);
     install_layer(rt);
     if let Some(layer)=rt.global_member("Layer").object_handle(){native_extra::install_layer(rt,layer);}

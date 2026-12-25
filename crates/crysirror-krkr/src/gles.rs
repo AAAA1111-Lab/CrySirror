@@ -399,6 +399,11 @@ pub(crate) fn install(rt: &mut Rt) {
     }
 }
 
+/// `EffectCommand` lists compiled into effect stages (shared with
+/// `Canvas.endEffect`).
+pub(crate) fn effect_stages(rt: &Rt, a: &[V]) -> Result<Vec<crysirror_image::texture_batch::gl_effect::Stage>> {
+    effects::commands(rt, a)
+}
 pub(crate) fn active(rt: &Rt) -> Option<(H, [u32; 2])> {
     rt.host().gles.active.as_ref().map(|c| (c.owner, c.size))
 }

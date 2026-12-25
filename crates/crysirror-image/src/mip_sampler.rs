@@ -2,7 +2,7 @@
 //! Sample an authored mip chain using texture gradients at a pixel center.
 use crate::{ImageSurface, color::srgb8_to_linear};
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Wrap {
     Repeat,
     Clamp,
