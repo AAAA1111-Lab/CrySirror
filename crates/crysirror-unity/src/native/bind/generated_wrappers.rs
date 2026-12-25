@@ -165,6 +165,9 @@ pub(super) fn plan(
     let internal = format!("Internal_{name}");
     let generated = |name: &str| def.methods.iter().filter_map(|t| asm.method(*t).ok()).any(|m| m.name == name && injected(asm, &def.methods, m).is_some());
     let name = if byref_form && release(&e.unity_version) >= 6000 && !generated(name) && generated(&internal) { internal.as_str() } else { name };
+    // Some generated methods keep the affix of the handler in their name.
+    let affixed = handler.strip_suffix("_Injected").unwrap_or(handler);
+    let name = if byref_form && affixed != name && !generated(name) && generated(affixed) { affixed } else { name };
     let mut found = None;
     let mut candidates = 0;
     // The CLR only consults name/arity callbacks for bodyless methods, so

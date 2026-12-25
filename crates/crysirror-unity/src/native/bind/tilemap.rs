@@ -22,6 +22,7 @@ use glam::{IVec3, Mat4, Vec3};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
+mod buffers;
 mod modern;
 pub(crate) mod present;
 
@@ -725,13 +726,13 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     on(vm, e, TM, &["INTERNAL_CALL_SetTileAssetsBlock_Injected", "SetTileAssetsBlock_Injected"], 3, false, |e, vm, a| {
         let id = me(e, a)?;
         let (o, d) = (ivec(e, vm, &a[1])?, ivec(e, vm, &a[2])?.max(IVec3::ZERO));
-        let tiles = vm.array_values(&a[3])?;
+        let tiles = buffers::tiles(e, vm, &a[3])?;
         let mut i = 0;
         let mut list = Vec::with_capacity(tiles.len());
         for z in 0..d.z {
             for y in 0..d.y {
                 for x in 0..d.x {
-                    let t = tiles.get(i).and_then(|v| e.world().ok().and_then(|w| w.try_id(v)));
+                    let t = tiles.get(i).copied().flatten();
                     list.push((o + IVec3::new(x, y, z), t));
                     i += 1;
                 }
@@ -950,6 +951,7 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         Ok(None)
     });
     modern::install(vm, e);
+    buffers::install(vm, e);
 }
 
 #[cfg(test)]

@@ -72,6 +72,12 @@ pub(crate) fn release_bytes(e: &crate::native::Engine, vm: &mut Runtime, address
 }
 
 /// `UnsafeUtility.Malloc(size, alignment, allocator)`.
+/// Let a persistent block also be released by the tracked allocator.
+pub(super) fn track(e: &Engine, address: usize) -> R<()> {
+    lock(&e.collection_memory, "Unity allocations")?.tracked_persistent.insert(address);
+    Ok(())
+}
+
 pub(super) fn malloc(e: &Engine, vm: &mut Runtime, a: &[Value]) -> R<Option<Value>> {
     let allocator = a[2].as_i32()?;
     // The player returns null for invalid/inactive allocator labels.

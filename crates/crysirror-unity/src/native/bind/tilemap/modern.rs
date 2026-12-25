@@ -57,6 +57,12 @@ fn change(e: &Engine, vm: &mut Runtime, id: i32, data: &Value, ignore_locks: boo
     let tile = { let v = get(vm, "m_TileAsset")?; object_arg(e, &v)? };
     let color = { let v = get(vm, "m_Color")?; e.layouts.color(vm, &v)? };
     let matrix = { let v = get(vm, "m_Transform")?; e.layouts.mat4(vm, &v)? };
+    put(e, vm, id, p, tile, color, matrix, ignore_locks)?;
+    Ok(p)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn put(e: &Engine, vm: &mut Runtime, id: i32, p: IVec3, tile: Option<i32>, color: [f32; 4], matrix: Mat4, ignore_locks: bool) -> R<()> {
     place(e, vm, id, p, tile)?;
     edit(e, vm, id, |m| if let Some(c) = m.cells.get_mut(&key(p)) {
         if ignore_locks || c.flags & LOCK_COLOR == 0 {
@@ -65,12 +71,11 @@ fn change(e: &Engine, vm: &mut Runtime, id: i32, data: &Value, ignore_locks: boo
         if ignore_locks || c.flags & LOCK_TRANSFORM == 0 {
             c.matrix = matrix;
         }
-    })?;
-    Ok(p)
+    })
 }
 
 /// Positions from `start` to `end`, both included, x fastest.
-fn range(map: &Map, start: IVec3, end: IVec3) -> Vec<(IVec3, i32)> {
+pub(super) fn range(map: &Map, start: IVec3, end: IVec3) -> Vec<(IVec3, i32)> {
     let order = |p: IVec3| (p.z, p.y, p.x);
     let (lo, hi) = if order(start) <= order(end) { (start, end) } else { (end, start) };
     let mut out: Vec<(IVec3, i32)> = map.cells.iter()
@@ -81,7 +86,7 @@ fn range(map: &Map, start: IVec3, end: IVec3) -> Vec<(IVec3, i32)> {
     out
 }
 
-fn used_sprites(map: &Map) -> Vec<i32> {
+pub(super) fn used_sprites(map: &Map) -> Vec<i32> {
     let mut used = std::collections::BTreeSet::new();
     map.cells.values().filter_map(|c| c.sprite).filter(|s| used.insert(*s)).collect()
 }
@@ -162,6 +167,17 @@ fn flush(e: &Engine, vm: &mut Runtime, id: i32) -> R<()> {
     notify(e, vm, id, "DoSyncTileCallback", &[array])
 }
 
+fn refresh_tiles(e: &Engine, vm: &mut Runtime, a: &[Value]) -> R<Option<Value>> {
+    let id = me(e, a)?;
+    let count = usize::try_from(a[2].as_i32()?).map_err(|_| host("Tilemap.RefreshTiles: negative count"))?;
+    let bytes = vm.read_native(a[1].as_native_int()? as usize, count * 12)?;
+    for p in bytes.chunks_exact(12) {
+        let at = |i: usize| i32::from_le_bytes([p[i], p[i + 1], p[i + 2], p[i + 3]]);
+        refresh(e, vm, id, IVec3::new(at(0), at(4), at(8)))?;
+    }
+    Ok(None)
+}
+
 pub(super) fn install(vm: &mut Runtime, e: &Shared) {
     for (name, sign) in [("InsertCells_Injected", 1), ("DeleteCells_Injected", -1)] {
         on(vm, e, TM, &[name], 4, false, move |e, vm, a| {
@@ -227,16 +243,11 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
         let values = used.into_iter().map(|s| tile_value(e, Some(s))).collect::<R<Vec<_>>>()?;
         fill_buffer(vm, &a[1], values)
     });
-    on(vm, e, TM, &["RefreshTilesNative"], 2, false, |e, vm, a| {
-        let id = me(e, a)?;
-        let count = usize::try_from(a[2].as_i32()?).map_err(|_| host("Tilemap.RefreshTiles: negative count"))?;
-        let bytes = vm.read_native(a[1].as_native_int()? as usize, count * 12)?;
-        for p in bytes.chunks_exact(12) {
-            let at = |i: usize| i32::from_le_bytes([p[i], p[i + 1], p[i + 2], p[i + 3]]);
-            refresh(e, vm, id, IVec3::new(at(0), at(4), at(8)))?;
-        }
-        Ok(None)
-    });
+    // 6000.6 also says whether to drop repeated positions, which only cost
+    // a second refresh here.
+    for arity in [2, 3] {
+        on(vm, e, TM, &["RefreshTilesNative"], arity, false, refresh_tiles);
+    }
     on(vm, e, TM, &["SetTile_Injected"], 2, false, |e, vm, a| {
         let id = me(e, a)?;
         let locks = bool_arg(&a[2])?;
