@@ -180,6 +180,11 @@ publishes an independent image, leaving the unkeyed asset cache intact.
 
 ### Movies, animation and sound
 
+`WaveSoundBuffer.position` and `samplePosition` seek the active voice through
+the host seek receipt. Changing `frequency` uses its live playback rate
+(0.125× through 4×). The native 60 ms timer controls fade delay, volume steps
+and completion. `stopFade` applies the target immediately.
+
 | Plug-in | Available features | Restrictions |
 | --- | --- | --- |
 | `fftgraph.dll` | Fire and LCD spectrum graphs from playing audio, with peak hold and decay. | Source decoding and rasterization run on shared workers. |

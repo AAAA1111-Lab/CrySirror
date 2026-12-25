@@ -29,8 +29,7 @@ pub struct Buffer {
     paused: bool,
     looping: bool,
     pub start: u64,
-    pub fading: bool,
-    installed_gain: f32,
+    fade: Option<Fade>,
     /// `<storage>.sli` loop information, read at open (WaveLoopManager).
     sli: Option<crysirror_resource::sli::LoopInfo>,
     /// An open queued from a non-resumable callback whose preparation has not
@@ -44,7 +43,54 @@ pub struct Buffer {
     /// wumultitrack stems the open resource was prepared with.
     multitrack: Option<std::sync::Arc<[crysirror_core::service::MultiTrackStem]>>,
 }
+// SoundBufferBaseIntf.cpp TimerBeatHandler and SoundBufferBaseImpl.h.
+// Coalesce overdue beats without looping or scheduling wall-clock callbacks.
+const BEAT: u64 = 60;
+#[derive(Clone, Copy)]
+struct Fade {
+    target: i64,
+    delta: i64,
+    first: u64,
+    count: u64,
+    applied: u64,
+}
+impl Fade {
+    fn new(now: u64, volume: i64, target: i64, duration: u64, delay: u64) -> Self {
+        Self {
+            target,
+            delta: (target - volume) * BEAT as i64 / duration as i64,
+            first: now.saturating_add(delay.div_ceil(BEAT).saturating_mul(BEAT)),
+            count: duration / BEAT,
+            applied: 0,
+        }
+    }
+    fn advance(&mut self, now: u64, volume: &mut i64) -> bool {
+        if now < self.first { return false; }
+        let beats = (now - self.first) / BEAT;
+        if beats >= self.count {
+            *volume = self.target;
+            return true;
+        }
+        if beats > self.applied {
+            *volume = (*volume + self.delta * (beats-self.applied) as i64).clamp(0,100000);
+            self.applied = beats;
+        }
+        false
+    }
+}
+
 impl Buffer {
+    fn volume_request(&self) -> AudioRequest {
+        AudioRequest::SetMixGroupGain { name: self.group(), gain: self.gain(), fade_ms: 0. }
+    }
+    fn rate(&self) -> crysirror_tjs2::Result<f32> {
+        let Some(f) = self.frequency else { return Ok(1.); };
+        let rate = f as f32 / self.info.ok_or_else(|| err("sound frequency without source metadata"))?.source_rate as f32;
+        if !(0.125..=4.).contains(&rate) {
+            return Err(err(format!("WaveSoundBuffer.frequency {f} outside the shared voice rate range")));
+        }
+        Ok(rate)
+    }
     pub(crate) fn playing_resource(&self) -> Option<AudioResourceHandle> {
         if self.status == "play" { self.resource } else { None }
     }
@@ -57,12 +103,14 @@ impl Buffer {
 }
 pub enum Op {
     Control(AudioRequest),
+    Seek { object: usize, frame: u64 },
     Open { object: usize, path: VfsPath },
     Play(usize),
     Replace(usize),
     Release(usize),
 }
 pub enum Pending {
+    Seek { object: usize, ticket: u64, frame: u64 },
     Resource { object: usize, ticket: u64, path: Option<VfsPath> },
     Refilter { object: usize, ticket: u64, filters: Vec<WaveFilter>, live: bool },
     Voice { object: usize, ticket: u64, live: bool },
@@ -233,8 +281,7 @@ pub fn install(rt: &mut Rt) {
             paused: false,
             looping: false,
             start: 0,
-            fading: false,
-            installed_gain: 1.,
+            fade: None,
             sli: None,
             opening: false,
             frequency: None,
@@ -359,7 +406,7 @@ pub fn install(rt: &mut Rt) {
                     },
                 )?;
                 let state = rt.host_mut().sounds.buffers.get_mut(&h.0).unwrap();
-                state.fading = false;
+                state.fade = None;
                 let changed = state.status == "play";
                 if changed {
                     state.status = "stop";
@@ -371,45 +418,28 @@ pub fn install(rt: &mut Rt) {
                 let (h, mut b) = buffer(rt, t)?;
                 let target = need_int(&a, 0, "fade volume")?.clamp(0, 100000);
                 let ms = need_int(&a, 1, "fade time")?;
-                if !(1..=600000).contains(&ms) || int(&a, 2, 0)? != 0 {
-                    return Err(unsupported(
-                        "WaveSoundBuffer.fade",
-                        "positive <=600000 ms duration without delay",
-                    ));
+                let delay = int(&a, 2, 0)?;
+                if ms <= 0 || delay < 0 { return Err(err("invalid WaveSoundBuffer.fade duration or delay")); }
+                if b.fade.is_some() {
+                    rt.host_mut().sounds.buffers.get_mut(&h.0).unwrap().fade = None;
+                    notify(rt, Some(h), "onFadeCompleted")?;
+                    b = buffer(rt, Some(h))?.1;
                 }
-                b.volume = target;
-                b.fading = true;
-                control(
-                    rt,
-                    AudioRequest::SetMixGroupGain {
-                        name: b.group(),
-                        gain: b.gain(),
-                        fade_ms: ms as f32,
-                    },
-                )?;
+                let mut fade = Fade::new(rt.host().now, b.volume, target, ms as u64, delay as u64);
+                let done = fade.advance(rt.host().now, &mut b.volume);
+                b.fade = (!done).then_some(fade);
+                if done { control(rt, b.volume_request())?; }
                 rt.host_mut().sounds.buffers.insert(h.0, b);
+                if done { notify(rt, Some(h), "onFadeCompleted")?; }
                 Ok(Variant::Void)
             }),
             ("stopFade", |rt, t, _| {
-                let (h, b) = buffer(rt, t)?;
-                if b.fading {
-                    control(
-                        rt,
-                        AudioRequest::SetMixGroupGain {
-                            name: b.group(),
-                            gain: b.installed_gain,
-                            fade_ms: 0.,
-                        },
-                    )?;
-                    let state = rt.host_mut().sounds.buffers.get_mut(&h.0).unwrap();
-                    state.volume = if b.volume2 == 0 {
-                        0
-                    } else {
-                        (b.installed_gain as f64 * 1e10 / b.volume2 as f64)
-                            .round()
-                            .clamp(0., 100000.) as i64
-                    };
-                    state.fading = false;
+                let (h, mut b) = buffer(rt, t)?;
+                if let Some(fade) = b.fade.take() {
+                    b.volume = fade.target;
+                    control(rt, b.volume_request())?;
+                    rt.host_mut().sounds.buffers.insert(h.0, b);
+                    notify(rt, Some(h), "onFadeCompleted")?;
                 }
                 Ok(Variant::Void)
             }),
@@ -493,7 +523,7 @@ pub fn install(rt: &mut Rt) {
                         } else {
                             b.volume2 = n
                         }
-                        b.fading = false;
+                        b.fade = None;
                         control(
                             rt,
                             AudioRequest::SetMixGroupGain {
@@ -543,12 +573,6 @@ pub fn install(rt: &mut Rt) {
                         }
                     }
                     "position" | "samplePosition" => {
-                        if b.status == "play" {
-                            return Err(unsupported(
-                                "live sound seek",
-                                "native seek continuation mapping",
-                            ));
-                        }
                         let n = u64::try_from(v.to_integer()?).map_err(err)?;
                         b.start = if name == "position" {
                             n.checked_mul(
@@ -559,16 +583,22 @@ pub fn install(rt: &mut Rt) {
                         } else {
                             n
                         };
+                        if b.status == "play" {
+                            if b.info.and_then(|info| info.source_frames).is_some_and(|n| b.start > n) {
+                                return Err(err("sound seek exceeds source length"));
+                            }
+                            park(rt, Op::Seek { object: h.0, frame: b.start })?;
+                        }
                     }
                     "frequency" => {
                         let f = v.to_integer()?;
-                        if b.status == "play" && Some(f) != b.frequency {
-                            return Err(unsupported(
-                                "WaveSoundBuffer.frequency change during playback",
-                                "live shared voice rate control",
-                            ));
+                        if f <= 0 { return Err(err("frequency must be positive")); }
+                        if Some(f) != b.frequency {
+                            b.frequency = Some(f);
+                            if b.status == "play" {
+                                control(rt, AudioRequest::SetRate { channel: b.channel, rate: b.rate()? })?;
+                            }
                         }
-                        b.frequency = Some(f);
                     }
                     _ => return Err(err("read-only sound property")),
                 }
@@ -687,6 +717,25 @@ pub fn drive(rt: &mut Rt, h: &mut dyn HostServices, client: ClientId) -> anyhow:
                     }
                     sounds.ops.push_front(if live { Op::Replace(object) } else { Op::Play(object) });
                 }
+                Pending::Seek { object, ticket, frame } => {
+                    let status = h.audio_seek_preparation(client, ticket)?;
+                    match status.phase {
+                        AudioPreparePhase::Pending => {
+                            rt.host_mut().sounds.pending = Some(Pending::Seek { object, ticket, frame });
+                            return Ok(false);
+                        }
+                        AudioPreparePhase::Failed => {
+                            h.release_audio_seek(client, ticket)?;
+                            anyhow::bail!("sound seek failed: {}", status.error.unwrap_or_default());
+                        }
+                        AudioPreparePhase::Ready => {
+                            h.release_audio_seek(client, ticket)?;
+                            if let Some(b) = rt.host_mut().sounds.buffers.get_mut(&object) {
+                                b.start = frame;
+                            }
+                        }
+                    }
+                }
                 Pending::Voice { object, ticket, live } => {
                     let status = h.audio_preparation(client, ticket)?;
                     match status.phase {
@@ -729,6 +778,11 @@ pub fn drive(rt: &mut Rt, h: &mut dyn HostServices, client: ClientId) -> anyhow:
         };
         match op {
             Op::Control(r) => h.submit_audio(client, r)?,
+            Op::Seek { object, frame } => {
+                let channel = channel(rt, object).ok_or_else(|| anyhow::anyhow!("seek owner invalidated"))?;
+                let ticket = h.begin_audio_seek(client, channel, frame)?;
+                rt.host_mut().sounds.pending = Some(Pending::Seek { object, ticket, frame });
+            }
             Op::Open { object, path } => {
                 let mounted = rt.host().storage()?.is_mounted_asset(&path);
                 let b = rt
@@ -812,18 +866,7 @@ pub fn drive(rt: &mut Rt, h: &mut dyn HostServices, client: ClientId) -> anyhow:
                     );
                 }
                 let b = &rt.host().sounds.buffers[&object];
-                let rate = match (b.frequency, b.info) {
-                    (None, _) => 1.,
-                    (Some(f), Some(i)) => {
-                        let rate = f as f32 / i.source_rate as f32;
-                        anyhow::ensure!(
-                            (0.125..=4.).contains(&rate),
-                            "WaveSoundBuffer.frequency {f} outside the shared voice rate range"
-                        );
-                        rate
-                    }
-                    (Some(_), None) => anyhow::bail!("sound frequency without source metadata"),
-                };
+                let rate = b.rate().map_err(|e| anyhow::anyhow!("{e}"))?;
                 let ticket = h.begin_audio(
                     client,
                     AudioRequest::PlayResource {
@@ -867,10 +910,11 @@ pub fn drive(rt: &mut Rt, h: &mut dyn HostServices, client: ClientId) -> anyhow:
 }
 pub fn observations(
     rt: &mut Rt,
-    h: &dyn HostServices,
+    h: &mut dyn HostServices,
     client: ClientId,
 ) -> anyhow::Result<Vec<(usize, &'static str)>> {
     let mut callbacks = vec![];
+    let now = h.now_ms();
     for (id, b) in &mut rt.host_mut().sounds.buffers {
         if b.status == "play" {
             match h.audio_info(client, b.channel)? {
@@ -887,10 +931,14 @@ pub fn observations(
                 }
             }
         }
-        if let Some(g) = h.audio_mix_group(client, &b.group())? {
-            b.installed_gain = g.gain;
-            if b.fading && g.fade_frames == 0 {
-                b.fading = false;
+        if let Some(fade) = &mut b.fade {
+            let before = b.volume;
+            let done = fade.advance(now, &mut b.volume);
+            if done || b.volume != before {
+                h.submit_audio(client, b.volume_request())?;
+            }
+            if done {
+                b.fade = None;
                 callbacks.push((*id, "onFadeCompleted"));
             }
         }
@@ -938,11 +986,11 @@ impl Sounds {
         out.extend(self.buffers.keys().map(|k| ObjectHandle(*k)));
         for op in &self.ops {
             match op {
-                Op::Open { object, .. } | Op::Play(object) | Op::Replace(object) | Op::Release(object) => out.push(ObjectHandle(*object)),
+                Op::Open { object, .. } | Op::Seek { object, .. } | Op::Play(object) | Op::Replace(object) | Op::Release(object) => out.push(ObjectHandle(*object)),
                 Op::Control(_) => {}
             }
         }
-        if let Some(Pending::Resource { object, .. } | Pending::Refilter { object, .. } | Pending::Voice { object, .. }) = &self.pending {
+        if let Some(Pending::Seek { object, .. } | Pending::Resource { object, .. } | Pending::Refilter { object, .. } | Pending::Voice { object, .. }) = &self.pending {
             out.push(ObjectHandle(*object));
         }
     }
@@ -956,4 +1004,18 @@ pub(crate) fn sample_source(rt:&Rt,object:ObjectHandle)->crysirror_tjs2::Result<
 pub(crate) fn visualization_source(rt:&Rt,object:ObjectHandle)->crysirror_tjs2::Result<(Option<AudioResourceHandle>,u64)>{
     let buffer=rt.host().sounds.buffers.get(&object.0).ok_or_else(||TjsError::runtime("spectrum source is not a WaveSoundBuffer"))?;
     Ok((if buffer.status=="play" && rt.object_member(object,"__wave_vis_buffer").is_truthy() {buffer.resource}else{None},buffer.start))
+}
+
+#[test]
+fn delayed_fade_consumes_blank_beats_and_catches_up_once() {
+    let mut volume = 100000;
+    let mut fade = Fade::new(10, volume, 0, 240, 61);
+    assert!(!fade.advance(189, &mut volume));
+    assert_eq!(volume, 100000);
+    assert!(!fade.advance(250, &mut volume));
+    assert_eq!(volume, 50000);
+    assert!(!fade.advance(250, &mut volume));
+    assert_eq!(volume, 50000);
+    assert!(fade.advance(400, &mut volume));
+    assert_eq!(volume, 0);
 }
