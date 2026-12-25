@@ -195,7 +195,7 @@ impl Interpreter {
         Ok(result)
     }
     /// Serialize with the linked VM's ABI. No guest bytecode loader is installed.
-    pub fn bytecode(&mut self, text: &str) -> Result<Vec<u8>> {
+    pub fn bytecode(&mut self, text: &str, big_endian: bool) -> Result<Vec<u8>> {
         extern "C" fn append(ctx: *mut c_void, p: *const u8, n: usize) -> c_int {
             // SAFETY: sq_writeclosure invokes the writer synchronously and
             // supplies a readable nonempty slice for each write.
@@ -212,6 +212,9 @@ impl Interpreter {
                 unsafe { csq_write(raw, append, (&mut out as *mut Vec<u8>).cast()) } >= 0,
                 "Squirrel bytecode export failed or over budget"
             );
+            if big_endian != cfg!(target_endian = "big") {
+                crate::bytecode::swap(&mut out)?;
+            }
             Ok(out)
         })
     }

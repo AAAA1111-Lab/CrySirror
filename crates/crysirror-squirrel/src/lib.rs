@@ -15,6 +15,8 @@ pub enum Callable<'a> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+mod bytecode;
+#[cfg(not(target_arch = "wasm32"))]
 mod native;
 #[cfg(not(target_arch = "wasm32"))]
 pub use native::Interpreter;
@@ -33,7 +35,7 @@ impl Interpreter {
     pub fn resolve(&mut self, _: &str) -> anyhow::Result<u32> {
         anyhow::bail!("Squirrel browser backend is not connected")
     }
-    pub fn bytecode(&mut self, _: &str) -> anyhow::Result<Vec<u8>> {
+    pub fn bytecode(&mut self, _: &str, _: bool) -> anyhow::Result<Vec<u8>> {
         anyhow::bail!("Squirrel browser backend is not connected")
     }
     pub fn invoke_bound(
@@ -92,6 +94,32 @@ impl Interpreter {
 mod tests {
     use super::*;
     use serde_json::{Value, json};
+    #[test]
+    fn bindings_and_binary_endianness() {
+        let mut vm = Interpreter::with_bindings(|ticket, args| {
+            assert_eq!(ticket, 9);
+            Ok(json!(args[0].as_i64().unwrap() * 2))
+        })
+        .unwrap();
+        let args = [Argument::Host(9)];
+        assert_eq!(
+            vm.invoke_bound(Callable::Source("return vargv[0](21);"), &args, 10000)
+                .unwrap(),
+            json!(42)
+        );
+        let job = vm.fork_bound("return vargv[0](20);", &args).unwrap();
+        assert_eq!(
+            vm.step(job, &Value::Null, 10000).unwrap(),
+            (false, json!(40))
+        );
+        let src = r#"local n=2;return function(m=3){return "text"+(n+m);};"#;
+        let be = vm.bytecode(src, true).unwrap();
+        let le = vm.bytecode(src, false).unwrap();
+        assert_eq!(&be[2..6], b"SQIR");
+        assert_eq!(&le[2..6], b"RIQS");
+        assert!(be.windows(4).any(|w| w == b"text"));
+        assert_eq!(be.len(), le.len());
+    }
     #[test]
     fn suspended_frames_retain_locals_and_share_the_owner_root() {
         let mut vm = Interpreter::new(|_| Ok(Value::Null)).unwrap();

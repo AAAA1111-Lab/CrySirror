@@ -25,6 +25,9 @@ pub(crate) struct State {
     instances: BTreeMap<usize, JsObject>,
     sq: Option<Interpreter>,
     sq_busy: bool,
+    // Only locally compiled, byte-for-byte identical exports can be reloaded.
+    // The C++ bytecode loader assumes trusted object layouts and instructions.
+    compiled: BTreeMap<String, (Vec<u8>, String)>,
     sq_exports: BTreeMap<u32, V>,
     sq_functions: BTreeMap<usize, u32>,
     next_export: u32,
@@ -164,6 +167,20 @@ fn input(rt: &mut Rt, a: &[V], storage: bool) -> Result<String> {
         .ok_or_else(TjsError::bad_param_count)?
         .to_tjs_string()?;
     if storage {
+        if rt.host().scripts.compiled.contains_key(&text) {
+            let bytes = rt.read_storage_binary(&text, "b")?;
+            if let Some((owned, src)) = rt.host().scripts.compiled.get(&text)
+                && *owned == bytes
+            {
+                return Ok(src.clone());
+            }
+            if bytes.starts_with(&[0xfa, 0xfa]) {
+                return Err(err(
+                    "Squirrel bytecode does not match this session's export",
+                ));
+            }
+            rt.host_mut().scripts.compiled.remove(&text);
+        }
         rt.read_storage_text(&text, "")
     } else {
         Ok(text)

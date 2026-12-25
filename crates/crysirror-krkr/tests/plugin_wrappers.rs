@@ -1070,7 +1070,10 @@ fn squirrel_context_compiles_calls_and_returns_arrays() {
         var periodic=new SQContinuous("periodic");
         periodic.start();periodic.start();periodic.stop();
         Scripts.compileSQ("return 42;","savedata/compiled.cnut");
-        Scripts.compileStorageSQ("script.nut","savedata/script.cnut");
+        Scripts.compileStorageSQ("script.nut","savedata/script.cnut",2);
+        if(Scripts.execStorageSQ("savedata/compiled.cnut")!=42)throw "compiled storage";
+        var loaded=Scripts.loadStorageSQ("savedata/compiled.cnut");
+        if(loaded()!=42)throw "load compiled";
         Scripts.saveSQ("savedata/state.nut",%[a:[10,"hello"]],true);
         if(Scripts.execStorageSQ("savedata/state.nut").a[1]!="hello")throw "saved table";
         var job=Scripts.forkSQ("local n=vargv[0];wait(2);local s=wait(\"go\");return s==\"go\" ? n+1 : 0;",41);

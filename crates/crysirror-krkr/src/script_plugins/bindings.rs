@@ -111,18 +111,33 @@ pub(super) fn install(rt: &mut Rt, scripts: H) {
                 .ok_or_else(TjsError::bad_param_count)?
                 .to_tjs_string()?;
             let endian = a.get(2).map(V::to_integer).transpose()?.unwrap_or_default();
-            if endian != 0 && endian != if cfg!(target_endian = "little") { 1 } else { 2 } {
-                return Err(err("compileSQ requires native byte order"));
-            }
+            let big_endian = match endian {
+                0 => cfg!(target_endian = "big"),
+                1 => false,
+                2 => true,
+                _ => return Err(err("invalid Squirrel byte order")),
+            };
             let bytes = rt
                 .host_mut()
                 .scripts
                 .sq
                 .as_mut()
                 .ok_or_else(|| err("recursive compileSQ"))?
-                .bytecode(&src)
+                .bytecode(&src, big_endian)
                 .map_err(err)?;
+            let cache = &rt.host().scripts.compiled;
+            let used: usize = cache
+                .iter()
+                .filter(|(key, _)| **key != dest)
+                .map(|(key, (code, source))| key.len() + code.len() + source.len())
+                .sum();
+            if (!cache.contains_key(&dest) && cache.len() >= 1024)
+                || used + dest.len() + src.len() + bytes.len() > 16 * 1024 * 1024
+            {
+                return Err(err("Squirrel compiled storage budget"));
+            }
             crate::binary_stream::commit(rt, &dest, &bytes)?;
+            rt.host_mut().scripts.compiled.insert(dest, (bytes, src));
             Ok(V::Void)
         });
     }
