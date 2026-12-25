@@ -29,7 +29,7 @@ void* sq_vm_realloc(void* p,SQUnsignedInteger,SQUnsignedInteger n) {
     if(!p)return sq_vm_malloc(n);if(!n){sq_vm_free(p,0);return nullptr;}
     auto b=static_cast<Block*>(p)-1;Guard g(b->owner);auto q=sq_vm_malloc(n);std::memcpy(q,p,std::min<size_t>(n,b->size));sq_vm_free(p,0);return q;
 }
-using Callback=int(*)(void*,void*);
+using Callback=int(*)(void*,void*,int);
 struct Instance {
     struct Job { HSQUIRRELVM vm=nullptr; HSQOBJECT object{}; int params=0; } jobs[64];
     Arena arena; HSQUIRRELVM vm=nullptr; Callback callback; void* context;
@@ -48,9 +48,32 @@ static SQInteger yield_child(HSQUIRRELVM vm) {
 static SQInteger host_call(HSQUIRRELVM vm) {
     auto s=static_cast<Instance*>(sq_getforeignptr(vm));
     if(!s || s->poisoned)return sq_throwerror(vm,"script host unavailable");
-    auto result=s->callback(s->context,s);
+    auto result=s->callback(s->context,s,-1);
     if(result<0 || s->poisoned)return sq_throwerror(vm,s->error[0]?s->error:"script host rejected call");
     return result;
+}
+// Only closures explicitly passed by the owner can address a binding.
+// Squirrel appends the captured integer after the actual arguments.
+static SQInteger bound_call(HSQUIRRELVM vm) {
+    auto s=static_cast<Instance*>(sq_getsharedforeignptr(vm));
+    SQInteger ticket;
+    if(!s || s->poisoned || SQ_FAILED(sq_getinteger(vm,-1,&ticket)) || ticket<0 || ticket>INT32_MAX)
+        return sq_throwerror(vm,"invalid host binding");
+    sq_pop(vm,1);
+    // A scheduled child shares the session but has its own argument stack.
+    auto root=s->vm;
+    s->vm=vm;
+    int result=s->callback(s->context,s,(int)ticket);
+    s->vm=root;
+    if(result<0 || s->poisoned)return sq_throwerror(vm,s->error[0]?s->error:"host binding rejected call");
+    return result;
+}
+using Writer=int(*)(void*,const unsigned char*,size_t);
+struct Sink { Writer write; void* context; };
+static SQInteger write_bytes(SQUserPointer dest,SQUserPointer data,SQInteger size) {
+    auto sink=static_cast<Sink*>(dest);
+    if(size<0 || (size && !sink->write(sink->context,static_cast<const unsigned char*>(data),size))) return -1;
+    return size;
 }
 static void compiler_error(HSQUIRRELVM vm,const char* message,const char*,SQInteger line,SQInteger col) {
     auto s=static_cast<Instance*>(sq_getforeignptr(vm));std::snprintf(s->error,sizeof(s->error),"Squirrel compile %lld:%lld: %s",(long long)line,(long long)col,message);
@@ -58,12 +81,12 @@ static void compiler_error(HSQUIRRELVM vm,const char* message,const char*,SQInte
 #define ENTRY auto s=static_cast<Instance*>(p);if(!s || s->poisoned)return -1;Guard guard(&s->arena);try
 #define FAILED catch(...){s->poisoned=true;s->fail("Squirrel heap budget/allocation failure");return -1;}
 extern "C" {
-void* csq_new(Callback callback,void* context) {
+void* csq_new(Callback callback,void* context,int expose_host) {
     auto s=new(std::nothrow)Instance(callback,context);if(!s)return nullptr;
     Guard guard(&s->arena);
     try {
-        s->vm=sq_open(256);if(!s->vm)throw std::bad_alloc();sq_setforeignptr(s->vm,s);sq_setcompilererrorhandler(s->vm,compiler_error);
-        sq_pushroottable(s->vm);sq_pushstring(s->vm,"__host",-1);sq_newclosure(s->vm,host_call,0);sq_newslot(s->vm,-3,SQFalse);sq_pop(s->vm,1);
+        s->vm=sq_open(256);if(!s->vm)throw std::bad_alloc();sq_setforeignptr(s->vm,s);sq_setsharedforeignptr(s->vm,s);sq_setcompilererrorhandler(s->vm,compiler_error);
+        if(expose_host){sq_pushroottable(s->vm);sq_pushstring(s->vm,"__host",-1);sq_newclosure(s->vm,host_call,0);sq_newslot(s->vm,-3,SQFalse);sq_pop(s->vm,1);}
         sq_pushroottable(s->vm);
         sq_pushstring(s->vm,"suspend",-1);
         sq_newclosure(s->vm,yield_child,0);
@@ -188,6 +211,26 @@ int csq_top(void* p){return (int)sq_gettop(static_cast<Instance*>(p)->vm);}
 int csq_kind(void* p,int index){auto v=static_cast<Instance*>(p)->vm;switch(sq_gettype(v,index)){
     case OT_NULL:return 0;case OT_BOOL:return 1;case OT_INTEGER:return 2;case OT_FLOAT:return 3;case OT_STRING:return 4;case OT_TABLE:return 5;case OT_ARRAY:return 6;case OT_CLOSURE:return 7;case OT_NATIVECLOSURE:return 7;default:return -1;}}
 int64_t csq_integer(void* p,int index){SQInteger n=0;sq_getinteger(static_cast<Instance*>(p)->vm,index,&n);return n;}
+int csq_write(void* p,Writer writer,void* context) {
+    ENTRY {
+        Sink sink{writer,context};
+        sq_pop(s->vm,1); // prepared receiver
+        return SQ_FAILED(sq_writeclosure(s->vm,write_bytes,&sink)) ? -1 : 0;
+    } FAILED
+}
+int csq_binding(void* p,int host,int id) {
+    ENTRY {
+        if(id<0)return -1;
+        if(host) {
+            sq_pushinteger(s->vm,id);
+            sq_newclosure(s->vm,bound_call,1);
+        } else {
+            if((size_t)id>=s->refs.size())return -1;
+            sq_pushobject(s->vm,s->refs[id]);
+        }
+        return 0;
+    } FAILED
+}
 int csq_push_integer(void* p,int64_t n){ENTRY {sq_pushinteger(s->vm,(SQInteger)n);return 0;} FAILED}
 double csq_number(void* p,int index){auto v=static_cast<Instance*>(p)->vm;SQFloat n=0;sq_getfloat(v,index,&n);return n;}
 int csq_bool(void* p,int index){SQBool n=0;sq_getbool(static_cast<Instance*>(p)->vm,index,&n);return n!=0;}

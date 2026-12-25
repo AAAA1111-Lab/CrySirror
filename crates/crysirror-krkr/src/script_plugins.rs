@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! krkr2_extra_plugin a2b1f666, javascript and squirrel Main.cpp.
 //! Contexts live on their TJS owner, never in global/static VM slots.
+mod bindings;
+pub(crate) use bindings::tick;
 mod exports;
 mod sq_data;
 mod threads;
@@ -22,6 +24,13 @@ pub(crate) struct State {
     objects: BTreeMap<usize, JsObject>,
     instances: BTreeMap<usize, JsObject>,
     sq: Option<Interpreter>,
+    sq_busy: bool,
+    sq_exports: BTreeMap<u32, V>,
+    sq_functions: BTreeMap<usize, u32>,
+    next_export: u32,
+    next_hook: u64,
+    continuous: Vec<(H, u32, u64)>,
+    retired: Vec<u32>,
     jobs: Vec<threads::Job>,
     next_thread: i64,
     next_wait: u64,
@@ -31,10 +40,22 @@ pub(crate) struct State {
 impl State {
     pub(crate) fn roots(&self, out: &mut Vec<H>) {
         self.exports.roots(out);
+        for v in self.sq_exports.values() {
+            out.extend(v.object_handle());
+            if let V::Closure(c) = v {
+                out.extend(c.this_obj);
+            }
+        }
         out.extend(self.jobs.iter().map(|j| H(j.owner)));
     }
     pub(crate) fn invalidate(&mut self, id: usize) {
         self.exports.invalidate(id);
+        self.sq_functions.remove(&id);
+        self.continuous.retain(|(owner, _, _)| owner.0 != id);
+        self.sq_exports.retain(|_, v| {
+            v.object_handle() != Some(H(id))
+                && !matches!(v,V::Closure(c) if c.this_obj==Some(H(id)))
+        });
         self.callbacks.remove(&id);
         self.objects.remove(&id);
         self.instances.remove(&id);
@@ -42,6 +63,8 @@ impl State {
             let slot = self.finish_job(i);
             if let Some(vm) = self.sq.as_mut() {
                 let _ = vm.cancel(slot);
+            } else if self.sq_busy {
+                self.retired.push(slot);
             }
         }
     }
@@ -121,20 +144,19 @@ fn sq_value(rt: &mut Rt, v: Value) -> Result<V> {
     })
 }
 fn sq_invoke(rt: &mut Rt, target: Callable<'_>, a: &[V]) -> Result<V> {
-    let args = args(rt, a)?;
-    let state = &mut rt.host_mut().scripts;
-    let value = state
-        .sq
-        .as_mut()
-        .ok_or_else(|| err("Squirrel not linked"))?
-        .invoke(target, &args, 1_000_000);
-    state.drain_notifications(None)?;
+    let (data, slots) = bindings::split(rt, a)?;
+    let values = args(rt, &data)?;
+    let params = bindings::arguments(&values, &slots);
+    let value = bindings::enter(rt, |vm| vm.invoke_bound(target, &params, 1_000_000));
+    rt.host_mut().scripts.drain_notifications(None)?;
     sq_value(rt, value.map_err(err)?)
 }
 fn sq_function(rt: &mut Rt, id: u32) -> V {
-    V::Object(rt.alloc_native_function(move |rt: &mut Rt, _, a: Vec<V>| {
+    let h = rt.alloc_native_function(move |rt: &mut Rt, _, a: Vec<V>| {
         sq_invoke(rt, Callable::Closure(id), &a)
-    }))
+    });
+    rt.host_mut().scripts.sq_functions.insert(h.0, id);
+    V::Object(h)
 }
 fn input(rt: &mut Rt, a: &[V], storage: bool) -> Result<String> {
     let text = a
@@ -148,17 +170,14 @@ fn input(rt: &mut Rt, a: &[V], storage: bool) -> Result<String> {
     }
 }
 pub(crate) fn squirrel(rt: &mut Rt) -> Result<()> {
-    if rt.host().scripts.sq.is_some() {
+    if rt.host().scripts.sq.is_some() || rt.host().scripts.sq_busy {
         return Ok(());
     }
     let scripts = rt
         .global_member("Scripts")
         .object_handle()
         .ok_or_else(|| err("Scripts missing"))?;
-    rt.host_mut().scripts.sq = Some(
-        Interpreter::new(|_| anyhow::bail!("no host syscall on this Squirrel session"))
-            .map_err(err)?,
-    );
+    rt.host_mut().scripts.sq = Some(Interpreter::with_bindings(bindings::dispatch).map_err(err)?);
     if let Err(error) = threads::install(rt, scripts) {
         rt.host_mut().scripts.sq = None;
         return Err(error);
@@ -179,7 +198,7 @@ pub(crate) fn squirrel(rt: &mut Rt) -> Result<()> {
                     .scripts
                     .sq
                     .as_mut()
-                    .unwrap()
+                    .ok_or_else(|| err("recursive loadSQ"))?
                     .compile(&src)
                     .map_err(err)?;
                 return Ok(sq_function(rt, id));
@@ -192,17 +211,7 @@ pub(crate) fn squirrel(rt: &mut Rt) -> Result<()> {
             sq_invoke(rt, target, &a[1..])
         });
     }
-    let class = rt.alloc_native_constructor(|rt: &mut Rt, _, a: Vec<V>| {
-        let name = input(rt, &a, false)?;
-        let h = rt.alloc_ordinary_object();
-        rt.add_object_class_info(h, "SQFunction");
-        rt.register_object_native(h, "call", move |rt: &mut Rt, _, a: Vec<V>| {
-            sq_invoke(rt, Callable::Global(&name), &a)
-        });
-        Ok(V::Object(h))
-    });
-    rt.add_object_class_info(class, "SQFunction");
-    rt.set_global_member("SQFunction", V::Object(class));
+    bindings::install(rt, scripts);
     Ok(())
 }
 // TJS missing-member dispatch supplies a value property as the out/in

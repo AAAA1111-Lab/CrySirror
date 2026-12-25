@@ -1,5 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Bounded, single-owner Squirrel source sessions with an explicit host callback.
+/// Explicit call arguments. Ordinary dictionaries never create host bindings.
+pub enum Argument<'a> {
+    Data(&'a serde_json::Value),
+    Closure(u32),
+    Host(u32),
+}
+
 /// A script chunk, named function, or session-local compiled closure.
 pub enum Callable<'a> {
     Source(&'a str),
@@ -18,6 +25,28 @@ pub use native::Interpreter;
 pub struct Interpreter;
 #[cfg(target_arch = "wasm32")]
 impl Interpreter {
+    pub fn with_bindings(
+        _: impl FnMut(u32, Vec<serde_json::Value>) -> anyhow::Result<serde_json::Value> + 'static,
+    ) -> anyhow::Result<Self> {
+        anyhow::bail!("Squirrel browser backend is not connected")
+    }
+    pub fn resolve(&mut self, _: &str) -> anyhow::Result<u32> {
+        anyhow::bail!("Squirrel browser backend is not connected")
+    }
+    pub fn bytecode(&mut self, _: &str) -> anyhow::Result<Vec<u8>> {
+        anyhow::bail!("Squirrel browser backend is not connected")
+    }
+    pub fn invoke_bound(
+        &mut self,
+        _: Callable<'_>,
+        _: &[Argument<'_>],
+        _: u64,
+    ) -> anyhow::Result<serde_json::Value> {
+        anyhow::bail!("Squirrel browser backend is not connected")
+    }
+    pub fn fork_bound(&mut self, _: &str, _: &[Argument<'_>]) -> anyhow::Result<u32> {
+        anyhow::bail!("Squirrel browser backend is not connected")
+    }
     pub fn new(
         _: impl FnMut(Vec<serde_json::Value>) -> anyhow::Result<serde_json::Value> + 'static,
     ) -> anyhow::Result<Self> {

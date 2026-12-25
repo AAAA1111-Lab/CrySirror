@@ -1013,6 +1013,8 @@ impl KrkrVm {
                 }
                 natives::compact_continuous_handlers(self.rt.as_mut().unwrap());
                 p.phase = 4;
+                crate::script_plugins::tick(self.rt.as_mut().unwrap(), p.now as i64)
+                    .map_err(|e| anyhow::anyhow!("{e}"))?;
                 continue;
             }
             // Layer.callOnPaint: before the frame is drawn, each flagged layer

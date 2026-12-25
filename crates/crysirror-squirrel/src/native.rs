@@ -13,9 +13,16 @@ use std::{
 };
 unsafe extern "C" {
     fn csq_new(
-        cb: extern "C" fn(*mut c_void, *mut c_void) -> c_int,
+        cb: extern "C" fn(*mut c_void, *mut c_void, c_int) -> c_int,
         ctx: *mut c_void,
+        expose_host: c_int,
     ) -> *mut c_void;
+    fn csq_binding(p: *mut c_void, host: c_int, id: c_int) -> c_int;
+    fn csq_write(
+        p: *mut c_void,
+        writer: extern "C" fn(*mut c_void, *const u8, usize) -> c_int,
+        ctx: *mut c_void,
+    ) -> c_int;
     fn csq_fork(p: *mut c_void, argc: c_int) -> c_int;
     fn csq_step(p: *mut c_void, slot: c_int, budget: u64) -> c_int;
     fn csq_end(p: *mut c_void, slot: c_int) -> c_int;
@@ -47,7 +54,7 @@ unsafe extern "C" {
     fn csq_push(p: *mut c_void, kind: c_int, n: f64, text: *const c_char, size: usize) -> c_int;
     fn csq_slot(p: *mut c_void, array: c_int) -> c_int;
 }
-type Host = Box<dyn FnMut(Vec<Value>) -> Result<Value>>;
+type Host = Box<dyn FnMut(c_int, Vec<Value>) -> Result<Value>>;
 struct ContextState {
     host: Host,
 }
@@ -57,14 +64,36 @@ pub struct Interpreter {
     owner: PhantomData<Rc<()>>,
 }
 impl Interpreter {
-    pub fn new(host: impl FnMut(Vec<Value>) -> Result<Value> + 'static) -> Result<Self> {
-        let mut context = Box::new(ContextState {
-            host: Box::new(host),
-        });
+    pub fn new(mut host: impl FnMut(Vec<Value>) -> Result<Value> + 'static) -> Result<Self> {
+        Self::open(
+            true,
+            Box::new(move |ticket, args| {
+                ensure!(ticket == -1, "unexpected host binding");
+                host(args)
+            }),
+        )
+    }
+    /// Open without a global host syscall. A callback is reachable only by
+    /// passing an explicit Host argument to a guest closure.
+    pub fn with_bindings(
+        mut host: impl FnMut(u32, Vec<Value>) -> Result<Value> + 'static,
+    ) -> Result<Self> {
+        Self::open(
+            false,
+            Box::new(move |ticket, args| host(ticket.try_into()?, args)),
+        )
+    }
+    fn open(expose: bool, host: Host) -> Result<Self> {
+        let mut context = Box::new(ContextState { host });
         // Box keeps callback context stable. No callback can outlive the VM.
-        let raw =
-            NonNull::new(unsafe { csq_new(callback, (&mut *context as *mut ContextState).cast()) })
-                .context("Squirrel VM allocation")?;
+        let raw = NonNull::new(unsafe {
+            csq_new(
+                callback,
+                (&mut *context as *mut ContextState).cast(),
+                expose as c_int,
+            )
+        })
+        .context("Squirrel VM allocation")?;
         Ok(Self {
             raw,
             context,
@@ -165,6 +194,38 @@ impl Interpreter {
         self.check(restore)?;
         Ok(result)
     }
+    /// Serialize with the linked VM's ABI. No guest bytecode loader is installed.
+    pub fn bytecode(&mut self, text: &str) -> Result<Vec<u8>> {
+        extern "C" fn append(ctx: *mut c_void, p: *const u8, n: usize) -> c_int {
+            // SAFETY: sq_writeclosure invokes the writer synchronously and
+            // supplies a readable nonempty slice for each write.
+            let out = unsafe { &mut *ctx.cast::<Vec<u8>>() };
+            if n > 8 * 1024 * 1024 - out.len() || out.try_reserve(n).is_err() {
+                return 0;
+            }
+            out.extend_from_slice(unsafe { std::slice::from_raw_parts(p, n) });
+            1
+        }
+        self.prepared(crate::Callable::Source(text), 0, |raw| {
+            let mut out = Vec::<u8>::new();
+            ensure!(
+                unsafe { csq_write(raw, append, (&mut out as *mut Vec<u8>).cast()) } >= 0,
+                "Squirrel bytecode export failed or over budget"
+            );
+            Ok(out)
+        })
+    }
+    pub fn resolve(&mut self, name: &str) -> Result<u32> {
+        self.prepared(crate::Callable::Global(name), 100_000, |raw| {
+            ensure!(
+                unsafe { csq_kind(raw, -2) } == 7,
+                "Squirrel global is not callable"
+            );
+            let id = unsafe { csq_ref(raw, -2) };
+            ensure!(id >= 0, "Squirrel closure budget");
+            Ok(id as u32)
+        })
+    }
     /// Compile without running, retaining the closure for this session.
     pub fn compile(&mut self, text: &str) -> Result<u32> {
         self.prepared(crate::Callable::Source(text), 0, |raw| {
@@ -181,10 +242,18 @@ impl Interpreter {
         budget: u64,
     ) -> Result<Value> {
         ensure!(args.len() <= 64, "Squirrel argument count");
+        let args = args.iter().map(crate::Argument::Data).collect::<Vec<_>>();
+        self.invoke_bound(target, &args, budget)
+    }
+    pub fn invoke_bound(
+        &mut self,
+        target: crate::Callable<'_>,
+        args: &[crate::Argument<'_>],
+        budget: u64,
+    ) -> Result<Value> {
+        ensure!(args.len() <= 64, "Squirrel argument count");
         self.prepared(target, budget, |raw| {
-            for arg in args {
-                push(raw, arg, 0)?;
-            }
+            push_args(raw, args)?;
             if unsafe { csq_apply(raw, args.len() as i32) } < 0 {
                 let message = unsafe { CStr::from_ptr(csq_error(raw)) }.to_string_lossy();
                 bail!("{message}");
@@ -195,10 +264,13 @@ impl Interpreter {
     /// Retain a compiled child on the same owner. No code runs before step.
     pub fn fork(&mut self, text: &str, args: &[Value]) -> Result<u32> {
         ensure!(args.len() <= 64, "Squirrel argument count");
+        let args = args.iter().map(crate::Argument::Data).collect::<Vec<_>>();
+        self.fork_bound(text, &args)
+    }
+    pub fn fork_bound(&mut self, text: &str, args: &[crate::Argument<'_>]) -> Result<u32> {
+        ensure!(args.len() <= 64, "Squirrel argument count");
         self.prepared(crate::Callable::Source(text), 0, |raw| {
-            for a in args {
-                push(raw, a, 0)?;
-            }
+            push_args(raw, args)?;
             // SAFETY: prepared owns closure, receiver and all declared arguments.
             let id = unsafe { csq_fork(raw, args.len() as i32) };
             if id < 0 {
@@ -260,7 +332,7 @@ impl Drop for Interpreter {
         let _ = &self.context;
     }
 }
-extern "C" fn callback(context: *mut c_void, raw: *mut c_void) -> c_int {
+extern "C" fn callback(context: *mut c_void, raw: *mut c_void, ticket: c_int) -> c_int {
     let result = catch_unwind(AssertUnwindSafe(|| -> Result<()> {
         let top = unsafe { csq_top(raw) };
         ensure!(top <= 64, "Squirrel host arity budget");
@@ -270,7 +342,7 @@ extern "C" fn callback(context: *mut c_void, raw: *mut c_void) -> c_int {
             args.push(read(raw, index, 0, &mut bytes)?);
         }
         let context = unsafe { &mut *context.cast::<ContextState>() };
-        let value = (context.host)(args)?;
+        let value = (context.host)(ticket, args)?;
         push(raw, &value, 0)
     }));
     match result {
@@ -407,6 +479,23 @@ fn push(raw: *mut c_void, value: &Value, depth: u32) -> Result<()> {
             }
         }
         _ => {}
+    }
+    Ok(())
+}
+
+fn push_args(raw: *mut c_void, args: &[crate::Argument<'_>]) -> Result<()> {
+    use crate::Argument::*;
+    for a in args {
+        match a {
+            Data(v) => push(raw, v, 0)?,
+            Host(id) | Closure(id) => {
+                let host = matches!(a, Host(_)) as c_int;
+                ensure!(
+                    unsafe { csq_binding(raw, host, (*id).try_into()?) } >= 0,
+                    "invalid Squirrel binding"
+                );
+            }
+        }
     }
     Ok(())
 }
