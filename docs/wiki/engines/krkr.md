@@ -14,7 +14,7 @@ Known gaps: full libwebp tuning controls; SWF playback on hosts without the Flas
 stage-sized frame instead of rendering vectors at the layer size; scroll, scanline and zoom-fade subtree
 transitions on console packages lacking the current composite shader; cross-model Join, outline rendering, queued fades,
 independently timed child-clip actions and physics state in the script save dictionary of motionplayer.dll (no
-original source or SDK documents them; physics integrators snapshot for host saves only); layerExDraw metafile recording. Layer getters before the first draw lack accumulated transforms. Intersecting asymmetric pen bands
+original source or SDK documents them; physics integrators snapshot for host saves only); external EMF+ files in layerExDraw. Portable recordings with textures reload at raster resolution. Layer getters before the first draw lack accumulated transforms. Intersecting asymmetric pen bands
 and custom caps can differ at cusps. Decorative hatch tiles, synthetic font
 styles and line breaks can differ from the native rasterizer.
 
@@ -36,7 +36,7 @@ callback cannot read a Layer whose image is still being prepared. The Kirikiri Z
 GPU-mode `Canvas` classes draw on the host's GPU program device, script GLSL programs included.
 Vita and Switch require [offline compilation](../../CONSOLE_SHADERS.md#canvas-glsl-es) of script pairs.
 Incomplete native built-in packages retain CPU built-ins only. GPU uploads fit irregular mipmaps to the hardware halving chain.
-`VertexBuffer.lock` and native device pointers are unavailable. The output window’s GPU draw-device texture uses the host layer snapshot. Persistent targets, active transitions and puppet layers require a presenter with isolated frame capture. Puppet secondary motion (Live2D, E-mote, LivLiv) runs on the shared
+`VertexBuffer.lock` maps a scoped byte buffer. Native pointer dereferencing and device pointers are unavailable. The output window’s GPU draw-device texture uses the host layer snapshot. Persistent targets, active transitions and puppet layers require a presenter with isolated frame capture. Puppet secondary motion (Live2D, E-mote, LivLiv) runs on the shared
 [puppet physics crate](../../../crates/crysirror-puppet-physics/README.md). `krkrlive2d` lacks proprietary driver packages. `krkrlivliv` runs the full LivLiv character; its text watermark is drawn
 through `Window.mainWindow` and a Layer, so a game without a main window cannot load such a package. `krkreffekseer` lacks custom materials, distortion,
 lighting, scene depth sampling and sound. `krkrthreepp` has primitive meshes
