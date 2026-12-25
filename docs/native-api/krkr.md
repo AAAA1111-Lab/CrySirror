@@ -72,7 +72,7 @@ Native rectangle reference: [KiriKiri Z RectItf.cpp](https://github.com/krkrz/kr
 | Status | Entries |
 | --- | ---: |
 | Empty handler | 4 |
-| Handled | 1339 |
+| Handled | 1341 |
 | Parameterized | 22 |
 | Partial | 20 |
 | Unsupported | 74 |
@@ -832,43 +832,45 @@ Native API names use the Rust registration receiver when the native class is sel
 
 | ID / API | Purpose | Status | Gap / condition | Source |
 | --- | --- | --- | --- | --- |
-| `h.getSubImageLayers` | getSubImageLayers | Handled | — | [motion_plugin.rs:361](../../crates/crysirror-krkr/src/motion_plugin.rs#L361) |
+| `h.getSubImageLayers` | getSubImageLayers | Handled | — | [motion_plugin.rs:373](../../crates/crysirror-krkr/src/motion_plugin.rs#L373) |
 
 ## Registered TJS native APIs / motion_plugin / install_control
 
 | ID / API | Purpose | Status | Gap / condition | Source |
 | --- | --- | --- | --- | --- |
-| `c.bustScale` | bustScale | Handled | — | [motion_plugin.rs:1278](../../crates/crysirror-krkr/src/motion_plugin.rs#L1278) |
-| `c.hairScale` | hairScale | Handled | — | [motion_plugin.rs:1278](../../crates/crysirror-krkr/src/motion_plugin.rs#L1278) |
-| `c.partsScale` | partsScale | Handled | — | [motion_plugin.rs:1278](../../crates/crysirror-krkr/src/motion_plugin.rs#L1278) |
-| `c.stealthMotion` | stealthMotion | Handled | — | [motion_plugin.rs:1304](../../crates/crysirror-krkr/src/motion_plugin.rs#L1304) |
+| `c.bustScale` | bustScale | Handled | — | [motion_plugin.rs:1301](../../crates/crysirror-krkr/src/motion_plugin.rs#L1301) |
+| `c.hairScale` | hairScale | Handled | — | [motion_plugin.rs:1301](../../crates/crysirror-krkr/src/motion_plugin.rs#L1301) |
+| `c.partsScale` | partsScale | Handled | — | [motion_plugin.rs:1301](../../crates/crysirror-krkr/src/motion_plugin.rs#L1301) |
+| `c.stealthMotion` | stealthMotion | Handled | — | [motion_plugin.rs:1327](../../crates/crysirror-krkr/src/motion_plugin.rs#L1327) |
 
 ## Registered TJS native APIs / motion_plugin / install_player
 
 | ID / API | Purpose | Status | Gap / condition | Source |
 | --- | --- | --- | --- | --- |
-| `c.allplaying` | allplaying | Handled | — | [motion_plugin.rs:573](../../crates/crysirror-krkr/src/motion_plugin.rs#L573) |
-| `c.animating` | animating | Handled | — | [motion_plugin.rs:573](../../crates/crysirror-krkr/src/motion_plugin.rs#L573) |
-| `c.chara` | chara | Handled | — | [motion_plugin.rs:543](../../crates/crysirror-krkr/src/motion_plugin.rs#L543) |
-| `c.colorWeight` | colorWeight | Handled | — | [motion_plugin.rs:607](../../crates/crysirror-krkr/src/motion_plugin.rs#L607) |
-| `c.completionType` | completionType | Handled | — | [motion_plugin.rs:607](../../crates/crysirror-krkr/src/motion_plugin.rs#L607) |
-| `c.frameLastTime` | frameLastTime | Handled | — | [motion_plugin.rs:607](../../crates/crysirror-krkr/src/motion_plugin.rs#L607) |
-| `c.frameLoopTime` | frameLoopTime | Handled | — | [motion_plugin.rs:607](../../crates/crysirror-krkr/src/motion_plugin.rs#L607) |
-| `c.frameTickCount` | frameTickCount | Handled | — | [motion_plugin.rs:607](../../crates/crysirror-krkr/src/motion_plugin.rs#L607) |
-| `c.getSubImageLayers` | getSubImageLayers | Handled | — | [motion_plugin.rs:853](../../crates/crysirror-krkr/src/motion_plugin.rs#L853) |
-| `c.lastTime` | lastTime | Handled | — | [motion_plugin.rs:607](../../crates/crysirror-krkr/src/motion_plugin.rs#L607) |
-| `c.loopTime` | loopTime | Handled | — | [motion_plugin.rs:607](../../crates/crysirror-krkr/src/motion_plugin.rs#L607) |
-| `c.maskMode` | maskMode | Handled | — | [motion_plugin.rs:607](../../crates/crysirror-krkr/src/motion_plugin.rs#L607) |
-| `c.motion` | motion | Handled | — | [motion_plugin.rs:543](../../crates/crysirror-krkr/src/motion_plugin.rs#L543) |
-| `c.opacity` | opacity | Handled | — | [motion_plugin.rs:607](../../crates/crysirror-krkr/src/motion_plugin.rs#L607) |
-| `c.outline` | outline | Handled | — | [motion_plugin.rs:679](../../crates/crysirror-krkr/src/motion_plugin.rs#L679) |
-| `c.playing` | playing | Handled | — | [motion_plugin.rs:573](../../crates/crysirror-krkr/src/motion_plugin.rs#L573) |
-| `c.resourceManager` | resourceManager | Handled | — | [motion_plugin.rs:659](../../crates/crysirror-krkr/src/motion_plugin.rs#L659) |
-| `c.speed` | speed | Handled | — | [motion_plugin.rs:607](../../crates/crysirror-krkr/src/motion_plugin.rs#L607) |
-| `c.tickCount` | tickCount | Handled | — | [motion_plugin.rs:607](../../crates/crysirror-krkr/src/motion_plugin.rs#L607) |
-| `c.variableKeys` | variableKeys | Handled | — | [motion_plugin.rs:672](../../crates/crysirror-krkr/src/motion_plugin.rs#L672) |
-| `c.varibleKeys` | varibleKeys | Handled | — | [motion_plugin.rs:672](../../crates/crysirror-krkr/src/motion_plugin.rs#L672) |
-| `c.visible` | visible | Handled | — | [motion_plugin.rs:607](../../crates/crysirror-krkr/src/motion_plugin.rs#L607) |
+| `c.allplaying` | allplaying | Handled | — | [motion_plugin.rs:589](../../crates/crysirror-krkr/src/motion_plugin.rs#L589) |
+| `c.animating` | animating | Handled | — | [motion_plugin.rs:589](../../crates/crysirror-krkr/src/motion_plugin.rs#L589) |
+| `c.chara` | chara | Handled | — | [motion_plugin.rs:559](../../crates/crysirror-krkr/src/motion_plugin.rs#L559) |
+| `c.colorWeight` | colorWeight | Handled | — | [motion_plugin.rs:623](../../crates/crysirror-krkr/src/motion_plugin.rs#L623) |
+| `c.completionType` | completionType | Handled | — | [motion_plugin.rs:623](../../crates/crysirror-krkr/src/motion_plugin.rs#L623) |
+| `c.frameLastTime` | frameLastTime | Handled | — | [motion_plugin.rs:623](../../crates/crysirror-krkr/src/motion_plugin.rs#L623) |
+| `c.frameLoopTime` | frameLoopTime | Handled | — | [motion_plugin.rs:623](../../crates/crysirror-krkr/src/motion_plugin.rs#L623) |
+| `c.frameTickCount` | frameTickCount | Handled | — | [motion_plugin.rs:623](../../crates/crysirror-krkr/src/motion_plugin.rs#L623) |
+| `c.getSubImageLayers` | getSubImageLayers | Handled | — | [motion_plugin.rs:880](../../crates/crysirror-krkr/src/motion_plugin.rs#L880) |
+| `c.lastTime` | lastTime | Handled | — | [motion_plugin.rs:623](../../crates/crysirror-krkr/src/motion_plugin.rs#L623) |
+| `c.loopTime` | loopTime | Handled | — | [motion_plugin.rs:623](../../crates/crysirror-krkr/src/motion_plugin.rs#L623) |
+| `c.maskMode` | maskMode | Handled | — | [motion_plugin.rs:623](../../crates/crysirror-krkr/src/motion_plugin.rs#L623) |
+| `c.motion` | motion | Handled | — | [motion_plugin.rs:559](../../crates/crysirror-krkr/src/motion_plugin.rs#L559) |
+| `c.opacity` | opacity | Handled | — | [motion_plugin.rs:623](../../crates/crysirror-krkr/src/motion_plugin.rs#L623) |
+| `c.outline` | outline | Handled | — | [motion_plugin.rs:705](../../crates/crysirror-krkr/src/motion_plugin.rs#L705) |
+| `c.playing` | playing | Handled | — | [motion_plugin.rs:589](../../crates/crysirror-krkr/src/motion_plugin.rs#L589) |
+| `c.queing` | queing | Handled | — | [motion_plugin.rs:697](../../crates/crysirror-krkr/src/motion_plugin.rs#L697) |
+| `c.queuing` | queuing | Handled | — | [motion_plugin.rs:697](../../crates/crysirror-krkr/src/motion_plugin.rs#L697) |
+| `c.resourceManager` | resourceManager | Handled | — | [motion_plugin.rs:675](../../crates/crysirror-krkr/src/motion_plugin.rs#L675) |
+| `c.speed` | speed | Handled | — | [motion_plugin.rs:623](../../crates/crysirror-krkr/src/motion_plugin.rs#L623) |
+| `c.tickCount` | tickCount | Handled | — | [motion_plugin.rs:623](../../crates/crysirror-krkr/src/motion_plugin.rs#L623) |
+| `c.variableKeys` | variableKeys | Handled | — | [motion_plugin.rs:688](../../crates/crysirror-krkr/src/motion_plugin.rs#L688) |
+| `c.varibleKeys` | varibleKeys | Handled | — | [motion_plugin.rs:688](../../crates/crysirror-krkr/src/motion_plugin.rs#L688) |
+| `c.visible` | visible | Handled | — | [motion_plugin.rs:623](../../crates/crysirror-krkr/src/motion_plugin.rs#L623) |
 
 ## Registered TJS native APIs / msdf_plugin / install
 
@@ -1367,24 +1369,24 @@ Native API names use the Rust registration receiver when the native class is sel
 
 | ID / API | Purpose | Status | Gap / condition | Source |
 | --- | --- | --- | --- | --- |
-| `h.channels` | channels | Unsupported | PSD.{name} is read-only | [psd_plugin.rs:467](../../crates/crysirror-krkr/src/psd_plugin.rs#L467) |
-| `h.clearStorageCache` | clearStorageCache | Handled | — | [psd_plugin.rs:451](../../crates/crysirror-krkr/src/psd_plugin.rs#L451) |
-| `h.color_mode` | color_mode | Unsupported | PSD.{name} is read-only | [psd_plugin.rs:467](../../crates/crysirror-krkr/src/psd_plugin.rs#L467) |
-| `h.depth` | depth | Unsupported | PSD.{name} is read-only | [psd_plugin.rs:467](../../crates/crysirror-krkr/src/psd_plugin.rs#L467) |
-| `h.getBlend` | getBlend | Handled | — | [psd_plugin.rs:501](../../crates/crysirror-krkr/src/psd_plugin.rs#L501) |
-| `h.getGuides` | getGuides | Handled | — | [psd_plugin.rs:526](../../crates/crysirror-krkr/src/psd_plugin.rs#L526) |
-| `h.getLayerComp` | getLayerComp | Handled | — | [psd_plugin.rs:576](../../crates/crysirror-krkr/src/psd_plugin.rs#L576) |
-| `h.getLayerData` | getLayerData | Handled | — | [psd_plugin.rs:492](../../crates/crysirror-krkr/src/psd_plugin.rs#L492) |
-| `h.getLayerDataMask` | getLayerDataMask | Handled | — | [psd_plugin.rs:498](../../crates/crysirror-krkr/src/psd_plugin.rs#L498) |
-| `h.getLayerDataRaw` | getLayerDataRaw | Handled | — | [psd_plugin.rs:495](../../crates/crysirror-krkr/src/psd_plugin.rs#L495) |
-| `h.getLayerInfo` | getLayerInfo | Handled | — | [psd_plugin.rs:487](../../crates/crysirror-krkr/src/psd_plugin.rs#L487) |
-| `h.getLayerName` | getLayerName | Handled | — | [psd_plugin.rs:482](../../crates/crysirror-krkr/src/psd_plugin.rs#L482) |
-| `h.getLayerType` | getLayerType | Handled | — | [psd_plugin.rs:477](../../crates/crysirror-krkr/src/psd_plugin.rs#L477) |
-| `h.getSlices` | getSlices | Handled | — | [psd_plugin.rs:539](../../crates/crysirror-krkr/src/psd_plugin.rs#L539) |
-| `h.height` | height | Unsupported | PSD.{name} is read-only | [psd_plugin.rs:467](../../crates/crysirror-krkr/src/psd_plugin.rs#L467) |
-| `h.layer_count` | layer_count | Unsupported | PSD.{name} is read-only | [psd_plugin.rs:467](../../crates/crysirror-krkr/src/psd_plugin.rs#L467) |
-| `h.load` | load | Handled | — | [psd_plugin.rs:432](../../crates/crysirror-krkr/src/psd_plugin.rs#L432) |
-| `h.width` | width | Unsupported | PSD.{name} is read-only | [psd_plugin.rs:467](../../crates/crysirror-krkr/src/psd_plugin.rs#L467) |
+| `h.channels` | channels | Unsupported | PSD.{name} is read-only | [psd_plugin.rs:488](../../crates/crysirror-krkr/src/psd_plugin.rs#L488) |
+| `h.clearStorageCache` | clearStorageCache | Handled | — | [psd_plugin.rs:472](../../crates/crysirror-krkr/src/psd_plugin.rs#L472) |
+| `h.color_mode` | color_mode | Unsupported | PSD.{name} is read-only | [psd_plugin.rs:488](../../crates/crysirror-krkr/src/psd_plugin.rs#L488) |
+| `h.depth` | depth | Unsupported | PSD.{name} is read-only | [psd_plugin.rs:488](../../crates/crysirror-krkr/src/psd_plugin.rs#L488) |
+| `h.getBlend` | getBlend | Handled | — | [psd_plugin.rs:522](../../crates/crysirror-krkr/src/psd_plugin.rs#L522) |
+| `h.getGuides` | getGuides | Handled | — | [psd_plugin.rs:547](../../crates/crysirror-krkr/src/psd_plugin.rs#L547) |
+| `h.getLayerComp` | getLayerComp | Handled | — | [psd_plugin.rs:597](../../crates/crysirror-krkr/src/psd_plugin.rs#L597) |
+| `h.getLayerData` | getLayerData | Handled | — | [psd_plugin.rs:513](../../crates/crysirror-krkr/src/psd_plugin.rs#L513) |
+| `h.getLayerDataMask` | getLayerDataMask | Handled | — | [psd_plugin.rs:519](../../crates/crysirror-krkr/src/psd_plugin.rs#L519) |
+| `h.getLayerDataRaw` | getLayerDataRaw | Handled | — | [psd_plugin.rs:516](../../crates/crysirror-krkr/src/psd_plugin.rs#L516) |
+| `h.getLayerInfo` | getLayerInfo | Handled | — | [psd_plugin.rs:508](../../crates/crysirror-krkr/src/psd_plugin.rs#L508) |
+| `h.getLayerName` | getLayerName | Handled | — | [psd_plugin.rs:503](../../crates/crysirror-krkr/src/psd_plugin.rs#L503) |
+| `h.getLayerType` | getLayerType | Handled | — | [psd_plugin.rs:498](../../crates/crysirror-krkr/src/psd_plugin.rs#L498) |
+| `h.getSlices` | getSlices | Handled | — | [psd_plugin.rs:560](../../crates/crysirror-krkr/src/psd_plugin.rs#L560) |
+| `h.height` | height | Unsupported | PSD.{name} is read-only | [psd_plugin.rs:488](../../crates/crysirror-krkr/src/psd_plugin.rs#L488) |
+| `h.layer_count` | layer_count | Unsupported | PSD.{name} is read-only | [psd_plugin.rs:488](../../crates/crysirror-krkr/src/psd_plugin.rs#L488) |
+| `h.load` | load | Handled | — | [psd_plugin.rs:453](../../crates/crysirror-krkr/src/psd_plugin.rs#L453) |
+| `h.width` | width | Unsupported | PSD.{name} is read-only | [psd_plugin.rs:488](../../crates/crysirror-krkr/src/psd_plugin.rs#L488) |
 
 ## Registered TJS native APIs / query / install
 
@@ -3545,7 +3547,7 @@ fn install(rt: &mut Rt) -> ()
 
 | Selector / caller branch | Pattern / condition | Implementation calls | State / restriction | Source |
 | --- | --- | --- | --- | --- |
-| `condition` | `name=="EmotePlayer"` | Local state/value operations | Handled | [332](../../crates/crysirror-krkr/src/motion_plugin.rs#L332) |
+| `condition` | `name=="EmotePlayer"` | Local state/value operations | Handled | [344](../../crates/crysirror-krkr/src/motion_plugin.rs#L344) |
 
 ### motion_plugin.rs / install_control
 
@@ -3555,13 +3557,13 @@ fn install_control(rt: &mut Rt, c: ObjectHandle, emote: bool) -> ()
 
 | Selector / caller branch | Pattern / condition | Implementation calls | State / restriction | Source |
 | --- | --- | --- | --- | --- |
-| `condition` | `let Some((_, id)) = name.rsplit_once("::").or_else(\|\| name.rsplit_once('/')) && !id.is_empty()` | Local state/value operations | Handled | [1268](../../crates/crysirror-krkr/src/motion_plugin.rs#L1268) |
-| `key` | `"hairScale"` | Local state/value operations | Handled | [1284](../../crates/crysirror-krkr/src/motion_plugin.rs#L1284) |
-| `key` | `"partsScale"` | Local state/value operations | Handled | [1285](../../crates/crysirror-krkr/src/motion_plugin.rs#L1285) |
-| `key` | `_` | Local state/value operations | Handled | [1286](../../crates/crysirror-krkr/src/motion_plugin.rs#L1286) |
-| `key` | `"hairScale"` | Local state/value operations | Handled | [1296](../../crates/crysirror-krkr/src/motion_plugin.rs#L1296) |
-| `key` | `"partsScale"` | Local state/value operations | Handled | [1297](../../crates/crysirror-krkr/src/motion_plugin.rs#L1297) |
-| `key` | `_` | Local state/value operations | Handled | [1298](../../crates/crysirror-krkr/src/motion_plugin.rs#L1298) |
+| `condition` | `let Some((_, id)) = name.rsplit_once("::").or_else(\|\| name.rsplit_once('/')) && !id.is_empty()` | Local state/value operations | Handled | [1291](../../crates/crysirror-krkr/src/motion_plugin.rs#L1291) |
+| `key` | `"hairScale"` | Local state/value operations | Handled | [1307](../../crates/crysirror-krkr/src/motion_plugin.rs#L1307) |
+| `key` | `"partsScale"` | Local state/value operations | Handled | [1308](../../crates/crysirror-krkr/src/motion_plugin.rs#L1308) |
+| `key` | `_` | Local state/value operations | Handled | [1309](../../crates/crysirror-krkr/src/motion_plugin.rs#L1309) |
+| `key` | `"hairScale"` | Local state/value operations | Handled | [1319](../../crates/crysirror-krkr/src/motion_plugin.rs#L1319) |
+| `key` | `"partsScale"` | Local state/value operations | Handled | [1320](../../crates/crysirror-krkr/src/motion_plugin.rs#L1320) |
+| `key` | `_` | Local state/value operations | Handled | [1321](../../crates/crysirror-krkr/src/motion_plugin.rs#L1321) |
 
 ### motion_plugin.rs / install_player
 
@@ -3571,33 +3573,33 @@ fn install_player(rt: &mut Rt, c: ObjectHandle, emote: bool) -> ()
 
 | Selector / caller branch | Pattern / condition | Implementation calls | State / restriction | Source |
 | --- | --- | --- | --- | --- |
-| `condition` | `key == "chara"` | Local state/value operations | Handled | [549](../../crates/crysirror-krkr/src/motion_plugin.rs#L549) |
-| `condition` | `key == "motion"` | Local state/value operations | Handled | [560](../../crates/crysirror-krkr/src/motion_plugin.rs#L560) |
-| `key` | `"playing"` | Local state/value operations | Handled | [584](../../crates/crysirror-krkr/src/motion_plugin.rs#L584) |
-| `key` | `"allplaying"` | Local state/value operations | Handled | [585](../../crates/crysirror-krkr/src/motion_plugin.rs#L585) |
-| `key` | `_` | Local state/value operations | Handled | [586](../../crates/crysirror-krkr/src/motion_plugin.rs#L586) |
-| `key` | `"speed"` | Local state/value operations | Handled | [614](../../crates/crysirror-krkr/src/motion_plugin.rs#L614) |
-| `key` | `"tickCount"` | Local state/value operations | Handled | [615](../../crates/crysirror-krkr/src/motion_plugin.rs#L615) |
-| `key` | `"frameTickCount"` | Local state/value operations | Handled | [616](../../crates/crysirror-krkr/src/motion_plugin.rs#L616) |
-| `key` | `"lastTime"` | Local state/value operations | Handled | [617](../../crates/crysirror-krkr/src/motion_plugin.rs#L617) |
-| `key` | `"frameLastTime"` | Local state/value operations | Handled | [618](../../crates/crysirror-krkr/src/motion_plugin.rs#L618) |
-| `key` | `"loopTime"` | Local state/value operations | Handled | [619](../../crates/crysirror-krkr/src/motion_plugin.rs#L619) |
-| `key` | `"frameLoopTime"` | Local state/value operations | Handled | [620](../../crates/crysirror-krkr/src/motion_plugin.rs#L620) |
-| `key` | `"opacity"` | f64::from | Handled | [621](../../crates/crysirror-krkr/src/motion_plugin.rs#L621) |
-| `key` | `"visible"` | Local state/value operations | Handled | [622](../../crates/crysirror-krkr/src/motion_plugin.rs#L622) |
-| `key` | `"completionType"` | Local state/value operations | Handled | [623](../../crates/crysirror-krkr/src/motion_plugin.rs#L623) |
-| `key` | `"colorWeight"` | f64::from | Handled | [624](../../crates/crysirror-krkr/src/motion_plugin.rs#L624) |
-| `key` | `"maskMode"` | Local state/value operations | Handled | [625](../../crates/crysirror-krkr/src/motion_plugin.rs#L625) |
-| `key` | `_` | Local state/value operations | Handled | [626](../../crates/crysirror-krkr/src/motion_plugin.rs#L626) |
-| `key` | `"speed" if n >= 0.` | Local state/value operations | Handled | [638](../../crates/crysirror-krkr/src/motion_plugin.rs#L638) |
-| `key` | `"tickCount" if n >= 0.` | Local state/value operations | Handled | [639](../../crates/crysirror-krkr/src/motion_plugin.rs#L639) |
-| `key` | `"frameTickCount" if n >= 0.` | Local state/value operations | Handled | [640](../../crates/crysirror-krkr/src/motion_plugin.rs#L640) |
-| `key` | `"opacity" if (0. ..=255.).contains(&n)` | Local state/value operations | Handled | [641](../../crates/crysirror-krkr/src/motion_plugin.rs#L641) |
-| `key` | `"visible"` | Local state/value operations | Handled | [642](../../crates/crysirror-krkr/src/motion_plugin.rs#L642) |
-| `key` | `"completionType" if n == 0. \|\| n == 1. \|\| n == 2.` | Local state/value operations | Handled | [643](../../crates/crysirror-krkr/src/motion_plugin.rs#L643) |
-| `key` | `"colorWeight"` | Local state/value operations | Handled | [644](../../crates/crysirror-krkr/src/motion_plugin.rs#L644) |
-| `key` | `"maskMode" if n == MASK_ALPHA as f64 \|\| n == MASK_STENCIL as f64` | Local state/value operations | Handled | [645](../../crates/crysirror-krkr/src/motion_plugin.rs#L645) |
-| `key` | `_` | Local state/value operations | Unsupported: Motion.Player.{key}={n} / supported motion property profile | [648](../../crates/crysirror-krkr/src/motion_plugin.rs#L648) |
+| `condition` | `key == "chara"` | Local state/value operations | Handled | [565](../../crates/crysirror-krkr/src/motion_plugin.rs#L565) |
+| `condition` | `key == "motion"` | Local state/value operations | Handled | [576](../../crates/crysirror-krkr/src/motion_plugin.rs#L576) |
+| `key` | `"playing"` | Local state/value operations | Handled | [600](../../crates/crysirror-krkr/src/motion_plugin.rs#L600) |
+| `key` | `"allplaying"` | Local state/value operations | Handled | [601](../../crates/crysirror-krkr/src/motion_plugin.rs#L601) |
+| `key` | `_` | Local state/value operations | Handled | [602](../../crates/crysirror-krkr/src/motion_plugin.rs#L602) |
+| `key` | `"speed"` | Local state/value operations | Handled | [630](../../crates/crysirror-krkr/src/motion_plugin.rs#L630) |
+| `key` | `"tickCount"` | Local state/value operations | Handled | [631](../../crates/crysirror-krkr/src/motion_plugin.rs#L631) |
+| `key` | `"frameTickCount"` | Local state/value operations | Handled | [632](../../crates/crysirror-krkr/src/motion_plugin.rs#L632) |
+| `key` | `"lastTime"` | Local state/value operations | Handled | [633](../../crates/crysirror-krkr/src/motion_plugin.rs#L633) |
+| `key` | `"frameLastTime"` | Local state/value operations | Handled | [634](../../crates/crysirror-krkr/src/motion_plugin.rs#L634) |
+| `key` | `"loopTime"` | Local state/value operations | Handled | [635](../../crates/crysirror-krkr/src/motion_plugin.rs#L635) |
+| `key` | `"frameLoopTime"` | Local state/value operations | Handled | [636](../../crates/crysirror-krkr/src/motion_plugin.rs#L636) |
+| `key` | `"opacity"` | f64::from | Handled | [637](../../crates/crysirror-krkr/src/motion_plugin.rs#L637) |
+| `key` | `"visible"` | Local state/value operations | Handled | [638](../../crates/crysirror-krkr/src/motion_plugin.rs#L638) |
+| `key` | `"completionType"` | Local state/value operations | Handled | [639](../../crates/crysirror-krkr/src/motion_plugin.rs#L639) |
+| `key` | `"colorWeight"` | f64::from | Handled | [640](../../crates/crysirror-krkr/src/motion_plugin.rs#L640) |
+| `key` | `"maskMode"` | Local state/value operations | Handled | [641](../../crates/crysirror-krkr/src/motion_plugin.rs#L641) |
+| `key` | `_` | Local state/value operations | Handled | [642](../../crates/crysirror-krkr/src/motion_plugin.rs#L642) |
+| `key` | `"speed" if n >= 0.` | Local state/value operations | Handled | [654](../../crates/crysirror-krkr/src/motion_plugin.rs#L654) |
+| `key` | `"tickCount" if n >= 0.` | Local state/value operations | Handled | [655](../../crates/crysirror-krkr/src/motion_plugin.rs#L655) |
+| `key` | `"frameTickCount" if n >= 0.` | Local state/value operations | Handled | [656](../../crates/crysirror-krkr/src/motion_plugin.rs#L656) |
+| `key` | `"opacity" if (0. ..=255.).contains(&n)` | Local state/value operations | Handled | [657](../../crates/crysirror-krkr/src/motion_plugin.rs#L657) |
+| `key` | `"visible"` | Local state/value operations | Handled | [658](../../crates/crysirror-krkr/src/motion_plugin.rs#L658) |
+| `key` | `"completionType" if n == 0. \|\| n == 1. \|\| n == 2.` | Local state/value operations | Handled | [659](../../crates/crysirror-krkr/src/motion_plugin.rs#L659) |
+| `key` | `"colorWeight"` | Local state/value operations | Handled | [660](../../crates/crysirror-krkr/src/motion_plugin.rs#L660) |
+| `key` | `"maskMode" if n == MASK_ALPHA as f64 \|\| n == MASK_STENCIL as f64` | Local state/value operations | Handled | [661](../../crates/crysirror-krkr/src/motion_plugin.rs#L661) |
+| `key` | `_` | Local state/value operations | Unsupported: Motion.Player.{key}={n} / supported motion property profile | [664](../../crates/crysirror-krkr/src/motion_plugin.rs#L664) |
 
 ### motion_plugin.rs / State::invalidate
 
@@ -3607,7 +3609,7 @@ fn invalidate(&mut self, id: usize) -> ()
 
 | Selector / caller branch | Pattern / condition | Implementation calls | State / restriction | Source |
 | --- | --- | --- | --- | --- |
-| `condition` | `self .loading .as_ref() .is_some_and(\|p\| p.manager == id \|\| p.result.0 == id)` | self.loading.take | Handled | [203](../../crates/crysirror-krkr/src/motion_plugin.rs#L203) |
+| `condition` | `self .loading .as_ref() .is_some_and(\|p\| p.manager == id \|\| p.result.0 == id)` | self.loading.take | Handled | [215](../../crates/crysirror-krkr/src/motion_plugin.rs#L215) |
 
 ### motion_plugin/query.rs / channel
 
@@ -3660,12 +3662,14 @@ fn install(rt: &mut Rt, c: ObjectHandle) -> ()
 | `condition` | `key == "syncWaiting"` | Local state/value operations | Handled | [338](../../crates/crysirror-krkr/src/motion_plugin/query.rs#L338) |
 | `condition` | `key == "syncWaiting"` | Local state/value operations | Handled | [348](../../crates/crysirror-krkr/src/motion_plugin/query.rs#L348) |
 | `condition` | `op == "isExistMotion"` | Variant::Integer | Handled | [398](../../crates/crysirror-krkr/src/motion_plugin/query.rs#L398) |
-| `condition` | `op == "getLayerNames"` | Local state/value operations | Handled | [433](../../crates/crysirror-krkr/src/motion_plugin/query.rs#L433) |
-| `condition` | `op == "getCommandList"` | Local state/value operations | Handled | [441](../../crates/crysirror-krkr/src/motion_plugin/query.rs#L441) |
-| `condition` | `op == "getLayerGetterList"` | Vec::with_capacity, Variant::Object | Handled | [450](../../crates/crysirror-krkr/src/motion_plugin/query.rs#L450) |
-| `condition` | `op == "findSource"` | Local state/value operations | Handled | [458](../../crates/crysirror-krkr/src/motion_plugin/query.rs#L458) |
-| `condition` | `op == "getLayerMotion"` | Local state/value operations | Handled | [467](../../crates/crysirror-krkr/src/motion_plugin/query.rs#L467) |
-| `condition` | `op == "getLayerSetter"` | Local state/value operations | Handled | [472](../../crates/crysirror-krkr/src/motion_plugin/query.rs#L472) |
+| `condition` | `matches!(op, "getLayerGetter" \| "getLayerGetterList" \| "getLayerSetter") && scene.as_ref().is_none_or(\|s\| s.base_object.is_empty()) && let Some(resource) = &r` | Arc::new | Handled | [427](../../crates/crysirror-krkr/src/motion_plugin/query.rs#L427) |
+| `condition` | `matches!(op, "getLayerGetter" \| "getLayerGetterList" \| "getLayerSetter")` | Local state/value operations | Guard / allowlist: Predicate only; execution is defined by its caller | [427](../../crates/crysirror-krkr/src/motion_plugin/query.rs#L427) |
+| `condition` | `op == "getLayerNames"` | Local state/value operations | Handled | [441](../../crates/crysirror-krkr/src/motion_plugin/query.rs#L441) |
+| `condition` | `op == "getCommandList"` | Local state/value operations | Handled | [449](../../crates/crysirror-krkr/src/motion_plugin/query.rs#L449) |
+| `condition` | `op == "getLayerGetterList"` | Vec::with_capacity, Variant::Object | Handled | [458](../../crates/crysirror-krkr/src/motion_plugin/query.rs#L458) |
+| `condition` | `op == "findSource"` | Local state/value operations | Handled | [466](../../crates/crysirror-krkr/src/motion_plugin/query.rs#L466) |
+| `condition` | `op == "getLayerMotion"` | Local state/value operations | Handled | [475](../../crates/crysirror-krkr/src/motion_plugin/query.rs#L475) |
+| `condition` | `op == "getLayerSetter"` | Local state/value operations | Handled | [480](../../crates/crysirror-krkr/src/motion_plugin/query.rs#L480) |
 
 ### motion_plugin/view.rs / install
 
@@ -4524,7 +4528,7 @@ fn lookup(&self, name: &str) -> Option<usize>
 
 | Selector / caller branch | Pattern / condition | Implementation calls | State / restriction | Source |
 | --- | --- | --- | --- | --- |
-| `condition` | `let Some(rest) = name.strip_prefix("id/")` | self.ids.get | Handled | [79](../../crates/crysirror-krkr/src/psd_plugin.rs#L79) |
+| `condition` | `let Some(rest) = name.strip_prefix("id/")` | self.ids.get | Handled | [100](../../crates/crysirror-krkr/src/psd_plugin.rs#L100) |
 
 ### record_plugins.rs / open_wmv
 

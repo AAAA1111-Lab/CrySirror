@@ -16,6 +16,7 @@ use std::{
 };
 
 mod events;
+mod outline;
 pub use events::MotionEvent;
 
 const MAX_BYTES: usize = 256 * 1024 * 1024;
@@ -161,6 +162,24 @@ impl MotionModel {
     ) -> Result<(PuppetFrame, EmoteStaticScene)> {
         self.step_colored(object, animation, tick, variables, affine, size, opacity, previous, [128; 3], &BTreeMap::new())
     }
+    /// Resolve a read-only layer query before the first published step.
+    /// Does not build a puppet frame or advance any live controller.
+    pub fn pose(
+        &self,
+        object: &str,
+        animation: &str,
+        tick: f64,
+        variables: &BTreeMap<String, f32>,
+        edits: &BTreeMap<String, eluna::emote::EmoteLayerEdit>,
+        previous: Option<&EmoteStaticScene>,
+    ) -> Result<EmoteStaticScene> {
+        ensure!((tick as f32).is_finite() && tick >= 0., "invalid motion pose time");
+        let mut schema = self.schema.clone();
+        schema.base_object = object.to_owned();
+        Ok(schema.build_edited_pose(
+            &self.psb, &self.bytes, animation, tick as f32, variables, edits, previous,
+        )?)
+    }
     #[allow(clippy::too_many_arguments)]
     fn step_colored(
         &self,
@@ -184,11 +203,7 @@ impl MotionModel {
                 && opacity.is_finite(),
             "invalid motion sample"
         );
-        let mut schema = self.schema.clone();
-        schema.base_object = object.to_owned();
-        let scene = schema.build_edited_pose(
-            &self.psb, &self.bytes, animation, tick as f32, variables, edits, previous,
-        )?;
+        let scene = self.pose(object,animation,tick,variables,edits,previous)?;
         ensure!(
             scene.sprites.len() <= MAX_PARTS,
             "motion part limit exceeded"
@@ -810,7 +825,9 @@ pub struct MotionSample {
     pub size: [f32; 2],
     pub opacity: f32,
     pub rgb: [u8; 3],
-    /// The player's previous step (same model, object and animation).
+    /// Optional canvas-space silhouette radius and RGB.
+    pub outline: Option<(f32, [u8; 3])>,
+    /// Previous step or a sanitized cross-model join seed.
     pub previous: Option<Arc<EmoteStaticScene>>,
     /// Native alpha mask mode: clipping meshes apply their continuous alpha
     /// coverage. The stencil mode cuts coverage at 0.5.
@@ -852,6 +869,9 @@ impl MotionWorkers {
             if frame.layers.is_empty(){frame.coverage_masks=sample.coverage_masks;}
             else{let textures=frame.textures.clone();frame.bind_layers(&textures,sample.coverage_masks);}
             frame.validate()?;
+            if let Some((radius, rgb)) = sample.outline {
+                outline::apply(&mut frame, radius, rgb)?;
+            }
             cancel.check()?;
             Ok(MotionStep { frame, scene: Arc::new(scene) })
         })

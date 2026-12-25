@@ -132,6 +132,7 @@ struct Player {
     /// `PlayFlagStealth` request recorded without loading.
     stealth_motion: String,
     outline: String,
+    physics_rules: Option<PsbValue>,
     speed_ratio: Option<f64>,
     mask_mode: i64,
     affine: [f32; 6],
@@ -141,6 +142,17 @@ struct Player {
     /// The last native step of this player and what it stepped (model,
     /// object, animation); the next sample continues from it.
     step: Option<(StepKey, Arc<EmoteStaticScene>)>,
+}
+impl Player {
+    fn sample_variables(&self) -> BTreeMap<String, f32> {
+        let mut variables = self.control.variables();
+        for (id, (key, _mode)) in &self.bindings {
+            if let Some(value) = variables.get(key).copied() {
+                variables.insert(id.clone(), value);
+            }
+        }
+        variables
+    }
 }
 type StepKey = (usize, String, String);
 fn step_key(model: &Arc<MotionModel>, object: &str, animation: &str) -> StepKey {
@@ -481,6 +493,7 @@ fn construct_player(rt:&mut Rt,t:Option<ObjectHandle>,a:Vec<Variant>,emote:bool)
             written: BTreeSet::new(),
             stealth_motion: String::new(),
             outline: String::new(),
+            physics_rules: None,
             speed_ratio: emote.then_some(state::DEFAULT_RATIO),
             mask_mode: MASK_ALPHA,
             affine: [1., 0., 0., 1., 0., 0.],
@@ -525,7 +538,10 @@ fn select_motion(rt: &mut Rt, h: ObjectHandle, animation: String) -> Result<()> 
     p.resource = resource;
     p.object = object;
     p.animation = animation;
+    let queued = p.control.player().queuing();
     p.control = control;
+    p.control.player_mut().set_queuing(queued);
+    p.physics_rules = None;
     p.written.clear();
     p.edits.clear();
     p.sequence=Arc::new(());
@@ -676,6 +692,16 @@ fn install_player(rt: &mut Rt, c: ObjectHandle, emote: bool) {
                 Ok(Variant::Object(rt.alloc_array_object(values)))
             },read_only);
     }
+    // main.cpp at 7149e207 exposes both spellings on the player.
+    for name in ["queing", "queuing"] {
+        rt.register_object_native_property(c, name,
+            |rt,t| Ok(Variant::Integer(control(rt,t,"queing")?.queuing().into())),
+            |rt,t,v| {
+                control_mut(rt,t,"queing")?.set_queuing(v.is_truthy());
+                Ok(())
+            },
+        );
+    }
     rt.register_object_native_property(
         c,
         "outline",
@@ -743,10 +769,12 @@ fn install_player(rt: &mut Rt, c: ObjectHandle, emote: bool) {
                     let mut control = MotionControl::for_model(&resource.model);
                     for name in &p.written {
                         if let Some(v) = p.control.player().variable_value(name) {
-                            control.player_mut().set_variable_immediate(name, v);
+                            control.player_mut().set_variable_timed(name, v, 0., 0.);
                         }
                     }
+                    control.player_mut().set_queuing(p.control.player().queuing());
                     p.control = control;
+                    p.physics_rules = None;
                 }
                 let speed = p.clock.speed;
                 // A chained play continues from the current time.
@@ -762,13 +790,12 @@ fn install_player(rt: &mut Rt, c: ObjectHandle, emote: bool) {
                 }
                 p.animation = animation;
                 p.object = object;
-                // The codec pairs joinTarget nodes by type in traversal
-                // order, including particle emitters. Only the same model
-                // can share resource-backed state across clip boundaries.
+                // Cross-model joins carry local pose values only.
                 p.edits.clear();
                 p.sequence=Arc::new(());
-                if flags & PLAY_JOIN != 0 && same_model {
-                    if let (Some((key,_)),Some(r))=(&mut p.step,&p.resource){
+                if flags & PLAY_JOIN != 0 {
+                    if let (Some((key,scene)),Some(r))=(&mut p.step,&p.resource){
+                        if !same_model { *scene = Arc::new(scene.join_seed(r.model.psb())); }
                         *key=step_key(&r.model,&p.object,&p.animation);
                     }
                 } else {p.step=None;}
@@ -940,14 +967,10 @@ fn draw_sample(rt:&mut Rt,h:ObjectHandle,a:&[Variant],matrix:Option<[f32;6]>)->R
         .clone()
         .ok_or_else(|| err("draw called before play"))?;
     let [alpha, r, g, b] = p.color.argb().to_be_bytes();
-    let mut variables = p.control.variables();
-    for (id, (key, _mode)) in &p.bindings {
-        if let Some(value) = variables.get(key).copied() {
-            variables.insert(id.clone(), value);
-        }
-    }
+    let variables = p.sample_variables();
     let sample = MotionSample {
         edits: p.edits.clone(),
+        outline: view::outline(&p.outline),
         model: resource.model.clone(),
         object: p.object.clone(),
         animation: p.animation.clone(),
@@ -1263,7 +1286,7 @@ fn install_control(rt: &mut Rt, c: ObjectHandle, emote: bool) {
             let value = need_real(&a, 1, "setVariable")?;
             if name.is_empty() { return Ok(Variant::Void); }
             let p = player_mut(rt, h)?;
-            p.control.player_mut().set_variable_immediate(&name, value);
+            p.control.player_mut().set_variable_timed(&name, value, 0., 0.);
             // PlayerVariable::splitParameterLabel gives :: priority over /.
             if let Some((_, id)) = name.rsplit_once("::").or_else(|| name.rsplit_once('/'))
                 && !id.is_empty() {

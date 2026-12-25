@@ -14,9 +14,11 @@ The browser WebP encoder supports a subset of libwebp controls.
 
 Known gaps include SWF playback on hosts without the Flash feature. The gameswf `drawSWF` scales the
 stage-sized frame instead of rendering vectors at the layer size; scroll, scanline and zoom-fade subtree
-transitions on console packages lacking the current composite shader; cross-model Join, outline rendering, queued fades,
-independently timed child-clip actions and physics state in the script save dictionary of motionplayer.dll (no
-original source or SDK documents them and physics integrators snapshot for host saves only).
+transitions on console packages lacking the current composite shader. Motion outlines approximate silhouettes with translated meshes.
+Cross-model particle joins approximate renamed children by emitter slot and drop
+particles without a compatible destination. Nested events follow authored clock windows and
+do not track dynamic parameter remapping. Script physics snapshots use optional
+CrySirror fields that the original DLL does not supply.
 The layerExDraw plain EMF reader rejects unsupported records, including destination-dependent
 raster operations, partial DIB scans and transfers from external devices.
 Dual files play the EMF+ stream once. Re-export writes EMF+ Only.
@@ -24,7 +26,7 @@ With `updateWhenDraw` enabled, drawing and clearing require the built-in `Layer.
 Pens accept centre, inset and outset alignment. Left and right alignment remain unsupported.
 Embedded images use their intrinsic resolution. Filter kernels, tone curves,
 eye correction, flattened gradient contours and font fallback can differ
-from GDI+. Driver glyph indices require the matching font face. Layer getters before the first draw lack accumulated transforms. Intersecting asymmetric pen bands
+from GDI+. Driver glyph indices require the matching font face. Intersecting asymmetric pen bands
 and custom caps can differ at cusps. Decorative hatch tiles, synthetic font
 styles and line breaks can differ from the native rasterizer.
 
@@ -34,8 +36,9 @@ Scalable MPEG-4 layers are unavailable.
 [Recording](../../../crates/crysirror-video/README.md#recording) uses built-in DIB, MJPEG and
 WMV3 codecs. WMV3 motion search uses exact even-pixel matches. Subpixel estimation and system codec configuration remain unavailable. The original
 videoEncoder exposes video samples only and layerExAVI queues a single WAV buffer. Other limitations include
-late publication of live DSP ramps, PSD adjustments that require ICC profiles,
-external-only smart objects without cached pixels, smart filters and mesh warps without a saved rendering,
+late publication of live DSP ramps, unsupported ICC colour spaces, approximate warp
+presets and smart filter kernels, legacy Illustrator text and graphics state transforms,
+PDF fonts without embedded glyphs,
 Squirrel foreign bytecode loading, full XPath and XML edits that would merge adjacent text nodes, additional OLE classes,
 Steam and DMM online services, OS-level secondary windows, system menu handles,
 custom Win32 control classes and binary dialog resources. Modeless windows share the game canvas.

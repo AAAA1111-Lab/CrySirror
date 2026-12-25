@@ -90,10 +90,138 @@ fn layers(v: &PsbValue, marks: &mut Vec<Mark>, left: &mut usize) -> Result<()> {
     }
     Ok(())
 }
+type Key = (String, String);
+struct Child {
+    key: Key,
+    start: f64,
+    end: f64,
+    offset: f64,
+}
+#[derive(Default)]
+struct Clip {
+    marks: Vec<Mark>,
+    children: Vec<Child>,
+    duration: f64,
+    looping: Option<f64>,
+}
+
+fn references(node: &PsbValue, clip: &mut Clip, left: &mut usize) -> Result<()> {
+    let children = node
+        .field("children")
+        .or_else(|| node.field("layer"))
+        .and_then(PsbValue::as_list)
+        .unwrap_or_default();
+    for layer in children {
+        let frames = layer
+            .field("frameList")
+            .and_then(PsbValue::as_list)
+            .unwrap_or_default();
+        for (i, f) in frames.iter().enumerate() {
+            let start = f64::from(f.field_f32("time").unwrap_or(0.));
+            clip.duration = clip.duration.max(start);
+            if layer.field_i64("type") != Some(3) {
+                continue;
+            }
+            let Some(c) = f.field("content") else {
+                continue;
+            };
+            let Some(src) = c.field_str("src") else {
+                continue;
+            };
+            let Some((obj, motion)) = src
+                .strip_prefix("motion/")
+                .and_then(|s| s.split_once('/'))
+                .or_else(|| c.field_str("icon").map(|icon| (src, icon)))
+            else {
+                continue;
+            };
+            let offset = f64::from(
+                c.field("motion")
+                    .and_then(|v| v.field_f32("timeOffset"))
+                    .or_else(|| c.field_f32("timeOffset"))
+                    .unwrap_or(0.),
+            );
+            let end = frames
+                .get(i + 1)
+                .and_then(|f| f.field_f32("time"))
+                .map_or(f64::INFINITY, f64::from);
+            ensure!(
+                start.is_finite() && offset.is_finite(),
+                "invalid child motion time"
+            );
+            *left = left.checked_sub(1).context("motion reference limit")?;
+            clip.children.push(Child {
+                key: (obj.to_owned(), motion.to_owned()),
+                start,
+                end,
+                offset,
+            });
+        }
+        references(layer, clip, left)?;
+    }
+    Ok(())
+}
+
+// Project each child key into its parent's active window. Parent clock wraps
+// remain the responsibility of crossed(). Cycle guards apply per ancestry.
+fn expand(
+    key: &Key,
+    clips: &BTreeMap<Key, Clip>,
+    stack: &mut Vec<Key>,
+    left: &mut usize,
+    visits: &mut usize,
+) -> Result<Vec<Mark>> {
+    let Some(clip) = clips.get(key) else {
+        return Ok(vec![]);
+    };
+    if stack.len() >= 32 || stack.contains(key) {
+        return Ok(vec![]);
+    }
+    *visits = visits
+        .checked_sub(1 + clip.marks.len() + clip.children.len())
+        .context("motion event traversal limit")?;
+    stack.push(key.clone());
+    let mut marks = clip.marks.clone();
+    for child in &clip.children {
+        let Some(source) = clips.get(&child.key) else {
+            continue;
+        };
+        let end = child.end.min(clip.duration);
+        if end <= child.start {
+            continue;
+        }
+        for mark in expand(&child.key, clips, stack, left, visits)? {
+            let mut tick = child.start + mark.tick - child.offset;
+            let period = source
+                .looping
+                .filter(|&start| start >= 0. && mark.tick >= start && start < source.duration)
+                .map(|start| source.duration - start);
+            if let Some(period) = period
+                && tick < child.start
+            {
+                tick += ((child.start - tick) / period).ceil() * period;
+            }
+            while tick >= child.start && tick <= end && tick < child.end {
+                *left = left.checked_sub(1).context("child motion event limit")?;
+                marks.push(Mark {
+                    tick,
+                    event: mark.event.clone(),
+                });
+                let Some(period) = period else { break };
+                tick += period;
+            }
+        }
+    }
+    stack.pop();
+    marks.sort_by(|a, b| a.tick.total_cmp(&b.tick));
+    Ok(marks)
+}
+
 impl Events {
     pub(super) fn index(root: &PsbValue) -> Result<Self> {
         let mut result = Self::default();
         let mut left = 65536usize;
+        let mut clips = BTreeMap::new();
         for (name, object) in root
             .field("object")
             .and_then(PsbValue::as_object)
@@ -104,16 +232,27 @@ impl Events {
                 .and_then(PsbValue::as_object)
                 .unwrap_or_default()
             {
-                let mut marks = Vec::new();
-                layers(clip, &mut marks, &mut left)?;
-                if !marks.is_empty() {
-                    marks.sort_by(|a, b| a.tick.total_cmp(&b.tick));
-                    result
-                        .0
-                        .entry(name.clone())
-                        .or_default()
-                        .insert(motion.clone(), marks);
+                let mut info = Clip {
+                    duration: f64::from(clip.field_f32("lastTime").unwrap_or(0.)),
+                    looping: clip.field_f32("loopTime").map(f64::from),
+                    ..Default::default()
+                };
+                layers(clip, &mut info.marks, &mut left)?;
+                references(clip, &mut info, &mut left)?;
+                if !info.children.is_empty() || !info.marks.is_empty() {
+                    clips.insert((name.clone(), motion.clone()), info);
                 }
+            }
+        }
+        let mut visits = 262144;
+        for key in clips.keys() {
+            let marks = expand(key, &clips, &mut vec![], &mut left, &mut visits)?;
+            if !marks.is_empty() {
+                result
+                    .0
+                    .entry(key.0.clone())
+                    .or_default()
+                    .insert(key.1.clone(), marks);
             }
         }
         Ok(result)
