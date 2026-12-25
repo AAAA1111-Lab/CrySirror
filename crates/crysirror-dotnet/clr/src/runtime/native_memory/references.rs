@@ -266,8 +266,10 @@ impl Runtime {
                 let (pointer, resource) = self.byref_to_native_in_frame(base, frame, explicit)?;
                 (pointer.wrapping_add_signed(*byte_offset), resource)
             }
-            ManagedByRef::StructField { parent, field } => {
-                let element = self.address_element_type(parent)?;
+            ManagedByRef::StructField { parent, field }
+                if let element = self.address_element_type(parent)?
+                    && self.has_byte_layout(&element)? =>
+            {
                 let layout = self.reference_free_value_layout(&element)?;
                 let NativeValueKind::Fields(fields) = &layout.kind else {
                     return Err(invalid("native struct field parent"));

@@ -30,11 +30,15 @@ fn interpreter_is_the_default() {
 }
 
 fn run(name: &str, entry: &str, source: &str) {
+    run_compiled("mcs", name, entry, source);
+}
+
+fn run_compiled(compiler: &str, name: &str, entry: &str, source: &str) {
     let dir: PathBuf = std::env::temp_dir().join(format!("crysirror-{name}-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
     fs::write(dir.join("Program.cs"), source).unwrap();
-    let compiled = Command::new("mcs").current_dir(&dir).args(["-optimize+", "-unsafe", "Program.cs"]).output().unwrap();
-    assert!(compiled.status.success(), "{}", String::from_utf8_lossy(&compiled.stderr));
+    let compiled = Command::new(compiler).current_dir(&dir).args(["-optimize+", "-unsafe", "Program.cs"]).output().unwrap();
+    assert!(compiled.status.success(), "{}{}", String::from_utf8_lossy(&compiled.stdout), String::from_utf8_lossy(&compiled.stderr));
     let reference = Command::new("mono").current_dir(&dir).args(["-O=-float32", "Program.exe"]).output().unwrap();
     assert!(reference.status.success(), "{}", String::from_utf8_lossy(&reference.stderr));
     for stress in ["0", "1"] {
@@ -110,6 +114,45 @@ unsafe static class Program {
         Console.WriteLine(((Wide*)&bits)->Whole);
         long raw = 0x0000000200000009L;
         Console.WriteLine(((Mirror*)&raw)->X);
+    }
+}
+"#);
+}
+
+/// Fixed buffers, also inside a struct that holds references.
+#[test]
+#[ignore = "requires csc and mono"]
+fn fixed_buffers_in_structs_match_mono() {
+    run_compiled("csc", "fixed-buffers", "Program", r#"
+using System;
+using System.Collections.Generic;
+unsafe struct Plain {
+    public int Head; public fixed int Ids[4]; public fixed bool Used[4]; public short Last;
+    public void Fill(int k) { for (int i = 0; i < 4; i++) { Ids[i] = k * 10 + i; Used[i] = (i & 1) == 0; } }
+    public int Sum() { int n = Head + Last; for (int i = 0; i < 4; i++) if (Used[i]) n += Ids[i]; return n; }
+}
+unsafe struct Batch {
+    public int Start; public fixed int Ids[4]; public fixed bool Used[4]; public List<int> Lights; public string Name;
+    public void Fill(int k) { for (int i = 0; i < 4; i++) { Used[i] = i != 2; Ids[i] = k + i; } }
+    public int Sum() { int n = Start; for (int i = 0; i < 4; i++) if (Used[i]) n += Ids[i]; return n; }
+    public int Pinned() { int n = 0; fixed (int* p = Ids) { p[3] = 1000; for (int* q = p; q < p + 4; q++) n += *q; } return n; }
+}
+unsafe class Holder { public Plain P; public Batch B; public static Batch Shared; }
+unsafe static class Program {
+    static void Main() {
+        Plain p = new Plain(); p.Head = 1; p.Last = 2; p.Fill(3); Console.WriteLine(p.Sum());
+        Plain copy = p; copy.Ids[0] = 500; Console.WriteLine(p.Sum() + " " + copy.Sum());
+        Batch b = new Batch(); b.Start = 7; b.Name = "n"; b.Fill(20); Console.WriteLine(b.Sum() + b.Name);
+        Batch other = b; other.Ids[1] = 90; Console.WriteLine(b.Sum() + " " + other.Sum());
+        Console.WriteLine(b.Pinned() + " " + b.Sum());
+        Batch[] many = new Batch[3];
+        for (int i = 0; i < 3; i++) { many[i].Lights = new List<int> { i }; many[i].Fill(i * 100); }
+        ref Batch second = ref many[1]; second.Ids[3] = 5;
+        Console.WriteLine(many[0].Sum() + " " + many[1].Sum() + " " + many[2].Sum() + " " + many[2].Lights[0]);
+        Holder h = new Holder(); h.P.Fill(4); h.B.Fill(6); fixed (int* q = h.B.Ids) q[0] = 60;
+        Console.WriteLine(h.P.Sum() + " " + h.B.Sum() + " " + h.B.Pinned());
+        Holder.Shared.Fill(8); Console.WriteLine(Holder.Shared.Sum());
+        h.B = new Batch(); Console.WriteLine(h.B.Sum());
     }
 }
 "#);

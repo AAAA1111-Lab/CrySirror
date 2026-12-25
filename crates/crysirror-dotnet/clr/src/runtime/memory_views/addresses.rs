@@ -220,6 +220,11 @@ impl Runtime {
         Ok(Value::ByRef(self.address_view(address, &element, &element, offset, false)?))
     }
 
+    pub(crate) fn has_byte_layout(&mut self, ty: &TypeHandle) -> Result<bool> {
+        Ok(self.memory_view_layouts.contains_key(ty)
+            || !self.type_contains_references(ty, &mut HashSet::default())?)
+    }
+
     pub(crate) fn address_view(
         &mut self,
         address: ManagedByRef,
@@ -230,8 +235,13 @@ impl Runtime {
     ) -> Result<ManagedByRef> {
         self.memory_view_layout(source)?;
         self.memory_view_layout(target)?;
-        if let ManagedByRef::StructField { parent, field } = &address {
-            let parent_type = self.address_element_type(parent)?;
+        // A field of a struct that holds references is its own storage: the
+        // struct has no byte layout, and pointers into a fixed buffer of it
+        // stay within the field.
+        if let ManagedByRef::StructField { parent, field } = &address
+            && let parent_type = self.address_element_type(parent)?
+            && self.has_byte_layout(&parent_type)?
+        {
             let layout = self.memory_view_layout(&parent_type)?;
             let NativeValueKind::Fields(fields) = &layout.layout.kind else {
                 return Err(invalid("struct byte field parent"));
