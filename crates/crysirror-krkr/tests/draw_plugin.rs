@@ -7,8 +7,15 @@ use crysirror_core::{service::InputFrame, state::ClientId};
 use crysirror_runtime::{AdapterRegistry, Runtime};
 use serde_json::json;
 fn fixture(source: &str) -> (tempfile::TempDir, Runtime) {
+    fixture_with_record(source, None)
+}
+fn fixture_with_record(source: &str, record: Option<&[u8]>) -> (tempfile::TempDir, Runtime) {
     let d = tempfile::tempdir().unwrap();
     std::fs::create_dir(d.path().join("assets")).unwrap();
+    if let Some(record) = record {
+        std::fs::write(d.path().join("assets/plain.emf"), record).unwrap();
+    }
+
     image::RgbaImage::from_pixel(4, 4, image::Rgba([255, 0, 0, 255])).save(d.path().join("assets/tex.png")).unwrap();
     image::RgbaImage::from_pixel(4, 4, image::Rgba([0, 0, 255, 255])).save(d.path().join("assets/blue.png")).unwrap();
     std::fs::write(d.path().join("assets/box.svg"), r#"<svg><rect x="0" y="0" width="4" height="4" style="fill:red"/></svg>"#).unwrap();
@@ -301,4 +308,39 @@ fn recorded_paths_replay_with_the_current_view_and_survive_storage() {
     assert_eq!(px(&p,2,2)[3],0);
     assert_eq!(px(&p,7,2),[0x33,0x66,0x99,255]);
     assert_eq!(px(&p,7,8),[255,0,0,255]);
+}
+
+#[test]
+fn plain_gdi_record_loads_as_layer_and_image() {
+    let mut words = [
+        1, 88, 0, 0, 11, 11, 0, 0, 318, 318, 0x464d4520, 0x10000, 0, 6, 2, 0, 0, 0, 960, 960, 254, 254,
+        37, 12, 0x80000008, // NULL_PEN
+        39, 24, 1, 0, 0x00996633, 0, // solid brush, COLORREF
+        37, 12, 1,
+        43, 24, 1, 1, 5, 5,
+        14, 20, 0, 16, 20,
+    ];
+    words[12] = words.len() as u32 * 4;
+    let bytes = words.into_iter().flat_map(u32::to_le_bytes).collect::<Vec<_>>();
+    let (_d, mut r) = fixture_with_record(
+        r#"
+        Plugins.link('layerExDraw.dll');
+        var w=new Window(),root=new Layer(w,null),l=new Layer(w,root);
+        l.setImageSize(12,12);l.clear(0);
+        var img=new GdiPlus.Image("plain.emf");
+        if(img.GetWidth()!=12||img.GetHeight()!=12)throw "GDI image size";
+        l.loadRecord("plain.emf");
+        if(!l.record)throw "GDI load";
+        if(!l.saveRecord("savedata/gdi-resaved.emf"))throw "GDI save";
+        l.clear(0);l.record=false;
+        l.loadRecord("savedata/gdi-resaved.emf");
+        if(!l.redrawRecord())throw "GDI replay";
+        Debug.message("gdi-record-ok");
+        "#,
+        Some(&bytes),
+    );
+    run_until(&mut r, "gdi-record-ok");
+    let p = pixels(&r, 2);
+    assert_eq!(px(&p, 2, 2), [0x33, 0x66, 0x99, 255]);
+    assert_eq!(px(&p, 7, 2)[3], 0);
 }

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! MS-EMF §2.3.3 and MS-EMFPLUS (2024-04-23) §§2.2–2.3.
-//! Only the EMF+ stream is executed, including in dual-mode metafiles.
+//! Dual-mode files use EMF+ exclusively. Plain EMF uses the GDI record reader.
 //! No GDI calls, external references or device handles.
 use super::*;
 use crate::vector_geometry as geo;
@@ -16,6 +16,7 @@ use crysirror_core::{
 
 mod effects;
 mod objects;
+mod pen;
 mod read;
 mod region;
 pub(super) use region::Region;
@@ -139,6 +140,52 @@ impl<'a> Input<'a> {
         }
         Ok(out)
     }
+}
+
+/// SourceCopy replaces even fully transparent samples. Erase the geometric
+/// coverage first, then add premultiplied source samples with the same clip.
+/// This also gives the correct partial coverage at antialiased edges.
+pub(super) fn source_copy(
+    node: &VectorNode,
+    clip: Option<&Region>,
+    out: &mut Vec<VectorNode>,
+) -> Result<()> {
+    use crysirror_core::vector_scene::VectorBlend;
+    let mut coverage = node.clone();
+    let VectorNode::Path { fill, stroke, .. } = &mut coverage else {
+        bail!("expected metafile path")
+    };
+    let opaque = Brush::Solid { color: [255; 4] };
+    if let Some(f) = fill {
+        *f = opaque.clone();
+    }
+    if let Some(s) = stroke {
+        s.brush = opaque;
+    }
+    for (draw, blend) in [
+        (coverage, VectorBlend::Erase),
+        (node.clone(), VectorBlend::Add),
+    ] {
+        let mut group = if let Some(area) = clip {
+            area.apply(draw)?
+        } else {
+            VectorNode::Group {
+                nodes: vec![draw],
+                transform: IDENTITY,
+                opacity: 1.,
+                blend,
+                color_transform: None,
+                filters: vec![],
+                clip: None,
+                mask: None,
+            }
+        };
+        if let VectorNode::Group { blend: mode, .. } = &mut group {
+            *mode = blend;
+        }
+        out.push(group);
+    }
+    Ok(())
 }
 
 pub(super) fn decode_with_layout(bytes: &[u8], layout: &MetafileLayout<'_>) -> Result<Recording> {

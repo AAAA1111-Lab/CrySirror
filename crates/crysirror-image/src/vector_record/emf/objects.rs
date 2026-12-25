@@ -4,7 +4,7 @@ use super::*;
 
 pub(super) enum Object {
     Fill(Brush, Option<Bitmap>),
-    Stroke(Pen, Option<Bitmap>),
+    Stroke(Pen, Option<Bitmap>, pen::Style),
     Path(Vec<Cmd>, bool),
     Image(Bitmap),
     Region(Region),
@@ -315,7 +315,7 @@ fn brush(
     };
     Ok((paint, None))
 }
-fn cap(code: u32) -> Result<End> {
+pub(super) fn cap(code: u32) -> Result<End> {
     Ok(match code {
         0 | 16 | 255 => End::Flat,
         1 => End::Square,
@@ -328,37 +328,15 @@ fn cap(code: u32) -> Result<End> {
         _ => bail!("unsupported end cap {code}"),
     })
 }
-fn arrow(r: &mut Input, width: f32) -> Result<End> {
-    let n = r.count(MAX_BYTES)?;
-    let mut data = Input(r.take(n)?);
-    data.version()?;
-    ensure!(data.dword()? == 1, "unsupported custom cap");
-    Ok(End::Arrow {
-        width: data.float()? * width,
-        height: data.float()? * width,
-        middle_inset: data.float()? * width,
-        filled: data.dword()? != 0,
-    })
-}
 fn pen(r: &mut Input, depth: usize, layout: &MetafileLayout<'_>, dpi: u32) -> Result<Object> {
     r.version()?;
     ensure!(r.dword()? == 0, "bad EMF+ pen type");
     let flags = r.dword()?;
     let scale = unit_scale(r.dword()?, dpi)?;
-    let mut width = r.float()?.abs() * scale;
+    let width = r.float()?.abs() * scale;
     let field = |bit: u32| flags & bit != 0;
-    if field(1) {
-        let [a, b, c, d, x, y] = r.matrix()?;
-        let scale = a.hypot(b);
-        ensure!(
-            x == 0.
-                && y == 0.
-                && (scale - c.hypot(d)).abs() <= scale * 1e-5
-                && (a * c + b * d).abs() <= scale * scale * 1e-5,
-            "anisotropic or translated pen"
-        );
-        width *= scale;
-    }
+    let matrix = if field(1) { r.matrix()? } else { IDENTITY };
+    let mut caps = [None, None];
     let unit = width.max(1e-3);
     let mut start_cap = if field(2) {
         Some(cap(r.dword()?)?)
@@ -410,10 +388,14 @@ fn pen(r: &mut Input, depth: usize, layout: &MetafileLayout<'_>, dpi: u32) -> Re
         vec![]
     };
     if field(2048) {
-        start_cap = Some(arrow(r, unit)?);
+        let (end, custom) = pen::read_cap(r, unit)?;
+        start_cap = Some(end);
+        caps[0] = custom;
     }
     if field(4096) {
-        end_cap = Some(arrow(r, unit)?);
+        let (end, custom) = pen::read_cap(r, unit)?;
+        end_cap = Some(end);
+        caps[1] = custom;
     }
     let (brush, source) = brush(r, depth, layout)?;
     Ok(Object::Stroke(
@@ -433,5 +415,6 @@ fn pen(r: &mut Input, depth: usize, layout: &MetafileLayout<'_>, dpi: u32) -> Re
             min_device_width: if width == 0. { 1. } else { 0. },
         },
         source,
+        pen::Style { matrix, caps },
     ))
 }

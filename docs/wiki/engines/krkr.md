@@ -16,8 +16,12 @@ Known gaps include SWF playback on hosts without the Flash feature. The gameswf 
 stage-sized frame instead of rendering vectors at the layer size; scroll, scanline and zoom-fade subtree
 transitions on console packages lacking the current composite shader; cross-model Join, outline rendering, queued fades,
 independently timed child-clip actions and physics state in the script save dictionary of motionplayer.dll (no
-original source or SDK documents them; physics integrators snapshot for host saves only); layerExDraw metafiles with GDI-only drawing,
-source-copy compositing, translated or anisotropic pens, or custom caps other than arrows.
+original source or SDK documents them and physics integrators snapshot for host saves only).
+The layerExDraw plain EMF reader rejects unsupported records, including destination-dependent
+raster operations, partial DIB scans and transfers from external devices.
+Dual files play the EMF+ stream once. Re-export writes EMF+ Only.
+With `updateWhenDraw` enabled, drawing and clearing require the built-in `Layer.update`.
+Pens accept centre, inset and outset alignment. Left and right alignment remain unsupported.
 Embedded images use their intrinsic resolution. Filter kernels, tone curves,
 eye correction, flattened gradient contours and font fallback can differ
 from GDI+. Driver glyph indices require the matching font face. Layer getters before the first draw lack accumulated transforms. Intersecting asymmetric pen bands

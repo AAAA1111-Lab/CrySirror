@@ -43,7 +43,10 @@ use crysirror_core::{
     image_processing::{IMAGE_GRAPH_MAX_DEPTH, ImageInput},
     vector_scene::{VectorNode, validate_nodes},
 };
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 const MAX_BYTES: usize = 32 << 20;
 const MAX_NODES: usize = 16384;
@@ -52,6 +55,7 @@ const CHUNK: &[u8; 4] = b"cvRC";
 
 #[derive(Clone)]
 struct Pass {
+    copies: BTreeSet<usize>,
     clips: BTreeMap<usize, emf::Region>,
     nodes: Vec<VectorNode>,
     source: Option<ImageInput>,
@@ -133,6 +137,7 @@ impl Recording {
                 "recording texture pass limit"
             );
             self.passes.push(Pass {
+                copies: BTreeSet::new(),
                 clips: BTreeMap::new(),
                 nodes,
                 source: source.map(|(i, _)| i),
@@ -149,15 +154,18 @@ impl Recording {
             color: self.color,
         };
         for pass in &self.passes {
-            let mut nodes = pass
-                .nodes
-                .iter()
-                .enumerate()
-                .map(|(index, node)| match pass.clips.get(&index) {
-                    Some(region) => region.apply(node.clone()),
-                    None => Ok(node.clone()),
-                })
-                .collect::<Result<Vec<_>>>()?;
+            let mut nodes = Vec::with_capacity(pass.nodes.len() + pass.copies.len());
+            for (index, node) in pass.nodes.iter().enumerate() {
+                let clip = pass.clips.get(&index);
+                if pass.copies.contains(&index) {
+                    emf::source_copy(node, clip, &mut nodes)?;
+                } else {
+                    nodes.push(match clip {
+                        Some(region) => region.apply(node.clone())?,
+                        None => node.clone(),
+                    });
+                }
+            }
             remap(&mut nodes, view)?;
             let effect = if let Some(texture) = &pass.source {
                 result = ImageInput::Raster {
@@ -186,7 +194,7 @@ impl Recording {
         if self
             .passes
             .iter()
-            .any(|p| p.source.is_some() || !p.clips.is_empty())
+            .any(|p| p.source.is_some() || !p.clips.is_empty() || !p.copies.is_empty())
         {
             return Ok(png);
         }

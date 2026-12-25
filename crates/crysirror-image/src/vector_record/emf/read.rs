@@ -2,11 +2,14 @@
 //! Framing, object lifetime, graphics state stack and drawing instructions.
 use super::objects::Object;
 use super::*;
+#[path = "gdi.rs"]
+mod gdi;
 
 #[derive(Clone)]
 struct State {
     world: Affine2,
     page: Affine2,
+    copy: bool,
     aa: bool,
     smooth: bool,
     clip: Option<Region>,
@@ -65,7 +68,7 @@ pub(super) fn decode(bytes: &[u8], depth: usize, layout: &MetafileLayout<'_>) ->
     );
     let total = file.count(bytes.len())?;
     let count = file.count(MAX_RECORDS)?;
-    ensure!(total >= header && count >= 3, "invalid EMF record count");
+    ensure!(total >= header && count >= 2, "invalid EMF record count");
     file.take(16)?;
     let pixels = [file.dword()?, file.dword()?];
     let mm = [file.dword()?, file.dword()?];
@@ -93,6 +96,7 @@ pub(super) fn decode(bytes: &[u8], depth: usize, layout: &MetafileLayout<'_>) ->
         state: State {
             world: IDENTITY,
             page: IDENTITY,
+            copy: false,
             aa: false,
             smooth: true,
             clip: None,
@@ -107,16 +111,23 @@ pub(super) fn decode(bytes: &[u8], depth: usize, layout: &MetafileLayout<'_>) ->
         records: 0,
         expanded: Default::default(),
     };
+    let mut plain = Vec::new();
+    let mut plus = false;
     file = Input(&bytes[header..total]);
     for i in 1..count {
+        let record = file.0;
         let kind = file.dword()?;
         let length = file.count(MAX_BYTES)?;
         ensure!(length >= 8 && length % 4 == 0, "invalid EMF record size");
         let mut body = Input(file.take(length - 8)?);
+        if !plus && !matches!(kind, 14 | 70) {
+            plain.push((kind, &record[..length]));
+        }
         if kind == 70 {
             let n = body.count(MAX_BYTES)?;
             let mut comment = Input(body.take(n)?);
             if n >= 4 && comment.dword()? == PLUS {
+                plus = true;
                 while !comment.0.is_empty() {
                     let tag = comment.word()?;
                     let flags = comment.word()?;
@@ -140,6 +151,10 @@ pub(super) fn decode(bytes: &[u8], depth: usize, layout: &MetafileLayout<'_>) ->
         if kind == 14 {
             ensure!(length >= 20, "short EMR_EOF");
         }
+    }
+    if !plus {
+        gdi::replay(&mut reader, plain, pixels, mm)?;
+        reader.done = true;
     }
     ensure!(
         file.0.is_empty() && reader.done && reader.continued.is_none(),
@@ -214,6 +229,7 @@ impl Reader<'_> {
         if cmds.is_empty() {
             return Ok(());
         }
+        let count = cmds.len();
         let node = VectorNode::Path {
             commands: cmds,
             transform: matrix,
@@ -223,6 +239,18 @@ impl Reader<'_> {
             anti_alias: self.state.aa,
         };
         self.recording.append(vec![node], source, IDENTITY)?;
+        if self.state.copy {
+            let rec = &mut self.recording;
+            let (n, c) = self.state.clip.as_ref().map_or((0, 0), Region::cost);
+            rec.nodes += n + 3;
+            rec.commands += c + count;
+            ensure!(
+                rec.nodes <= MAX_NODES && rec.commands <= MAX_COMMANDS,
+                "source copy expansion limit"
+            );
+            let pass = rec.passes.last_mut().context("empty copy pass")?;
+            pass.copies.insert(pass.nodes.len() - 1);
+        }
         if let Some(clip) = &self.state.clip {
             let rec = &mut self.recording;
             let (n, c) = clip.cost();
@@ -266,7 +294,8 @@ impl Reader<'_> {
             tag,
             0x400a | 0x400c | 0x400e | 0x4010 | 0x4013 | 0x4014 | 0x4016
         );
-        let (fill, stroke, source) = if is_fill {
+        let mut style = None;
+        let (fill, mut stroke, source) = if is_fill {
             if flags & 0x8000 != 0 {
                 (Some(Brush::Solid { color: r.color()? }), None, None)
             } else {
@@ -277,13 +306,14 @@ impl Reader<'_> {
             }
         } else {
             let pen = if tag == 0x4015 { r.dword()? } else { id };
-            let Object::Stroke(pen, bitmap) = self.get(pen)? else {
+            let Object::Stroke(pen, bitmap, config) = self.get(pen)? else {
                 bail!("pen expected")
             };
+            style = Some(config.clone());
             (None, Some(pen.clone()), bitmap.clone())
         };
         let mut odd = flags & 0x2000 == 0;
-        let commands = match tag {
+        let mut commands = match tag {
             0x400a | 0x400b => {
                 let count = r.count(MAX_COMMANDS / 5)?;
                 let mut path = vec![];
@@ -348,7 +378,25 @@ impl Reader<'_> {
                 }
             }
         };
-        self.path(commands, odd, fill, stroke, source, self.state.matrix()?)
+        let mut matrix = self.state.matrix()?;
+        if let (Some(style), Some(pen)) = (style, &mut stroke) {
+            matrix = geo::append_affine(style.matrix, matrix)?;
+            let decorations = style.prepare(&mut commands, pen)?;
+            if !decorations.is_empty() {
+                let brush = pen.brush.clone();
+                self.path(commands, odd, fill, stroke, source.clone(), matrix)?;
+                for cap in decorations {
+                    if let Some((path, odd)) = cap.fill {
+                        self.path(path, odd, Some(brush.clone()), None, source.clone(), matrix)?;
+                    }
+                    if let Some((path, line)) = cap.line {
+                        self.path(path, false, None, Some(line), source.clone(), matrix)?;
+                    }
+                }
+                return Ok(());
+            }
+        }
+        self.path(commands, odd, fill, stroke, source, matrix)
     }
     fn text(&mut self, driver: bool, flags: u16, mut r: Input) -> Result<()> {
         let Object::Font(family, em, unit, style) = self.get(u32::from(flags & 255))? else {
@@ -546,7 +594,10 @@ impl Reader<'_> {
             0x401c | 0x4036 => self.text(tag == 0x4036, flags, r)?,
             0x401e => self.state.aa = flags & 1 != 0,
             0x4021 => self.state.smooth = flags & 255 != 5,
-            0x4023 => ensure!(flags & 255 == 0, "source-copy compositing unsupported"),
+            0x4023 => {
+                ensure!(flags & 255 <= 1, "unknown compositing mode");
+                self.state.copy = flags & 255 == 1;
+            }
             0x4025 | 0x4027 | 0x4028 => {
                 ensure!(self.stack.len() < 256, "EMF+ graphics stack limit");
                 let old = self.state.clone();

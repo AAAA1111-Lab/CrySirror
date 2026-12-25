@@ -526,10 +526,239 @@ fn physical_pen_uses_recording_dpi() {
         .into_iter()
         .flat_map(u32::to_le_bytes)
         .collect();
-    let objects::Object::Stroke(pen, _) =
+    let objects::Object::Stroke(pen, ..) =
         objects::parse(2, &data, 0, &|_| unreachable!(), 144).unwrap()
     else {
         panic!()
     };
     assert_eq!(pen.width, 18.);
+}
+
+fn plain(records: &[(u32, &[u32])]) -> Vec<u8> {
+    let mut file = fixture(&[])[..88].to_vec();
+    for &(kind, args) in records {
+        file.extend(kind.to_le_bytes());
+        file.extend((8 + args.len() as u32 * 4).to_le_bytes());
+        file.extend(args.iter().flat_map(|v| v.to_le_bytes()));
+    }
+    file.extend(
+        [14u32, 20, 0, 16, 20]
+            .into_iter()
+            .flat_map(u32::to_le_bytes),
+    );
+    let len = file.len() as u32;
+    file[48..52].copy_from_slice(&len.to_le_bytes());
+    file[52..56].copy_from_slice(&(records.len() as u32 + 2).to_le_bytes());
+    file
+}
+
+#[test]
+fn gdi_objects_clip_restore_and_round_trip() -> Result<()> {
+    let file = plain(&[
+        (37, &[0x80000008]), // NULL_PEN
+        (39, &[1, 0, 0x00332211, 0]),
+        (37, &[1]),
+        (33, &[]),
+        (17, &[8]),
+        (9, &[1, 1]),
+        (11, &[2, 1]),
+        (12, &[1, 0]),
+        (30, &[1, 0, 3, 4]),
+        (43, &[0, 0, 5, 6]),
+        (34, &[u32::MAX]),
+        (37, &[0x80000000]),
+        (40, &[1]),
+        (59, &[]),
+        (27, &[8, 1]),
+        (54, &[11, 1]),
+        (54, &[11, 4]),
+        (54, &[8, 4]),
+        (61, &[]),
+        (60, &[]),
+        (62, &[8, 1, 11, 4]),
+    ]);
+    let rec = Recording::load(file)?;
+    let pixels = clipped_pixels(&rec);
+    let at = |x: usize| &pixels[(24 + x) * 4..(25 + x) * 4];
+    assert_eq!(at(2), [0; 4]);
+    assert_eq!(at(3), [0x11, 0x22, 0x33, 255]);
+    assert_eq!(at(6), [0x11, 0x22, 0x33, 255]);
+    assert_eq!(at(7), [0; 4]);
+    assert_eq!(at(9), [255; 4]);
+    let saved = rec.encode_emf_plus([12, 6], &[])?;
+    assert_eq!(clipped_pixels(&Recording::load(saved)?), pixels);
+    Ok(())
+}
+
+#[test]
+fn gdi_dual_prefers_plus_and_invalid_handles_fail() -> Result<()> {
+    let bad = plain(&[(37, &[7])]);
+    assert!(Recording::load(bad.clone()).is_err());
+    let mut dual = fixture(&[0xc000400a, 28, 16, 0xff0000ff, 1, 0, 0x00020002]);
+    dual.splice(88..88, bad[88..100].iter().copied());
+    let len = dual.len() as u32;
+    dual[48..52].copy_from_slice(&len.to_le_bytes());
+    dual[52..56].copy_from_slice(&4u32.to_le_bytes());
+    assert_eq!(
+        clipped_pixels(&Recording::load(dual)?)[..4],
+        [0, 0, 255, 255]
+    );
+    assert!(Recording::load(plain(&[(34, &[u32::MAX])])).is_err());
+    assert!(Recording::load(plain(&[(86, &[0, 0, 0, 0, u32::MAX])])).is_err());
+    Ok(())
+}
+
+#[test]
+fn source_copy_clears_transparent_pixels_and_survives_save_restore() -> Result<()> {
+    let file = fixture(&[
+        0xc000400a, 28, 16, 0xffff0000, 1, 0, 0x0006000c, 0x4025, 16, 4, 2, 0x00014023, 12, 0,
+        0xc000400a, 28, 16, 0x800000ff, 1, 0x00010001, 0x00030004, 0xc000400a, 28, 16, 0, 1,
+        0x00010002, 0x00020002, 0x4026, 16, 4, 2, 0xc000400a, 28, 16, 0, 1, 0x00010006, 0x00020002,
+    ]);
+    let rec = Recording::load(file)?;
+    let pixels = clipped_pixels(&rec);
+    assert_eq!(pixels[52..56], [0, 0, 255, 128]);
+    assert_eq!(pixels[56..60], [0; 4]);
+    assert_eq!(pixels[72..76], [255, 0, 0, 255]);
+    let saved = rec.encode_emf_plus([12, 6], &[])?;
+    assert_eq!(clipped_pixels(&Recording::load(saved)?), pixels);
+    Ok(())
+}
+
+fn draw_line(pen: Vec<u32>) -> Vec<u8> {
+    let len = pen.len() as u32 * 4;
+    let mut records = vec![0x02004008, 12 + len, len];
+    records.extend(pen);
+    records.extend([0x4000400d, 24, 12, 2, 0x00020002, 0x00020008]);
+    fixture(&records)
+}
+
+#[test]
+fn translated_anisotropic_pen_keeps_the_centerline_and_scales_the_nib() -> Result<()> {
+    let mut p = vec![VERSION, 0, 1, 2, 2f32.to_bits()];
+    p.extend([1f32, 0., 0., 2., 1., 1.].map(f32::to_bits));
+    p.extend([VERSION, 0, 0xff123456]);
+    let rec = Recording::load(draw_line(p))?;
+    let pixels = clipped_pixels(&rec);
+    for y in 0..6 {
+        for x in 0..12 {
+            assert_eq!(
+                pixels[(y * 12 + x) * 4 + 3] != 0,
+                (1..5).contains(&y) && (3..9).contains(&x),
+                "{x} {y}"
+            );
+        }
+    }
+    assert_eq!(
+        clipped_pixels(&Recording::load(rec.encode_emf_plus([12, 6], &[])?)?),
+        pixels
+    );
+    Ok(())
+}
+
+#[test]
+fn custom_cap_fill_and_outline_follow_end_tangent() -> Result<()> {
+    let f = 1f32.to_bits();
+    let mut cap = vec![VERSION, 0, 3, 0, f, 0, 0, 0, 10f32.to_bits(), f, 0, 0, 0, 0];
+    // Cap extends two units forward in local +Y.
+    cap.extend([
+        32, VERSION, 4, 0x4000, 0x0000ffff, 1, 0x00020001, 0x0002ffff, 0x81010100,
+    ]);
+    cap.extend([24, VERSION, 2, 0x4000, 0x0000fffe, 2, 0x0100]);
+    let mut p = vec![VERSION, 0, 4096, 2, f, cap.len() as u32 * 4];
+    p.extend(cap);
+    p.extend([VERSION, 0, 0xff00ff00]);
+    let rec = Recording::load(draw_line(p.clone()))?;
+    assert_eq!(rec.passes[0].nodes.len(), 3);
+    let pixels = clipped_pixels(&rec);
+    assert_eq!(pixels[(2 * 12 + 9) * 4 + 1], 255);
+    assert_eq!(pixels[(2 * 12 + 11) * 4 + 3], 0);
+    let saved = rec.encode_emf_plus([12, 6], &[])?;
+    assert_eq!(clipped_pixels(&Recording::load(saved)?), pixels);
+    p[5] = u32::MAX;
+    assert!(Recording::load(draw_line(p)).is_err());
+    Ok(())
+}
+
+#[test]
+fn gdi_dib_and_scoped_font_layout() -> Result<()> {
+    let mut dib = vec![
+        0, 0, 2, 1, 0, 0, 0, 0, 2, 1, 80, 40, 120, 8, 0, 0x00cc0020, 2, 1,
+    ];
+    dib.extend([
+        40, 2, 1, 0x00180001, 0, 8, 0, 0, 0, 0, 0x00ff0000, 0x000000ff,
+    ]);
+    let rec = Recording::load(plain(&[(81, &dib)]))?;
+    let Some(ImageInput::Encoded { bytes, .. }) = rec.texture_inputs().next() else {
+        panic!()
+    };
+    assert_eq!(
+        crate::decode_standard(bytes)?.rgba,
+        [255, 0, 0, 255, 0, 255, 0, 255]
+    );
+    dib[12] = u32::MAX;
+    assert!(Recording::load(plain(&[(81, &dib)])).is_err());
+    let words = [
+        0, 0, 10, 4, 1, 0, 0, 2, 1, 2, 76, 0, 0, 0, 0, 0, 0, 0x00420041,
+    ];
+    let file = plain(&[(18, &[1]), (84, &words)]);
+    assert!(Recording::load(file.clone()).is_err());
+    let rec = Recording::load_with_layout(file, &|t| {
+        assert_eq!(t.text, "AB");
+        Ok(MetafileOutlines {
+            origin: [0., 0.],
+            embolden: 0.,
+            commands: geo::gdi_rectangle([0., 0., 4., 2.]),
+        })
+    })?;
+    assert_eq!(clipped_pixels(&rec)[56..60], [0, 0, 0, 255]);
+    Ok(())
+}
+
+#[test]
+fn gdi_poly_draw_and_angle_arc_update_the_current_point() -> Result<()> {
+    let mut mixed = [
+        0, 0, 10, 6, 5, 0x10001, 0x10006, 0x40006, 0x40001, 0x10001, 0x04040206, 5,
+    ];
+    let rec = Recording::load(plain(&[
+        (92, &mixed),
+        (41, &[6, 3, 2, 0, 450f32.to_bits()]),
+        (54, &[11, 1]),
+    ]))?;
+    let nodes = &rec.passes[0].nodes;
+    let VectorNode::Path { commands, .. } = &nodes[0] else {
+        panic!()
+    };
+    assert!(matches!(commands.last(), Some(Cmd::Close)));
+    for (index, expected) in [(1, [1., 1.]), (2, [6., 1.])] {
+        let VectorNode::Path { commands, .. } = &nodes[index] else {
+            panic!()
+        };
+        assert!(matches!(commands[0], Cmd::Move { to } if to == expected));
+    }
+    let saved = rec.encode_emf_plus([12, 6], &[])?;
+    assert_eq!(
+        clipped_pixels(&Recording::load(saved)?),
+        clipped_pixels(&rec)
+    );
+    mixed[11] = 2;
+    assert!(Recording::load(plain(&[(92, &mixed)])).is_err());
+    Ok(())
+}
+
+#[test]
+fn gdi_transparent_blt_uses_colorref_key() -> Result<()> {
+    let f = 1f32.to_bits();
+    let dib = [
+        0, 0, 2, 1, 0, 0, 2, 1, 0xff, 0, 0, f, 0, 0, f, 0, 0, 0, 0, 108, 40, 148, 8, 2, 1, 40, 2,
+        1, 0x00180001, 0, 8, 0, 0, 0, 0, 0x00ff0000, 0x000000ff,
+    ];
+    let rec = Recording::load(plain(&[(116, &dib)]))?;
+    let Some(ImageInput::Encoded { bytes, .. }) = rec.texture_inputs().next() else {
+        panic!()
+    };
+    let rgba = crate::decode_standard(bytes)?.rgba;
+    assert_eq!(rgba[3], 0);
+    assert_eq!(&rgba[4..], &[0, 255, 0, 255]);
+    Ok(())
 }

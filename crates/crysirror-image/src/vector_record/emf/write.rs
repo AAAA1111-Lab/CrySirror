@@ -612,6 +612,7 @@ pub(super) fn encode(
     let [r, g, b, a] = record.color;
     out.emit(0x4009, 0, &[b, g, r, a])?;
     let mut images = textures.iter();
+    let mut copy = false;
     for pass in &record.passes {
         let image = if pass.source.is_some() {
             Some(images.next().context("missing texture")?.as_ref())
@@ -619,6 +620,10 @@ pub(super) fn encode(
             None
         };
         for (index, node) in pass.nodes.iter().enumerate() {
+            if copy != pass.copies.contains(&index) {
+                copy = !copy;
+                out.emit(0x4023, u16::from(copy), &[])?;
+            }
             let clip = pass.clips.get(&index);
             if let Some(area) = clip {
                 let mut data = Bytes::default();
