@@ -1046,7 +1046,7 @@ fn draw_layer(rt: &mut Rt, h: H, layer: H, m: [f32; 6], opacity: i64) -> Result<
     st(rt).invalidate(tobj);
     r
 }
-fn compositor_capture(rt: &mut Rt, h: H, a: &[V]) -> Result<()> {
+pub(super) fn compositor_capture(rt: &mut Rt, h: H, a: &[V], screen:Option<H>) -> Result<()> {
     let layer = layer_arg(rt, arg(a, 0)?)?;
     let callback = a.get(1).cloned().unwrap_or(V::Void);
     let param = a.get(2).cloned().unwrap_or(V::Void);
@@ -1075,9 +1075,10 @@ fn compositor_capture(rt: &mut Rt, h: H, a: &[V]) -> Result<()> {
     k.surface = size.map(|v| v as i32);
     k.clear_color = color;
     begin_drawing(rt, c)?;
-    let result = match callback {
-        V::Void | V::Null => Ok(V::Void),
-        cb => {
+    let result = match (screen, callback) {
+        (Some(d), _) => super::window::on_draw(rt, d),
+        (None, V::Void | V::Null) => Ok(V::Void),
+        (None, cb) => {
             let cb = match cb {
                 V::Closure(cl) if cl.this_obj.is_none() => V::Closure(Closure::new(cl.object, Some(h))),
                 V::Closure(cl) => V::Closure(Closure::new(cl.object, Some(h))),
@@ -1099,10 +1100,10 @@ fn compositor_capture(rt: &mut Rt, h: H, a: &[V]) -> Result<()> {
     let out = read(rt, target, [0, 0, size[0], size[1]])?;
     end_drawing(rt, c)?;
     let unpremultiply = comp(rt, h)?.unpremultiply;
-    if rt.host().can_suspend && rt.host().gpu.pending.is_none() {
+    if (screen.is_some() || rt.host().can_suspend) && rt.host().gpu.pending.is_none() {
         submit(rt)?;
         st(rt).pending = Some((layer, size, out, unpremultiply));
-        rt.request_suspend();
+        if screen.is_none(){rt.request_suspend();}
         return Ok(());
     }
     finish(rt)?;
@@ -1131,7 +1132,7 @@ fn install_compositor(rt: &mut Rt) {
     method(rt, c, "capture", |rt, t, a| {
         let h = this_of(rt, t, "GLCompositor.capture")?;
         comp(rt, h)?;
-        compositor_capture(rt, h, &a)?;
+        compositor_capture(rt, h, &a,None)?;
         Ok(V::Void)
     });
     method(rt, c, "drawLayer", |rt, t, a| {

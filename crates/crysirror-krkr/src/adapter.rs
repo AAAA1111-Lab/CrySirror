@@ -1046,6 +1046,23 @@ impl KrkrVm {
                 // next paint callback can enter TJS or mutate its Canvases.
                 continue;
             }
+            // Freeze the input scene once. Each subsequent phase goes through
+            // drive_sound again so device and bitmap completions precede display.
+            if phase == 5 && crate::gpu_canvas::window::attached(self.rt.as_ref().unwrap()) {
+                self.flush(h)?;
+                if crate::gpu_canvas::window::start(self.rt.as_mut().unwrap(), h, self.client)? {
+                    self.pass.as_mut().unwrap().phase = 6;
+                    continue;
+                }
+            } else if phase == 6 {
+                if !crate::gpu_canvas::window::render(self.rt.as_mut().unwrap())? {
+                    return Ok(VmYield::BudgetExhausted);
+                }
+                self.pass.as_mut().unwrap().phase = 7;
+                continue;
+            } else if phase == 7 {
+                crate::gpu_canvas::window::present(self.rt.as_mut().unwrap());
+            }
             self.pass = None;
             self.rt.as_mut().unwrap().host_mut().bitmap_redraw_pending = false;
             self.frames += 1;

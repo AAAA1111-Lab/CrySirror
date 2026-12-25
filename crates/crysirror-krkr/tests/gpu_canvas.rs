@@ -340,3 +340,25 @@ fn draw_text_uses_the_engine_font_on_the_gpu() {
 fn draw_text_uses_the_engine_font_on_the_cpu_reference_device() {
     draw_text(false);
 }
+
+#[test]
+fn window_draw_device_defers_creation_until_attached_and_paints_in_frame_order() {
+    let script = br#"
+        var w=new Window(), d=new Window.GPUDrawDevice();
+        var ready=false, count=0;
+        d.createCanvas();
+        d.onInit=function(){
+            if(d.window!=w || d.canvas===void || d.texture===void)throw "device initialization";
+            ready=true;
+        };
+        d.onDraw=function(){
+            if(!ready)throw "draw before init";
+            d.canvas.fill(8,8,0xff123456);
+            count++;
+            if(count==2)Debug.message("device-draw-ok");
+        };
+        w.drawDevice=d;
+        w.visible=true;
+    "#;
+    run(&[("startup.tjs", script.to_vec())], false, "device-draw-ok");
+}

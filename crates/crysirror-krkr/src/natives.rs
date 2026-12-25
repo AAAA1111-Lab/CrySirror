@@ -1249,6 +1249,7 @@ fn install_window(rt: &mut Rt) {
                     "an engine-provided draw device",
                 ));
             }
+            crate::gpu_canvas::window::change(rt,h,&v)?;
             rt.set_object_member(h, "__drawDevice", v);
             Ok(())
         },

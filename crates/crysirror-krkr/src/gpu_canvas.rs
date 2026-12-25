@@ -23,6 +23,7 @@ pub(crate) mod device;
 mod canvas;
 mod matrix;
 mod resources;
+pub(crate) mod window;
 
 use crate::natives::{Rt, object_arg, this_of};
 use crysirror_core::service::{ProgramDevice, SurfaceLevel};
@@ -72,6 +73,7 @@ pub(crate) struct State {
     drawing: Vec<H>,
     /// A compositor readback the VM waits for: layer, pixels, unpremultiply.
     pending: Option<(H, [u32; 2], Readback, bool)>,
+    screen_job: Option<window::Capture>,
 }
 impl State {
     pub(crate) fn roots(&self, out: &mut Vec<H>) {
@@ -81,6 +83,7 @@ impl State {
         }
     }
     pub(crate) fn invalidate(&mut self, h: H) {
+        if self.screen_job.as_ref().is_some_and(|j|j.owner==h||j.window==h) {self.screen_job=None;}
         if let Some(t) = self.textures.remove(&h.0) {
             self.free(t.id);
         }
@@ -280,7 +283,11 @@ fn take(out: &Readback) -> Result<Vec<u8>> {
 
 /// Writes straight RGBA pixels into a Layer or Bitmap image.
 fn deliver(rt: &mut Rt, layer: H, size: [u32; 2], mut rgba: Vec<u8>, unpremultiply: bool) -> Result<()> {
-    if unpremultiply {
+    if rt.object_member(layer, "__gpuScreen").is_truthy() {
+        // SDLGpuDrawDevice wraps its screen with SDL_BLENDMODE_NONE.
+        // Our output layer must replace every pixel, including transparent black.
+        for alpha in rgba.iter_mut().skip(3).step_by(4) { *alpha = 255; }
+    } else if unpremultiply {
         // tTJSNI_GpuCompositor::Capture
         for p in rgba.chunks_exact_mut(4) {
             let a = u32::from(p[3]);
@@ -325,4 +332,5 @@ pub(crate) fn install(rt: &mut Rt) {
     matrix::install(rt);
     resources::install(rt);
     canvas::install(rt);
+    window::install(rt);
 }
