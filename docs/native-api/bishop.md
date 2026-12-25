@@ -41,6 +41,7 @@ bodies come from the runtime dump (02.1c, §Native API denominator).
 | `bishop-bsa-v3` | Header `BSArc` + `c` @4, version i16 @8 = 3, index offset u32 @0xC; entries are 12 bytes (name offset u32 relative to the name area, data offset u32, size u32) and the NUL-terminated names follow the entry array | 15 sample archives (`embed.bsa` count 1, `define.bsa` 37, `sesys.bsa` 4) | Recognised ✅ |
 | `bishop-bsa-v1` | Version 1 with 0x28-byte entries and fixed 0x20-byte names | GARbro `ArcFormats/Bishop/ArcBSA.cs` | Not reached by this sample; read path belongs to domain task 02.2 |
 | `bishop-bsa-v2` | Version 2 with the version 1 entry shape; the version factory (0x47DC55) builds `UBSAIndex2` for 2 and its subclass `UBSAIndex1` for 1, and both load through 0x47D330 (0x28-byte reads at 0x47D3DC); `UBSAIndex3` loads through 0x47D730 (12-byte reads at 0x47D80E) | `snskdl.exe`, SHA-256 `3aafb764b0ec05703c016f36a80e57eed9a4b7da1c94d632cee7f838f9881ca2`; not in this sample | Read path implemented |
+| `bishop-bsx-3.1`, `bishop-bsx-3.2` | Header `BSXScript 3.1\0` or `BSXScript 3.2\0` | Earlier `data/bsxx.dat` containers | Shared container reader, optional Lua boot volume |
 | `bishop-bsx-3.3` | Header `BSXScript 3.3\0` at 0x00; SHA-256 `2693ce5050e619f9…` | `data/bsxx.dat`, 4,573,162 B | Container, label table and instruction lengths decoded ✅ (02.10d); operand/flow semantics open ❓ (02.10e) |
 | `bishop-canvas-d3d9` | `Canvas.dll` exports `?InitDIB@Canvas@@IAE_NHH@Z`, `?Render@Canvas@@QAE_NXZ`, `?ResizeScreen@Canvas@@QAEJHH@Z`; delay-load `d3d9.dll`; `Direct3DCreate9` present; GDI fallback imports `StretchDIBits`, `GetDC` | `data/Canvas.dll`, 397,312 B, PE32 x86, timestamp 1,389,172,944 | Boundary recognised ✅; pixel path unobserved |
 | `bishop-packed` | 8 sections; 6 with all-zero names and characteristics `0xE0000040` (read+write+execute); entry RVA 0xbd9700 inside `.data`; whole-file entropy 7.9949; section-0 entropy 7.9996; the import table resolves one representative function per DLL (four for `kernel32.dll`); zero engine/Lua strings | `kkmp.exe` 9,737,216 B, SHA-256 `03abd735f4d2e844…`; `kkmp.exe.org` SHA-256 `107bfb99454cdcdc…` | Recognised ✅; packer identity not established |
@@ -607,9 +608,8 @@ The declared reading: `0x1E` starts the named object's animation track at the
 track's first frame (objects without a mounted track play nothing — the corpus
 names 18,209 objects but `define.bsa` carries 15 `eyecatch_*.txt` tracks, so
 "no track" is a measured state, not an error); `0x27` and `0x35` are read from the
-engine (`snskdl.exe`, SHA-256
-`3aafb764b0ec05703c016f36a80e57eed9a4b7da1c94d632cee7f838f9881ca2`; the
-addresses below are that program's). Both times are tenths of a second.
+[`snskdl.exe` build identified under ABI profiles](#abi-profiles).
+Both times are tenths of a second.
 `0x27(transition, time)` shows what the layer commands set up: it multiplies the
 time by 100 (0x40ECA0), clears the id while skip is on (0x40ECBD), starts the
 transition (0x40ED4F, 0x4108F0) and returns without holding the script; id 0 or
@@ -646,8 +646,7 @@ archive entry:
 | `0x30` looping voice start | 1,432 | `arg1` = voice name (`NN_NNNNN_NNN`; `03_03999_008` ×23) | 0x40EFCE resolves the name and stores the current voice at `scene+0x6C94` |
 | `0x31` voice stop | 1,220 | `arg1` = −1 (1,172) or a voice name (48) | 0x40F0A9 takes the negative path for the whole family |
 
-Loop behaviour, read in `snskdl.exe` (SHA-256
-`3aafb764b0ec05703c016f36a80e57eed9a4b7da1c94d632cee7f838f9881ca2`): `0x2E`
+In [`snskdl.exe`](#abi-profiles), `0x2E`
 pushes the loop counter -1 (0x40F054) into the effect player 0x464180, which
 stores it in the track at +0x68 (0x4642EB); the one-shot `0x32` calls the same
 player with its own second argument (0x40F31D). `0x30` starts a kind 5 voice

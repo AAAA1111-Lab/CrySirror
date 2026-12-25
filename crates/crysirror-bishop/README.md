@@ -35,20 +35,13 @@ Launch detection reads the folder only, and never the executable name:
 | Container | `data/bsxx.dat` begins with `BSXScript 3.1\0`, `3.2\0` or `3.3\0` (`script::SUPPORTED_PROFILES`) |
 | Names | `bootstrap::BISHOP_SIGNATURES` = `bsxx.ini`, `data/embed.bsa`, `data/bsxx.dat` |
 
-Boot order, as the engine performs it (`docs/native-api/bishop.md`
-§Execution):
-
-1. `data/embed.bsa` is mounted through the shared `FormatRegistry` and its one
-   entry, `boot.lua`, runs on the shared `crysirror_lua` VM in `Dialect::Lua51`
-   ([`vm::DIALECT`](src/vm.rs)).
-2. `boot.lua` seeds `math.randomseed`, declares the key constants, `split` and
-   the `CommonData`/`PrivateData` helpers, then asks for six `LoadExScript`
-   units.
-3. `data/bsxx.dat` supplies the scenario flow as `bishop-bsx-3.3` records.
-
-Step 2 is where the retail boot stops: the six unit bodies are in no shipped
-`data/` file, so `LoadExScript` fails with the unit's name instead of returning nil. Step 3 decodes the
-record form and refuses every effect it has not recovered.
+Installs without a boot volume start directly from `data/bsxx.dat`. In the
+3.3 reference build, the shared `FormatRegistry` mounts `data/embed.bsa`
+first. The shared `crysirror_lua` VM runs `boot.lua` in
+[`Dialect::Lua51`](src/vm.rs). It seeds the random generator, defines the
+key constants and data helpers, then requests six `LoadExScript` units.
+The reference install lacks those units, so boot stops with the missing
+unit's name before scenario execution.
 
 ## Rewritten title scene
 

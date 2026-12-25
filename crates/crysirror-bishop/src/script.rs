@@ -798,9 +798,8 @@ impl BsxProgram {
 
 /// Opens a `BSXScript` container and exposes the executable region.
 ///
-/// The 02.4 profile gate: only `bishop-bsx-3.3` opens and the returned chunk is
-/// the code block `[0x2C, 0x2C + 0x30)`. Decoding the block is
-/// [`BsxProgram::open`]'s job; this view never claims the bytes are aligned.
+/// For each entry in [`SUPPORTED_PROFILES`], the fields at 0x2C and 0x30
+/// give the code offset and length. [`BsxProgram::open`] decodes the block.
 pub fn open_script_pack(bytes: &[u8]) -> Result<ScriptPack> {
     let version = profile(bytes)?;
     let profile = profile_id(version)?;
