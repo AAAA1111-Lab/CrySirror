@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-// Adapted from wamsoft/krkr_richtext fea1dbd6 src/EscapeConverter.cpp
-// (Go Watanabe / Wamsoft Ltd.; the repository lists its own code as MIT).
+// Behaviour reference: wamsoft/krkr_richtext fea1dbd6 EscapeConverter.
 //! TextRender escape notation (`%` codes, `#color;`, `$var;`, `&graph;`,
 //! `[ruby]`, `\` escapes) converted to the tag syntax of [`crate::tags`].
 

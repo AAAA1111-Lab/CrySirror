@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-// Adapted from wamsoft/richtext f5264691 src/FontManager.cpp, src/FontFace.cpp
-// and include/richtext/TextStyle.hpp (MIT, Go Watanabe / Wamsoft Ltd.).
+// Behaviour reference: wamsoft/richtext f5264691 FontManager, FontFace and TextStyle.
 //! Registered faces, fallback collections and the text style. Faces are
 //! engine font-library aliases; this module never reads font files itself.
 use anyhow::{Result, bail, ensure};

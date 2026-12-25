@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
-// Adapted from wamsoft/richtext f5264691 src/GlyphRenderer.cpp,
-// src/TextRenderer.cpp, src/Raster.cpp and include/richtext/GlyphTransform.hpp
-// (MIT, Go Watanabe / Wamsoft Ltd.).
+// Behaviour reference: wamsoft/richtext f5264691 GlyphRenderer, TextRenderer,
+// Raster and GlyphTransform.
 //! Glyph rasterisation into non-premultiplied ARGB8888 buffers. Every
 //! transform (size, fake width and italic, glyph scale and rotation, pixel
 //! phase) is applied to the outline before coverage is computed; masks are

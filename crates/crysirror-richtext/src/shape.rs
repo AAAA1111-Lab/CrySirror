@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
-// Font fallback and run shaping adapted from minikin (Apache-2.0, the
-// Android Open Source Project; wamsoft fork 1b608f3) libs/minikin
-// FontCollection.cpp itemize/getFamilyForChar and LayoutCore.cpp, and the
-// single-line layout of wamsoft/richtext f5264691 src/TextLayout.cpp (MIT).
+// Behaviour reference: minikin (wamsoft fork 1b608f3) font itemisation and
+// run layout, and wamsoft/richtext f5264691 TextLayout.
 //! Text is UTF-16 so that character indices match the script API. Shaping
 //! itself is the engine font library's OpenType shaper.
 use crate::font::{Bidi, Collection, Extent, Face, Faked, Fonts, TextStyle};

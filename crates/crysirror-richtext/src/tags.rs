@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
-// Adapted from wamsoft/richtext f5264691 src/TagParser.cpp and
-// include/richtext/TagParser.hpp (MIT, Go Watanabe / Wamsoft Ltd.); the tag
-// set is the one in タグ仕様.md of that revision.
+// Behaviour reference: wamsoft/richtext f5264691 TagParser; the tag set is
+// the one in タグ仕様.md of that revision.
 //! HTML-like tagged text → plain UTF-16 text, styled spans and metadata
 //! (reveal timing, links, inline graphics, ruby and tate-chu-yoko ranges).
 use crate::{

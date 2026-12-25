@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-// Adapted from wamsoft/richtext f5264691 src/Appearance.cpp and
-// include/richtext/Appearance.hpp (MIT, Go Watanabe / Wamsoft Ltd.).
+// Behaviour reference: wamsoft/richtext f5264691 Appearance.
 //! Layered fills and strokes. Styles draw in order, so later entries paint
 //! over earlier ones; the "main fill" is the first fill with no offset.
 

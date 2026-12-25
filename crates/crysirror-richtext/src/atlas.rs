@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-// Adapted from wamsoft/richtext f5264691 src/TextureAtlas.cpp and
-// include/richtext/TextureAtlas.hpp (MIT, Go Watanabe / Wamsoft Ltd.).
+// Behaviour reference: wamsoft/richtext f5264691 TextureAtlas.
 //! Glyph-cell atlas: each distinct glyph/style/appearance/decoration cell
 //! is rasterised once, shelf-packed, and returned as copy rectangles.
 use crate::{

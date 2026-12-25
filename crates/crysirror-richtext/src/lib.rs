@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Rich text layout and drawing: tagged text, styled runs, line breaking,
 //! ruby, vertical writing, reveal timing, links and glyph atlases.
-//! Adapted from wamsoft/richtext f5264691 (MIT); see docs/third-party/richtext.txt.
+//! A CrySirror rewrite; wamsoft/richtext f5264691 is the behaviour reference.
 pub mod appearance;
 pub mod atlas;
 pub mod escape;

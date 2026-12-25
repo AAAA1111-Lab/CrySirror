@@ -11,9 +11,8 @@ first is krkr's `krkr_richtext.dll`
 ([`richtext_plugin.rs`](../crysirror-krkr/src/richtext_plugin.rs)). Nothing
 here depends on a VM, window, GPU or audio device.
 
-Provenance: adapted from wamsoft/richtext f5264691, wamsoft/krkr_richtext
-fea1dbd6 and wamsoft/minikin 1b608f3; see
-[the notice](../../docs/third-party/richtext.txt).
+Written for CrySirror; wamsoft/richtext f5264691, wamsoft/krkr_richtext
+fea1dbd6 and wamsoft/minikin 1b608f3 are the behaviour references.
 
 ## Contracts
 

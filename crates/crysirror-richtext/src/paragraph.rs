@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
-// Line breaking adapted from minikin (Apache-2.0, the Android Open Source
-// Project; wamsoft fork 1b608f3) libs/minikin GreedyLineBreaker.cpp,
-// OptimalLineBreaker.cpp and LineBreakerUtil.h, without hyphenation (the
-// caller passes HyphenationFrequency::None). Paragraph layout adapted from
-// wamsoft/richtext f5264691 src/ParagraphLayout.cpp (MIT).
+// Behaviour reference: minikin (wamsoft fork 1b608f3) greedy and optimal
+// line breaking without hyphenation, and wamsoft/richtext f5264691
+// ParagraphLayout.
 //! Multi-line layout: paragraphs split at '\n', measured per style run and
 //! broken at UAX #14 opportunities.
 use crate::{

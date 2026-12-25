@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-// Adapted from wamsoft/richtext f5264691 src/TimingInfo.cpp (MIT,
-// Go Watanabe / Wamsoft Ltd.).
+// Behaviour reference: wamsoft/richtext f5264691 TimingInfo.
 //! Per-character reveal times. `Start` entries open a section with its own
 //! per-character time (`diff`) and optional total duration (`all`).
 

@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-// Adapted from wamsoft/krkr_richtext fea1dbd6 src/RichTextRender.hpp
-// (Go Watanabe / Wamsoft Ltd.; the repository lists its own code as MIT).
+// Behaviour reference: wamsoft/krkr_richtext fea1dbd6 RichTextRender.
 //! TextRender-compatible accumulation: `render()` calls queue escape text
 //! with a font preamble; `done()` converts, lays out and resolves timing,
 //! then exposes per-character records and link regions.

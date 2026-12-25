@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
-// Adapted from wamsoft/richtext f5264691 src/vertical/{WritingMode,CharClass,
-// SpacingTable,InlineAnnotation,VerticalShaper,LineItemBuilder,LineBreaker,
-// VerticalParagraphLayout}.cpp (MIT, Go Watanabe / Wamsoft Ltd.).
+// Behaviour reference: wamsoft/richtext f5264691 vertical writing (WritingMode,
+// CharClass, SpacingTable, InlineAnnotation, VerticalShaper, LineItemBuilder,
+// LineBreaker, VerticalParagraphLayout).
 //! Vertical writing: UAX #50 orientation, JLReq character classes and
 //! spacing, Box/Glue/Penalty line items with ruby, tate-chu-yoko, warichu,
 //! emphasis marks and jidori, a greedy/Knuth-Plass breaker and column layout.

@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-// Adapted from wamsoft/richtext f5264691 src/StyledLayout.cpp and
-// include/richtext/StyledLayout.hpp (MIT, Go Watanabe / Wamsoft Ltd.).
+// Behaviour reference: wamsoft/richtext f5264691 StyledLayout.
 //! Tagged text laid out as placed glyphs: tag parsing, line breaking,
 //! per-span segments, decorations, ruby, links and reveal timing.
 use crate::{
