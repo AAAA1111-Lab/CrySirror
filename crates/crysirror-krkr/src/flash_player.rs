@@ -16,6 +16,9 @@ use crysirror_tjs2::{
 use serde_json::json;
 use std::{collections::BTreeMap, sync::Arc};
 
+mod gameswf;
+pub(crate) use gameswf::install as install_gameswf;
+
 #[derive(Default)]
 pub(crate) struct State {
     players: BTreeMap<usize, Player>,
@@ -37,6 +40,8 @@ struct Player {
     /// FSCommands of an overlay movie not yet delivered as
     /// `onCallbackCommand` (krflash `TFlashContainerForm::FlashFSCommand`).
     commands: std::collections::VecDeque<(String, String)>,
+    /// A gameswf `SWFMovie`: the script owns the clock (see `gameswf`).
+    script: Option<gameswf::Clock>,
 }
 impl Player {
     fn new(size: [u32; 2]) -> Self {
@@ -55,6 +60,7 @@ impl Player {
             looping: true,
             overlay_gain: None,
             commands: Default::default(),
+            script: None,
         }
     }
     fn control(&mut self, frame: Option<u16>, play: bool) {
@@ -244,16 +250,17 @@ fn open(rt: &mut Rt, t: Option<H>, source: String) -> Result<V> {
 }
 pub(crate) fn poll(rt: &mut Rt, host: &mut dyn HostServices, id: ClientId) -> anyhow::Result<bool> {
     let mut ready = true;
+    let mut resume = None;
     let now = host.now_ms();
     let state = rt.host_mut();
     for p in state.flash.players.values_mut() {
         if p.session.is_none() {
             let Some(path) = &p.path else { continue };
-            p.session = Some(InlineSwf::start(
-                host.storage(id)?,
-                path.clone(),
-                p.playing,
-            )?);
+            p.session = Some(if p.script.is_some() {
+                InlineSwf::start_with(host.storage(id)?, path.clone(), gameswf::OPTIONS)?
+            } else {
+                InlineSwf::start(host.storage(id)?, path.clone(), p.playing)?
+            });
         }
         let session = p.session.as_mut().unwrap();
         if let Some(mut f) = session.poll()? {
@@ -266,6 +273,11 @@ pub(crate) fn poll(rt: &mut Rt, host: &mut dyn HostServices, id: ClientId) -> an
                 for sample in f.pcm.iter_mut().flatten() {
                     *sample *= gain;
                 }
+            }
+            if p.script.is_some() {
+                // The plug-in registers no gameswf sound handler.
+                p.size = f.size;
+                f.pcm.clear();
             }
             if !f.pcm.is_empty() {
                 host.submit_pcm(id, InlineSwf::SAMPLE_RATE, &f.pcm)?;
@@ -293,7 +305,7 @@ pub(crate) fn poll(rt: &mut Rt, host: &mut dyn HostServices, id: ClientId) -> an
             if let Some((previous, _)) = p.frame.replace((name, image)) {
                 state.retired_images.push(previous);
             }
-            p.notify = p.overlay_gain.is_none();
+            p.notify = p.overlay_gain.is_none() && p.script.is_none();
             p.dirty = true;
             if !p.refresh {
                 p.playing = session.position.playing;
@@ -303,12 +315,34 @@ pub(crate) fn poll(rt: &mut Rt, host: &mut dyn HostServices, id: ClientId) -> an
                 }
             }
         }
+        if let Some(clock) = &mut p.script {
+            if !session.busy() && (p.frame.is_none() || p.refresh || clock.frames > 0) {
+                let n = clock.frames.min(64);
+                if session.tick_frames(n)? {
+                    clock.frames -= n;
+                    p.refresh = false;
+                }
+            }
+            let settled = p.frame.is_some() && !session.busy() && !p.refresh && clock.frames == 0;
+            if let Some(wait) = clock.wait {
+                if settled {
+                    clock.wait = None;
+                    resume = clock.finish(wait, session);
+                } else {
+                    ready = false;
+                }
+            }
+            continue;
+        }
         let dt = p.last.map_or(0, |ms| now.saturating_sub(ms));
         if (p.frame.is_none() || p.refresh || (p.playing && dt > 0)) && session.tick(dt)? {
             p.last = Some(now);
             p.refresh = false;
         }
         ready &= p.overlay_gain.is_some() || p.frame.is_some();
+    }
+    if let Some(v) = resume {
+        rt.set_resume_value(v);
     }
     Ok(ready)
 }

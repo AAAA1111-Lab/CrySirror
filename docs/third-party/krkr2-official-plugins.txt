@@ -60,3 +60,16 @@ src/sqlite_image.rs and the open semantics are in crysirror-krkr
 src/sqlite_plugin.rs. The sqlite3.dll facade follows
 https://github.com/uyjulian/krkr2_extra_plugin revision
 a2b1f666e2729f44541ff9512094dbb50c033640, sqlite3/Main.cpp.
+
+gameswf (krkr2_extra_plugin a2b1f666e2729f44541ff9512094dbb50c033640,
+gameswf/; the same files are in krkr2 dec49af9 under
+kirikiri2/trunk/kirikiri2/src/plugins/win32/gameswf; author 渡邊剛, no
+separate licence stated) exposes SWFMovie and Layer.drawSWF over tu-testbed
+gameswf and layerExCairo. The clock, frame and transport rules were read
+from tu-testbed gameswf (https://github.com/kphillisjr/tu-testbed, a mirror
+of the SourceForge repository, revision
+e3f0d8fcc9dcde9787fb6da762c7ad17ebcaea0d, gameswf/gameswf.h and
+gameswf_impl.cpp), which Thatcher Ulrich donated to the public domain. No
+gameswf, Cairo or plug-in code is included: crysirror-krkr
+src/flash_player/gameswf.rs drives the shared Ruffle player in
+crysirror-flash.

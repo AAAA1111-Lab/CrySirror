@@ -107,12 +107,14 @@ impl ruffle_core::backend::log::LogBackend for TraceLog {
 }
 
 enum Request {
-    Tick { elapsed_ms: u64, events: Vec<PlayerEvent>, control: Option<(Option<u16>,bool)> },
+    /// `frames > 0` advances exactly that many frame durations instead of
+    /// `elapsed_ms` (a host-clocked timeline).
+    Tick { elapsed_ms: u64, frames: u32, events: Vec<PlayerEvent>, control: Option<(Option<u16>,bool)> },
     Stop,
 }
 
 enum Reply {
-    Ready { size: [u32; 2], total: u16 },
+    Ready { size: [u32; 2], total: u16, rate: f64 },
     Frame { rgba: Vec<u8>, size: [u32; 2], pcm: Vec<[f32; 2]>, traces: Vec<String>, position: TimelinePosition, commands: Vec<(String, String)> },
     Failed(String),
 }
@@ -163,7 +165,19 @@ impl NavigatorBackend for ClosedNavigator {
 #[derive(Clone, Copy)]
 enum PlaybackScope {
     Standalone,
-    Embedded { autoplay: bool },
+    Embedded(InlineOptions),
+}
+
+/// How an embedding host presents and drives an inline movie.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct InlineOptions {
+    pub autoplay: bool,
+    /// Render without the stage background (window mode `transparent`), so
+    /// the frame composites over the host's own pixels.
+    pub transparent: bool,
+    /// Transport stops only the root timeline. Child clips, frame events and
+    /// timers keep running while the host advances the clock.
+    pub timeline_transport: bool,
 }
 
 const MAX_INLINE_SWF_BYTES: u64 = 32 << 20;
@@ -225,7 +239,7 @@ fn inline_url(name: &str) -> Result<Url> {
 
 fn run_worker(storage: Arc<dyn ClientStorage>, path: VfsPath, scope: PlaybackScope, requests: mpsc::Receiver<Request>,
     replies: mpsc::SyncSender<Reply>) -> Result<()> {
-    let embedded = matches!(scope, PlaybackScope::Embedded { .. });
+    let embedded = matches!(scope, PlaybackScope::Embedded(_));
     let max = if embedded { MAX_INLINE_SWF_BYTES } else { MAX_MOVIE_BYTES };
     let mut data = read_asset(storage.as_ref(), &path, max)?;
     let name = path.relative().rsplit('/').next().context("Flash name")?;
@@ -265,9 +279,9 @@ fn run_worker(storage: Arc<dyn ClientStorage>, path: VfsPath, scope: PlaybackSco
         .with_log(TraceLog(traces.clone()))
         .with_movie(movie)
         .with_viewport_dimensions(size[0], size[1], 1.0);
-    let embedded_autoplay = if let PlaybackScope::Embedded { autoplay } = scope {
-        Some(autoplay)
-    } else { None };
+    let inline = if let PlaybackScope::Embedded(options) = scope { Some(options) } else { None };
+    let embedded_autoplay = inline.map(|o| o.autoplay);
+    let timeline_transport = inline.is_some_and(|o| o.timeline_transport);
     let futures = companion.as_ref().map(|c| c.futures.clone());
     let commands = Arc::new(std::sync::Mutex::new(Vec::new()));
     let builder = if embedded_autoplay.is_some() {
@@ -285,12 +299,19 @@ fn run_worker(storage: Arc<dyn ClientStorage>, path: VfsPath, scope: PlaybackSco
         // Preload to make the first stage available; the AVM frame-time budget
         // is independent from decompression and bounded movie admission.
         p.preload(&mut ExecutionLimit::none());
+        if inline.is_some_and(|o| o.transparent) {
+            p.set_window_mode("transparent");
+        }
     }
-    let _ = replies.send(Reply::Ready { size, total });
+    let rate = player.lock().map_err(|_| anyhow::anyhow!("Ruffle player mutex was poisoned"))?.frame_rate();
+    let _ = replies.send(Reply::Ready { size, total, rate });
+    let mut carry = 0f64;
     let mut fraction = 0u64;
     let mut first = true;
     while let Ok(request) = requests.recv() {
-        let Request::Tick { elapsed_ms, events, control } = request else { break };
+        let Request::Tick { elapsed_ms, frames, events, control } = request else { break };
+        // A host-clocked step passes exactly whole frame durations.
+        let step_ms = (frames > 0).then(|| f64::from(frames) * 1000.0 / rate.max(1.0));
         let result = catch_unwind(AssertUnwindSafe(|| -> Result<Reply> {
             if let Some(futures) = &futures {
                 // NetStream loader takes the player lock. Poll only outside it.
@@ -299,7 +320,9 @@ fn run_worker(storage: Arc<dyn ClientStorage>, path: VfsPath, scope: PlaybackSco
             let position = {
                 let mut p = player.lock().map_err(|_| anyhow::anyhow!("Ruffle player mutex was poisoned"))?;
                 if let Some((seek, playing)) = control {
-                    p.set_is_playing(playing);
+                    if !timeline_transport {
+                        p.set_is_playing(playing);
+                    }
                     p.mutate_with_update_context(|context| {
                         if let Some(clip) = context.stage.root_clip().and_then(|root| root.as_movie_clip()) {
                             if let Some(frame) = seek {
@@ -320,9 +343,17 @@ fn run_worker(storage: Arc<dyn ClientStorage>, path: VfsPath, scope: PlaybackSco
                     // A paused movie still presents that frame.
                     let first_frame_ms = 1000. / p.frame_rate().max(1.) + 0.1;
                     p.tick(FloatDuration::from_millis(first_frame_ms));
-                    if !autoplay {
+                    if !autoplay && timeline_transport {
+                        p.mutate_with_update_context(|context| {
+                            if let Some(clip) = context.stage.root_clip().and_then(|root| root.as_movie_clip()) {
+                                clip.stop(context);
+                            }
+                        });
+                    } else if !autoplay {
                         p.set_is_playing(false);
                     }
+                } else if let Some(ms) = step_ms {
+                    p.tick(FloatDuration::from_millis(ms));
                 } else if elapsed_ms > 0 {
                     p.tick(FloatDuration::from_millis(elapsed_ms as f64));
                 }
@@ -339,9 +370,16 @@ fn run_worker(storage: Arc<dyn ClientStorage>, path: VfsPath, scope: PlaybackSco
             };
             let image = capture_player_frame(&player).context("Ruffle produced no frame")?;
             // Stereo frames for the elapsed time, carrying the remainder.
-            let total = fraction + elapsed_ms * u64::from(SAMPLE_RATE);
-            let frames = (total / 1000) as usize;
-            fraction = total % 1000;
+            let frames = if let Some(ms) = step_ms {
+                carry += ms * f64::from(SAMPLE_RATE) / 1000.0;
+                let n = carry.floor();
+                carry -= n;
+                n as usize
+            } else {
+                let total = fraction + elapsed_ms * u64::from(SAMPLE_RATE);
+                fraction = total % 1000;
+                (total / 1000) as usize
+            };
             let mut samples = vec![0f32; frames * 2];
             audio.mix(&mut samples);
             let pcm = samples.chunks_exact(2).map(|s| [s[0], s[1]]).collect();
@@ -383,6 +421,7 @@ pub struct InlineSwf {
     worker: Worker,
     in_flight: bool,
     total: Option<u16>,
+    rate: Option<f64>,
     pub position: TimelinePosition,
 }
 
@@ -413,23 +452,37 @@ impl InlineSwf {
     pub const SAMPLE_RATE: u32 = SAMPLE_RATE;
 
     pub fn start(storage: Arc<dyn ClientStorage>, path: VfsPath, autoplay: bool) -> Result<Self> {
+        Self::start_with(storage, path, InlineOptions { autoplay, ..Default::default() })
+    }
+
+    pub fn start_with(storage: Arc<dyn ClientStorage>, path: VfsPath, options: InlineOptions) -> Result<Self> {
         ensure!(path.mount() == Mount::Asset && path.relative().to_lowercase().ends_with(".swf"),
             "inline Flash needs an owner asset SWF");
         Ok(Self {
-            worker: Worker::spawn(storage, path, PlaybackScope::Embedded { autoplay })?,
+            worker: Worker::spawn(storage, path, PlaybackScope::Embedded(options))?,
             control: None, input: InputFrame::default(), events: Vec::new(),
             in_flight: false,
             total: None,
-            position: TimelinePosition { frame: 0, playing: autoplay },
+            rate: None,
+            position: TimelinePosition { frame: 0, playing: options.autoplay },
         })
     }
 
     pub fn total_frames(&self) -> Option<u16> { self.total }
 
+    /// Frames per second the movie header declares, once loaded.
+    pub fn frame_rate(&self) -> Option<f64> { self.rate }
+
+    /// A tick was sent and its frame has not arrived yet.
+    pub fn busy(&self) -> bool { self.in_flight }
+
     pub fn poll(&mut self) -> Result<Option<InlineSwfFrame>> {
         loop {
             match self.worker.replies.try_recv() {
-                Ok(Reply::Ready { total, .. }) => self.total = Some(total),
+                Ok(Reply::Ready { total, rate, .. }) => {
+                    self.total = Some(total);
+                    self.rate = Some(rate);
+                }
                 Ok(Reply::Frame { rgba, size, pcm, position, commands, .. }) => {
                     self.in_flight = false;
                     self.position = position;
@@ -458,11 +511,22 @@ impl InlineSwf {
     }
 
     pub fn tick(&mut self, elapsed_ms: u64) -> Result<bool> {
+        self.send(elapsed_ms.min(MAX_STEP_MS), 0)
+    }
+
+    /// Advance exactly `frames` frame durations (a host-clocked timeline);
+    /// zero applies pending input and transport and renders.
+    pub fn tick_frames(&mut self, frames: u32) -> Result<bool> {
+        ensure!(frames <= 64, "Flash frame step limit");
+        self.send(0, frames)
+    }
+
+    fn send(&mut self, elapsed_ms: u64, frames: u32) -> Result<bool> {
         if self.total.is_none() || self.in_flight {
             return Ok(false);
         }
         self.worker.requests.try_send(Request::Tick {
-            elapsed_ms: elapsed_ms.min(MAX_STEP_MS), events: std::mem::take(&mut self.events), control: self.control.take()
+            elapsed_ms, frames, events: std::mem::take(&mut self.events), control: self.control.take()
         }).map_err(|e| anyhow::anyhow!("Flash worker admission: {e}"))?;
         self.in_flight = true;
         Ok(true)
@@ -625,7 +689,7 @@ impl VmAdapter for FlashVm {
                 if !self.in_flight {
                     let elapsed_ms = self.last_ms.map_or(0, |last| now.saturating_sub(last).min(MAX_STEP_MS));
                     self.last_ms = Some(now);
-                    let request = Request::Tick { elapsed_ms, events: std::mem::take(&mut self.events), control: None };
+                    let request = Request::Tick { elapsed_ms, frames: 0, events: std::mem::take(&mut self.events), control: None };
                     self.worker.as_ref().context("Flash worker")?.requests.try_send(request)
                         .map_err(|e| anyhow::anyhow!("Flash worker admission: {e}"))?;
                     self.in_flight = true;

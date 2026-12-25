@@ -9,6 +9,56 @@ use serde_json::json;
 use std::io::Write;
 
 fn run(files: &[(&str, Vec<u8>)], config: serde_json::Value, marker: &str) {
+    run_with(files, config, marker, false)
+}
+
+/// `presenter` enables the shared canvas capture so layer pixels drawn by
+/// canvas operations can be read back.
+/// Test presenter: straight-alpha source-over of solid and nearest-sampled
+/// image layers, in request order (no transforms, clips or opacity).
+fn raster(
+    request: &crysirror_scene::canvas::MaterializeRequest,
+    assets: &mut crysirror_runtime::assets::Assets,
+) -> std::sync::Arc<dyn crysirror_core::service::AssetReader> {
+    use crysirror_scene::layer::Paint;
+    let [w, h] = request.size;
+    let mut out = vec![0u8; (w * h * 4) as usize];
+    for layer in request.layers.iter() {
+        let [x0, y0, rw, rh] = layer.rect;
+        let (image, solid) = match &layer.paint {
+            Paint::Solid { color } => (None, *color),
+            Paint::Image { asset, .. } => {
+                (Some(assets.surface(crysirror_core::state::ClientId(request.client), asset).unwrap().clone()), [0; 4])
+            }
+            other => panic!("test presenter paint {other:?}"),
+        };
+        for y in 0..h {
+            for x in 0..w {
+                let (fx, fy) = (x as f32 + 0.5 - x0, y as f32 + 0.5 - y0);
+                if fx < 0. || fy < 0. || fx >= rw || fy >= rh {
+                    continue;
+                }
+                let src = match &image {
+                    None => solid,
+                    Some(s) => {
+                        let (sx, sy) = ((fx / rw * s.width as f32) as u32, (fy / rh * s.height as f32) as u32);
+                        let i = ((sy * s.width + sx) * 4) as usize;
+                        s.rgba[i..i + 4].try_into().unwrap()
+                    }
+                };
+                let d = &mut out[((y * w + x) * 4) as usize..][..4];
+                let a = u32::from(src[3]);
+                for c in 0..3 {
+                    d[c] = ((u32::from(src[c]) * a + u32::from(d[c]) * (255 - a)) / 255) as u8;
+                }
+                d[3] = (a + u32::from(d[3]) * (255 - a) / 255) as u8;
+            }
+        }
+    }
+    std::sync::Arc::new(crysirror_core::service::MemoryAssetReader(std::sync::Arc::from(out)))
+}
+
+fn run_with(files: &[(&str, Vec<u8>)], config: serde_json::Value, marker: &str, presenter: bool) {
     let temp = tempfile::tempdir().unwrap();
     let assets = temp.path().join("game");
     for (name, bytes) in files {
@@ -25,9 +75,13 @@ fn run(files: &[(&str, Vec<u8>)], config: serde_json::Value, marker: &str) {
     let mut registry = AdapterRegistry::default();
     crysirror_krkr::register(&mut registry).unwrap();
     let mut rt = Runtime::with_asset_root(project, &assets, &temp.path().join("state"), registry).unwrap();
+    rt.set_canvas_image_presenter(presenter);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     loop {
         rt.tick(1, InputFrame::default()).unwrap();
+        if presenter {
+            rt.prepare_canvas_images(|request, assets| Ok(Some(raster(request, assets)))).unwrap();
+        }
         let info = rt.inspect();
         if info["sessions"][0]["native"]["log_tail"].to_string().contains(marker) {
             return;
@@ -1117,6 +1171,77 @@ fn krflash_overlay_delivers_fscommand_as_callback_command() {
         m.visible=true;
         m.open("go.swf");m.play();
     "#.to_vec()),("go.swf",swf)],json!({}),"fscommand-ok");
+}
+
+/// FWS v6, 16x16 stage at 24 fps, three frames. Frame one places an 8x8
+/// green square at the origin over a red stage background.
+#[cfg(all(feature="flash",not(any(target_arch="wasm32",target_os="vita",target_os="horizon"))))]
+fn square_swf() -> Vec<u8> {
+    struct Bits(Vec<u8>, u32);
+    impl Bits {
+        fn put(&mut self, n: u32, v: i64) {
+            for i in (0..n).rev() {
+                if self.1 % 8 == 0 { self.0.push(0); }
+                if (v >> i) & 1 != 0 { *self.0.last_mut().unwrap() |= 0x80 >> (self.1 % 8); }
+                self.1 += 1;
+            }
+        }
+    }
+    let mut shape = vec![1, 0]; // character id
+    let mut b = Bits(vec![], 0);
+    for (n, v) in [(5, 9), (9, 0), (9, 160), (9, 0), (9, 160)] { b.put(n, v); } // bounds
+    shape.extend(b.0);
+    shape.extend([1, 0x00, 0, 255, 0, 0, 0x10]); // one solid green fill, no lines, 1/0 bits
+    let mut b = Bits(vec![], 0);
+    b.put(6, 0b000011); // style change: fill style 0 and move to
+    b.put(5, 1); b.put(1, 0); b.put(1, 0); b.put(1, 1);
+    for (vertical, d) in [(false, 160), (true, 160), (false, -160), (true, -160)] {
+        b.put(2, 0b11); b.put(4, 7); b.put(1, 0); b.put(1, vertical as i64); b.put(9, d);
+    }
+    b.put(6, 0); // end of shape
+    shape.extend(b.0);
+    let mut swf = vec![70,87,83,6,0,0,0,0,80,0,160,0,10,0,0,24,3,0, 67,2,255,0,0];
+    swf.extend_from_slice(&((2u16 << 6) | 63).to_le_bytes());
+    swf.extend_from_slice(&(shape.len() as u32).to_le_bytes());
+    swf.extend(shape);
+    swf.extend_from_slice(&((26u16 << 6) | 5).to_le_bytes());
+    swf.extend([0x02, 1, 0, 1, 0]); // PlaceObject2: character 1 at depth 1
+    swf.extend([64, 0, 64, 0, 64, 0, 0, 0]); // three ShowFrame, End
+    let len = swf.len() as u32;
+    swf[4..8].copy_from_slice(&len.to_le_bytes());
+    swf
+}
+
+#[cfg(all(feature="flash",not(any(target_arch="wasm32",target_os="vita",target_os="horizon"))))]
+#[test]
+#[ignore = "needs a wgpu offscreen adapter"]
+fn gameswf_movie_steps_on_the_script_clock_and_draws_without_background() {
+    run_with(&[("startup.tjs",br#"
+        Plugins.link("gameswf.dll");
+        var m=new SWFMovie();
+        if(m.update(100))throw "unloaded update";
+        m.load("missing.swf");
+        var bad=false;try{m.load("data.xp3>anim.swf");}catch(e){bad=true;}
+        if(!bad)throw "archive member";
+        m.load("anim.swf");
+        if(!m.update(0))throw "first update";
+        if(m.update(10))throw "partial frame";
+        if(!m.update(40))throw "frame step";
+        if(!m.update(1000)||!m.update(1000))throw "one frame per update";
+        m.gotoFrame(9);
+        if(!m.update(1000)||m.update(1000))throw "goto clamps and stops";
+        m.back();
+        if(!m.update(0))throw "back";
+        m.play();
+        if(!m.update(1000))throw "play";
+        m.restart();
+        m.notifyMouse(4,4,1);m.update(0);m.notifyMouse(4,4,0);m.update(0);
+        var w=new Window(),l=new Layer(w,null);
+        l.setImageSize(40,32);l.fillRect(0,0,40,32,0xff0000ff);
+        l.drawSWF(m);
+        if(l.getMainPixel(4,4)!=0x00ff00||l.getMainPixel(20,20)!=0x0000ff||l.getMainPixel(36,4)!=0x0000ff)throw "draw";
+        Debug.message("gameswf-ok");
+    "#.to_vec()),("anim.swf",square_swf())],json!({}),"gameswf-ok",true);
 }
 
 #[test]

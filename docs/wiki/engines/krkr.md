@@ -10,7 +10,8 @@
 | [AMBITIOUS MISSION After Episode 1 Kaguya & Atena](https://vndb.org/v42712) | Story | The first story click rendered a scene on Windows with Vulkan. |
 | [AMBITIOUS MISSION After Episode 2 Yae & Nijimu & Charl](https://vndb.org/v46789) | Story | The second episode also passed the first story click on Windows. |
 
-Known gaps: full libwebp tuning controls; SWF playback on hosts without the Flash feature; scroll and zoom-fade subtree
+Known gaps: full libwebp tuning controls; SWF playback on hosts without the Flash feature; gameswf `drawSWF` scales the
+stage-sized frame instead of rendering vectors at the layer size; scroll and zoom-fade subtree
 transitions on the Vita and Switch shader packages; cross-motion Join, outline rendering, queued fades,
 independently timed child-clip actions and physics state in the script save dictionary of motionplayer.dll (no
 original source or SDK documents them; physics integrators snapshot for host saves only); layerExDraw metafile recording. Intersecting asymmetric pen bands

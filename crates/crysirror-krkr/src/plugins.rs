@@ -56,6 +56,8 @@ const FACADES: &[Facade] = &[
     facade!("krflash.dll", "SWF VideoOverlay through the shared Ruffle worker", |_,_|Ok(())),
     #[cfg(all(feature="flash",not(any(target_arch="wasm32",target_os="vita",target_os="horizon"))))]
     facade!("flashplayer.dll", "FlashPlayer through a scoped Ruffle worker", |rt,_|{crate::flash_player::install(rt);Ok(())}),
+    #[cfg(all(feature="flash",not(any(target_arch="wasm32",target_os="vita",target_os="horizon"))))]
+    facade!("gameswf.dll", "SWFMovie and Layer.drawSWF on a script-clocked Ruffle worker", |rt,_|{crate::flash_player::install_gameswf(rt);Ok(())}),
     facade!("json.dll", "shared structured_text (bounded Japanese JSON profile)", |rt, _| { crate::json_plugin::install(rt); Ok(()) }),
     facade!("layerexdraw.dll", "GDI+ paths, pens, brushes, text and images over the shared vector scene", |rt, _| { crate::draw_plugin::install(rt); Ok(()) }),
     facade!("layerexvector.dll", "ThorVG-style GdiPlus classes over the shared vector scene", |rt, _| { crate::draw_plugin::install_vector(rt); Ok(()) }),
