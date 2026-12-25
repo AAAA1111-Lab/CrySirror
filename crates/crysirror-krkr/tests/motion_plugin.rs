@@ -31,6 +31,7 @@ var originalManager = Motion.ResourceManager;
 Plugins.link('motionplayer_nod3d.dll');
 if (Motion.ResourceManager !== originalManager) throw new Exception('motion class replaced');
 var rm=new Motion.ResourceManager();var p=new Motion.Player(rm);
+if(p.getSubImageLayers()!==void)throw new Exception('single-image player');
 if(p.playing||p.motion!=''||p.speed!=1||p.opacity!=255)throw new Exception('player defaults');
 p.speed=2;p.tickCount=500;if(p.frameTickCount!=30)throw new Exception('clock unit');
 p.setVariable('test',3);if(p.getVariable('test')!=3||p.variableKeys[0]!='test')throw new Exception('parameter mapping');

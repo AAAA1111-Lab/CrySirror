@@ -53,58 +53,6 @@ const MASK_ALPHA: i64 = 1;
 const MASK_STENCIL: i64 = 2;
 
 /// Player methods of the reference registration that need the puppet mapping.
-const PLAYER_METHODS: &[&str] = &[
-    "stop",
-    "setCameraOffset",
-    "releaseSyncWait",
-    "setVariable",
-    "getVariable",
-    "modifyRoot",
-    "setCoord",
-    "setZoom",
-    "setSlant",
-    "setRotate",
-    "setScale",
-    "getLayerNames",
-    "play",
-    "clear",
-    "draw",
-    "drawAffine",
-    "getLayerMotion",
-    "getLayerGetter",
-    "getLayerSetter",
-    "getLayerGetterList",
-    "getCommandList",
-    "getVariableRange",
-    "initPhysics",
-    "startWind",
-    "stopWind",
-    "serialize",
-    "unserialize",
-    "setColor",
-    "getMainTimelineLabelList",
-    "getDiffTimelineLabelList",
-    "getPlayingTimelineInfoList",
-    "playTimeline",
-    "stopTimeline",
-    "fadeOutTimeline",
-    "setTimelineBlendRatio",
-    "getTimelineBlendRatio",
-    "getLoopTimeline",
-    "getTimelinePlaying",
-    "getVariableFrameList",
-    "skip",
-    "skipToSync",
-    "progress",
-    "setDrawAffineTranslateMatrix",
-    "captureCanvas",
-    "unloadUnusedTextures",
-    "getSubImageLayers",
-    "isExistMotion",
-    "findMotion",
-    "findSource",
-];
-
 struct Resource {
     model: Arc<MotionModel>,
     /// This model's share of the client texture budget, returned when the
@@ -339,12 +287,9 @@ pub fn install(rt: &mut Rt) {
     methods(
         rt,
         motion,
-        &[("doAlphaMaskOperation", |_, _, _| {
-            Err(unsupported(
-                "Motion.doAlphaMaskOperation",
-                "shared alpha-mask operation",
-            ))
-        })],
+        // k2 PlayerLayerQuery.cpp:716-725 reproduces the retail static
+        // callback. It rejects calls without a player with TJS_E_INVALIDPARAM.
+        &[("doAlphaMaskOperation", |_, _, _| Err(TjsError::invalid_param()))],
     );
 
     let rm = class(rt, motion, "ResourceManager", |rt, t, _| {
@@ -390,14 +335,6 @@ pub fn install(rt: &mut Rt) {
             |rt,t,a|construct_player(rt,t,a,false)
         };
         let c=class(rt,motion,name,init);
-        for m in PLAYER_METHODS {
-            rt.register_object_native(c, *m, move |_: &mut Rt, _, _| {
-                Err(unsupported(
-                    &format!("Motion.Player.{m}"),
-                    "Motion playback mapped onto the shared puppet service",
-                ))
-            });
-        }
         for (n, v) in [("TimelinePlayFlagParallel", 1), ("TimelinePlayFlagDifference", 2)] {
             rt.set_object_member(c, n, Variant::Integer(v));
         }
@@ -911,6 +848,18 @@ fn install_player(rt: &mut Rt, c: ObjectHandle, emote: bool) {
         rt.set_object_member(c, key, Variant::Void);
     }
     install_control(rt, c, emote);
+    // A layer adaptor can supply its own sub-image list. Single-image
+    // canvases, including the built-in adaptor, have no separate planes.
+    rt.register_object_native(c, "getSubImageLayers", |rt: &mut Rt, t, a: Vec<Variant>| {
+        let h = this_of(rt, t, "Motion.Player.getSubImageLayers")?;
+        if let Some(layer) = player(rt, h)?.view.canvas
+            && layer != h && rt.object_valid(layer)
+            && rt.object_member(layer, "getSubImageLayers").object_handle().is_some()
+        {
+            return rt.call_object_method(layer, "getSubImageLayers", a);
+        }
+        Ok(Variant::Void)
+    });
     view::install(rt,c);
     query::install(rt,c);
 }
