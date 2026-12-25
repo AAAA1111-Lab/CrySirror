@@ -2459,6 +2459,11 @@ pub trait HostServices: FileSystem {
         Err(crate::Error::Unsupported("input source observation"))
     }
 
+    /// Replace this client's rumble for the admitted frame. Each entry pairs a
+    /// controller ID with [strong, weak] motor levels, 0..=65535. Hosts without
+    /// physical feedback can ignore the request. Never persist device output.
+    fn set_controller_rumble(&mut self, _client: ClientId, _motors: &[(u32, [u16; 2])]) {}
+
     /// Whether shared UI owns the last admitted physical input frame. This
     /// owner fact belongs to the same routing frame as `input_observation`;
     /// it does not infer a physical key-up from buttons masked by a modal UI.

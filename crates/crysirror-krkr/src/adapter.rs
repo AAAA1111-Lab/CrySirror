@@ -455,6 +455,9 @@ impl KrkrVm {
                 .map_err(err)
                 .with_context(|| format!("engine batch {}", truncate(&String::from_utf8_lossy(&encoded))))?;
         }
+        let host = rt.host_mut();
+        let motors = host.rumble.snapshot(&host.controllers);
+        h.set_controller_rumble(self.client, &motors);
         let mut retired = std::mem::take(&mut rt.host_mut().retired_images);
         retired.extend(rt.host().motion.take_retired_textures());
         for path in retired {

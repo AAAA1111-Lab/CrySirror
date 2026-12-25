@@ -876,7 +876,20 @@ impl App {
             w.window.request_redraw();
             return Ok(());
         }
-        if self.core.should_exit() {
+        let exiting = self.core.should_exit();
+        #[cfg(feature = "gamepad")]
+        if let Some(gamepad) = &self.gamepad {
+            // Synthetic input tracks never drive physical devices.
+            let enabled = self.focused && !w.minimized && self.options.window_track.is_none();
+            #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+            let enabled = enabled && !self.settings.model.visible;
+            gamepad.set_rumble(if enabled && !exiting {
+                self.core.rt().host.controller_rumble()
+            } else {
+                Default::default()
+            });
+        }
+        if exiting {
             el.exit();
         }
         if let Some(menu) = &mut self.native_menu {

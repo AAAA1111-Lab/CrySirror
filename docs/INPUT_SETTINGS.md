@@ -21,6 +21,13 @@ and separate from the game, never a WebView or an in-game overlay.
 
 ## Device and mapping ownership
 
+The winit player forwards motor levels to the gilrs worker for connected devices
+with force feedback. Clients submit strong and weak levels per admitted controller
+ID. The highest request for each motor wins for the current frame. Synthetic input
+tracks never drive hardware. Lost focus, device removal and the settings UI clear
+output. A finite half-second effect expires if the player stops sending frames.
+Unsupported controllers and hosts silently ignore these requests.
+
 The existing `crysirror-gamepad` worker remains the only desktop device driver.
 Its additions expose a completed snapshot of display names and model GUIDs.
 `GamepadEvent` remains unchanged. Each connected controller has its own

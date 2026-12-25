@@ -29,9 +29,11 @@ Scalable MPEG-4 layers are unavailable.
 WMV3 codecs. WMV3 motion search uses exact even-pixel matches. Subpixel estimation and system codec configuration remain unavailable. The original
 videoEncoder exposes video samples only and layerExAVI queues a single WAV buffer. Other limitations include
 late publication of live DSP ramps, PSD smart objects, bevels, pattern effects, non-CUBE lookup tables and version 3 photo filters,
-JS debugger, Squirrel foreign bytecode loading, full XPath and XML edits that would merge adjacent text nodes, additional OLE classes,
+Squirrel foreign bytecode loading, full XPath and XML edits that would merge adjacent text nodes, additional OLE classes,
 Steam and DMM online services, OS-level secondary windows, system menu handles,
 custom Win32 control classes and binary dialog resources. Modeless windows share the game canvas.
+The V8 debugger hooks return immediately under Boa. Gamepad vibration is available
+on the winit player where gilrs supports the device. macOS, Vita and Switch ignore it.
 List and combo controls cycle through choices. ResourceWriter silently discards the entire edit on close
 when it would require growing the PE resource directory.
 

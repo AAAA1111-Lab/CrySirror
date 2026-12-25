@@ -252,6 +252,7 @@ pub struct KrkrHost {
     pub(crate) hint_hover: Option<usize>,
     pub(crate) mouse: crate::native_mouse::MouseState,
     pub input: crysirror_core::service::InputFrame,
+    pub(crate) rumble: crate::offline_plugins::Rumble,
     pub(crate) controllers: Vec<crysirror_core::service::ControllerInputSample>,
     /// Latest host key levels, independent of an older queued event callback.
     pub(crate) held_buttons: u64,
@@ -442,6 +443,7 @@ impl KrkrHost {
             fonts:Default::default(),
             hint_hover: None,
             mouse: Default::default(),
+            rumble: Default::default(),
             controllers: Vec::new(),
             input: Default::default(),
             held_buttons: 0,
@@ -1322,6 +1324,7 @@ impl TjsHost for KrkrHost {
     }
 
     fn invalidate_object(&mut self, handle: ObjectHandle) {
+        self.rumble.release(handle);
         self.extra.invalidate(handle);
         self.fftgraph.invalidate(handle);
         self.layer_instances.remove(&handle.0);

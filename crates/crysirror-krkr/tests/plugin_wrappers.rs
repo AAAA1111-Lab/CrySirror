@@ -1003,6 +1003,10 @@ fn javascript_inherited_tjs_members_override_and_identity() {
 fn javascript_context_returns_values_functions_and_scoped_storage() {
     run(&[("startup.tjs",br#"
         Plugins.link("javascript.dll");
+        if (Scripts.enableDebugJS() !== void || Scripts.enableDebugJS(5858, true) !== void)
+            throw "debug hook must not wait";
+        if (Scripts.processDebugJS() !== void || Scripts.execJS("debugger; 40+2") != 42)
+            throw "debug pump changed execution";
         var x=Scripts.execStorageJS("script.js");
         if(x.list[0]!=42||x.list[1]!="ok"||!x.good)throw "JS value";
         jsglobal.base=29;
@@ -1534,6 +1538,14 @@ fn gamepad_port_samples_physical_controllers_and_observes_disconnect(){
         var p=new GamepadPort();p.initialize(0);
         var pad=p.getController(0);
         if(p.count!=1||pad.id!=7||pad.buttons[0]!=1||pad.axes[0]!=-0.5||p.getController(1)!==null)throw "snapshot";
+        var denied=false;
+        try { var readback=pad.leftVibration; } catch(e) { denied=true; }
+        if(!denied)throw "vibration must be write-only";
+        pad.leftVibration=-1;
+        pad.rightVibration=3;
+        p.update();
+        pad.id=99;
+        pad.leftVibration=0.5;
         Debug.message("controller-connected");
         var timer=new Timer(function(){
             global.p.update();
@@ -1556,7 +1568,12 @@ fn gamepad_port_samples_physical_controllers_and_observes_disconnect(){
         rt.host.publish_input_sources(InputSourcesFrame{controller_backend:true,controllers:controllers.clone(),..Default::default()}).unwrap();
         rt.tick(16,InputFrame::default()).unwrap();
         let log=rt.inspect()["sessions"][0]["native"]["log_tail"].to_string();
-        if log.contains("controller-connected"){controllers.clear();}
+        if log.contains("controller-connected") && !controllers.is_empty() {
+            assert_eq!(rt.host.controller_rumble().get(&7), Some(&[32767, 65535]));
+            controllers.clear();
+        } else if controllers.is_empty() {
+            assert!(rt.host.controller_rumble().is_empty());
+        }
         if log.contains("controller-disconnected"){return;}
     }
     panic!("no disconnect callback");

@@ -327,9 +327,56 @@ fn ole_members(rt: &mut Rt, h: ObjectHandle, activex: bool) {
     );
 }
 
-/// gamepad.dll port methods from the shipped DLL registration strings.
-/// Controller contents use CrySirror's normalized source fields. The
-/// proprietary controller class and per-device output are not mapped.
+// krkrz/gamepad 567f7a3eccef00de1ad3bf5f22e7d7d528e5de42, Main.cpp
+// and GamePadXInputDevice.h. A port refresh replaces snapshots, but a held
+// controller object must still address the same device until disconnect.
+#[derive(Default)]
+pub(crate) struct Rumble {
+    serial: u64,
+    devices: std::collections::BTreeMap<(usize, u32), (u64, [u16; 2])>,
+}
+impl Rumble {
+    pub fn release(&mut self, port: ObjectHandle) {
+        if self
+            .devices
+            .range((port.0, 0)..=(port.0, u32::MAX))
+            .next()
+            .is_some()
+        {
+            self.devices.retain(|&(owner, _), _| owner != port.0);
+        }
+    }
+    fn bind(&mut self, key: (usize, u32)) -> u64 {
+        self.devices
+            .entry(key)
+            .or_insert_with(|| {
+                self.serial += 1;
+                (self.serial, [0; 2])
+            })
+            .0
+    }
+    pub fn snapshot(
+        &mut self,
+        pads: &[crysirror_core::service::ControllerInputSample],
+    ) -> Vec<(u32, [u16; 2])> {
+        let mut output = std::collections::BTreeMap::new();
+        self.devices.retain(|&(_, id), (_, levels)| {
+            if !pads.iter().take(4).any(|p| p.id == id) {
+                return false;
+            }
+            if *levels != [0, 0] {
+                let mixed = output.entry(id).or_insert([0u16; 2]);
+                for i in 0..2 {
+                    mixed[i] = mixed[i].max(levels[i]);
+                }
+            }
+            true
+        });
+        output.into_iter().collect()
+    }
+}
+
+/// GamepadPort samples host controllers and exposes write-only motor controls.
 pub(crate) fn install_gamepad(rt: &mut Rt) {
     if rt.global_member("GamepadPort").object_handle().is_some() {
         return;
@@ -338,10 +385,40 @@ pub(crate) fn install_gamepad(rt: &mut Rt) {
         let samples: Vec<_> = rt.host().controllers.iter().take(4).cloned().collect();
         let mut devices = Vec::with_capacity(samples.len());
         for sample in samples {
-            let pad = rt.alloc_dictionary_object();
+            let pad = rt.alloc_ordinary_object();
+            rt.add_object_class_info(pad, "Gamepad");
+            let key = (port.0, sample.id);
+            let serial = rt.host_mut().rumble.bind(key);
+            for name in ["leftVibration", "rightVibration"] {
+                let motor = usize::from(name == "rightVibration");
+                rt.register_object_native_property_with_access(
+                    pad,
+                    name,
+                    crysirror_tjs2::runtime::NativePropertyAccess::WriteOnly,
+                    |_, _| Err(TjsError::access_denied()),
+                    move |rt, _, value| {
+                        let level = value.to_real()?.clamp(0.0, 1.0);
+                        if let Some((generation, levels)) =
+                            rt.host_mut().rumble.devices.get_mut(&key)
+                            && *generation == serial
+                        {
+                            levels[motor] = (level * f64::from(u16::MAX)) as u16;
+                        }
+                        Ok(())
+                    },
+                );
+            }
             rt.set_object_member(pad, "id", Variant::Integer(i64::from(sample.id)));
-            for (key, values) in [("buttons", sample.buttons.as_slice()), ("axes", sample.axes.as_slice())] {
-                let data = rt.alloc_array_object(values.iter().map(|v| Variant::Real(f64::from(*v))).collect());
+            for (key, values) in [
+                ("buttons", sample.buttons.as_slice()),
+                ("axes", sample.axes.as_slice()),
+            ] {
+                let data = rt.alloc_array_object(
+                    values
+                        .iter()
+                        .map(|v| Variant::Real(f64::from(*v)))
+                        .collect(),
+                );
                 rt.set_object_member(pad, key, Variant::Object(data));
             }
             devices.push(Variant::Object(pad));
@@ -349,6 +426,7 @@ pub(crate) fn install_gamepad(rt: &mut Rt) {
         let list = rt.alloc_array_object(devices);
         rt.set_object_member(port, "__pads", Variant::Object(list));
     }
+
     fn devices(rt: &Rt, t: Option<ObjectHandle>) -> Result<&[Variant]> {
         let port = crate::natives::this_of(rt, t, "GamepadPort")?;
         Ok(rt.object_member(port, "__pads").object_handle()
@@ -359,6 +437,7 @@ pub(crate) fn install_gamepad(rt: &mut Rt) {
             rt.register_object_native(h, name, move |rt: &mut Rt, t, _| {
                 let port = crate::natives::this_of(rt, t, "GamepadPort")?;
                 if name == "finalize" {
+                    rt.host_mut().rumble.release(port);
                     rt.delete_object_member(port, "__pads");
                 } else {
                     refresh(rt, port);

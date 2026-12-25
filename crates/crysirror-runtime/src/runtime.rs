@@ -187,6 +187,7 @@ pub struct SharedHost {
     pub pointer_activity: Option<u64>,
     input_observation: Option<crysirror_core::service::InputObservation>,
     input_revision: u64,
+    rumble: BTreeMap<(ClientId, u32), [u16; 2]>,
     pending_input_sources:Option<crysirror_core::service::InputSourcesFrame>,
     input_sources:Option<crysirror_core::service::InputSourcesObservation>,
     /// Optional backend owned by the host, never by a VM or save snapshot.
@@ -196,6 +197,18 @@ pub struct SharedHost {
     pub(crate) vfx_sequences: BTreeMap<(u32, u32), serde_json::Value>,
 }
 impl SharedHost {
+    /// Physical output for this frame. Clients can release their own request
+    /// without cancelling another client's stronger motor.
+    pub fn controller_rumble(&self) -> BTreeMap<u32, [u16; 2]> {
+        let mut mixed = BTreeMap::new();
+        for (&(_, id), &[strong, weak]) in &self.rumble {
+            let levels = mixed.entry(id).or_insert([0u16; 2]);
+            levels[0] = levels[0].max(strong);
+            levels[1] = levels[1].max(weak);
+        }
+        mixed
+    }
+
     fn start_reader_media(
         &mut self,
         client: ClientId,
@@ -1659,6 +1672,27 @@ impl HostServices for SharedHost {
         }
         Ok(self.pointer_activity)
     }
+    fn set_controller_rumble(&mut self, client: ClientId, motors: &[(u32, [u16; 2])]) {
+        if !self.clients.contains(&client) {
+            return;
+        }
+        self.rumble.retain(|&(owner, _), _| owner != client);
+        let Some(input) = &self.input_sources else {
+            return;
+        };
+        if self.engine.input_routes.ui_owns_input()
+            || self.window_focused == Some(false)
+            || self.window_minimized == Some(true)
+        {
+            return;
+        }
+        for &(id, levels) in motors.iter().take(16) {
+            if levels != [0, 0] && input.sources.controllers.iter().any(|pad| pad.id == id) {
+                self.rumble.insert((client, id), levels);
+            }
+        }
+    }
+
     fn input_sources(&self,client:ClientId)->crysirror_core::Result<crysirror_core::service::InputSourcesObservation>{
         if !self.clients.contains(&client){return Err(Error::NotFound);}
         let mut observation=self.input_sources.clone().ok_or(Error::Unsupported("input sources have not been admitted by the host"))?;
@@ -2838,6 +2872,7 @@ impl Runtime {
                 pointer_observation: Default::default(),
                 pointer_activity: None,
                 input_observation: None,
+                rumble: BTreeMap::new(),
                 pending_input_sources:None,
                 input_sources:None,
                 input_revision: 0,
@@ -3238,6 +3273,7 @@ impl Runtime {
         self.host.input_revision = input_revision;
         let observation = self.host.engine.input_routes.observation_frame(input);
         let ui_owns_input = self.host.engine.input_routes.ui_owns_input();
+        self.host.rumble.clear();
         self.host.input_sources=self.host.pending_input_sources.take().map(|sources|crysirror_core::service::InputSourcesObservation{client:ClientId(0),revision:input_revision,time_ms:clock,sources});
         self.host.input_observation = Some(crysirror_core::service::InputObservation {
             client: ClientId(0),
@@ -3801,6 +3837,7 @@ impl Runtime {
         // Lock state describes this live input session, never restored OS state.
         self.host.keyboard_locks.clear();
         self.host.input_observation = None;
+        self.host.rumble.clear();
         self.host.input_sources=None;
         self.host.pending_input_sources=None;
         self.host.text_input.invalidate();

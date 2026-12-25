@@ -16,7 +16,7 @@ Each reference contains the native ABI, dispatch/return and wait contracts, shar
 | SugarPot | [sugarpot](sugarpot.md) | 184 | 451 |
 | WillPlus / AdvHD | [willplus](willplus.md) | 519 | 74 |
 | Aoi / AGS | [aoi](aoi.md) | 47 | 63 |
-| KiriKiri / TJS2 / KAG | [krkr](krkr.md) | 1447 | 1307 |
+| KiriKiri / TJS2 / KAG | [krkr](krkr.md) | 1461 | 1308 |
 | N-System | [nsystem](nsystem.md) | 134 | 128 |
 | CMVS | [cmvs](cmvs.md) | 1547 | 1415 |
 | SRPG Studio | [srpgstudio](srpgstudio.md) | 157 | 0 |

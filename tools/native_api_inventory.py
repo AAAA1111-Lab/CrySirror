@@ -280,7 +280,7 @@ def collect(path):
             return
         if node.type == "call_expression":
             func = text(node.child_by_field_name("function"))
-            if re.search(r"register_(?:object|global)_native(?:_property|_with_arg_count)?$", func):
+            if re.search(r"register_(?:object|global)_native(?:_property(?:_with_access)?|_with_arg_count)?$", func):
                 if fn.startswith("register_"):
                     return  # The generic registration API is not a builtin.
                 args = node.child_by_field_name("arguments")
@@ -332,6 +332,8 @@ def collect(path):
                     if not names:
                         names = ["{" + text(children[at]) + "}"]
                     callback = children[-1]
+                    if func.endswith("_property_with_access") and text(children[-3]).endswith("::ReadOnly"):
+                        callback = children[-2]
                     if callback.type == "identifier":
                         callback = next((n.child_by_field_name("body") for n in walk(root)
                                          if n.type == "function_item" and text(n.child_by_field_name("name")) == text(callback)), callback)
@@ -1603,6 +1605,8 @@ def generate(root=ROOT, engines=None):
                     if "{" in name and path.name in ("surfaces.rs", "text_render_plugin.rs"):
                         continue  # Expanded from the declarative tables above.
                     state, gap = status({"body": node})
+                    if path.name == "script_plugins.rs" and name in ("scripts.enableDebugJS", "scripts.processDebugJS"):
+                        state, gap = "Empty handler", "Compatibility call returns void. Boa has no V8 debug agent."
                     if re.search(r"\{[^}]+\}", name):
                         state, gap = "Parameterized", "Registration name supplied by the caller; inspect the linked registration function"
                     inv.add("Registered TJS native APIs / " + path.stem + " / " + fn, name, name,

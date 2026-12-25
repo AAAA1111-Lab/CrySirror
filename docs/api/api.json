@@ -30444,6 +30444,12 @@
         },
         {
           "default": null,
+          "doc": "Set (or remove) data that program draws of this client read through [`crate::program::SharedData`]. A block keeps its size while it exists.",
+          "name": "set_program_block",
+          "rust_type": "block: u32, words: Option<std::sync::Arc<Vec<u32>>>"
+        },
+        {
+          "default": null,
           "doc": "",
           "name": "set_diffuse_probe",
           "rust_type": "id: u32, probe: Option<Box<[[f32; 3]; 9]>>"
@@ -31990,7 +31996,7 @@
       "used_by": "UiEvent.widget client/local identity"
     }
   ],
-  "fingerprint": "453270268dfaa046",
+  "fingerprint": "f72dde72def7abe7",
   "generated_by": "crysirror-engine api_doc (tests/api_docs.rs)",
   "globals": [
     {

@@ -405,6 +405,11 @@ pub(crate) fn javascript(rt: &mut Rt) -> Result<()> {
     }
     let global = proxy(rt, obj)?;
     rt.set_global_member("jsglobal", global);
+    // krkr2_extra_plugin a2b1f666 javascript/Main.cpp:97-114,263-264.
+    // Boa has no V8 agent. Never listen on the supplied port or block on wait.
+    for name in ["enableDebugJS", "processDebugJS"] {
+        rt.register_object_native(scripts, name, |_: &mut Rt, _, _| Ok(V::Void));
+    }
     for name in ["execJS", "execStorageJS"] {
         rt.register_object_native(scripts, name, move |rt: &mut Rt, _, a: Vec<V>| {
             let text = input(rt, &a, name == "execStorageJS")?;
