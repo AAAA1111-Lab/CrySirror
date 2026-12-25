@@ -18,6 +18,7 @@ mod gdiplus;
 pub(crate) use agg::install as install_agg;
 mod paint;
 mod record;
+pub(crate) use record::poll_metafile;
 pub(crate) use gdiplus::install as install_gdiplus;
 use crate::natives::{Rt, object_arg, properties, this_of, unsupported};
 use crysirror_core::vector_scene::{VectorBrush, VectorNode};
@@ -91,7 +92,8 @@ pub(crate) struct State {
     apps: BTreeMap<usize, Vec<Info>>,
     paths: BTreeMap<usize, Path>,
     layers: BTreeMap<usize, Layer>,
-    records: BTreeMap<usize, crysirror_image::vector_record::Recording>,
+    pub(crate) records: BTreeMap<usize, crysirror_image::vector_record::Recording>,
+    metafile: Option<record::Pending>,
     matrices: BTreeMap<usize, (Affine2, i64)>,
     images: BTreeMap<usize, Option<Img>>,
     fonts: BTreeMap<usize, Font>,
@@ -263,11 +265,19 @@ fn data(rt: &mut Rt, h: ObjectHandle) -> Result<&mut Layer> {
 /// Resolve a storage image to an engine asset input; waits for decoded
 /// metadata like Layer.loadImages (the native call is retried).
 pub(crate) fn load_image(rt: &mut Rt, name: &str) -> Result<Img> {
+    if name.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("emf"))
+        || rt.host().storage()?.save_exists(name)
+    {
+        return record::metafile(rt, name);
+    }
     let path = rt
         .host()
         .storage()?
-        .resolve_with(name, &[".tlg", ".png", ".jpg", ".jpeg", ".bmp", ".webp"])
+        .resolve_with(name, &[".tlg", ".png", ".jpg", ".jpeg", ".bmp", ".webp", ".emf"])
         .ok_or_else(|| TjsError::runtime(format!("cannot open:{name}")))?;
+    if path.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("emf")) {
+        return record::metafile(rt, &path);
+    }
     if let Some((_, error)) = rt.host_mut().image_metadata_failure.take_if(|(failed, _)| failed == &path) {
         return Err(TjsError::runtime(format!("cannot open:{name}: {error}")));
     }

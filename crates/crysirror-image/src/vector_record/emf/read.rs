@@ -1,0 +1,517 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Framing, object lifetime, graphics state stack and drawing instructions.
+use super::objects::Object;
+use super::*;
+use crysirror_core::vector_scene::VectorBlend;
+
+#[derive(Clone, Copy)]
+struct State {
+    world: Affine2,
+    page: Affine2,
+    aa: bool,
+    smooth: bool,
+    clip: Option<[f32; 4]>,
+}
+impl State {
+    fn matrix(&self) -> Result<Affine2> {
+        geo::append_affine(self.world, self.page)
+    }
+    fn multiply(&mut self, m: Affine2, flags: u16) -> Result<()> {
+        self.world = if flags & 0x2000 == 0 {
+            geo::append_affine(m, self.world)?
+        } else {
+            geo::append_affine(self.world, m)?
+        };
+        Ok(())
+    }
+}
+struct Reader<'a> {
+    layout: &'a MetafileLayout<'a>,
+    depth: usize,
+    state: State,
+    stack: Vec<(u32, State)>,
+    objects: BTreeMap<u32, (Object, usize)>,
+    continued: Option<(u16, usize, Vec<u8>)>,
+    recording: Recording,
+    dpi: Option<[u32; 2]>,
+    done: bool,
+    records: usize,
+    expanded: std::cell::Cell<usize>,
+}
+pub(super) fn decode(bytes: &[u8], depth: usize, layout: &MetafileLayout<'_>) -> Result<Recording> {
+    ensure!(
+        depth <= MAX_DEPTH && bytes.len() <= MAX_BYTES,
+        "metafile nesting or size limit"
+    );
+    let mut file = Input(bytes);
+    ensure!(file.dword()? == 1, "missing EMR_HEADER");
+    let header = file.count(bytes.len())?;
+    ensure!(header >= 88 && header % 4 == 0, "invalid EMF header size");
+    let bounds = [
+        file.dword()? as i32,
+        file.dword()? as i32,
+        file.dword()? as i32,
+        file.dword()? as i32,
+    ];
+    let frame = [
+        file.dword()? as i32,
+        file.dword()? as i32,
+        file.dword()? as i32,
+        file.dword()? as i32,
+    ];
+    ensure!(
+        file.dword()? == EMF && file.dword()? == 0x10000,
+        "invalid EMF signature"
+    );
+    let total = file.count(bytes.len())?;
+    let count = file.count(MAX_RECORDS)?;
+    ensure!(total >= header && count >= 3, "invalid EMF record count");
+    file.take(16)?;
+    let pixels = [file.dword()?, file.dword()?];
+    let mm = [file.dword()?, file.dword()?];
+    // GDI can leave the GDI-only bounds empty in an EMF+ Only file.
+    // In that case recover pixel bounds from the frame in 0.01 mm.
+    let mut size = [0; 2];
+    let mut origin = [0.; 2];
+    for axis in 0..2 {
+        let extent = i64::from(bounds[axis + 2]) - i64::from(bounds[axis]) + 1;
+        if extent > 0 {
+            size[axis] = u32::try_from(extent)?;
+            origin[axis] = bounds[axis] as f32;
+        } else {
+            ensure!(mm[axis] > 0 && pixels[axis] > 0, "invalid EMF device size");
+            let scale = f64::from(pixels[axis]) / (100. * f64::from(mm[axis]));
+            let extent = f64::from(frame[axis + 2]) - f64::from(frame[axis]);
+            size[axis] = (extent * scale).round() as u32;
+            origin[axis] = (f64::from(frame[axis]) * scale).round() as f32;
+        }
+    }
+    crate::rgba_len(size[0], size[1])?;
+    let mut reader = Reader {
+        layout,
+        depth,
+        state: State {
+            world: IDENTITY,
+            page: IDENTITY,
+            aa: false,
+            smooth: true,
+            clip: None,
+        },
+        stack: vec![],
+        objects: BTreeMap::new(),
+        continued: None,
+        recording: Recording::default(),
+        dpi: None,
+        done: false,
+        records: 0,
+        expanded: Default::default(),
+    };
+    file = Input(&bytes[header..total]);
+    for i in 1..count {
+        let kind = file.dword()?;
+        let length = file.count(MAX_BYTES)?;
+        ensure!(length >= 8 && length % 4 == 0, "invalid EMF record size");
+        let mut body = Input(file.take(length - 8)?);
+        if kind == 70 {
+            let n = body.count(MAX_BYTES)?;
+            let mut comment = Input(body.take(n)?);
+            if n >= 4 && comment.dword()? == PLUS {
+                while !comment.0.is_empty() {
+                    let tag = comment.word()?;
+                    let flags = comment.word()?;
+                    let size = comment.count(MAX_BYTES)?;
+                    let payload = comment.count(MAX_BYTES)?;
+                    ensure!(
+                        size >= 12
+                            && size % 4 == 0
+                            && payload <= size - 12
+                            && size - 12 - payload <= 3,
+                        "invalid EMF+ record size"
+                    );
+                    let data = &comment.take(size - 12)?[..payload];
+                    reader
+                        .record(tag, flags, Input(data))
+                        .with_context(|| format!("EMF+ record {tag:#06x}"))?;
+                }
+            }
+        }
+        ensure!((kind == 14) == (i + 1 == count), "misplaced EMR_EOF");
+        if kind == 14 {
+            ensure!(length >= 20, "short EMR_EOF");
+        }
+    }
+    ensure!(
+        file.0.is_empty() && reader.done && reader.continued.is_none(),
+        "incomplete EMF+ stream"
+    );
+    reader.recording.intrinsic = Some(size);
+    reader.recording.origin = origin;
+    Ok(reader.recording)
+}
+
+impl Reader<'_> {
+    fn get(&self, id: u32) -> Result<&Object> {
+        let (item, bytes) = self.objects.get(&id).context("missing EMF+ object")?;
+        // Repeated use of a large path or gradient must not multiply its
+        // retained memory without bound.
+        let total = self.expanded.get().saturating_add(*bytes);
+        ensure!(total <= MAX_BYTES * 2, "EMF+ expanded object budget");
+        self.expanded.set(total);
+        Ok(item)
+    }
+    fn object(&mut self, flags: u16, mut r: Input) -> Result<()> {
+        let id = u32::from(flags & 255);
+        let kind = (flags >> 8) & 127;
+        ensure!(id < 64, "EMF+ object ID out of range");
+        let key = flags & 0x7fff;
+        let more = flags & 0x8000 != 0;
+        let size = if more {
+            Some(r.count(MAX_BYTES)?)
+        } else {
+            None
+        };
+        let mut combined;
+        let data = if let Some((prior, n, bytes)) = self.continued.take() {
+            ensure!(
+                prior == key && size.is_none_or(|s| s == n),
+                "invalid object continuation"
+            );
+            combined = bytes;
+            ensure!(combined.len() + r.0.len() <= n + 3, "oversized EMF+ object");
+            combined.extend_from_slice(r.0);
+            if more {
+                self.continued = Some((key, n, combined));
+                return Ok(());
+            }
+            combined.get(..n).context("truncated continued object")?
+        } else if let Some(n) = size {
+            ensure!(n > r.0.len(), "invalid EMF+ object length");
+            self.continued = Some((key, n, r.0.to_vec()));
+            return Ok(());
+        } else {
+            r.0
+        };
+        let item = objects::parse(kind, data, self.depth, self.layout)?;
+        self.objects.insert(id, (item, data.len()));
+        Ok(())
+    }
+    fn path(
+        &mut self,
+        cmds: Vec<Cmd>,
+        odd: bool,
+        fill: Option<Brush>,
+        stroke: Option<Pen>,
+        source: Option<Bitmap>,
+        matrix: Affine2,
+    ) -> Result<()> {
+        if cmds.is_empty() {
+            return Ok(());
+        }
+        let mut node = VectorNode::Path {
+            commands: cmds,
+            transform: matrix,
+            fill,
+            stroke,
+            even_odd: odd,
+            anti_alias: self.state.aa,
+        };
+        if let Some(clip) = self.state.clip {
+            node = VectorNode::Group {
+                nodes: vec![node],
+                transform: IDENTITY,
+                opacity: 1.,
+                blend: VectorBlend::SourceOver,
+                color_transform: None,
+                filters: vec![],
+                clip: Some(clip),
+                mask: None,
+            };
+        }
+        self.recording.append(vec![node], source, IDENTITY)
+    }
+    fn shape(&mut self, tag: u16, flags: u16, mut r: Input) -> Result<()> {
+        let id = u32::from(flags & 255);
+        let is_fill = matches!(tag, 0x400a | 0x400c | 0x400e | 0x4010 | 0x4014 | 0x4016);
+        let (fill, stroke, source) = if is_fill {
+            if flags & 0x8000 != 0 {
+                (Some(Brush::Solid { color: r.color()? }), None, None)
+            } else {
+                let Object::Fill(brush, bitmap) = self.get(r.dword()?)? else {
+                    bail!("brush expected")
+                };
+                (Some(brush.clone()), None, bitmap.clone())
+            }
+        } else {
+            let pen = if tag == 0x4015 { r.dword()? } else { id };
+            let Object::Stroke(pen, bitmap) = self.get(pen)? else {
+                bail!("pen expected")
+            };
+            (None, Some(pen.clone()), bitmap.clone())
+        };
+        let mut odd = flags & 0x2000 == 0;
+        let commands = match tag {
+            0x400a | 0x400b => {
+                let count = r.count(MAX_COMMANDS / 5)?;
+                let mut path = vec![];
+                for _ in 0..count {
+                    path.extend(geo::gdi_rectangle(r.rect(flags)?));
+                }
+                path
+            }
+            0x400e | 0x400f => geo::gdi_ellipse(r.rect(flags)?),
+            0x4010..=0x4012 => {
+                let [start, sweep] = r.floats()?;
+                let rect = r.rect(flags)?;
+                if tag == 0x4012 {
+                    geo::gdi_arc(rect, start, sweep)
+                } else {
+                    geo::gdi_pie(rect, start, sweep)
+                }
+            }
+            0x4014 | 0x4015 => {
+                let Object::Path(path, even_odd) = self.get(id)? else {
+                    bail!("path expected")
+                };
+                odd = *even_odd;
+                path.clone()
+            }
+            _ => {
+                let tension = if matches!(tag, 0x4016..=0x4018) {
+                    r.float()?
+                } else {
+                    0.
+                };
+                let range = if tag == 0x4018 {
+                    Some((r.count(MAX_COMMANDS)?, r.count(MAX_COMMANDS)?))
+                } else {
+                    None
+                };
+                let n = r.count(MAX_COMMANDS)?;
+                let pts = r.points(n, flags)?;
+                match tag {
+                    0x400c => geo::gdi_polygon(&pts),
+                    0x400d if flags & 0x2000 != 0 => geo::gdi_polygon(&pts),
+                    0x400d => geo::gdi_lines(&pts),
+                    0x4016 | 0x4017 => geo::gdi_closed_curve(&pts, tension),
+                    0x4018 => geo::gdi_curve(&pts, tension, range),
+                    0x4019 => geo::gdi_beziers(&pts),
+                    _ => bail!("unsupported drawing instruction"),
+                }
+            }
+        };
+        self.path(commands, odd, fill, stroke, source, self.state.matrix()?)
+    }
+    fn text(&mut self, flags: u16, mut r: Input) -> Result<()> {
+        let Object::Font(family, em, unit, style) = self.get(u32::from(flags & 255))? else {
+            bail!("font expected")
+        };
+        let (brush, bitmap) = if flags & 0x8000 != 0 {
+            (Brush::Solid { color: r.color()? }, None)
+        } else {
+            let Object::Fill(brush, bitmap) = self.get(r.dword()?)? else {
+                bail!("text brush expected")
+            };
+            (brush.clone(), bitmap.clone())
+        };
+        let format_id = r.dword()?;
+        let (format, alignment) = if format_id == u32::MAX {
+            (0, [0, 0])
+        } else {
+            let Object::Format(f, a) = self.get(format_id)? else {
+                bail!("string format expected")
+            };
+            (*f, *a)
+        };
+        ensure!(format & 3 == 0, "vertical or RTL metafile text");
+        let n = r.count(1 << 18)?;
+        let bounds = r.floats()?;
+        let text = r.string(n)?;
+        let dpi = self.dpi.context("missing DPI")?[1] as f32;
+        let scale = match *unit {
+            0..=2 => 1.,
+            3 => dpi / 72.,
+            4 => dpi,
+            5 => dpi / 300.,
+            6 => dpi / 25.4,
+            _ => bail!("invalid font units"),
+        };
+        let run = (self.layout)(MetafileText {
+            family: family.clone(),
+            em: *em * scale,
+            style: *style,
+            text,
+            bounds,
+            alignment,
+            no_wrap: format & 0x1000 != 0,
+        })?;
+        let m = geo::append_affine(
+            geo::translation(run.origin[0], run.origin[1])?,
+            self.state.matrix()?,
+        )?;
+        let stroke = (run.embolden > 0.).then(|| Pen {
+            brush: brush.clone(),
+            width: run.embolden,
+            cap: Cap::Round,
+            join: Join::Round,
+            miter_limit: 1.,
+            dash: vec![],
+            dash_offset: 0.,
+            start_cap: None,
+            end_cap: None,
+            inset: false,
+            outset: false,
+            compound: vec![],
+            min_device_width: 0.,
+        });
+        self.path(run.commands, false, Some(brush), stroke, bitmap, m)
+    }
+    fn draw_image(&mut self, tag: u16, flags: u16, mut r: Input) -> Result<()> {
+        ensure!(flags & 0x2000 == 0, "image effects unsupported");
+        let Object::Image(bitmap) = self.get(u32::from(flags & 255))? else {
+            bail!("image expected")
+        };
+        let bitmap = bitmap.clone();
+        let attrs = r.dword()?;
+        if attrs != u32::MAX {
+            ensure!(
+                matches!(self.get(attrs)?, Object::Attributes),
+                "invalid image attributes"
+            );
+        }
+        ensure!(r.dword()? == 2, "non-pixel source");
+        let [sx, sy, w, h] = r.floats()?;
+        ensure!(w > 0. && h > 0., "invalid image crop");
+        let [a, b, c] = if tag == 0x401a {
+            let [x, y, w, h] = r.rect(flags)?;
+            [[x, y], [x + w, y], [x, y + h]]
+        } else {
+            ensure!(r.dword()? == 3, "invalid destination triangle");
+            let pts = r.points(3, flags)?;
+            [pts[0], pts[1], pts[2]]
+        };
+        let m = [
+            (b[0] - a[0]) / w,
+            (b[1] - a[1]) / w,
+            (c[0] - a[0]) / h,
+            (c[1] - a[1]) / h,
+            a[0],
+            a[1],
+        ];
+        let [bw, bh] = bitmap.1;
+        let (x, y) = (sx.max(0.), sy.max(0.));
+        let (cw, ch) = ((sx + w).min(bw as f32) - x, (sy + h).min(bh as f32) - y);
+        if cw <= 0. || ch <= 0. {
+            return Ok(());
+        }
+        let fill = Brush::Texture {
+            id: 0,
+            source: [x, y, cw, ch],
+            wrap: Wrap::Clamp,
+            transform: IDENTITY,
+            smoothing: self.state.smooth,
+        };
+        let m = geo::append_affine(geo::translation(x - sx, y - sy)?, m)?;
+        self.path(
+            geo::gdi_rectangle([0., 0., cw, ch]),
+            true,
+            Some(fill),
+            None,
+            Some(bitmap),
+            geo::append_affine(m, self.state.matrix()?)?,
+        )
+    }
+    fn record(&mut self, tag: u16, flags: u16, mut r: Input) -> Result<()> {
+        self.records += 1;
+        ensure!(
+            self.records <= MAX_RECORDS && !self.done && (self.dpi.is_some() || tag == 0x4001),
+            "invalid EMF+ sequence"
+        );
+        ensure!(
+            self.continued.is_none() || tag == 0x4008,
+            "interrupted object"
+        );
+        match tag {
+            0x4001 => {
+                ensure!(self.dpi.is_none(), "repeated EMF+ header");
+                r.version()?;
+                r.dword()?;
+                self.dpi = Some([r.dword()?, r.dword()?]);
+            }
+            0x4002 => self.done = true,
+            0x4003 | 0x401f | 0x4020 | 0x4022 | 0x4024 => {}
+            0x4008 => self.object(flags, r)?,
+            0x4009 => self.recording.clear(r.color()?),
+            0x400a..=0x4012 | 0x4014..=0x4019 => self.shape(tag, flags, r)?,
+            0x401a | 0x401b => self.draw_image(tag, flags, r)?,
+            0x401c => self.text(flags, r)?,
+            0x401e => self.state.aa = flags & 1 != 0,
+            0x4021 => self.state.smooth = flags & 255 != 5,
+            0x4023 => ensure!(flags & 255 == 0, "source-copy compositing unsupported"),
+            0x4025 | 0x4027 | 0x4028 => {
+                ensure!(self.stack.len() < 256, "EMF+ graphics stack limit");
+                let old = self.state;
+                if tag == 0x4027 {
+                    let [x, y, w, h] = r.floats()?;
+                    let [sx, sy, sw, sh] = r.floats()?;
+                    self.state.multiply(
+                        [w / sw, 0., 0., h / sh, x - sx * w / sw, y - sy * h / sh],
+                        0,
+                    )?;
+                }
+                self.stack.push((r.dword()?, old));
+            }
+            0x4026 | 0x4029 => {
+                let id = r.dword()?;
+                let i = self
+                    .stack
+                    .iter()
+                    .rposition(|(key, _)| *key == id)
+                    .context("missing graphics state")?;
+                self.state = self.stack[i].1;
+                self.stack.truncate(i);
+            }
+            0x402a => self.state.world = r.matrix()?,
+            0x402b => self.state.world = IDENTITY,
+            0x402c => self.state.multiply(r.matrix()?, flags)?,
+            0x402d | 0x402e => {
+                let [x, y] = r.floats()?;
+                self.state.multiply(
+                    if tag == 0x402d {
+                        geo::translation(x, y)?
+                    } else {
+                        geo::scaling(x, y)?
+                    },
+                    flags,
+                )?;
+            }
+            0x402f => self.state.multiply(geo::rotation(r.float()?)?, flags)?,
+            0x4030 => {
+                let scale = r.float()?;
+                let unit = match flags & 255 {
+                    1 | 2 => None,
+                    3 => Some(72.),
+                    4 => Some(1.),
+                    5 => Some(300.),
+                    6 => Some(25.4),
+                    _ => bail!("unsupported page unit"),
+                };
+                let [sx, sy] = self
+                    .dpi
+                    .context("missing DPI")?
+                    .map(|dpi| scale * unit.map_or(1., |div| dpi as f32 / div));
+                self.state.page = geo::scaling(sx, sy)?;
+            }
+            0x4031 => self.state.clip = None,
+            0x4032 => {
+                let m = self.state.matrix()?;
+                ensure!(
+                    m[1] == 0. && m[2] == 0. && flags & 0xf00 == 0,
+                    "complex clip"
+                );
+                self.state.clip = Some(geo::transform_rect(m, r.floats()?));
+            }
+            _ => bail!("unsupported EMF+ record {tag:#06x}"),
+        }
+        Ok(())
+    }
+}

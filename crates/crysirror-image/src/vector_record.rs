@@ -1,7 +1,27 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Retained device-free vector draws. Keep the drawing transform in each
-//! command and apply the current view once, at replay. The serialized form
-//! is a readable PNG with an optional private, unsafe-to-copy command chunk.
+//! command and apply the current view once, at replay. EMF+ is the native
+//! interchange format. Older PNG records remain readable.
+mod emf;
+
+/// Text layout request from a metafile. Font names are hints for the
+/// owning client's font library, never host paths.
+pub struct MetafileText {
+    pub family: String,
+    pub text: String,
+    pub em: f32,
+    pub style: u32,
+    pub bounds: [f32; 4],
+    pub alignment: [u32; 2],
+    pub no_wrap: bool,
+}
+pub struct MetafileOutlines {
+    pub commands: Vec<crysirror_core::vector_scene::PathCommand>,
+    pub origin: [f32; 2],
+    pub embolden: f32,
+}
+pub type MetafileLayout<'a> = dyn Fn(MetafileText) -> Result<MetafileOutlines> + 'a;
+
 use crate::{
     effects::ImageEffect,
     vector_geometry::{Affine2, IDENTITY, append_affine, invert_affine},
@@ -25,6 +45,8 @@ struct Pass {
 }
 #[derive(Clone, Default)]
 pub struct Recording {
+    intrinsic: Option<[u32; 2]>,
+    origin: [f32; 2],
     color: [u8; 4],
     passes: Vec<Pass>,
     nodes: usize,
@@ -43,6 +65,20 @@ fn remap(nodes: &mut [VectorNode], matrix: Affine2) -> Result<()> {
 }
 
 impl Recording {
+    /// Bounds declared by an imported metafile. A live recording instead
+    /// takes its replay dimensions from the target surface.
+    pub fn intrinsic_size(&self) -> Option<[u32; 2]> {
+        self.intrinsic
+    }
+    /// Image constructors and embedded images use a local origin. A layer
+    /// replay preserves the original device coordinates instead.
+    pub fn as_image(&self) -> Result<(ImageInput, [u32; 2])> {
+        let size = self
+            .intrinsic
+            .context("recording has no intrinsic bounds")?;
+        let [x, y] = self.origin;
+        Ok((self.replay(size, [1., 0., 0., 1., -x, -y])?, size))
+    }
     pub fn clear(&mut self, color: [u8; 4]) {
         *self = Self {
             color,
@@ -118,7 +154,7 @@ impl Recording {
         Ok(result)
     }
 
-    /// Export self-contained geometry only. External images must never be
+    /// Legacy PNG preview export for self-contained geometry. External images must never be
     /// serialized as storage paths or executable image-processing graphs.
     pub fn attach(&self, mut png: Vec<u8>) -> Result<Vec<u8>> {
         ensure!(
@@ -148,7 +184,16 @@ impl Recording {
     }
 
     pub fn load(bytes: Vec<u8>) -> Result<Self> {
+        Self::load_with_layout(bytes, &|_| {
+            anyhow::bail!("metafile requires a scoped font library")
+        })
+    }
+    pub fn load_with_layout(bytes: Vec<u8>, layout: &MetafileLayout<'_>) -> Result<Self> {
         ensure!(bytes.len() <= MAX_BYTES, "vector record byte budget");
+        if bytes.get(40..44) == Some(b" EMF".as_slice()) {
+            return emf::decode_with_layout(&bytes, layout);
+        }
+        let intrinsic = crate::encoded_dimensions_hint(&bytes);
         let mut record = Self::default();
         if bytes.starts_with(b"\x89PNG\r\n\x1a\n") && bytes.get(37..41) == Some(CHUNK.as_slice()) {
             let len = u32::from_be_bytes(bytes[33..37].try_into()?) as usize;
@@ -186,6 +231,7 @@ impl Recording {
                 IDENTITY,
             )?;
         }
+        record.intrinsic = intrinsic;
         Ok(record)
     }
 }

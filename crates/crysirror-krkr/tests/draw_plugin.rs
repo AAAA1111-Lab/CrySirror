@@ -283,11 +283,14 @@ fn recorded_paths_replay_with_the_current_view_and_survive_storage() {
         l.record=true;
         var a=new GdiPlus.Appearance();a.addBrush(0xff336699,0,0);
         l.drawRectangle(a,1,1,4,4);
+        l.drawImage(1,7,new GdiPlus.Image("tex.png"));
         var img=l.getRecordImage();
-        if(!l.saveRecord("savedata/record.png"))throw "save";
+        if(!l.saveRecord("savedata/record.emf"))throw "save";
         l.clear(0);l.record=false;
         l.drawImage(0,0,img);
-        l.loadRecord("savedata/record.png");
+        var disk=new GdiPlus.Image("savedata/record.emf");
+        if(disk.GetWidth()!=12||disk.GetHeight()!=12)throw "metafile size";
+        l.loadRecord("savedata/record.emf");
         if(!l.record)throw "load";
         l.translateViewTransform(5,0);
         if(!l.redrawRecord())throw "replay";
@@ -297,4 +300,5 @@ fn recorded_paths_replay_with_the_current_view_and_survive_storage() {
     let p=pixels(&r,2);
     assert_eq!(px(&p,2,2)[3],0);
     assert_eq!(px(&p,7,2),[0x33,0x66,0x99,255]);
+    assert_eq!(px(&p,7,8),[255,0,0,255]);
 }

@@ -695,6 +695,7 @@ impl KrkrVm {
     fn drive_sound(&mut self, h: &mut dyn HostServices) -> Result<bool> {
         for _ in 0..128 {
             let rt = self.rt.as_mut().unwrap();
+            if !crate::draw_plugin::poll_metafile(rt) { return Ok(false); }
             if let Some(path) = rt.host().pending_image_metadata.as_ref() {
                 match rt.host().images.as_ref().context("image metadata unavailable")?.prepare_metadata(path) {
                     Ok(false) => return Ok(false),

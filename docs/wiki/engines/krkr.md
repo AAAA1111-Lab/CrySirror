@@ -14,7 +14,10 @@ Known gaps: full libwebp tuning controls; SWF playback on hosts without the Flas
 stage-sized frame instead of rendering vectors at the layer size; scroll, scanline and zoom-fade subtree
 transitions on console packages lacking the current composite shader; cross-model Join, outline rendering, queued fades,
 independently timed child-clip actions and physics state in the script save dictionary of motionplayer.dll (no
-original source or SDK documents them; physics integrators snapshot for host saves only); external EMF+ files in layerExDraw. Portable recordings with textures reload at raster resolution. Layer getters before the first draw lack accumulated transforms. Intersecting asymmetric pen bands
+original source or SDK documents them; physics integrators snapshot for host saves only); layerExDraw metafiles with GDI-only records,
+complex clipping, curved gradient boundaries, non-pixel image source units,
+driver glyph runs, vertical or RTL text, or image effects. Embedded metafiles
+and textures are sampled at their intrinsic size. Layer getters before the first draw lack accumulated transforms. Intersecting asymmetric pen bands
 and custom caps can differ at cusps. Decorative hatch tiles, synthetic font
 styles and line breaks can differ from the native rasterizer.
 

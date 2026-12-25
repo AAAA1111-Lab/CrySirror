@@ -36,7 +36,9 @@ until confirmation or cancellation. A successful choice updates `params.name`.
 Structured text files are encoded before the atomic write.
 
 [Layer recording](../../crates/crysirror-krkr/src/draw_plugin/record.rs) keeps
-the view separate from retained geometry. Loading a record replays its image.
+the view separate from retained geometry. The [shared EMF+ codec](../../crates/crysirror-image/src/vector_record/emf/mod.rs)
+embeds textures and preserves vector commands. The image worker replays a
+loaded record before the layer replaces its previous recording.
 The original DLL returns false even after a successful load. The static
 `Motion.doAlphaMaskOperation` callback reproduces the parameter error in
 [the k2 reconstruction](https://github.com/2468785842/krkr2/blob/7149e207a12209430f5d44ee7d2307f9e2fba6c7/cpp/plugins/motionplayer/PlayerLayerQuery.cpp#L716-L725).
@@ -333,43 +335,43 @@ Native API names use the Rust registration receiver when the native class is sel
 
 | ID / API | Purpose | Status | Gap / condition | Source |
 | --- | --- | --- | --- | --- |
-| `layer.clear` | clear | Handled | — | [draw_plugin.rs:984](../../crates/crysirror-krkr/src/draw_plugin.rs#L984) |
-| `layer.drawArc` | drawArc | Handled | — | [draw_plugin.rs:932](../../crates/crysirror-krkr/src/draw_plugin.rs#L932) |
-| `layer.drawBezier` | drawBezier | Handled | — | [draw_plugin.rs:932](../../crates/crysirror-krkr/src/draw_plugin.rs#L932) |
-| `layer.drawBeziers` | drawBeziers | Handled | — | [draw_plugin.rs:932](../../crates/crysirror-krkr/src/draw_plugin.rs#L932) |
-| `layer.drawClosedCurve` | drawClosedCurve | Handled | — | [draw_plugin.rs:932](../../crates/crysirror-krkr/src/draw_plugin.rs#L932) |
-| `layer.drawClosedCurve2` | drawClosedCurve2 | Handled | — | [draw_plugin.rs:932](../../crates/crysirror-krkr/src/draw_plugin.rs#L932) |
-| `layer.drawCurve` | drawCurve | Handled | — | [draw_plugin.rs:932](../../crates/crysirror-krkr/src/draw_plugin.rs#L932) |
-| `layer.drawCurve2` | drawCurve2 | Handled | — | [draw_plugin.rs:932](../../crates/crysirror-krkr/src/draw_plugin.rs#L932) |
-| `layer.drawCurve3` | drawCurve3 | Handled | — | [draw_plugin.rs:932](../../crates/crysirror-krkr/src/draw_plugin.rs#L932) |
-| `layer.drawEllipse` | drawEllipse | Handled | — | [draw_plugin.rs:932](../../crates/crysirror-krkr/src/draw_plugin.rs#L932) |
-| `layer.drawImage` | drawImage | Handled | — | [draw_plugin.rs:940](../../crates/crysirror-krkr/src/draw_plugin.rs#L940) |
-| `layer.drawImageAffine` | drawImageAffine | Handled | — | [draw_plugin.rs:940](../../crates/crysirror-krkr/src/draw_plugin.rs#L940) |
-| `layer.drawImageRect` | drawImageRect | Handled | — | [draw_plugin.rs:940](../../crates/crysirror-krkr/src/draw_plugin.rs#L940) |
-| `layer.drawImageStretch` | drawImageStretch | Handled | — | [draw_plugin.rs:940](../../crates/crysirror-krkr/src/draw_plugin.rs#L940) |
-| `layer.drawLine` | drawLine | Handled | — | [draw_plugin.rs:932](../../crates/crysirror-krkr/src/draw_plugin.rs#L932) |
-| `layer.drawLines` | drawLines | Handled | — | [draw_plugin.rs:932](../../crates/crysirror-krkr/src/draw_plugin.rs#L932) |
-| `layer.drawPath` | drawPath | Handled | — | [draw_plugin.rs:932](../../crates/crysirror-krkr/src/draw_plugin.rs#L932) |
-| `layer.drawPie` | drawPie | Handled | — | [draw_plugin.rs:932](../../crates/crysirror-krkr/src/draw_plugin.rs#L932) |
-| `layer.drawPolygon` | drawPolygon | Handled | — | [draw_plugin.rs:932](../../crates/crysirror-krkr/src/draw_plugin.rs#L932) |
-| `layer.drawRectangle` | drawRectangle | Handled | — | [draw_plugin.rs:932](../../crates/crysirror-krkr/src/draw_plugin.rs#L932) |
-| `layer.drawRectangles` | drawRectangles | Handled | — | [draw_plugin.rs:932](../../crates/crysirror-krkr/src/draw_plugin.rs#L932) |
-| `layer.drawStringArea` | drawStringArea | Handled | — | [draw_plugin.rs:965](../../crates/crysirror-krkr/src/draw_plugin.rs#L965) |
-| `layer.getColorRegionRects` | getColorRegionRects | Handled | — | [draw_plugin.rs:962](../../crates/crysirror-krkr/src/draw_plugin.rs#L962) |
-| `layer.measureString` | measureString | Handled | — | [draw_plugin.rs:944](../../crates/crysirror-krkr/src/draw_plugin.rs#L944) |
-| `layer.measureStringInternal` | measureStringInternal | Handled | — | [draw_plugin.rs:944](../../crates/crysirror-krkr/src/draw_plugin.rs#L944) |
-| `layer.resetTransform` | resetTransform | Handled | — | [draw_plugin.rs:1008](../../crates/crysirror-krkr/src/draw_plugin.rs#L1008) |
-| `layer.resetViewTransform` | resetViewTransform | Handled | — | [draw_plugin.rs:1008](../../crates/crysirror-krkr/src/draw_plugin.rs#L1008) |
-| `layer.rotateTransform` | rotateTransform | Handled | — | [draw_plugin.rs:1008](../../crates/crysirror-krkr/src/draw_plugin.rs#L1008) |
-| `layer.rotateViewTransform` | rotateViewTransform | Handled | — | [draw_plugin.rs:1008](../../crates/crysirror-krkr/src/draw_plugin.rs#L1008) |
-| `layer.saveImage` | saveImage | Handled | — | [draw_plugin.rs:962](../../crates/crysirror-krkr/src/draw_plugin.rs#L962) |
-| `layer.scaleTransform` | scaleTransform | Handled | — | [draw_plugin.rs:1008](../../crates/crysirror-krkr/src/draw_plugin.rs#L1008) |
-| `layer.scaleViewTransform` | scaleViewTransform | Handled | — | [draw_plugin.rs:1008](../../crates/crysirror-krkr/src/draw_plugin.rs#L1008) |
-| `layer.setTransform` | setTransform | Handled | — | [draw_plugin.rs:1008](../../crates/crysirror-krkr/src/draw_plugin.rs#L1008) |
-| `layer.setViewTransform` | setViewTransform | Handled | — | [draw_plugin.rs:1008](../../crates/crysirror-krkr/src/draw_plugin.rs#L1008) |
-| `layer.translateTransform` | translateTransform | Handled | — | [draw_plugin.rs:1008](../../crates/crysirror-krkr/src/draw_plugin.rs#L1008) |
-| `layer.translateViewTransform` | translateViewTransform | Handled | — | [draw_plugin.rs:1008](../../crates/crysirror-krkr/src/draw_plugin.rs#L1008) |
-| `layer.{name}` | {name} | Parameterized | Registration name supplied by the caller; inspect the linked registration function | [draw_plugin.rs:937](../../crates/crysirror-krkr/src/draw_plugin.rs#L937) |
+| `layer.clear` | clear | Handled | — | [draw_plugin.rs:994](../../crates/crysirror-krkr/src/draw_plugin.rs#L994) |
+| `layer.drawArc` | drawArc | Handled | — | [draw_plugin.rs:942](../../crates/crysirror-krkr/src/draw_plugin.rs#L942) |
+| `layer.drawBezier` | drawBezier | Handled | — | [draw_plugin.rs:942](../../crates/crysirror-krkr/src/draw_plugin.rs#L942) |
+| `layer.drawBeziers` | drawBeziers | Handled | — | [draw_plugin.rs:942](../../crates/crysirror-krkr/src/draw_plugin.rs#L942) |
+| `layer.drawClosedCurve` | drawClosedCurve | Handled | — | [draw_plugin.rs:942](../../crates/crysirror-krkr/src/draw_plugin.rs#L942) |
+| `layer.drawClosedCurve2` | drawClosedCurve2 | Handled | — | [draw_plugin.rs:942](../../crates/crysirror-krkr/src/draw_plugin.rs#L942) |
+| `layer.drawCurve` | drawCurve | Handled | — | [draw_plugin.rs:942](../../crates/crysirror-krkr/src/draw_plugin.rs#L942) |
+| `layer.drawCurve2` | drawCurve2 | Handled | — | [draw_plugin.rs:942](../../crates/crysirror-krkr/src/draw_plugin.rs#L942) |
+| `layer.drawCurve3` | drawCurve3 | Handled | — | [draw_plugin.rs:942](../../crates/crysirror-krkr/src/draw_plugin.rs#L942) |
+| `layer.drawEllipse` | drawEllipse | Handled | — | [draw_plugin.rs:942](../../crates/crysirror-krkr/src/draw_plugin.rs#L942) |
+| `layer.drawImage` | drawImage | Handled | — | [draw_plugin.rs:950](../../crates/crysirror-krkr/src/draw_plugin.rs#L950) |
+| `layer.drawImageAffine` | drawImageAffine | Handled | — | [draw_plugin.rs:950](../../crates/crysirror-krkr/src/draw_plugin.rs#L950) |
+| `layer.drawImageRect` | drawImageRect | Handled | — | [draw_plugin.rs:950](../../crates/crysirror-krkr/src/draw_plugin.rs#L950) |
+| `layer.drawImageStretch` | drawImageStretch | Handled | — | [draw_plugin.rs:950](../../crates/crysirror-krkr/src/draw_plugin.rs#L950) |
+| `layer.drawLine` | drawLine | Handled | — | [draw_plugin.rs:942](../../crates/crysirror-krkr/src/draw_plugin.rs#L942) |
+| `layer.drawLines` | drawLines | Handled | — | [draw_plugin.rs:942](../../crates/crysirror-krkr/src/draw_plugin.rs#L942) |
+| `layer.drawPath` | drawPath | Handled | — | [draw_plugin.rs:942](../../crates/crysirror-krkr/src/draw_plugin.rs#L942) |
+| `layer.drawPie` | drawPie | Handled | — | [draw_plugin.rs:942](../../crates/crysirror-krkr/src/draw_plugin.rs#L942) |
+| `layer.drawPolygon` | drawPolygon | Handled | — | [draw_plugin.rs:942](../../crates/crysirror-krkr/src/draw_plugin.rs#L942) |
+| `layer.drawRectangle` | drawRectangle | Handled | — | [draw_plugin.rs:942](../../crates/crysirror-krkr/src/draw_plugin.rs#L942) |
+| `layer.drawRectangles` | drawRectangles | Handled | — | [draw_plugin.rs:942](../../crates/crysirror-krkr/src/draw_plugin.rs#L942) |
+| `layer.drawStringArea` | drawStringArea | Handled | — | [draw_plugin.rs:975](../../crates/crysirror-krkr/src/draw_plugin.rs#L975) |
+| `layer.getColorRegionRects` | getColorRegionRects | Handled | — | [draw_plugin.rs:972](../../crates/crysirror-krkr/src/draw_plugin.rs#L972) |
+| `layer.measureString` | measureString | Handled | — | [draw_plugin.rs:954](../../crates/crysirror-krkr/src/draw_plugin.rs#L954) |
+| `layer.measureStringInternal` | measureStringInternal | Handled | — | [draw_plugin.rs:954](../../crates/crysirror-krkr/src/draw_plugin.rs#L954) |
+| `layer.resetTransform` | resetTransform | Handled | — | [draw_plugin.rs:1018](../../crates/crysirror-krkr/src/draw_plugin.rs#L1018) |
+| `layer.resetViewTransform` | resetViewTransform | Handled | — | [draw_plugin.rs:1018](../../crates/crysirror-krkr/src/draw_plugin.rs#L1018) |
+| `layer.rotateTransform` | rotateTransform | Handled | — | [draw_plugin.rs:1018](../../crates/crysirror-krkr/src/draw_plugin.rs#L1018) |
+| `layer.rotateViewTransform` | rotateViewTransform | Handled | — | [draw_plugin.rs:1018](../../crates/crysirror-krkr/src/draw_plugin.rs#L1018) |
+| `layer.saveImage` | saveImage | Handled | — | [draw_plugin.rs:972](../../crates/crysirror-krkr/src/draw_plugin.rs#L972) |
+| `layer.scaleTransform` | scaleTransform | Handled | — | [draw_plugin.rs:1018](../../crates/crysirror-krkr/src/draw_plugin.rs#L1018) |
+| `layer.scaleViewTransform` | scaleViewTransform | Handled | — | [draw_plugin.rs:1018](../../crates/crysirror-krkr/src/draw_plugin.rs#L1018) |
+| `layer.setTransform` | setTransform | Handled | — | [draw_plugin.rs:1018](../../crates/crysirror-krkr/src/draw_plugin.rs#L1018) |
+| `layer.setViewTransform` | setViewTransform | Handled | — | [draw_plugin.rs:1018](../../crates/crysirror-krkr/src/draw_plugin.rs#L1018) |
+| `layer.translateTransform` | translateTransform | Handled | — | [draw_plugin.rs:1018](../../crates/crysirror-krkr/src/draw_plugin.rs#L1018) |
+| `layer.translateViewTransform` | translateViewTransform | Handled | — | [draw_plugin.rs:1018](../../crates/crysirror-krkr/src/draw_plugin.rs#L1018) |
+| `layer.{name}` | {name} | Parameterized | Registration name supplied by the caller; inspect the linked registration function | [draw_plugin.rs:947](../../crates/crysirror-krkr/src/draw_plugin.rs#L947) |
 
 ## Registered TJS native APIs / effects / install
 
@@ -498,15 +500,15 @@ Native API names use the Rust registration receiver when the native class is sel
 
 | ID / API | Purpose | Status | Gap / condition | Source |
 | --- | --- | --- | --- | --- |
-| `layer.drawBezier` | drawBezier | Handled | — | [gdiplus.rs:225](../../crates/crysirror-krkr/src/draw_plugin/gdiplus.rs#L225) |
-| `layer.drawBeziers` | drawBeziers | Handled | — | [gdiplus.rs:225](../../crates/crysirror-krkr/src/draw_plugin/gdiplus.rs#L225) |
-| `layer.drawEllipse` | drawEllipse | Handled | — | [gdiplus.rs:225](../../crates/crysirror-krkr/src/draw_plugin/gdiplus.rs#L225) |
-| `layer.drawImage` | drawImage | Handled | — | [gdiplus.rs:228](../../crates/crysirror-krkr/src/draw_plugin/gdiplus.rs#L228) |
-| `layer.drawLine` | drawLine | Handled | — | [gdiplus.rs:225](../../crates/crysirror-krkr/src/draw_plugin/gdiplus.rs#L225) |
-| `layer.drawRectangle` | drawRectangle | Handled | — | [gdiplus.rs:225](../../crates/crysirror-krkr/src/draw_plugin/gdiplus.rs#L225) |
-| `layer.drawString` | drawString | Handled | — | [gdiplus.rs:227](../../crates/crysirror-krkr/src/draw_plugin/gdiplus.rs#L227) |
-| `layer.fillEllipse` | fillEllipse | Handled | — | [gdiplus.rs:225](../../crates/crysirror-krkr/src/draw_plugin/gdiplus.rs#L225) |
-| `layer.fillRectangle` | fillRectangle | Handled | — | [gdiplus.rs:225](../../crates/crysirror-krkr/src/draw_plugin/gdiplus.rs#L225) |
+| `layer.drawBezier` | drawBezier | Handled | — | [gdiplus.rs:231](../../crates/crysirror-krkr/src/draw_plugin/gdiplus.rs#L231) |
+| `layer.drawBeziers` | drawBeziers | Handled | — | [gdiplus.rs:231](../../crates/crysirror-krkr/src/draw_plugin/gdiplus.rs#L231) |
+| `layer.drawEllipse` | drawEllipse | Handled | — | [gdiplus.rs:231](../../crates/crysirror-krkr/src/draw_plugin/gdiplus.rs#L231) |
+| `layer.drawImage` | drawImage | Handled | — | [gdiplus.rs:234](../../crates/crysirror-krkr/src/draw_plugin/gdiplus.rs#L234) |
+| `layer.drawLine` | drawLine | Handled | — | [gdiplus.rs:231](../../crates/crysirror-krkr/src/draw_plugin/gdiplus.rs#L231) |
+| `layer.drawRectangle` | drawRectangle | Handled | — | [gdiplus.rs:231](../../crates/crysirror-krkr/src/draw_plugin/gdiplus.rs#L231) |
+| `layer.drawString` | drawString | Handled | — | [gdiplus.rs:233](../../crates/crysirror-krkr/src/draw_plugin/gdiplus.rs#L233) |
+| `layer.fillEllipse` | fillEllipse | Handled | — | [gdiplus.rs:231](../../crates/crysirror-krkr/src/draw_plugin/gdiplus.rs#L231) |
+| `layer.fillRectangle` | fillRectangle | Handled | — | [gdiplus.rs:231](../../crates/crysirror-krkr/src/draw_plugin/gdiplus.rs#L231) |
 
 ## Registered TJS native APIs / get_sample / install
 
@@ -604,7 +606,7 @@ Native API names use the Rust registration receiver when the native class is sel
 
 | ID / API | Purpose | Status | Gap / condition | Source |
 | --- | --- | --- | --- | --- |
-| `class.copyRaster` | copyRaster | Handled | — | [image_api.rs:685](../../crates/crysirror-krkr/src/image_api.rs#L685) |
+| `class.copyRaster` | copyRaster | Handled | — | [image_api.rs:668](../../crates/crysirror-krkr/src/image_api.rs#L668) |
 
 ## Registered TJS native APIs / json_plugin / install
 
@@ -1407,7 +1409,7 @@ Native API names use the Rust registration receiver when the native class is sel
 
 | ID / API | Purpose | Status | Gap / condition | Source |
 | --- | --- | --- | --- | --- |
-| `layer.getRecordImage` | getRecordImage | Handled | — | [record.rs:66](../../crates/crysirror-krkr/src/draw_plugin/record.rs#L66) |
+| `layer.getRecordImage` | getRecordImage | Handled | — | [record.rs:65](../../crates/crysirror-krkr/src/draw_plugin/record.rs#L65) |
 
 ## Registered TJS native APIs / record_plugins / members
 
@@ -2431,13 +2433,13 @@ fn execute(&mut self, h: &mut dyn HostServices, input: InputFrame) -> Result<VmY
 
 | Selector / caller branch | Pattern / condition | Implementation calls | State / restriction | Source |
 | --- | --- | --- | --- | --- |
-| `condition` | `kind == 1 && !self .rt .as_ref() .unwrap() .host() .timers .get(&id) .is_some_and(\|t\| t.enabled && t.interval != 0)` | Local state/value operations | Handled | [945](../../crates/crysirror-krkr/src/adapter.rs#L945) |
-| `condition` | `kind==3` | crate::layer_movie::take_event, self.rt.as_mut, self.events.entry | Handled | [957](../../crates/crysirror-krkr/src/adapter.rs#L957) |
-| `kind` | `0` | Local state/value operations | Handled | [965](../../crates/crysirror-krkr/src/adapter.rs#L965) |
-| `kind` | `1` | Local state/value operations | Handled | [966](../../crates/crysirror-krkr/src/adapter.rs#L966) |
-| `kind` | `2` | Local state/value operations | Handled | [967](../../crates/crysirror-krkr/src/adapter.rs#L967) |
-| `kind` | `_` | Local state/value operations | Handled | [968](../../crates/crysirror-krkr/src/adapter.rs#L968) |
-| `condition` | `has_member(rt, ObjectHandle(id), "onPaint")` | self.call | Handled | [1042](../../crates/crysirror-krkr/src/adapter.rs#L1042) |
+| `condition` | `kind == 1 && !self .rt .as_ref() .unwrap() .host() .timers .get(&id) .is_some_and(\|t\| t.enabled && t.interval != 0)` | Local state/value operations | Handled | [946](../../crates/crysirror-krkr/src/adapter.rs#L946) |
+| `condition` | `kind==3` | crate::layer_movie::take_event, self.rt.as_mut, self.events.entry | Handled | [958](../../crates/crysirror-krkr/src/adapter.rs#L958) |
+| `kind` | `0` | Local state/value operations | Handled | [966](../../crates/crysirror-krkr/src/adapter.rs#L966) |
+| `kind` | `1` | Local state/value operations | Handled | [967](../../crates/crysirror-krkr/src/adapter.rs#L967) |
+| `kind` | `2` | Local state/value operations | Handled | [968](../../crates/crysirror-krkr/src/adapter.rs#L968) |
+| `kind` | `_` | Local state/value operations | Handled | [969](../../crates/crysirror-krkr/src/adapter.rs#L969) |
+| `condition` | `has_member(rt, ObjectHandle(id), "onPaint")` | self.call | Handled | [1043](../../crates/crysirror-krkr/src/adapter.rs#L1043) |
 
 ### adapter.rs / KrkrVm::hit_candidate
 
@@ -2526,7 +2528,7 @@ fn draw_figure(rt: &mut Rt, t: Option<ObjectHandle>, name: &str, a: Vec<Variant>
 
 | Selector / caller branch | Pattern / condition | Implementation calls | State / restriction | Source |
 | --- | --- | --- | --- | --- |
-| `condition` | `name == "drawPath"` | Local state/value operations | Handled | [520](../../crates/crysirror-krkr/src/draw_plugin.rs#L520) |
+| `condition` | `name == "drawPath"` | Local state/value operations | Handled | [530](../../crates/crysirror-krkr/src/draw_plugin.rs#L530) |
 
 ### draw_plugin.rs / draw_text
 
@@ -2536,7 +2538,7 @@ fn draw_text(rt: &mut Rt, t: Option<ObjectHandle>, name: &str, a: Vec<Variant>) 
 
 | Selector / caller branch | Pattern / condition | Implementation calls | State / restriction | Source |
 | --- | --- | --- | --- | --- |
-| `condition` | `name == "drawPathString"` | Vec::new, Paint::Pen | Handled | [632](../../crates/crysirror-krkr/src/draw_plugin.rs#L632) |
+| `condition` | `name == "drawPathString"` | Vec::new, Paint::Pen | Handled | [642](../../crates/crysirror-krkr/src/draw_plugin.rs#L642) |
 
 ### draw_plugin.rs / figure
 
@@ -2546,24 +2548,24 @@ fn figure(rt: &Rt, name: &str, a: &[Variant]) -> Result<Vec<Vec<C>>>
 
 | Selector / caller branch | Pattern / condition | Implementation calls | State / restriction | Source |
 | --- | --- | --- | --- | --- |
-| `condition; under name="drawArc" \| "drawPie"` | `name == "drawArc"` | vector::gdi_arc | Handled | [322](../../crates/crysirror-krkr/src/draw_plugin.rs#L322) |
-| `condition; under name="drawClosedCurve" \| "drawClosedCurve2"` | `name == "drawClosedCurve"` | Local state/value operations | Handled | [334](../../crates/crysirror-krkr/src/draw_plugin.rs#L334) |
-| `condition; under name="drawClosedCurve" \| "drawClosedCurve2"` | `name == "drawClosedCurve"` | Local state/value operations | Handled | [335](../../crates/crysirror-krkr/src/draw_plugin.rs#L335) |
-| `condition; under name="drawCurve" \| "drawCurve2"` | `name == "drawCurve"` | Local state/value operations | Handled | [339](../../crates/crysirror-krkr/src/draw_plugin.rs#L339) |
-| `condition; under name="drawCurve" \| "drawCurve2"` | `name == "drawCurve"` | Local state/value operations | Handled | [340](../../crates/crysirror-krkr/src/draw_plugin.rs#L340) |
-| `name` | `"drawArc" \| "drawPie"` | vector::gdi_arc, vector::gdi_pie | Handled | [318](../../crates/crysirror-krkr/src/draw_plugin.rs#L318) |
-| `name` | `"drawBezier"` | vector::gdi_beziers | Handled | [324](../../crates/crysirror-krkr/src/draw_plugin.rs#L324) |
-| `name` | `"drawBeziers"` | vector::gdi_beziers | Handled | [329](../../crates/crysirror-krkr/src/draw_plugin.rs#L329) |
-| `name` | `"drawClosedCurve" \| "drawClosedCurve2"` | vector::gdi_closed_curve | Handled | [333](../../crates/crysirror-krkr/src/draw_plugin.rs#L333) |
-| `name` | `"drawCurve" \| "drawCurve2"` | vector::gdi_curve | Handled | [338](../../crates/crysirror-krkr/src/draw_plugin.rs#L338) |
-| `name` | `"drawCurve3"` | vector::gdi_curve | Handled | [343](../../crates/crysirror-krkr/src/draw_plugin.rs#L343) |
-| `name` | `"drawEllipse"` | vector::gdi_ellipse | Handled | [351](../../crates/crysirror-krkr/src/draw_plugin.rs#L351) |
-| `name` | `"drawLine"` | vector::gdi_lines | Handled | [355](../../crates/crysirror-krkr/src/draw_plugin.rs#L355) |
-| `name` | `"drawLines"` | vector::gdi_lines | Handled | [359](../../crates/crysirror-krkr/src/draw_plugin.rs#L359) |
-| `name` | `"drawPolygon"` | vector::gdi_polygon | Handled | [363](../../crates/crysirror-krkr/src/draw_plugin.rs#L363) |
-| `name` | `"drawRectangle"` | vector::gdi_rectangle | Handled | [367](../../crates/crysirror-krkr/src/draw_plugin.rs#L367) |
-| `name` | `"drawRectangles"` | Local state/value operations | Handled | [371](../../crates/crysirror-krkr/src/draw_plugin.rs#L371) |
-| `name` | `_` | Local state/value operations | Unsupported: GDI+ figure profile | [375](../../crates/crysirror-krkr/src/draw_plugin.rs#L375) |
+| `condition; under name="drawArc" \| "drawPie"` | `name == "drawArc"` | vector::gdi_arc | Handled | [332](../../crates/crysirror-krkr/src/draw_plugin.rs#L332) |
+| `condition; under name="drawClosedCurve" \| "drawClosedCurve2"` | `name == "drawClosedCurve"` | Local state/value operations | Handled | [344](../../crates/crysirror-krkr/src/draw_plugin.rs#L344) |
+| `condition; under name="drawClosedCurve" \| "drawClosedCurve2"` | `name == "drawClosedCurve"` | Local state/value operations | Handled | [345](../../crates/crysirror-krkr/src/draw_plugin.rs#L345) |
+| `condition; under name="drawCurve" \| "drawCurve2"` | `name == "drawCurve"` | Local state/value operations | Handled | [349](../../crates/crysirror-krkr/src/draw_plugin.rs#L349) |
+| `condition; under name="drawCurve" \| "drawCurve2"` | `name == "drawCurve"` | Local state/value operations | Handled | [350](../../crates/crysirror-krkr/src/draw_plugin.rs#L350) |
+| `name` | `"drawArc" \| "drawPie"` | vector::gdi_arc, vector::gdi_pie | Handled | [328](../../crates/crysirror-krkr/src/draw_plugin.rs#L328) |
+| `name` | `"drawBezier"` | vector::gdi_beziers | Handled | [334](../../crates/crysirror-krkr/src/draw_plugin.rs#L334) |
+| `name` | `"drawBeziers"` | vector::gdi_beziers | Handled | [339](../../crates/crysirror-krkr/src/draw_plugin.rs#L339) |
+| `name` | `"drawClosedCurve" \| "drawClosedCurve2"` | vector::gdi_closed_curve | Handled | [343](../../crates/crysirror-krkr/src/draw_plugin.rs#L343) |
+| `name` | `"drawCurve" \| "drawCurve2"` | vector::gdi_curve | Handled | [348](../../crates/crysirror-krkr/src/draw_plugin.rs#L348) |
+| `name` | `"drawCurve3"` | vector::gdi_curve | Handled | [353](../../crates/crysirror-krkr/src/draw_plugin.rs#L353) |
+| `name` | `"drawEllipse"` | vector::gdi_ellipse | Handled | [361](../../crates/crysirror-krkr/src/draw_plugin.rs#L361) |
+| `name` | `"drawLine"` | vector::gdi_lines | Handled | [365](../../crates/crysirror-krkr/src/draw_plugin.rs#L365) |
+| `name` | `"drawLines"` | vector::gdi_lines | Handled | [369](../../crates/crysirror-krkr/src/draw_plugin.rs#L369) |
+| `name` | `"drawPolygon"` | vector::gdi_polygon | Handled | [373](../../crates/crysirror-krkr/src/draw_plugin.rs#L373) |
+| `name` | `"drawRectangle"` | vector::gdi_rectangle | Handled | [377](../../crates/crysirror-krkr/src/draw_plugin.rs#L377) |
+| `name` | `"drawRectangles"` | Local state/value operations | Handled | [381](../../crates/crysirror-krkr/src/draw_plugin.rs#L381) |
+| `name` | `_` | Local state/value operations | Unsupported: GDI+ figure profile | [385](../../crates/crysirror-krkr/src/draw_plugin.rs#L385) |
 
 ### draw_plugin.rs / image_member
 
@@ -2573,11 +2575,11 @@ fn image_member(rt: &mut Rt, t: Option<ObjectHandle>, name: &str, a: Vec<Variant
 
 | Selector / caller branch | Pattern / condition | Implementation calls | State / restriction | Source |
 | --- | --- | --- | --- | --- |
-| `condition; under name=_` | `a[5].is_truthy()` | Local state/value operations | Handled | [810](../../crates/crysirror-krkr/src/draw_plugin.rs#L810) |
-| `name` | `"drawImage"` | Local state/value operations | Handled | [781](../../crates/crysirror-krkr/src/draw_plugin.rs#L781) |
-| `name` | `"drawImageRect"` | Local state/value operations | Handled | [792](../../crates/crysirror-krkr/src/draw_plugin.rs#L792) |
-| `name` | `"drawImageStretch"` | Local state/value operations | Handled | [798](../../crates/crysirror-krkr/src/draw_plugin.rs#L798) |
-| `name` | `_` | Local state/value operations | Handled | [805](../../crates/crysirror-krkr/src/draw_plugin.rs#L805) |
+| `condition; under name=_` | `a[5].is_truthy()` | Local state/value operations | Handled | [820](../../crates/crysirror-krkr/src/draw_plugin.rs#L820) |
+| `name` | `"drawImage"` | Local state/value operations | Handled | [791](../../crates/crysirror-krkr/src/draw_plugin.rs#L791) |
+| `name` | `"drawImageRect"` | Local state/value operations | Handled | [802](../../crates/crysirror-krkr/src/draw_plugin.rs#L802) |
+| `name` | `"drawImageStretch"` | Local state/value operations | Handled | [808](../../crates/crysirror-krkr/src/draw_plugin.rs#L808) |
+| `name` | `_` | Local state/value operations | Handled | [815](../../crates/crysirror-krkr/src/draw_plugin.rs#L815) |
 
 ### draw_plugin.rs / install_layer
 
@@ -2587,22 +2589,22 @@ fn install_layer(rt: &mut Rt, layer: ObjectHandle, flavor: Flavor) -> ()
 
 | Selector / caller branch | Pattern / condition | Implementation calls | State / restriction | Source |
 | --- | --- | --- | --- | --- |
-| `condition` | `name == "measureStringInternal" && !text.is_empty()` | Local state/value operations | Handled | [950](../../crates/crysirror-krkr/src/draw_plugin.rs#L950) |
-| `a[8].to_integer()?` | `0` | Local state/value operations | Handled | [974](../../crates/crysirror-krkr/src/draw_plugin.rs#L974) |
-| `a[8].to_integer()?` | `1` | Local state/value operations | Handled | [974](../../crates/crysirror-krkr/src/draw_plugin.rs#L974) |
-| `a[8].to_integer()?` | `2` | Local state/value operations | Handled | [974](../../crates/crysirror-krkr/src/draw_plugin.rs#L974) |
-| `a[8].to_integer()?` | `3` | Local state/value operations | Handled | [975](../../crates/crysirror-krkr/src/draw_plugin.rs#L975) |
-| `a[8].to_integer()?` | `4` | Local state/value operations | Handled | [975](../../crates/crysirror-krkr/src/draw_plugin.rs#L975) |
-| `a[8].to_integer()?` | `_` | Local state/value operations | Unsupported: invalid layerExVector text wrap mode | [976](../../crates/crysirror-krkr/src/draw_plugin.rs#L976) |
-| `condition` | `name.starts_with("reset")` | Local state/value operations | Handled | [1010](../../crates/crysirror-krkr/src/draw_plugin.rs#L1010) |
-| `condition` | `name.starts_with("set")` | Local state/value operations | Handled | [1012](../../crates/crysirror-krkr/src/draw_plugin.rs#L1012) |
-| `condition` | `!matches!(object_arg(&a[0]), Some(_))` | Local state/value operations | Handled | [1014](../../crates/crysirror-krkr/src/draw_plugin.rs#L1014) |
-| `condition` | `name.starts_with("translate")` | vector::translation | Handled | [1019](../../crates/crysirror-krkr/src/draw_plugin.rs#L1019) |
-| `condition` | `name.starts_with("scale")` | vector::scaling | Handled | [1022](../../crates/crysirror-krkr/src/draw_plugin.rs#L1022) |
-| `condition` | `name.contains("View")` | Local state/value operations | Handled | [1030](../../crates/crysirror-krkr/src/draw_plugin.rs#L1030) |
-| `condition` | `name.starts_with("set") \|\| name.starts_with("reset")` | Local state/value operations | Handled | [1033](../../crates/crysirror-krkr/src/draw_plugin.rs#L1033) |
-| `condition` | `name.contains("View") && let Err(error) = record::redraw(rt, h)` | Local state/value operations | Unsupported: Unconditional rejection | [1034](../../crates/crysirror-krkr/src/draw_plugin.rs#L1034) |
-| `condition` | `!(0..=4).contains(&mode)` | Local state/value operations | Unsupported: GDI+ smoothing mode outside Default..AntiAlias / shared vector antialias policy | [1065](../../crates/crysirror-krkr/src/draw_plugin.rs#L1065) |
+| `condition` | `name == "measureStringInternal" && !text.is_empty()` | Local state/value operations | Handled | [960](../../crates/crysirror-krkr/src/draw_plugin.rs#L960) |
+| `a[8].to_integer()?` | `0` | Local state/value operations | Handled | [984](../../crates/crysirror-krkr/src/draw_plugin.rs#L984) |
+| `a[8].to_integer()?` | `1` | Local state/value operations | Handled | [984](../../crates/crysirror-krkr/src/draw_plugin.rs#L984) |
+| `a[8].to_integer()?` | `2` | Local state/value operations | Handled | [984](../../crates/crysirror-krkr/src/draw_plugin.rs#L984) |
+| `a[8].to_integer()?` | `3` | Local state/value operations | Handled | [985](../../crates/crysirror-krkr/src/draw_plugin.rs#L985) |
+| `a[8].to_integer()?` | `4` | Local state/value operations | Handled | [985](../../crates/crysirror-krkr/src/draw_plugin.rs#L985) |
+| `a[8].to_integer()?` | `_` | Local state/value operations | Unsupported: invalid layerExVector text wrap mode | [986](../../crates/crysirror-krkr/src/draw_plugin.rs#L986) |
+| `condition` | `name.starts_with("reset")` | Local state/value operations | Handled | [1020](../../crates/crysirror-krkr/src/draw_plugin.rs#L1020) |
+| `condition` | `name.starts_with("set")` | Local state/value operations | Handled | [1022](../../crates/crysirror-krkr/src/draw_plugin.rs#L1022) |
+| `condition` | `!matches!(object_arg(&a[0]), Some(_))` | Local state/value operations | Handled | [1024](../../crates/crysirror-krkr/src/draw_plugin.rs#L1024) |
+| `condition` | `name.starts_with("translate")` | vector::translation | Handled | [1029](../../crates/crysirror-krkr/src/draw_plugin.rs#L1029) |
+| `condition` | `name.starts_with("scale")` | vector::scaling | Handled | [1032](../../crates/crysirror-krkr/src/draw_plugin.rs#L1032) |
+| `condition` | `name.contains("View")` | Local state/value operations | Handled | [1040](../../crates/crysirror-krkr/src/draw_plugin.rs#L1040) |
+| `condition` | `name.starts_with("set") \|\| name.starts_with("reset")` | Local state/value operations | Handled | [1043](../../crates/crysirror-krkr/src/draw_plugin.rs#L1043) |
+| `condition` | `name.contains("View") && let Err(error) = record::redraw(rt, h)` | Local state/value operations | Unsupported: Unconditional rejection | [1044](../../crates/crysirror-krkr/src/draw_plugin.rs#L1044) |
+| `condition` | `!(0..=4).contains(&mode)` | Local state/value operations | Unsupported: GDI+ smoothing mode outside Default..AntiAlias / shared vector antialias policy | [1075](../../crates/crysirror-krkr/src/draw_plugin.rs#L1075) |
 
 ### draw_plugin.rs / load_image
 
@@ -2612,7 +2614,8 @@ fn load_image(rt: &mut Rt, name: &str) -> Result<Img>
 
 | Selector / caller branch | Pattern / condition | Implementation calls | State / restriction | Source |
 | --- | --- | --- | --- | --- |
-| `condition` | `rt.host().can_suspend && !images.prepare_metadata(&path).map_err(\|e\| TjsError::runtime(format!("cannot open:{name}: {e}")))?` | TjsError::resource_pending | Unsupported: waiting for decoded image metadata | [275](../../crates/crysirror-krkr/src/draw_plugin.rs#L275) |
+| `condition` | `name.rsplit_once('.').is_some_and(\|(_, ext)\| ext.eq_ignore_ascii_case("emf")) \|\| rt.host().storage()?.save_exists(name)` | record::metafile | Handled | [268](../../crates/crysirror-krkr/src/draw_plugin.rs#L268) |
+| `condition` | `rt.host().can_suspend && !images.prepare_metadata(&path).map_err(\|e\| TjsError::runtime(format!("cannot open:{name}: {e}")))?` | TjsError::resource_pending | Unsupported: waiting for decoded image metadata | [285](../../crates/crysirror-krkr/src/draw_plugin.rs#L285) |
 
 ### draw_plugin/agg.rs / install
 
@@ -3095,8 +3098,8 @@ fn begin_chain(
 
 | Selector / caller branch | Pattern / condition | Implementation calls | State / restriction | Source |
 | --- | --- | --- | --- | --- |
-| `condition` | `!matches!(kind, 1 \| 2)` | Local state/value operations | Unsupported: native image processing blend type / straight-alpha/opaque image profile | [108](../../crates/crysirror-krkr/src/image_api.rs#L108) |
-| `condition` | `matches!(kind, 1 \| 2)` | Local state/value operations | Guard / allowlist: Predicate only; execution is defined by its caller | [108](../../crates/crysirror-krkr/src/image_api.rs#L108) |
+| `condition` | `!matches!(kind, 1 \| 2)` | Local state/value operations | Unsupported: native image processing blend type / straight-alpha/opaque image profile | [110](../../crates/crysirror-krkr/src/image_api.rs#L110) |
+| `condition` | `matches!(kind, 1 \| 2)` | Local state/value operations | Guard / allowlist: Predicate only; execution is defined by its caller | [110](../../crates/crysirror-krkr/src/image_api.rs#L110) |
 
 ### image_api.rs / draw_capture
 
@@ -3106,7 +3109,7 @@ fn draw_capture(rt:&mut Rt,t:Option<ObjectHandle>,args:Vec<Variant>,op:&str) -> 
 
 | Selector / caller branch | Pattern / condition | Implementation calls | State / restriction | Source |
 | --- | --- | --- | --- | --- |
-| `condition` | `op=="getColorRegionRects"` | LayerImageDestination::ColorRegions | Handled | [281](../../crates/crysirror-krkr/src/image_api.rs#L281) |
+| `condition` | `op=="getColorRegionRects"` | LayerImageDestination::ColorRegions | Handled | [265](../../crates/crysirror-krkr/src/image_api.rs#L265) |
 
 ### image_api.rs / prepare_hit_image
 
@@ -3118,7 +3121,7 @@ fn prepare_hit_image(
 
 | Selector / caller branch | Pattern / condition | Implementation calls | State / restriction | Source |
 | --- | --- | --- | --- | --- |
-| `condition` | `kind!=0 \|\| !(1..256).contains(&threshold) \|\| !layer.has_image \|\| layer.kind==1 \|\| layer.full_alpha.is_some() \|\| px<0 \|\| py<0 \|\| px>=layer.image_width \|\| py>=layer.image_height` | Local state/value operations | Handled | [656](../../crates/crysirror-krkr/src/image_api.rs#L656) |
+| `condition` | `kind!=0 \|\| !(1..256).contains(&threshold) \|\| !layer.has_image \|\| layer.kind==1 \|\| layer.full_alpha.is_some() \|\| px<0 \|\| py<0 \|\| px>=layer.image_width \|\| py>=layer.image_height` | Local state/value operations | Handled | [639](../../crates/crysirror-krkr/src/image_api.rs#L639) |
 
 ### image_api.rs / queue_chain
 
@@ -3133,7 +3136,7 @@ fn queue_chain(
 
 | Selector / caller branch | Pattern / condition | Implementation calls | State / restriction | Source |
 | --- | --- | --- | --- | --- |
-| `condition` | `e["kind"] == "flip"` | Local state/value operations | Handled | [741](../../crates/crysirror-krkr/src/image_api.rs#L741) |
+| `condition` | `e["kind"] == "flip"` | Local state/value operations | Handled | [724](../../crates/crysirror-krkr/src/image_api.rs#L724) |
 
 ### image_api.rs / save_format
 
@@ -3143,11 +3146,11 @@ fn save_format(mode:&str) -> Option<SaveFormat>
 
 | Selector / caller branch | Pattern / condition | Implementation calls | State / restriction | Source |
 | --- | --- | --- | --- | --- |
-| `mode.to_ascii_lowercase().trim_start_matches('.')` | `"bmp"\|"bmp32"\|"dib"` | SaveFormat::Bmp | Handled | [305](../../crates/crysirror-krkr/src/image_api.rs#L305) |
-| `mode.to_ascii_lowercase().trim_start_matches('.')` | `"bmp24"` | SaveFormat::Bmp | Handled | [306](../../crates/crysirror-krkr/src/image_api.rs#L306) |
-| `mode.to_ascii_lowercase().trim_start_matches('.')` | `"bmp8"` | SaveFormat::Bmp | Handled | [307](../../crates/crysirror-krkr/src/image_api.rs#L307) |
-| `mode.to_ascii_lowercase().trim_start_matches('.')` | `"png"` | Local state/value operations | Handled | [308](../../crates/crysirror-krkr/src/image_api.rs#L308) |
-| `mode.to_ascii_lowercase().trim_start_matches('.')` | `_` | Local state/value operations | Return only: Boolean/optional result interpreted by the caller | [309](../../crates/crysirror-krkr/src/image_api.rs#L309) |
+| `mode.to_ascii_lowercase().trim_start_matches('.')` | `"bmp"\|"bmp32"\|"dib"` | SaveFormat::Bmp | Handled | [289](../../crates/crysirror-krkr/src/image_api.rs#L289) |
+| `mode.to_ascii_lowercase().trim_start_matches('.')` | `"bmp24"` | SaveFormat::Bmp | Handled | [290](../../crates/crysirror-krkr/src/image_api.rs#L290) |
+| `mode.to_ascii_lowercase().trim_start_matches('.')` | `"bmp8"` | SaveFormat::Bmp | Handled | [291](../../crates/crysirror-krkr/src/image_api.rs#L291) |
+| `mode.to_ascii_lowercase().trim_start_matches('.')` | `"png"` | Local state/value operations | Handled | [292](../../crates/crysirror-krkr/src/image_api.rs#L292) |
+| `mode.to_ascii_lowercase().trim_start_matches('.')` | `_` | Local state/value operations | Return only: Boolean/optional result interpreted by the caller | [293](../../crates/crysirror-krkr/src/image_api.rs#L293) |
 
 ### image_api.rs / save_layer_image
 
@@ -3157,11 +3160,11 @@ fn save_layer_image(rt:&mut Rt,t:Option<ObjectHandle>,args:Vec<Variant>) -> Resu
 
 | Selector / caller branch | Pattern / condition | Implementation calls | State / restriction | Source |
 | --- | --- | --- | --- | --- |
-| `condition` | `rt.host().loaded_plugins.contains("krglhwebp.dll") && (mode.to_ascii_lowercase().starts_with("webp") \|\| mode.eq_ignore_ascii_case(".webp"))` | encoder::webp | Handled | [321](../../crates/crysirror-krkr/src/image_api.rs#L321) |
-| `mode.to_ascii_lowercase().trim_start_matches('.')` | `m if m.starts_with("gif")` | Local state/value operations | Handled | [327](../../crates/crysirror-krkr/src/image_api.rs#L327) |
-| `mode.to_ascii_lowercase().trim_start_matches('.')` | `m if m.starts_with("tiff")` | Local state/value operations | Handled | [328](../../crates/crysirror-krkr/src/image_api.rs#L328) |
-| `mode.to_ascii_lowercase().trim_start_matches('.')` | `_` | Local state/value operations | Return only: Boolean/optional result interpreted by the caller | [329](../../crates/crysirror-krkr/src/image_api.rs#L329) |
-| `condition` | `matches!(mode.to_ascii_lowercase().trim_start_matches('.'),"jpg"\|"jpeg"\|"tlg"\|"tlg5"\|"tlg6")` | Local state/value operations | Handled | [333](../../crates/crysirror-krkr/src/image_api.rs#L333) |
+| `condition` | `rt.host().loaded_plugins.contains("krglhwebp.dll") && (mode.to_ascii_lowercase().starts_with("webp") \|\| mode.eq_ignore_ascii_case(".webp"))` | encoder::webp | Handled | [305](../../crates/crysirror-krkr/src/image_api.rs#L305) |
+| `mode.to_ascii_lowercase().trim_start_matches('.')` | `m if m.starts_with("gif")` | Local state/value operations | Handled | [311](../../crates/crysirror-krkr/src/image_api.rs#L311) |
+| `mode.to_ascii_lowercase().trim_start_matches('.')` | `m if m.starts_with("tiff")` | Local state/value operations | Handled | [312](../../crates/crysirror-krkr/src/image_api.rs#L312) |
+| `mode.to_ascii_lowercase().trim_start_matches('.')` | `_` | Local state/value operations | Return only: Boolean/optional result interpreted by the caller | [313](../../crates/crysirror-krkr/src/image_api.rs#L313) |
+| `condition` | `matches!(mode.to_ascii_lowercase().trim_start_matches('.'),"jpg"\|"jpeg"\|"tlg"\|"tlg5"\|"tlg6")` | Local state/value operations | Handled | [317](../../crates/crysirror-krkr/src/image_api.rs#L317) |
 
 ### image_api/encoder.rs / options
 
