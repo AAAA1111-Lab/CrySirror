@@ -248,7 +248,28 @@ pub(crate) struct LayerImageSave{
 }
 #[derive(Clone,Copy,Debug,PartialEq)]
 enum SaveFormat{Bmp(crysirror_image::bmp_encode::BmpDepth),Png,Jpeg(u8),Gif,Tiff,WebP(Option<crysirror_image::WebpLossyOptions>),Draw(crysirror_image::raster_save::Format,crysirror_image::raster_save::Transform)}
-enum LayerImageDestination { File(String), Bookmark, ColorRegions(u32) }
+enum LayerImageDestination {
+    File(String), Bookmark, ColorRegions(u32),
+    Record(String, Option<crysirror_image::vector_record::Recording>),
+}
+
+pub(crate) fn save_record(rt: &mut Rt, layer: ObjectHandle, name: String,
+    record: crysirror_image::vector_record::Recording, input: ImageInput) -> Result<Variant> {
+    before_bitmap_call(rt)?;
+    if !rt.host().can_suspend || rt.host().image_save.is_some() {
+        return Err(TjsError::runtime("record encoder unavailable in this callback"));
+    }
+    if crate::storage::overlay_path(&name).map_err(|e| TjsError::runtime(e.to_string()))?.is_none() {
+        return Ok(Variant::Integer(0));
+    }
+    rt.host_mut().image_save = Some(LayerImageSave {
+        encoding: None, layer: layer.0,
+        destination: LayerImageDestination::Record(name, Some(record)),
+        format: Some(SaveFormat::Png), input: Some(input), job: None,
+    });
+    rt.request_suspend();
+    Ok(Variant::Integer(1))
+}
 
 /// krkr2 dec49af9 layerExDraw/LayerExDraw.cpp. Both operations consume the
 /// completed image generation, including layers with no resident CPU pixels.
@@ -421,7 +442,7 @@ fn poll_save(rt:&mut Rt,host:&mut dyn HostServices,client:ClientId)->anyhow::Res
             return Ok(false)
         };
         match save.destination {
-            LayerImageDestination::File(name) => {
+            LayerImageDestination::File(name) | LayerImageDestination::Record(name, _) => {
                 let job=rt.host().storage().map_err(|e|anyhow::anyhow!("{e}"))?.begin_write(&name,bytes.into()).map_err(|e|anyhow::anyhow!("{e}"))?;
                 rt.host_mut().writes.push_back(job);
             }
@@ -462,6 +483,10 @@ fn poll_save(rt:&mut Rt,host:&mut dyn HostServices,client:ClientId)->anyhow::Res
                 rt.host_mut().image_encoders=Some(crysirror_tasks::TaskPool::new("krkr.encode",1,1)?);
             }
             save.job=None;
+            let record = match &mut save.destination {
+                LayerImageDestination::Record(_, record) => record.take(),
+                _ => None,
+            };
             save.encoding=Some(rt.host().image_encoders.as_ref().unwrap().spawn(move |cancel|{
                 cancel.check()?;
                 let surface=||crysirror_image::ImageSurface{width,height,rgba:image.rgba().to_vec()};
@@ -476,7 +501,7 @@ fn poll_save(rt:&mut Rt,host:&mut dyn HostServices,client:ClientId)->anyhow::Res
                     SaveFormat::Jpeg(quality)=>crysirror_image::encode_jpeg(&surface(),quality)?,
                 };
                 cancel.check()?;
-                Ok(bytes)
+                if let Some(record) = record { record.attach(bytes) } else { Ok(bytes) }
             })?);
             rt.host_mut().image_save=Some(save);
             Ok(false)

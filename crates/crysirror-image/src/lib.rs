@@ -194,6 +194,7 @@ pub mod stored_mask;
 pub mod temporal_pattern;
 pub mod transition;
 pub mod vector;
+pub mod vector_record;
 pub mod integer_lines;
 pub mod vector_field;
 pub mod vector_scene;

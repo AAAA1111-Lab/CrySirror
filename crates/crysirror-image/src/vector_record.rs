@@ -1,0 +1,191 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Retained device-free vector draws. Keep the drawing transform in each
+//! command and apply the current view once, at replay. The serialized form
+//! is a readable PNG with an optional private, unsafe-to-copy command chunk.
+use crate::{
+    effects::ImageEffect,
+    vector_geometry::{Affine2, IDENTITY, append_affine, invert_affine},
+};
+use anyhow::{Context, Result, ensure};
+use crysirror_core::{
+    image_processing::{IMAGE_GRAPH_MAX_DEPTH, ImageInput},
+    vector_scene::{VectorNode, validate_nodes},
+};
+use std::{collections::BTreeMap, sync::Arc};
+
+const MAX_BYTES: usize = 32 << 20;
+const MAX_NODES: usize = 16384;
+const MAX_COMMANDS: usize = 262144;
+const CHUNK: &[u8; 4] = b"cvRC";
+
+#[derive(Clone)]
+struct Pass {
+    nodes: Vec<VectorNode>,
+    source: Option<ImageInput>,
+}
+#[derive(Clone, Default)]
+pub struct Recording {
+    color: [u8; 4],
+    passes: Vec<Pass>,
+    nodes: usize,
+    commands: usize,
+}
+fn remap(nodes: &mut [VectorNode], matrix: Affine2) -> Result<()> {
+    for node in nodes {
+        let transform = match node {
+            VectorNode::Path { transform, .. }
+            | VectorNode::Bitmap { transform, .. }
+            | VectorNode::Group { transform, .. } => transform,
+        };
+        *transform = append_affine(*transform, matrix)?;
+    }
+    Ok(())
+}
+
+impl Recording {
+    pub fn clear(&mut self, color: [u8; 4]) {
+        *self = Self {
+            color,
+            ..Default::default()
+        };
+    }
+    /// Append only on successful validation. Sources are immutable leases,
+    /// never references to another layer or live GPU objects.
+    pub fn append(
+        &mut self,
+        mut nodes: Vec<VectorNode>,
+        source: Option<(ImageInput, [u32; 2])>,
+        view: Affine2,
+    ) -> Result<()> {
+        if nodes.is_empty() {
+            return Ok(());
+        }
+        let mut bitmaps = BTreeMap::new();
+        if let Some((_, size)) = &source {
+            bitmaps.insert(0, *size);
+        }
+        remap(
+            &mut nodes,
+            invert_affine(view).context("singular recording view")?,
+        )?;
+        let cost = validate_nodes(&nodes, &bitmaps).map_err(|e| anyhow::anyhow!("{e}"))?;
+        ensure!(
+            self.nodes + cost.nodes <= MAX_NODES
+                && self.commands + cost.path_commands <= MAX_COMMANDS,
+            "vector recording limit"
+        );
+        if source.is_none()
+            && let Some(last) = self.passes.last_mut().filter(|p| p.source.is_none())
+        {
+            last.nodes.extend(nodes);
+        } else {
+            ensure!(
+                self.passes.len() < IMAGE_GRAPH_MAX_DEPTH / 2 - 1,
+                "recording texture pass limit"
+            );
+            self.passes.push(Pass {
+                nodes,
+                source: source.map(|(i, _)| i),
+            });
+        }
+        self.nodes += cost.nodes;
+        self.commands += cost.path_commands;
+        Ok(())
+    }
+    pub fn replay(&self, size: [u32; 2], view: Affine2) -> Result<ImageInput> {
+        crate::rgba_len(size[0], size[1])?;
+        let mut result = ImageInput::Solid {
+            size,
+            color: self.color,
+        };
+        for pass in &self.passes {
+            let mut nodes = pass.nodes.clone();
+            remap(&mut nodes, view)?;
+            let effect = if let Some(texture) = &pass.source {
+                result = ImageInput::Raster {
+                    destination: Box::new(result),
+                    source: Box::new(texture.clone()),
+                };
+                ImageEffect::VectorScenePair { nodes }
+            } else {
+                ImageEffect::VectorScene { nodes }
+            };
+            result = ImageInput::Process {
+                input: Box::new(result),
+                effects: Arc::from(serde_json::to_vec(&[effect])?),
+            };
+        }
+        Ok(result)
+    }
+
+    /// Export self-contained geometry only. External images must never be
+    /// serialized as storage paths or executable image-processing graphs.
+    pub fn attach(&self, mut png: Vec<u8>) -> Result<Vec<u8>> {
+        ensure!(
+            png.starts_with(b"\x89PNG\r\n\x1a\n") && png.len() >= 45,
+            "expected PNG preview"
+        );
+        if self.passes.iter().any(|p| p.source.is_some()) {
+            return Ok(png);
+        }
+        let nodes = self.passes.first().map_or(&[][..], |p| p.nodes.as_slice());
+        let data = serde_json::to_vec(&(1u8, self.color, nodes))?;
+        ensure!(
+            data.len() + png.len() <= MAX_BYTES,
+            "vector record byte budget"
+        );
+        let mut hash = crc32fast::Hasher::new();
+        hash.update(CHUNK);
+        hash.update(&data);
+        let mut chunk = Vec::with_capacity(data.len() + 12);
+        chunk.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        chunk.extend_from_slice(CHUNK);
+        chunk.extend(data);
+        chunk.extend_from_slice(&hash.finalize().to_be_bytes());
+        // Immediately after IHDR. Ordinary PNG readers ignore this chunk.
+        png.splice(33..33, chunk);
+        Ok(png)
+    }
+
+    pub fn load(bytes: Vec<u8>) -> Result<Self> {
+        ensure!(bytes.len() <= MAX_BYTES, "vector record byte budget");
+        let mut record = Self::default();
+        if bytes.starts_with(b"\x89PNG\r\n\x1a\n") && bytes.get(37..41) == Some(CHUNK.as_slice()) {
+            let len = u32::from_be_bytes(bytes[33..37].try_into()?) as usize;
+            ensure!(
+                len <= MAX_BYTES && len + 45 <= bytes.len(),
+                "truncated vector record"
+            );
+            let end = 41 + len;
+            ensure!(
+                crc32fast::hash(&bytes[37..end])
+                    == u32::from_be_bytes(bytes[end..end + 4].try_into()?),
+                "bad vector record CRC"
+            );
+            let (version, color, nodes): (u8, [u8; 4], Vec<VectorNode>) =
+                serde_json::from_slice(&bytes[41..end])?;
+            ensure!(version == 1, "unknown vector recording version");
+            record.clear(color);
+            record.append(nodes, None, IDENTITY)?;
+        } else {
+            let size = crate::encoded_dimensions_hint(&bytes).context("unknown record image")?;
+            crate::rgba_len(size[0], size[1])?;
+            let input = ImageInput::Encoded {
+                name: "record".into(),
+                bytes: bytes.into(),
+                size,
+            };
+            record.append(
+                vec![VectorNode::Bitmap {
+                    id: 0,
+                    transform: IDENTITY,
+                    smoothing: true,
+                    opacity: 1.,
+                }],
+                Some((input, size)),
+                IDENTITY,
+            )?;
+        }
+        Ok(record)
+    }
+}
