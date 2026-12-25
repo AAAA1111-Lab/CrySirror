@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0 AND MIT
+// SPDX-License-Identifier: MPL-2.0
 // Adapted from wamsoft/richtext f5264691 src/StyledLayout.cpp and
 // include/richtext/StyledLayout.hpp (MIT, Go Watanabe / Wamsoft Ltd.).
 //! Tagged text laid out as placed glyphs: tag parsing, line breaking,

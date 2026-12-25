@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0 AND MIT
+// SPDX-License-Identifier: MPL-2.0
 // Adapted from wamsoft/richtext f5264691 src/GlyphRenderer.cpp,
 // src/TextRenderer.cpp, src/Raster.cpp and include/richtext/GlyphTransform.hpp
 // (MIT, Go Watanabe / Wamsoft Ltd.).

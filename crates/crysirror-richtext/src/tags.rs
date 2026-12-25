@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0 AND MIT
+// SPDX-License-Identifier: MPL-2.0
 // Adapted from wamsoft/richtext f5264691 src/TagParser.cpp and
 // include/richtext/TagParser.hpp (MIT, Go Watanabe / Wamsoft Ltd.); the tag
 // set is the one in タグ仕様.md of that revision.

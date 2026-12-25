@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0 AND MIT
+// SPDX-License-Identifier: MPL-2.0
 // Adapted from wamsoft/richtext f5264691 src/FontManager.cpp, src/FontFace.cpp
 // and include/richtext/TextStyle.hpp (MIT, Go Watanabe / Wamsoft Ltd.).
 //! Registered faces, fallback collections and the text style. Faces are

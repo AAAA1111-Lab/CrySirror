@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0 AND MIT
+// SPDX-License-Identifier: MPL-2.0
 // Adapted from wamsoft/richtext f5264691 src/TextureAtlas.cpp and
 // include/richtext/TextureAtlas.hpp (MIT, Go Watanabe / Wamsoft Ltd.).
 //! Glyph-cell atlas: each distinct glyph/style/appearance/decoration cell

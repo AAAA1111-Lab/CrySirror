@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0 AND Apache-2.0 AND MIT
+// SPDX-License-Identifier: MPL-2.0
 // Line breaking adapted from minikin (Apache-2.0, the Android Open Source
 // Project; wamsoft fork 1b608f3) libs/minikin GreedyLineBreaker.cpp,
 // OptimalLineBreaker.cpp and LineBreakerUtil.h, without hyphenation (the
