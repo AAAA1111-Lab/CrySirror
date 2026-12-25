@@ -3,8 +3,8 @@
 //! `VertexBinder` (krkrz `common/visual/gpu/GpuTextureIntf.cpp`,
 //! `GpuShaderProgramIntf.cpp`, `GpuVertexIntf.cpp`).
 use super::*;
-use crysirror_image::{gpu_raster::SamplerDesc, mip_sampler::Wrap};
-use std::sync::OnceLock;
+use crysirror_core::service::{ProgramSource, SamplerDesc, Wrap};
+use std::sync::{Mutex, OnceLock};
 
 pub(super) const GL_NEAREST: i64 = 0x2600;
 pub(super) const GL_LINEAR: i64 = 0x2601;
@@ -29,6 +29,10 @@ pub(super) struct Tex {
     pub margin9: [i32; 4],
 }
 impl Tex {
+    /// A Texture surface without a TJS object of its own.
+    pub fn temporary(id: Id, size: [u32; 2]) -> Self {
+        new_tex(id, size, size, false, false)
+    }
     pub fn sampler(&self) -> SamplerDesc {
         if self.offscreen {
             return SamplerDesc::default();
@@ -68,8 +72,10 @@ fn load_file(rt: &mut Rt, name: &str) -> Result<([u32; 2], Arc<[u8]>)> {
         None => {
             let b = rt.construct(rt.global_member("Bitmap"), vec![])?;
             let h = b.object_handle().ok_or_else(|| err("Texture: Bitmap unavailable"))?;
-            let load = rt.object_member(h, "load");
-            rt.call_function(load, vec![V::String(name.into())])?;
+            rt.set_global_member("__gpu_texture_name", V::String(name.into()));
+            let r = rt.execute_anonymous_expression("Texture.load", "this.load(global.__gpu_texture_name);", Some(h));
+            rt.set_global_member("__gpu_texture_name", V::Void);
+            r?;
             rt.set_global_member(&key, V::Object(h));
             h
         }
@@ -87,8 +93,8 @@ fn gray_of(px: &[u8]) -> u8 {
 fn to_alpha(px: &[u8], from_alpha: bool) -> Vec<u8> {
     px.chunks_exact(4).flat_map(|p| [0, 0, 0, if from_alpha { p[3] } else { gray_of(p) }]).collect()
 }
-fn surface(size: [u32; 2], rgba: Vec<u8>) -> ImageSurface {
-    ImageSurface { width: size[0], height: size[1], rgba }
+fn surface(size: [u32; 2], rgba: Vec<u8>) -> SurfaceLevel {
+    SurfaceLevel { width: size[0], height: size[1], rgba }
 }
 /// `Read9PatchInfo` over straight RGBA.
 fn read_9patch(size: [u32; 2], px: &[u8]) -> ([i32; 4], [i32; 4]) {
@@ -234,9 +240,13 @@ fn texture_ctor(rt: &mut Rt, t: Option<H>, a: Vec<V>) -> Result<V> {
             from_pixels(rt, h, size, &px, &a)?;
             return Ok(V::Void);
         }
-        if rt.array_elements(o).is_some() && matches!(a.get(1), Some(V::String(_))) {
-            // LoadMipmap shrinks each level with tTVPBaseBitmap::StretchBlt.
-            return Err(crate::natives::unsupported("Texture mipmap chains", "the StretchBlt stretch types on the CPU"));
+        if rt.array_elements(o).is_some()
+            && let Some(V::String(name)) = a.get(1)
+        {
+            let sizes = rt.array_elements(o).unwrap().to_vec();
+            let (size, px) = load_file(rt, name)?;
+            load_mipmap(rt, h, size, &px, &sizes, &a)?;
+            return Ok(V::Void);
         }
         return Err(err("Texture: Bitmap instance required"));
     }
@@ -251,6 +261,65 @@ fn texture_ctor(rt: &mut Rt, t: Option<H>, a: Vec<V>) -> Result<V> {
         return Ok(V::Void);
     }
     Err(err("Texture: invalid parameter"))
+}
+/// `LoadMipmap`: level 0 is the image and each listed `[w, h]` a level
+/// shrunk from it with the StretchBlt type (default stFastAreaAvg). The
+/// device chain needs each level at `max(1, size >> n)`.
+fn load_mipmap(rt: &mut Rt, h: H, size: [u32; 2], px: &[u8], list: &[V], a: &[V]) -> Result<()> {
+    use crysirror_image::{ImageSurface, effects::ImageEffect};
+    let count = list.len() / 2;
+    if count < 1 {
+        return Err(err("Texture: invalid mipmap size list"));
+    }
+    let kind = given(a, 2).map(V::to_integer).transpose()?.unwrap_or(15) & 0xffff;
+    let typeopt = match given(a, 3) {
+        Some(v) => v.to_real()?,
+        None if kind == 3 || kind == 5 => -1.,
+        None => 0.,
+    };
+    let source = ImageSurface { width: size[0], height: size[1], rgba: px.to_vec() };
+    let mut levels = vec![surface(size, px.to_vec())];
+    let mut prev = size.map(|v| v as i64);
+    for i in 0..count {
+        let (w, hh) = (list[i * 2].to_integer()?, list[i * 2 + 1].to_integer()?);
+        if w <= 0 || hh <= 0 || w > prev[0] || hh > prev[1] {
+            return Err(err("Texture: invalid mipmap size list"));
+        }
+        let chain = [(size[0] >> (i + 1)).max(1), (size[1] >> (i + 1)).max(1)].map(i64::from);
+        if [w, hh] != chain {
+            return Err(crate::natives::unsupported(
+                &format!("Texture mipmap level {} of {w}x{hh}", i + 1),
+                &format!("device mip chains ({}x{} at this level)", chain[0], chain[1]),
+            ));
+        }
+        let (w, hh) = (w as u32, hh as u32);
+        let filter = match kind {
+            0 => Some("nearest"),
+            1 | 2 | 4 => Some("bilinear"),
+            3 | 5 if typeopt == -1. => Some("bicubic"),
+            6 | 7 => Some("lanczos2"),
+            14 | 15 => None,
+            _ => return Err(crate::natives::unsupported(&format!("Texture mipmap stretch type {kind}"), "the shared resampling filters")),
+        };
+        let level = match filter {
+            Some(f) => source
+                .apply_effect(&ImageEffect::ResizeRegion {
+                    source: [0., 0., f64::from(size[0]), f64::from(size[1])],
+                    width: w,
+                    height: hh,
+                    bilinear: false,
+                    filter: Some(f.into()),
+                })
+                .map_err(err)?,
+            None => crysirror_image::area_resample::reduce(&source, w, hh).map_err(err)?,
+        };
+        levels.push(surface([level.width, level.height], level.rgba));
+        prev = [i64::from(w), i64::from(hh)];
+    }
+    let id = create(rt, levels)?;
+    store(rt, h, new_tex(id, size, size, false, false));
+    rt.set_object_member(h, "__margin9Patch", V::Void);
+    Ok(())
 }
 fn copy_texture(rt: &mut Rt, h: H, src: H) -> Result<()> {
     if src == h {
@@ -444,66 +513,49 @@ pub(super) struct Uniform {
     /// Components per element (`UniformComponentCount`).
     pub comps: usize,
     pub count: usize,
+    /// Matrix columns, 0 for scalars and vectors.
+    pub columns: usize,
+    /// Integer or boolean storage.
+    pub int: bool,
 }
 #[derive(Clone)]
 pub(super) struct Reflect {
     pub uniforms: Vec<Uniform>,
     pub samplers: Vec<String>,
-    pub attributes: Vec<String>,
+    /// Attribute names with integer storage flags.
+    pub attributes: Vec<(String, bool)>,
 }
 pub(super) struct Shader {
-    /// The built-in program this source is, by name.
-    pub builtin: Option<&'static str>,
+    pub source: Arc<ProgramSource>,
     pub reflect: Arc<Reflect>,
-    pub values: BTreeMap<String, Vec<f32>>,
+    /// Each uniform's element words (the std140 shadow block of
+    /// `ShaderProgram`, packed).
+    pub values: BTreeMap<String, Vec<u32>>,
 }
 impl Shader {
-    pub fn uniform(&self, name: &str) -> &[f32] {
-        self.values.get(name).map_or(&[], Vec::as_slice)
+    fn slot(&mut self, name: &str) -> Option<&mut Vec<u32>> {
+        let u = self.reflect.uniforms.iter().find(|u| u.name == name)?;
+        let n = u.comps * u.count;
+        Some(self.values.entry(name.into()).or_insert_with(|| vec![0; n]))
     }
-    pub fn scalar(&self, name: &str) -> f32 {
-        self.uniform(name).first().copied().unwrap_or(0.)
-    }
-    pub fn vec<const N: usize>(&self, name: &str) -> [f32; N] {
-        let u = self.uniform(name);
-        std::array::from_fn(|i| u.get(i).copied().unwrap_or(0.))
-    }
-    /// `SetUniformFloats`: only names the program declares are written.
+    /// `SetUniformFloats`: only names the program declares are written; the
+    /// words are float bits whatever the declared type, like the original.
     pub fn set(&mut self, name: &str, v: &[f32]) -> bool {
-        let Some(u) = self.reflect.uniforms.iter().find(|u| u.name == name) else { return false };
-        let slot = self.values.entry(name.into()).or_insert_with(|| vec![0.; u.comps * u.count]);
+        let Some(slot) = self.slot(name) else { return false };
         let n = v.len().min(slot.len());
-        slot[..n].copy_from_slice(&v[..n]);
+        for (d, s) in slot[..n].iter_mut().zip(v) {
+            *d = s.to_bits();
+        }
         true
     }
-}
-/// Comments and whitespace removed, for matching the built-in sources.
-fn normalize(src: &str) -> String {
-    let mut out = String::new();
-    let mut rest = src;
-    while !rest.is_empty() {
-        if let Some(r) = rest.strip_prefix("//") {
-            rest = r.find('\n').map_or("", |i| &r[i..]);
-        } else if let Some(r) = rest.strip_prefix("/*") {
-            rest = r.find("*/").map_or("", |i| &r[i + 2..]);
-        } else {
-            let c = rest.chars().next().unwrap();
-            if !c.is_whitespace() {
-                out.push(c);
-            }
-            rest = &rest[c.len_utf8()..];
-        }
+    pub fn has_attribute(&self, name: &str) -> bool {
+        self.reflect.attributes.iter().any(|a| a.0 == name)
     }
-    out
+    pub fn uniform_words(&self) -> Vec<(String, Vec<u32>)> {
+        self.values.iter().map(|(k, v)| (k.clone(), v.clone())).collect()
+    }
 }
-fn builtin_of(vs: &str, fs: &str) -> Option<&'static str> {
-    static TABLE: OnceLock<Vec<(&'static str, String, String)>> = OnceLock::new();
-    let table = TABLE.get_or_init(|| {
-        crysirror_shaders::kzgpu::PROGRAMS.iter().map(|(n, v, f)| (*n, normalize(v), normalize(f))).collect()
-    });
-    let (v, f) = (normalize(vs), normalize(fs));
-    table.iter().find(|(_, a, b)| *a == v && *b == f).map(|e| e.0)
-}
+/// `ShaderProgram::FromSource`: the program reflection, cached by source.
 fn reflect(vs: &str, fs: &str) -> Result<Arc<Reflect>> {
     static CACHE: OnceLock<Mutex<BTreeMap<(String, String), Arc<Reflect>>>> = OnceLock::new();
     let cache = CACHE.get_or_init(Default::default);
@@ -511,16 +563,22 @@ fn reflect(vs: &str, fs: &str) -> Result<Arc<Reflect>> {
     if let Some(r) = cache.lock().ok().and_then(|c| c.get(&key).cloned()) {
         return Ok(r);
     }
-    let p = crysirror_shaders::glsl_program::translate(vs, fs).map_err(|e| err(format!("ShaderProgram: {e:#}")))?;
+    let p = crysirror_shaders::glsl_program::translate_top_left(vs, fs).map_err(|e| err(format!("ShaderProgram: {e:#}")))?;
+    let int = |s: &crysirror_shaders::glsl_filter::Scalar| matches!(s, crysirror_shaders::glsl_filter::Scalar::Int);
     let r = Arc::new(Reflect {
         uniforms: p
             .uniforms
             .iter()
-            .filter(|u| u.name != crysirror_shaders::glsl_program::FRAMEBUFFER_HEIGHT)
-            .map(|u| Uniform { name: u.name.clone(), comps: u.components as usize, count: u.count.max(1) as usize })
+            .map(|u| Uniform {
+                name: u.name.clone(),
+                comps: u.components as usize,
+                count: u.count.max(1) as usize,
+                columns: u.columns as usize,
+                int: int(&u.ty),
+            })
             .collect(),
         samplers: p.textures.iter().map(|t| t.name.clone()).collect(),
-        attributes: p.attributes.iter().map(|a| a.0.clone()).collect(),
+        attributes: p.attributes.iter().zip(&p.attribute_types).map(|(a, t)| (a.0.clone(), int(&t.0))).collect(),
     });
     if let Ok(mut c) = cache.lock()
         && c.len() < 256
@@ -539,19 +597,22 @@ fn source(rt: &Rt, v: &V, file: bool) -> Result<String> {
     let bytes = storage.read_limited(&path, 1 << 20).map_err(err)?;
     String::from_utf8(bytes).map_err(|_| err(format!("ShaderProgram: {s} is not UTF-8")))
 }
-/// `WriteUniform`: a scalar, or an array of at least one element's worth.
-fn write_uniform(rt: &Rt, u: &Uniform, v: &V, slot: &mut [f32]) -> Result<()> {
-    let values: Vec<f32> = if u.comps == 1 && u.count == 1 && obj_of(rt, v).is_none() {
-        vec![v.to_real()? as f32]
+/// `WriteUniform` / `WriteElement`: a scalar, or an array holding at least
+/// one element; integer types take integers, matrices columns in order.
+fn write_uniform(rt: &Rt, u: &Uniform, v: &V, slot: &mut [u32]) -> Result<()> {
+    let values: Vec<V> = if u.comps == 1 && u.count == 1 && obj_of(rt, v).is_none() {
+        vec![v.clone()]
     } else {
         let list = obj_of(rt, v).and_then(|o| rt.array_elements(o)).ok_or_else(|| err("specify an array"))?;
         if list.len() < u.comps {
             return Err(err("insufficient number of array elements"));
         }
-        list.iter().map(|x| Ok(x.to_real()? as f32)).collect::<Result<_>>()?
+        list.to_vec()
     };
     let n = (values.len() / u.comps).min(u.count) * u.comps;
-    slot[..n].copy_from_slice(&values[..n]);
+    for (d, x) in slot[..n].iter_mut().zip(&values) {
+        *d = if u.int && u.columns == 0 { x.to_integer()? as i32 as u32 } else { (x.to_real()? as f32).to_bits() };
+    }
     Ok(())
 }
 pub(super) fn param_key(name: &str) -> String {
@@ -567,13 +628,13 @@ fn shader_ctor(rt: &mut Rt, t: Option<H>, a: Vec<V>) -> Result<V> {
     let vs = source(rt, &a[0], vs_file)?;
     let fs = source(rt, &a[1], fs_file)?;
     let reflect = reflect(&vs, &fs)?;
-    let builtin = builtin_of(&vs, &fs);
-    st(rt).shaders.insert(h.0, Shader { builtin, reflect: reflect.clone(), values: BTreeMap::new() });
+    let source = Arc::new(ProgramSource { vertex: vs, fragment: fs });
+    st(rt).shaders.insert(h.0, Shader { source, reflect: reflect.clone(), values: BTreeMap::new() });
     // Property writes reach the program (tTJSGpuShaderProgramObject) and
     // stay readable as properties.
     let mut names: Vec<String> = reflect.uniforms.iter().map(|u| u.name.clone()).collect();
     names.extend(reflect.samplers.iter().cloned());
-    names.extend(reflect.attributes.iter().cloned());
+    names.extend(reflect.attributes.iter().map(|a| a.0.clone()));
     names.sort();
     names.dedup();
     for name in names {
@@ -600,7 +661,7 @@ fn shader_ctor(rt: &mut Rt, t: Option<H>, a: Vec<V>) -> Result<V> {
 pub(super) fn set_param(rt: &mut Rt, h: H, name: &str, v: &V) -> Result<()> {
     let Some(sh) = rt.host().gpu.shaders.get(&h.0) else { return Ok(()) };
     let Some(u) = sh.reflect.uniforms.iter().find(|u| u.name == name).cloned() else { return Ok(()) };
-    let mut slot = sh.values.get(name).cloned().unwrap_or_else(|| vec![0.; u.comps * u.count]);
+    let mut slot = sh.values.get(name).cloned().unwrap_or_else(|| vec![0; u.comps * u.count]);
     write_uniform(rt, &u, v, &mut slot)?;
     st(rt).shaders.get_mut(&h.0).unwrap().values.insert(name.into(), slot);
     Ok(())
@@ -886,13 +947,6 @@ pub(super) fn install(rt: &mut Rt) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn builtin_sources_match_without_comments() {
-        let (_, vs, fs) = crysirror_shaders::kzgpu::PROGRAMS[0];
-        let commented = format!("// upstream comment\n{vs}");
-        assert_eq!(builtin_of(&commented, &format!("/* x */{fs}")), Some("default"));
-        assert_eq!(builtin_of(vs, "void main(){}"), None);
-    }
     #[test]
     fn nine_patch_markers() {
         // 5x5 with the top and left markers on the centre pixel.

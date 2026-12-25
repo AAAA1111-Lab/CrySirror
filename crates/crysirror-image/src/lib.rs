@@ -50,6 +50,7 @@ pub use png::{encode_png_uncompressed, png_uncompressed_len};
 pub mod alpha_clip;
 pub mod layer_ex;
 pub mod area_average;
+pub mod area_resample;
 pub mod exposure;
 pub mod layer_save;
 pub mod resample_byte256;

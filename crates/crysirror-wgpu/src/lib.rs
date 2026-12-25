@@ -16,6 +16,7 @@ pub mod probes;
 mod nd_title_glow;
 mod nd_title_transfer;
 mod program;
+pub mod program_device;
 mod profile;
 mod projected_mesh;
 mod stored_blend;
@@ -1127,6 +1128,11 @@ impl Renderer {
         };
         self.scene3d = scene.cloned();
         Ok(())
+    }
+    /// Install before VM boot: client-scoped GPU program devices (script
+    /// GLSL Canvas programs) on this renderer's device.
+    pub fn program_device_provider(&self) -> Arc<dyn crysirror_core::service::ProgramDeviceProvider> {
+        program_device::ProgramDevices::new(self.gpu.clone())
     }
     /// Install before VM boot; capabilities contain logical layer IDs only.
     pub fn mesh_frame_history_provider(&self) -> Arc<dyn MeshFrameHistoryProvider> {

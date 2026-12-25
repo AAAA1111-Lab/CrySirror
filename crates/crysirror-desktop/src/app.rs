@@ -699,6 +699,7 @@ impl App {
         if std::env::var_os("CRYSIRROR_CPU_FRAME_HISTORY").is_none() {
             self.core.rt().host.mesh_frame_history = Some(renderer.mesh_frame_history_provider());
         }
+        self.core.rt().host.program_device = Some(renderer.program_device_provider());
         renderer.set_scene3d(self.core.rt().render_scene3d()?.as_ref())?;
         renderer.set_pbr_scene(self.core.rt().render_pbr()?)?;
         renderer.set_rendering_path(self.options.rendering_path)?;

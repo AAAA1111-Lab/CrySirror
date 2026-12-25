@@ -3,13 +3,19 @@
 //! `GpuCanvasMesh2D.cpp`, `GpuCompositorIntf.cpp`). Drawing state lives on
 //! the VM; each draw records one device operation with its pipeline state.
 use super::{
-    device::{DrawOp, MeshPainter},
+    device::MeshPainter,
     matrix::{matrix32, set32},
     resources::{self, Shader, binder, drawable, shader_of, tex, vbuf},
     *,
 };
-use crysirror_image::gpu_raster::{Primitive, SamplerDesc, State as Pipe, Stencil, canvas_blend, programs::Program};
+use crysirror_core::service::{
+    AttributeValues, PipelineState as Pipe, Primitive, ProgramDraw, SamplerDesc, Stencil, SurfaceLevel,
+};
+use crysirror_image::gpu_raster::canvas_blend;
 use crysirror_tjs2::runtime::Closure;
+
+/// Vertex attribute values by name.
+type Attrs = Vec<(String, AttributeValues)>;
 
 #[derive(Clone, Copy)]
 struct Saved {
@@ -130,33 +136,18 @@ fn pipe(rt: &Rt, c: H) -> Result<Pipe> {
     })
 }
 
-/// The built-in fragment program and its uniforms.
-fn program(s: &Shader) -> Result<Program> {
-    let custom = || crate::natives::unsupported("Canvas drawing with a script ShaderProgram", "a device that runs script GLSL programs");
-    Ok(match s.builtin.ok_or_else(custom)? {
-        "default" => Program::Default { opacity: s.scalar("a_opacity") },
-        "fill" => Program::Fill,
-        "transition_crossfade" => Program::Crossfade { phase: s.scalar("a_phase"), opacity: s.scalar("a_opacity") },
-        "transition_universal" => {
-            Program::Universal { phase: s.scalar("a_phase"), vague: s.scalar("a_vague"), opacity: s.scalar("a_opacity") }
-        }
-        "clip_stencil" => Program::ClipStencil { threshold: s.scalar("a_threshold") },
-        "clip_mask" => Program::ClipMask {
-            res: s.vec("a_res"),
-            mask_rect: s.vec("a_maskRect"),
-            mask_uv: s.vec("a_maskUV"),
-            use_mask: s.scalar("a_useMask") != 0.,
-            opacity: s.scalar("a_opacity"),
-        },
-        other => return Err(err(format!("the built-in program {other} is not a Canvas program"))),
-    })
-}
-/// The built-in vertex stage: ortho(a_size) * a_modelMat4 * (x, y, 0, 1).
-fn transform(s: &Shader, xy: [f32; 2]) -> [f32; 4] {
-    let m: [f32; 16] = s.vec("a_modelMat4");
-    let [sx, sy] = s.vec::<2>("a_size");
-    let v: [f32; 4] = std::array::from_fn(|r| m[r] * xy[0] + m[4 + r] * xy[1] + m[12 + r]);
-    [2. / sx * v[0] - v[3], -2. / sy * v[1] + v[3], -v[2], v[3]]
+/// Script programs need a device that runs GLSL; the CPU reference device
+/// runs only the kzgpu built-in programs.
+fn runnable(rt: &mut Rt, s: H) -> Result<()> {
+    let Some(cpu) = st(rt).cpu() else { return Ok(()) };
+    let source = sh(rt, s)?.source.clone();
+    if cpu.builtin(&source).is_none() {
+        return Err(crate::natives::unsupported(
+            "Canvas drawing with a script ShaderProgram",
+            "a host GPU program device (this host has the CPU reference device)",
+        ));
+    }
+    Ok(())
 }
 fn standard_uniforms(rt: &mut Rt, c: H, s: H, model: [f32; 16]) -> Result<()> {
     let size = cv(rt, c)?.size.map(|v| v as f32);
@@ -165,34 +156,49 @@ fn standard_uniforms(rt: &mut Rt, c: H, s: H, model: [f32; 16]) -> Result<()> {
     shader.set("a_size", &size);
     Ok(())
 }
-/// The draw's samplers: shader properties, then `named` (s_tex0..) drawables.
-fn bindings(rt: &Rt, s: H, named: &[Option<H>]) -> Result<Vec<Option<(Id, SamplerDesc)>>> {
+/// The draw's samplers: `named` (s_tex0..) drawables, then shader
+/// properties; unbound samplers read white (`WhiteTexture`).
+fn bindings(rt: &Rt, s: H, named: &[Option<H>]) -> Result<Vec<(String, Option<(Id, SamplerDesc)>)>> {
     let shader = sh(rt, s)?;
     let mut out = Vec::new();
-    for (slot, name) in shader.reflect.samplers.iter().enumerate() {
+    for name in &shader.reflect.samplers {
         let explicit = ["s_tex0", "s_tex1", "s_tex2"].iter().position(|n| n == name).and_then(|i| named.get(i).copied().flatten());
         let h = explicit.or_else(|| drawable(rt, &rt.object_member(s, &resources::param_key(name))));
-        out.push(match h {
+        out.push((name.clone(), match h {
             Some(h) => {
                 let t = tex(rt, h)?;
                 Some((t.id, t.sampler()))
             }
             None => None,
-        });
-        let _ = slot;
+        }));
     }
     Ok(out)
 }
 fn require_attr(s: &Shader, name: &str) -> Result<()> {
-    if s.reflect.attributes.iter().any(|a| a == name) {
+    if s.has_attribute(name) {
         Ok(())
     } else {
         Err(err(format!("{name} not found in shader")))
     }
 }
-fn record(rt: &mut Rt, c: H, state: Pipe, primitive: Primitive, positions: Vec<[f32; 4]>, varyings: Vec<[f32; 4]>, indices: Option<Vec<u32>>, program: Program, textures: Vec<Option<(Id, SamplerDesc)>>) -> Result<()> {
+fn float_attr(values: impl Iterator<Item = [f32; 4]>) -> AttributeValues {
+    AttributeValues::Float(values.collect())
+}
+fn record(rt: &mut Rt, c: H, s: H, state: Pipe, primitive: Primitive, attributes: Attrs, indices: Vec<u32>, textures: Vec<(String, Option<(Id, SamplerDesc)>)>) -> Result<()> {
     let Some((target, _)) = cv(rt, c)?.current else { return Ok(()) };
-    push(rt, Op::Draw(Box::new(DrawOp { target, state, primitive, positions, varyings, indices, program, textures })))
+    runnable(rt, s)?;
+    let shader = sh(rt, s)?;
+    let draw = ProgramDraw {
+        target,
+        state,
+        primitive,
+        program: shader.source.clone(),
+        uniforms: shader.uniform_words(),
+        attributes,
+        indices,
+        textures,
+    };
+    push(rt, Op::Draw(Box::new(draw)))
 }
 /// `DrawTexturedQuads`: position + UV vertices.
 fn textured(rt: &mut Rt, c: H, s: H, named: &[Option<H>], verts: &[[f32; 4]], indices: Option<Vec<u32>>, primitive: Primitive) -> Result<()> {
@@ -210,13 +216,14 @@ fn textured(rt: &mut Rt, c: H, s: H, named: &[Option<H>], verts: &[[f32; 4]], in
     }
     let model = matrix16(matrix_of(rt, c));
     standard_uniforms(rt, c, s, model)?;
-    let shader = sh(rt, s)?;
-    let prog = program(shader)?;
-    let positions = verts.iter().map(|v| transform(shader, [v[0], v[1]])).collect();
-    let varyings = verts.iter().map(|v| [v[2], v[3], 0., 1.]).collect();
+    let attributes = vec![
+        ("a_pos".into(), float_attr(verts.iter().map(|v| [v[0], v[1], 0., 1.]))),
+        ("a_texCoord".into(), float_attr(verts.iter().map(|v| [v[2], v[3], 0., 1.]))),
+    ];
     let textures = bindings(rt, s, named)?;
     let state = pipe(rt, c)?;
-    record(rt, c, state, primitive, positions, varyings, indices, prog, textures)
+    let indices = indices.unwrap_or_else(|| (0..verts.len() as u32).collect());
+    record(rt, c, s, state, primitive, attributes, indices, textures)
 }
 
 fn default_shader(rt: &Rt, c: H, key: &str) -> Result<H> {
@@ -298,20 +305,20 @@ fn full_quad(rt: &mut Rt, c: H, s: H, textures: [Option<(Id, SamplerDesc)>; 2], 
     shader.set("a_modelMat4", &IDENTITY16);
     shader.set("a_size", &size);
     let shader = sh(rt, s)?;
-    let prog = program(shader)?;
     let [l, t, w, h] = rect;
     let verts = [[l, t, 0., 0.], [l, t + h, 0., uv1[1]], [l + w, t, uv1[0], 0.], [l + w, t + h, uv1[0], uv1[1]]];
-    let positions = verts.iter().map(|v| transform(shader, [v[0], v[1]])).collect();
-    let varyings = verts.iter().map(|v| [v[2], v[3], 0., 1.]).collect();
-    let mut bound = vec![None; shader.reflect.samplers.len()];
-    for (i, name) in ["s_tex0", "s_tex1"].iter().enumerate() {
-        if let Some(slot) = shader.reflect.samplers.iter().position(|n| n == name) {
-            bound[slot] = textures[i];
-        }
+    let attributes = vec![
+        ("a_pos".into(), float_attr(verts.iter().map(|v| [v[0], v[1], 0., 1.]))),
+        ("a_texCoord".into(), float_attr(verts.iter().map(|v| [v[2], v[3], 0., 1.]))),
+    ];
+    let mut bound = Vec::new();
+    for name in &shader.reflect.samplers {
+        let i = ["s_tex0", "s_tex1"].iter().position(|n| n == name);
+        bound.push((name.clone(), i.and_then(|i| textures[i])));
     }
     let mut state = state;
     state.cull_back = false;
-    record(rt, c, state, Primitive::TriangleStrip, positions, varyings, None, prog, bound)
+    record(rt, c, s, state, Primitive::TriangleStrip, attributes, (0..4).collect(), bound)
 }
 /// `CompositeCapture`: the capture into the current target with the
 /// blend mode, clip rectangle and stencil clip.
@@ -370,19 +377,10 @@ fn end_effect(rt: &mut Rt, c: H, a: &[V]) -> Result<()> {
         Some(v) => v.to_integer()?.clamp(0, 255),
         None => 255,
     };
-    let mut input = cap;
     if !stages.is_empty() {
-        st(rt).next += 1;
-        let id = st(rt).next;
-        let bytes = cap.1[0] as usize * cap.1[1] as usize * 4;
-        st(rt).sizes.insert(id, bytes);
-        push(rt, Op::Effect { src: cap.0, dst: id, stages, seed })?;
-        input = (id, cap.1);
+        push(rt, device::effect(cap.0, stages, seed))?;
     }
-    composite(rt, c, input, None, [0., 0.], opacity as f32 / 255.)?;
-    if input.0 != cap.0 {
-        st(rt).free(input.0);
-    }
+    composite(rt, c, cap, None, [0., 0.], opacity as f32 / 255.)?;
     st(rt).free(cap.0);
     Ok(())
 }
@@ -442,14 +440,16 @@ fn clear(rt: &mut Rt, c: H, color: u32) -> Result<()> {
     let s = obj_of(rt, &rt.object_member(c, EMBEDDED_FILL)).ok_or_else(|| err("Canvas fill shader"))?;
     let size = cv(rt, c)?.size.map(|v| v as f32);
     standard_uniforms(rt, c, s, IDENTITY16)?;
-    let shader = sh(rt, s)?;
     let quad = [[0., 0.], [0., size[1]], [size[0], 0.], [size[0], size[1]]];
-    let positions = quad.iter().map(|p| transform(shader, *p)).collect();
+    let attributes = vec![
+        ("a_pos".into(), float_attr(quad.iter().map(|p| [p[0], p[1], 0., 1.]))),
+        ("a_color".into(), float_attr(std::iter::repeat_n(rgba, 4))),
+    ];
     let mut state = pipe(rt, c)?;
     state.blend = None;
     state.stencil = Stencil::Off;
     state.cull_back = false;
-    record(rt, c, state, Primitive::TriangleStrip, positions, vec![rgba; 4], None, Program::Fill, vec![])
+    record(rt, c, s, state, Primitive::TriangleStrip, attributes, (0..4).collect(), vec![])
 }
 fn fill(rt: &mut Rt, c: H, a: &[V]) -> Result<()> {
     if a.len() < 2 {
@@ -486,14 +486,14 @@ fn fill(rt: &mut Rt, c: H, a: &[V]) -> Result<()> {
     require_attr(shader, "a_color")?;
     let model = matrix16(matrix_of(rt, c));
     standard_uniforms(rt, c, s, model)?;
-    let shader = sh(rt, s)?;
-    let prog = program(shader)?;
     let xy = [[0., 0.], [0., h], [w, 0.], [w, h]];
-    let positions = xy.iter().map(|p| transform(shader, *p)).collect();
-    let varyings = colors.iter().map(|c| color4(*c)).collect();
+    let attributes = vec![
+        ("a_pos".into(), float_attr(xy.iter().map(|p| [p[0], p[1], 0., 1.]))),
+        ("a_color".into(), float_attr(colors.iter().map(|c| color4(*c)))),
+    ];
     let textures = bindings(rt, s, &[])?;
     let state = pipe(rt, c)?;
-    record(rt, c, state, Primitive::TriangleStrip, positions, varyings, None, prog, textures)
+    record(rt, c, s, state, Primitive::TriangleStrip, attributes, (0..4).collect(), textures)
 }
 fn draw_texture(rt: &mut Rt, c: H, texes: &[H], s: Option<H>) -> Result<()> {
     let Some(&first) = texes.first() else { return Ok(()) };
@@ -596,6 +596,103 @@ fn draw_9patch(rt: &mut Rt, c: H, a: &[V]) -> Result<V> {
     textured(rt, c, s, &[Some(t)], &verts, Some(idx), Primitive::Triangles)?;
     crate::native_rect::from_bounds(rt, margin)
 }
+/// `TVPRenderCanvasText`: the string's glyphs from the engine font library
+/// at the simple layout's placements, in the colour with coverage times the
+/// colour's alpha as straight alpha, cropped to the inked pixels; (left, top)
+/// is the crop's offset from the text frame's top-left.
+fn text_image(rt: &mut Rt, font: H, text: &str, color: u32) -> Result<Option<(SurfaceLevel, [i32; 2])>> {
+    for p in ["bold", "underline", "strikeout"] {
+        if crate::natives::font_property(rt, font, p).is_truthy() {
+            return Err(crate::natives::unsupported(&format!("Canvas.drawText with Font.{p}"), "styled glyph images for Canvas text"));
+        }
+    }
+    let size = crate::natives::font_size(rt, font)?;
+    let runs = crate::font_resources::text_runs(rt, font, size, text)?;
+    if runs.len() != 1 || runs[0].mapped {
+        return Err(crate::natives::unsupported("Canvas.drawText with mapped bitmap glyphs", "bitmap font runs in Canvas text"));
+    }
+    let run = &runs[0];
+    let fail = |e: crysirror_core::Error| TjsError::runtime(format!("Canvas.drawText: {e}"));
+    let host = rt.host();
+    let lib = host.fonts.library.as_ref().ok_or_else(|| err("engine font library absent"))?;
+    let placements = host
+        .text_measurement
+        .as_ref()
+        .ok_or_else(|| err("engine text measurement handle absent"))?
+        .position_simple(&run.alias, run.raster.draw, run.text)
+        .map_err(fail)?;
+    let mut cells = Vec::with_capacity(placements.len());
+    let (mut l, mut t, mut r, mut b) = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
+    for p in &placements {
+        let id = lib.glyph_id(&run.alias, p.character).map_err(fail)?;
+        let cell = lib.glyph_cell(&run.alias, f32::from(run.raster.draw), id).map_err(fail)?;
+        let at = [p.baseline[0].round() as i32 + cell.origin[0], p.baseline[1].round() as i32 + run.raster.offset_y + cell.origin[1]];
+        for y in 0..cell.height as i32 {
+            for x in 0..cell.width as i32 {
+                if cell.coverage[(y * cell.width as i32 + x) as usize] > 0. {
+                    (l, t, r, b) = (l.min(at[0] + x), t.min(at[1] + y), r.max(at[0] + x), b.max(at[1] + y));
+                }
+            }
+        }
+        cells.push((at, cell));
+    }
+    if r < l {
+        return Ok(None);
+    }
+    let (w, h) = ((r - l + 1) as u32, (b - t + 1) as u32);
+    if u64::from(w) * u64::from(h) > 16 << 20 {
+        return Err(err("Canvas.drawText: text image too large"));
+    }
+    let rgb = [(color >> 16) as u8, (color >> 8) as u8, color as u8];
+    let opa = (color >> 24) as f32;
+    // Unwritten pixels keep the colour with alpha 0, so filtered edges do
+    // not darken.
+    let mut acc = vec![0f32; w as usize * h as usize];
+    for (at, cell) in &cells {
+        for y in 0..cell.height as i32 {
+            for x in 0..cell.width as i32 {
+                let c = cell.coverage[(y * cell.width as i32 + x) as usize];
+                let (px, py) = (at[0] + x - l, at[1] + y - t);
+                if c > 0. && px >= 0 && py >= 0 && (px as u32) < w && (py as u32) < h {
+                    let a = &mut acc[(py as u32 * w + px as u32) as usize];
+                    *a = (*a + c).min(1.);
+                }
+            }
+        }
+    }
+    let rgba = acc.iter().flat_map(|c| [rgb[0], rgb[1], rgb[2], (c * opa).round().clamp(0., 255.) as u8]).collect();
+    Ok(Some((SurfaceLevel { width: w, height: h, rgba }, [l, t])))
+}
+/// `DrawText`: the text image through the default shader at (x, y) plus its
+/// crop offset, under the Canvas matrix.
+fn draw_text(rt: &mut Rt, c: H, a: &[V]) -> Result<()> {
+    if a.len() < 5 {
+        return Err(TjsError::bad_param_count());
+    }
+    let font = obj_of(rt, &a[0])
+        .filter(|f| rt.object_class_infos(*f).iter().any(|n| n == "Font"))
+        .ok_or_else(|| err("Font instance required"))?;
+    let (x, y) = (int(a, 1)?, int(a, 2)?);
+    let text = a[3].to_tjs_string()?;
+    let color = a[4].to_integer()? as u32;
+    if text.is_empty() || color >> 24 == 0 || cv(rt, c)?.current.is_none() {
+        return Ok(());
+    }
+    let s = default_shader(rt, c, DEFAULT_SHADER)?;
+    let Some((image, [left, top])) = text_image(rt, font, &text, color)? else { return Ok(()) };
+    let size = [image.width, image.height];
+    let id = create(rt, vec![image])?;
+    let tobj = rt.alloc_ordinary_object();
+    let mut t = resources::Tex::temporary(id, size);
+    t.stretch = resources::GL_LINEAR;
+    st(rt).textures.insert(tobj.0, t);
+    let (x0, y0) = ((x + i64::from(left)) as f32, (y + i64::from(top)) as f32);
+    let (x1, y1) = (x0 + size[0] as f32, y0 + size[1] as f32);
+    let verts = [[x0, y0, 0., 0.], [x0, y1, 0., 1.], [x1, y0, 1., 0.], [x1, y1, 1., 1.]];
+    let r = textured(rt, c, s, &[Some(tobj)], &verts, None, Primitive::TriangleStrip);
+    st(rt).invalidate(tobj);
+    r
+}
 fn expand(kind: i64, src: &[u32]) -> Vec<u32> {
     let mut out = Vec::new();
     let n = src.len();
@@ -632,11 +729,10 @@ fn draw_mesh(rt: &mut Rt, c: H, a: &[V]) -> Result<()> {
     let model = matrix16(matrix_of(rt, c));
     standard_uniforms(rt, c, s, model)?;
     let shader = sh(rt, s)?;
-    let prog = program(shader)?;
     // Attributes come from VertexBinder properties of the shader.
     let attrs = shader.reflect.attributes.clone();
     let mut fetch = Vec::new();
-    for name in &attrs {
+    for (name, int) in &attrs {
         let v = rt.object_member(s, &resources::param_key(name));
         let b = binder(rt, &v).ok_or_else(|| err(format!("{name} not found in shader")))?;
         let buf = b.buffer.ok_or_else(|| err("VertexBinder instance required"))?;
@@ -644,7 +740,7 @@ fn draw_mesh(rt: &mut Rt, c: H, a: &[V]) -> Result<()> {
         if !b.valid(vb) {
             return Err(err("unknown data type"));
         }
-        fetch.push((name.clone(), b, buf));
+        fetch.push((name.clone(), *int, b, buf));
     }
     let primitive = match kind {
         0 => Primitive::Points,
@@ -684,29 +780,21 @@ fn draw_mesh(rt: &mut Rt, c: H, a: &[V]) -> Result<()> {
             return Ok(());
         }
     }
-    // Fetch every referenced vertex once.
+    // Every referenced vertex is fetched once; reads past a buffer's end
+    // give (0, 0, 0, 1).
     let max = order.iter().copied().max().unwrap_or(0) as usize + 1;
-    let shader = sh(rt, s)?;
-    let mut positions = Vec::with_capacity(max);
-    let mut varyings = Vec::with_capacity(max);
-    for i in 0..max {
-        let mut pos = [0.; 4];
-        let mut var = [0., 0., 0., 1.];
-        for (name, b, buf) in &fetch {
-            let v = b.fetch(vbuf(rt, *buf)?, i).unwrap_or([0., 0., 0., 1.]);
-            match name.as_str() {
-                "a_pos" => pos = v,
-                "a_texCoord" => var = [v[0], v[1], 0., 1.],
-                "a_color" => var = v,
-                _ => {}
-            }
-        }
-        positions.push(transform(shader, [pos[0], pos[1]]));
-        varyings.push(var);
+    let mut attributes = Vec::with_capacity(fetch.len());
+    for (name, int, b, buf) in &fetch {
+        let vb = vbuf(rt, *buf)?;
+        let values: Vec<[f32; 4]> = (0..max).map(|i| b.fetch(vb, i).unwrap_or([0., 0., 0., 1.])).collect();
+        attributes.push((name.clone(), match int {
+            true => AttributeValues::Int(values.iter().map(|v| v.map(|x| x as i32)).collect()),
+            false => AttributeValues::Float(values),
+        }));
     }
     let textures = bindings(rt, s, &[])?;
     let state = pipe(rt, c)?;
-    record(rt, c, state, primitive, positions, varyings, Some(order), prog, textures)
+    record(rt, c, s, state, primitive, attributes, order, textures)
 }
 fn capture(rt: &mut Rt, c: H, a: &[V]) -> Result<()> {
     let target = arg(a, 0)?.clone();
@@ -743,8 +831,7 @@ fn capture(rt: &mut Rt, c: H, a: &[V]) -> Result<()> {
         return Err(err("capture area over"));
     }
     let (target_id, _) = k.current.ok_or_else(|| err("capture area over"))?;
-    let out: Readback = Arc::default();
-    push(rt, Op::Read { target: target_id, rect: [x as u32, y as u32, w as u32, h as u32], out: out.clone() })?;
+    let out = read(rt, target_id, [x as u32, y as u32, w as u32, h as u32])?;
     finish(rt)?;
     let px = take(&out)?;
     deliver(rt, bmp, [w as u32, h as u32], px, false)
@@ -763,7 +850,7 @@ pub(crate) fn paint_mesh(rt: &mut Rt, paint: Box<MeshPainter>) -> Result<bool> {
     let matrix = matrix_of(rt, c);
     let clip = scissor(rt, c)?;
     let stencil_clip = cv(rt, c)?.stencil_active();
-    push(rt, Op::Mesh { target, matrix, clip, stencil_clip, paint })?;
+    push(rt, device::mesh(target, matrix, clip, stencil_clip, paint))?;
     Ok(true)
 }
 
@@ -860,14 +947,7 @@ fn install_canvas(rt: &mut Rt) -> H {
     });
     method(rt, c, "drawTransition", |rt, t, a| with_canvas(rt, t, "Canvas.drawTransition", |rt, h| draw_transition(rt, h, &a)));
     method(rt, c, "drawTextureAtlas", |rt, t, a| with_canvas(rt, t, "Canvas.drawTextureAtlas", |rt, h| draw_atlas(rt, h, &a)));
-    // drawText renders the string with the engine font (CanvasText.cpp).
-    method(rt, c, "drawText", |rt, t, a| {
-        canvas_this(rt, t, "Canvas.drawText")?;
-        if a.len() < 5 {
-            return Err(TjsError::bad_param_count());
-        }
-        Err(crate::natives::unsupported("Canvas.drawText", "a CPU font rasterizer reachable while a Canvas is drawing"))
-    });
+    method(rt, c, "drawText", |rt, t, a| with_canvas(rt, t, "Canvas.drawText", |rt, h| draw_text(rt, h, &a)));
     method(rt, c, "drawMesh", |rt, t, a| with_canvas(rt, t, "Canvas.drawMesh", |rt, h| draw_mesh(rt, h, &a)));
     method(rt, c, "draw9Patch", |rt, t, a| {
         let h = canvas_this(rt, t, "Canvas.draw9Patch")?;
@@ -995,23 +1075,10 @@ fn layer_arg(rt: &Rt, v: &V) -> Result<H> {
 fn draw_layer(rt: &mut Rt, h: H, layer: H, m: [f32; 6], opacity: i64) -> Result<()> {
     let c = comp(rt, h)?.canvas;
     let (size, px) = crate::province_ex::pixels(rt, layer, "GLCompositor.drawLayer")?;
-    let tid = create(rt, vec![ImageSurface { width: size[0], height: size[1], rgba: px.to_vec() }])?;
+    let tid = create(rt, vec![SurfaceLevel { width: size[0], height: size[1], rgba: px.to_vec() }])?;
     // A temporary Texture object for the draw.
     let tobj = rt.alloc_ordinary_object();
-    st(rt).textures.insert(
-        tobj.0,
-        resources::Tex {
-            id: tid,
-            offscreen: false,
-            draw: size,
-            mem: size,
-            gray: false,
-            stretch: resources::GL_LINEAR,
-            wrap: [resources::GL_CLAMP_TO_EDGE; 2],
-            scale9: [-1; 4],
-            margin9: [-1; 4],
-        },
-    );
+    st(rt).textures.insert(tobj.0, resources::Tex::temporary(tid, size));
     if let Some(mo) = obj_of(rt, &rt.object_member(c, MATRIX)).filter(|o| rt.host().gpu.matrices.contains_key(&o.0)) {
         set32(rt, mo, m);
     }
@@ -1076,8 +1143,7 @@ fn compositor_capture(rt: &mut Rt, h: H, a: &[V]) -> Result<()> {
     }
     rt.set_object_member(c, RENDER_TARGET, V::Void);
     bind_target(rt, c)?;
-    let out: Readback = Arc::default();
-    push(rt, Op::Read { target, rect: [0, 0, size[0], size[1]], out: out.clone() })?;
+    let out = read(rt, target, [0, 0, size[0], size[1]])?;
     end_drawing(rt, c)?;
     let unpremultiply = comp(rt, h)?.unpremultiply;
     if rt.host().can_suspend && rt.host().gpu.pending.is_none() {

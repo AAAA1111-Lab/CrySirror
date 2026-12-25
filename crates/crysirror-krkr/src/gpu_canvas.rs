@@ -8,10 +8,14 @@
 //! docs/third-party/krkrz.txt) over the kzgpu device contract of
 //! wamsoft/kzgpu 39db5ab761d5eb3f9b2f553f3bc3bd674caf396c.
 //!
-//! The VM records device operations against surface ids ([`device::Op`]);
-//! one worker owns every surface and runs them in order. Pixels come from
-//! `crysirror_image::gpu_raster` (the built-in programs), `mesh2d` (2D mesh
-//! plug-ins drawing into the innermost Canvas) and `gl_effect`.
+//! The VM records program-device operations against surface ids
+//! (`crysirror_core::service::DeviceOp`) and one worker submits them, in
+//! order, to the client's program device: the host's GPU device when it
+//! installed one (`HostServices::program_device`, every script GLSL
+//! ShaderProgram), else the CPU reference device of
+//! `crysirror_image::gpu_raster` (the kzgpu built-in programs only; script
+//! programs fail visibly). 2D mesh plug-ins drawing into the innermost Canvas
+//! (`mesh2d`) and `gl_effect` filters run as CPU edits of the surface.
 //! `GLCompositor.capture` suspends the VM until its readback lands in the
 //! layer; `Canvas.capture` waits for the worker like the original's
 //! synchronous readback.
@@ -21,16 +25,17 @@ mod matrix;
 mod resources;
 
 use crate::natives::{Rt, object_arg, this_of};
-use crysirror_image::ImageSurface;
+use crysirror_core::service::{ProgramDevice, SurfaceLevel};
+use crysirror_image::gpu_raster::device::CpuProgramDevice;
 use crysirror_tasks::{Task, TaskPool};
 use crysirror_tjs2::{
     Result, TjsError,
     runtime::{ObjectHandle as H, Variant as V},
 };
-use device::{Id, Op, Readback, World};
+use device::{Id, Op, Readback};
 use std::{
     collections::BTreeMap,
-    sync::{Arc, Mutex},
+    sync::Arc,
 };
 
 pub(crate) use canvas::{drawing, paint_mesh};
@@ -42,8 +47,14 @@ const QUEUE_BYTES: usize = 32 << 20;
 #[derive(Default)]
 pub(crate) struct State {
     next: Id,
-    world: Arc<Mutex<World>>,
+    /// The host's program device, installed at boot.
+    pub(crate) host_device: Option<Arc<dyn ProgramDevice>>,
+    device: Option<Arc<dyn ProgramDevice>>,
+    /// Set when the CPU reference device runs the draws.
+    cpu: Option<Arc<CpuProgramDevice>>,
     queue: Vec<Op>,
+    /// One slot per queued read, in order.
+    reads: Vec<Readback>,
     queued: usize,
     pool: Option<TaskPool>,
     running: Option<Task<()>>,
@@ -147,8 +158,33 @@ fn constant(rt: &mut Rt, class: H, name: &'static str, value: i64) {
     rt.register_object_native_property(class, name, move |_, _| Ok(V::Integer(value)), crate::natives::read_only);
 }
 
+impl State {
+    /// The client's device, chosen once: the host's GPU device, else the CPU
+    /// reference device.
+    fn device(&mut self) -> Arc<dyn ProgramDevice> {
+        if let Some(d) = &self.device {
+            return d.clone();
+        }
+        let d: Arc<dyn ProgramDevice> = match self.host_device.clone() {
+            Some(d) => d,
+            None => {
+                let cpu = Arc::new(CpuProgramDevice::new(&crysirror_shaders::kzgpu::PROGRAMS));
+                self.cpu = Some(cpu.clone());
+                cpu
+            }
+        };
+        self.device = Some(d.clone());
+        d
+    }
+    /// The CPU reference device, when it is the one in use.
+    pub(super) fn cpu(&mut self) -> Option<Arc<CpuProgramDevice>> {
+        self.device();
+        self.cpu.clone()
+    }
+}
+
 /// Allocates a surface id and records its creation.
-fn create(rt: &mut Rt, levels: Vec<ImageSurface>) -> Result<Id> {
+fn create(rt: &mut Rt, levels: Vec<SurfaceLevel>) -> Result<Id> {
     let bytes: usize = levels.iter().map(|l| l.rgba.len()).sum();
     let s = st(rt);
     let used: usize = s.sizes.values().sum();
@@ -161,8 +197,15 @@ fn create(rt: &mut Rt, levels: Vec<ImageSurface>) -> Result<Id> {
     push(rt, Op::Create { id, levels })?;
     Ok(id)
 }
-fn blank(w: u32, h: u32) -> Result<ImageSurface> {
-    Ok(ImageSurface { width: w, height: h, rgba: vec![0; crysirror_image::rgba_len(w, h).map_err(err)?] })
+fn blank(w: u32, h: u32) -> Result<SurfaceLevel> {
+    Ok(SurfaceLevel { width: w, height: h, rgba: vec![0; crysirror_image::rgba_len(w, h).map_err(err)?] })
+}
+/// Records a read; its pixels land in the returned slot when the batch ran.
+fn read(rt: &mut Rt, target: Id, rect: [u32; 4]) -> Result<Readback> {
+    let out: Readback = Arc::default();
+    st(rt).reads.push(out.clone());
+    push(rt, Op::Read { target, rect })?;
+    Ok(out)
 }
 fn push(rt: &mut Rt, op: Op) -> Result<()> {
     let s = st(rt);
@@ -186,8 +229,9 @@ fn submit(rt: &mut Rt) -> Result<()> {
         s.pool = Some(TaskPool::new("krkr.gpu", 1, 1).map_err(err)?);
     }
     let ops = std::mem::take(&mut s.queue);
+    let reads = std::mem::take(&mut s.reads);
     s.queued = 0;
-    let world = s.world.clone();
+    let device = s.device();
     let task = s
         .pool
         .as_ref()
@@ -195,8 +239,13 @@ fn submit(rt: &mut Rt) -> Result<()> {
         .reserve()
         .map_err(err)?
         .spawn(move |cancel| {
-            let mut w = world.lock().map_err(|_| anyhow::anyhow!("GPU world poisoned"))?;
-            device::run(&mut w, ops, &|| cancel.check())
+            let check = || cancel.check().map_err(|e| crysirror_core::Error::Io(e.to_string()));
+            let out = device.run(ops, &check).map_err(|e| anyhow::anyhow!("Canvas {} device: {e}", device.backend()))?;
+            anyhow::ensure!(out.len() == reads.len(), "GPU readback count");
+            for (slot, px) in reads.iter().zip(out) {
+                *slot.lock().map_err(|_| anyhow::anyhow!("readback lock"))? = Some(px);
+            }
+            Ok(())
         })
         .map_err(err)?;
     s.running = Some(task);

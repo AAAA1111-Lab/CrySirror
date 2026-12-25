@@ -127,6 +127,9 @@ pub struct SharedHost {
     keyboard_locks: BTreeMap<ClientId, crysirror_core::service::KeyboardLockSnapshot>,
     /// Presenter capability, independent of VM/project data and snapshots.
     pub mesh_frame_history: Option<Arc<dyn crysirror_core::service::MeshFrameHistoryProvider>>,
+    /// Presenter program device (GPU Canvas programs); absent providers keep
+    /// each adapter's CPU reference device.
+    pub program_device: Option<Arc<dyn crysirror_core::service::ProgramDeviceProvider>>,
     pub scene: SceneState,
     pub engine: crysirror_scene::EngineSystems,
     pub fs: RuntimeStorage,
@@ -891,6 +894,15 @@ impl HostServices for SharedHost {
             .clone()
             .map(|p| p.client(client))
             .transpose()
+    }
+    fn program_device(
+        &self,
+        client: ClientId,
+    ) -> crysirror_core::Result<Option<Arc<dyn crysirror_core::service::ProgramDevice>>> {
+        if !self.clients.contains(&client) {
+            return Err(Error::NotFound);
+        }
+        self.program_device.clone().map(|p| p.client(client)).transpose()
     }
     fn capture_audio_sequence(
         &self,
@@ -2793,6 +2805,7 @@ impl Runtime {
                 audio_loop_catalog: Default::default(),
                 keyboard_locks: Default::default(),
                 mesh_frame_history: None,
+                program_device: None,
                 image_tasks: assets.cpu_tasks(),
                 image_memory: assets.image_memory(),
                 image_preparation: assets.image_preparation(),

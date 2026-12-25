@@ -904,6 +904,7 @@ fn run() -> Result<()> {
             if movie_dir.is_none() && std::env::var_os("CRYSIRROR_CPU_FRAME_HISTORY").is_none() {
                 rt.host.mesh_frame_history = Some(materializer.mesh_frame_history_provider());
             }
+            rt.host.program_device = Some(materializer.program_device_provider());
             let mut materialize =
                 |rt: &mut Runtime| app::materialize_canvases(&mut materializer, rt);
             if script.is_empty() {

@@ -262,6 +262,7 @@ impl KrkrVm {
         host.images = Some(h.image_metadata(self.client).map_err(err)?);
         host.text_measurement = Some(h.text_measurement(self.client).map_err(err)?);
         host.fonts.library=Some(h.font_library(self.client).map_err(err)?);
+        host.gpu.host_device = h.program_device(self.client).map_err(err)?;
         host.now = h.now_ms();
         host.display = h.display_info();
         if self.config.offline_steam_app_id == Some(4204940) {

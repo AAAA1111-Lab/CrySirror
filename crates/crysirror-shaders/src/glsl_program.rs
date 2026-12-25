@@ -20,7 +20,9 @@
 //!   location 0.
 //! - Clip-space depth is remapped from GL's [-w, w] to [0, w]. The
 //!   framebuffer keeps GL's orientation only for `gl_FragCoord`, which reads
-//!   the [`FRAMEBUFFER_HEIGHT`] uniform the host must fill.
+//!   the [`FRAMEBUFFER_HEIGHT`] uniform the host must fill; programs written
+//!   for a top-left framebuffer ([`translate_top_left`], the kzgpu and
+//!   Vulkan convention) read the device's `gl_FragCoord` unchanged.
 //! Struct uniforms, sampler parameters of user functions and other
 //! interface blocks are rejected with an error.
 use crate::glsl_filter::{
@@ -64,6 +66,8 @@ pub struct Program {
     pub fragment_wgsl: String,
     /// Vertex attributes with their locations.
     pub attributes: Vec<(String, u32)>,
+    /// Scalar type and component count of each attribute, in the same order.
+    pub attribute_types: Vec<(Scalar, u32)>,
     pub uniforms: Vec<Uniform>,
     /// Size of the uniform block (a multiple of 16, at least 16).
     pub block_size: u32,
@@ -77,6 +81,7 @@ struct Shared {
     varyings: Vec<(String, String)>,
     attributes: Vec<(String, String)>,
     frag_coord: bool,
+    top_left: bool,
 }
 
 enum Profile {
@@ -495,7 +500,9 @@ fn source(profile: &Profile, vertex: bool, body: &[Tok], shared: &Shared, frag_o
     if !vertex && frag_out {
         g.push_str("layout(location = 0) out highp vec4 crs_frag_color;\n");
     }
-    if !vertex && shared.frag_coord {
+    if !vertex && shared.frag_coord && shared.top_left {
+        g.push_str("#define crs_frag_coord gl_FragCoord\n");
+    } else if !vertex && shared.frag_coord {
         g.push_str(&format!(
             "#define crs_frag_coord vec4(gl_FragCoord.x, {FRAMEBUFFER_HEIGHT} - gl_FragCoord.y, gl_FragCoord.zw)\n"
         ));
@@ -568,10 +575,18 @@ fn wgsl(g: &str, vertex: bool) -> Result<String> {
 
 /// Translate a vertex and fragment stage pair.
 pub fn translate(vertex: &str, fragment: &str) -> Result<Program> {
-    let mut shared = Shared::default();
+    translate_with(vertex, fragment, false)
+}
+/// Translate a pair written for a framebuffer whose `gl_FragCoord` origin is
+/// the top-left corner; no [`FRAMEBUFFER_HEIGHT`] uniform is added.
+pub fn translate_top_left(vertex: &str, fragment: &str) -> Result<Program> {
+    translate_with(vertex, fragment, true)
+}
+fn translate_with(vertex: &str, fragment: &str, top_left: bool) -> Result<Program> {
+    let mut shared = Shared { top_left, ..Shared::default() };
     let (vp, vbody, _) = rewrite(vertex, true, &mut shared)?;
     let (fp, fbody, frag_out) = rewrite(fragment, false, &mut shared)?;
-    if shared.frag_coord && !shared.uniforms.iter().any(|(n, _, _)| n == FRAMEBUFFER_HEIGHT) {
+    if shared.frag_coord && !top_left && !shared.uniforms.iter().any(|(n, _, _)| n == FRAMEBUFFER_HEIGHT) {
         shared.uniforms.push((FRAMEBUFFER_HEIGHT.into(), "float".into(), 1));
     }
     ensure!(shared.textures.len() <= 16, "program uses more than 16 samplers");
@@ -592,6 +607,14 @@ pub fn translate(vertex: &str, fragment: &str) -> Result<Program> {
             .iter()
             .enumerate()
             .map(|(k, (n, _))| (n.clone(), k as u32))
+            .collect(),
+        attribute_types: shared
+            .attributes
+            .iter()
+            .map(|(_, ty)| {
+                let (scalar, components, _) = type_info(ty).unwrap();
+                (scalar, components)
+            })
             .collect(),
         uniforms,
         block_size,
@@ -668,6 +691,17 @@ mod tests {
         let p = translate(vs, blur).unwrap();
         assert_eq!(p.uniforms[2].stride, 16);
         assert_eq!(p.block_size, 16 + 129 * 16);
+    }
+
+    #[test]
+    fn top_left_frag_coord_adds_no_height_uniform() {
+        let fs = "precision mediump float;varying vec2 v_texCoord;uniform float a_opacity;\
+            void main(){gl_FragColor = vec4(gl_FragCoord.xy / 4.0, v_texCoord.x, a_opacity);}";
+        let p = translate_top_left(DRAWER_VS, fs).unwrap();
+        assert_eq!(p.uniforms.len(), 1);
+        assert_eq!(p.attribute_types, [(Scalar::Float, 2), (Scalar::Float, 2)]);
+        let p = translate(DRAWER_VS, fs).unwrap();
+        assert_eq!(p.uniforms.last().unwrap().name, FRAMEBUFFER_HEIGHT);
     }
 
     #[test]

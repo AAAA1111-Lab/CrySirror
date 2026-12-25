@@ -167,6 +167,9 @@ impl Adopted {
         crate::log("adopted: renderer: create");
         let renderer = Renderer::new(shared, wgpu::TextureFormat::Rgba8UnormSrgb);
         core.rt().host.mesh_frame_history = Some(renderer.mesh_frame_history_provider());
+        // No program device yet: script GLSL Canvas programs need validation of
+        // naga's GLSL frontend and Stencil8 targets on deko3d and GXM, so
+        // adapters keep their CPU reference devices here.
         core.rt().set_canvas_image_presenter(true);
         crate::log("adopted: settle");
         player::settle_vm_preparations(core.rt())?;

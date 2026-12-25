@@ -14,32 +14,14 @@
 //! pixel that contains them (`gl_PointSize` 1).
 use crate::{
     ImageSurface,
-    mip_sampler::{Filter, Sampler as MipSampler, Wrap},
+    mip_sampler::{Filter, Sampler as MipSampler, Wrap as MipWrap},
 };
 use anyhow::{Result, bail, ensure};
+pub use crysirror_core::service::{
+    Blend, BlendFactor as Factor, BlendOp, PipelineState as State, Primitive, SamplerDesc, Stencil, Wrap,
+};
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Factor {
-    Zero,
-    One,
-    SrcAlpha,
-    OneMinusSrcAlpha,
-    DstColor,
-    OneMinusDstColor,
-}
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum BlendOp {
-    Add,
-    ReverseSubtract,
-    Min,
-    Max,
-}
-/// Colour and alpha equations: (operation, source factor, destination factor).
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Blend {
-    pub color: (BlendOp, Factor, Factor),
-    pub alpha: (BlendOp, Factor, Factor),
-}
+pub mod device;
 
 /// The Canvas `blendMode` table (`tTJSNI_GpuCanvas::MakeBlendState`):
 /// 0 bmDisable (no blending), 1 bmOpaque, 2 bmAlpha, 3 bmAdd,
@@ -62,36 +44,6 @@ pub fn canvas_blend(mode: i64) -> Option<Blend> {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Primitive {
-    Points,
-    Lines,
-    LineStrip,
-    Triangles,
-    TriangleStrip,
-}
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Stencil {
-    Off,
-    /// Draw only where the plane equals the reference; the plane is kept.
-    Equal(u8),
-    /// Always pass and write the reference where the fragment survives.
-    Replace(u8),
-}
-#[derive(Clone, Copy, Debug)]
-pub struct State {
-    pub blend: Option<Blend>,
-    pub color_write: bool,
-    pub stencil: Stencil,
-    /// Cull triangles that wind clockwise in normalized device coordinates
-    /// (GL's counter-clockwise front face).
-    pub cull_back: bool,
-    /// Left, top, width and height in target pixels.
-    pub scissor: Option<[i32; 4]>,
-    /// Viewport size from the target origin.
-    pub viewport: [u32; 2],
-}
-
 /// A colour target with its optional stencil plane.
 pub struct Target<'a> {
     pub width: u32,
@@ -109,10 +61,14 @@ fn factor(f: Factor, s: [f32; 4], d: [f32; 4], c: usize) -> f32 {
     match f {
         Factor::Zero => 0.,
         Factor::One => 1.,
-        Factor::SrcAlpha => s[3],
-        Factor::OneMinusSrcAlpha => 1. - s[3],
+        Factor::SrcColor => s[c],
+        Factor::OneMinusSrcColor => 1. - s[c],
         Factor::DstColor => d[c],
         Factor::OneMinusDstColor => 1. - d[c],
+        Factor::SrcAlpha => s[3],
+        Factor::OneMinusSrcAlpha => 1. - s[3],
+        Factor::DstAlpha => d[3],
+        Factor::OneMinusDstAlpha => 1. - d[3],
     }
 }
 /// One fragment through the fixed-function blend unit into RGBA8.
@@ -127,6 +83,7 @@ pub fn blend_pixel(out: &mut [u8], src: [f32; 4], blend: Option<Blend>) {
                 let (a, e) = (s[c] * factor(sf, s, d, c), d[c] * factor(df, s, d, c));
                 match op {
                     BlendOp::Add => a + e,
+                    BlendOp::Subtract => a - e,
                     BlendOp::ReverseSubtract => e - a,
                     BlendOp::Min => s[c].min(d[c]),
                     BlendOp::Max => s[c].max(d[c]),
@@ -347,17 +304,6 @@ pub fn draw(
     Ok(())
 }
 
-/// Texture filtering and addressing (`TVPGpu::SamplerDesc`).
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct SamplerDesc {
-    pub linear: bool,
-    pub wrap: [Wrap; 2],
-}
-impl Default for SamplerDesc {
-    fn default() -> Self {
-        Self { linear: true, wrap: [Wrap::Clamp; 2] }
-    }
-}
 /// A bound texture: its mip levels (row 0 at V = 0) and sampler.
 pub struct Bound<'a> {
     pub levels: &'a [ImageSurface],
@@ -367,7 +313,11 @@ impl Bound<'_> {
     /// `texture2D` with the derivatives of `uv`.
     pub fn sample(&self, uv: [f32; 2], dx: [f32; 2], dy: [f32; 2]) -> [f32; 4] {
         let Ok(mut s) = MipSampler::new(self.levels) else { return [0.; 4] };
-        s.wrap = self.sampler.wrap;
+        s.wrap = self.sampler.wrap.map(|w| match w {
+            Wrap::Clamp => MipWrap::Clamp,
+            Wrap::Repeat => MipWrap::Repeat,
+            Wrap::Mirror => MipWrap::Mirror,
+        });
         s.bottom_up = true;
         s.filter = match (self.sampler.linear, self.levels.len() > 1) {
             (false, _) => Filter::Point,

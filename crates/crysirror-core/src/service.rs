@@ -51,6 +51,8 @@ mod font;
 pub use font::*;
 mod frame_history;
 pub use frame_history::*;
+mod program_device;
+pub use program_device::*;
 mod input_observation;
 pub use input_observation::*;
 mod text_input;
@@ -2047,6 +2049,10 @@ pub trait HostServices: FileSystem {
         Ok(false)
     }
     fn mesh_frame_history(&self, _client: ClientId) -> Result<Option<Arc<dyn MeshFrameHistory>>> {
+        Ok(None)
+    }
+    /// The host's program device for this client, if it installed one.
+    fn program_device(&self, _client: ClientId) -> Result<Option<Arc<dyn ProgramDevice>>> {
         Ok(None)
     }
     fn capture_audio_sequence(

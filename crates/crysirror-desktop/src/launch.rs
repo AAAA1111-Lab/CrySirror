@@ -73,6 +73,7 @@ pub fn offscreen(
         runtime(&mut core)?.host.mesh_frame_history =
             Some(materializer.mesh_frame_history_provider());
     }
+    runtime(&mut core)?.host.program_device = Some(materializer.program_device_provider());
     runtime(&mut core)?.set_canvas_image_presenter(true);
     runtime(&mut core)?.vfx.set_offline_cpu_fences(true);
     app::settle_vm_preparations(runtime(&mut core)?)?;

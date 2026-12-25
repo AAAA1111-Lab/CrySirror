@@ -59,3 +59,7 @@ lz4_flex = { version = "=0.11.6", default-features = false, features = ["safe-en
 crysirror-formats-arc.workspace = true
 tempfile = "3.12"
 image.workspace = true
+# GPU program device for the Canvas integration tests.
+crysirror-wgpu.workspace = true
+wgpu.workspace = true
+pollster.workspace = true
