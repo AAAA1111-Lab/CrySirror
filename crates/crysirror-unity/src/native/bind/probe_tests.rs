@@ -107,6 +107,26 @@ fn original_release_probe() -> anyhow::Result<()> {
             let log = engine.log.lock().map(|log| log.join("\n")).unwrap_or_default();
             ensure!(done, "{name} on {version} did not finish: {log}");
         }
+        if name == "NativeViews" {
+            // What the scripts set reaches the simulated system.
+            let id = {
+                let w = engine.world()?;
+                w.objects.iter().filter(|(_, o)| o.class == crate::particles::PARTICLE_SYSTEM && o.name == "system").map(|(id, _)| *id).next().context("particle system")?
+            };
+            let fields = bind::particles::effective_fields(&engine, &mut vm, id)?;
+            let at = |path: &str| bind::props::num(bind::props::field(&fields, path));
+            let count = match bind::props::field(&fields, "EmissionModule.m_Bursts") {
+                Some(crate::managed::Value::Array(bursts)) => bursts.iter().map(|b| match b {
+                    crate::managed::Value::Struct(b) => b.fields("countCurve").and_then(|c| c.float("scalar")),
+                    _ => None,
+                }).collect(),
+                _ => Vec::new(),
+            };
+            ensure!(
+                at("InitialModule.startSpeed.scalar") == Some(3.) && at("lengthInSec") == Some(7.) && at("ShapeModule.radius.value") == Some(2.5) && count == [Some(5.)],
+                "{name} on {version}: simulated values {:?} {:?} {:?} {count:?}", at("InitialModule.startSpeed.scalar"), at("lengthInSec"), at("ShapeModule.radius.value")
+            );
+        }
         // A probe with a UI Toolkit panel checks one repaint.
         if vm.find_method(probe, "Probe", "Drawn", 1).is_ok() {
             bind::uir::repaint_overlays(&engine, &mut vm).with_context(|| format!("{name} on {version}"))?;

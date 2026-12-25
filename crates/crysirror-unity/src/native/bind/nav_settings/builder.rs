@@ -304,11 +304,8 @@ fn update(e: &Engine, vm: &mut Runtime, data: &Value, settings: &Value, sources:
     let b = named(vm, bounds)?;
     let center = e.layouts.vec3(vm, b.get("m_Center").ok_or_else(|| host("Bounds.m_Center"))?)?;
     let extents = e.layouts.vec3(vm, b.get("m_Extents").ok_or_else(|| host("Bounds.m_Extents"))?)?;
-    // A List<NavMeshBuildSource> (the managed wrappers) or an array.
-    let list = match vm.list_values(sources.as_object()?) {
-        Ok(v) => v,
-        Err(_) => vm.array_values(sources)?,
-    };
+    // A List<NavMeshBuildSource>, an array, or from 6000.5 a span.
+    let list = crate::native::bind::renamed6000::elements(vm, sources)?;
     let mut parsed = Vec::with_capacity(list.len());
     for item in &list {
         let f = named(vm, item)?;
@@ -342,7 +339,7 @@ fn bake(e: &Engine, id: i32, parsed: &[Source], s: &build::Settings, center: Vec
         }
     }
     let surface = build::build(&tris, &modifiers, (center - extents, center + extents), s);
-    super::baked::install_built(e, id, surface, center, extents, s.climb)
+    super::baked::install_built(e, id, surface, center, extents, s)
 }
 
 /// `NavMeshBuildMarkup`s as (root transform, override area, area, ignore).

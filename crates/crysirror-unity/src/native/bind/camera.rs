@@ -569,7 +569,7 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         if super::srp::legacy2017::run_manual(e, vm, camera)? {
             return Ok(None);
         }
-        render_target(e, vm, camera)?;
+        super::srp::render_camera(e, vm, camera)?;
         Ok(None)
     });
     for (name, arity) in [("AddCommandBuffer", 2), ("AddCommandBufferImpl", 2), ("RemoveCommandBuffer", 2), ("RemoveCommandBufferImpl", 2), ("RemoveCommandBuffers", 1), ("RemoveAllCommandBuffers", 0), ("RenderWithShader", 2), ("SetReplacementShader", 2), ("ResetReplacementShader", 0), ("SetTargetBuffersImpl_Injected", 2), ("SetTargetBuffersMRTImpl_Injected", 2)] {

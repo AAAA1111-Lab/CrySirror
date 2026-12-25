@@ -214,9 +214,11 @@ pub(crate) struct Gfx {
     pub pages: super::bind::material::pages::State,
     pub movies: HashMap<i32, super::bind::video::legacy::Movie>,
     /// Native copies behind `Mesh.GetAllBoneWeights`/`GetBonesPerVertex`
-    /// (Allocator.None arrays the mesh owns): skin identity, weights and
+    /// (Allocator.None arrays the mesh owns): content hash, weights and
     /// per-vertex count addresses.
-    pub skin_views: HashMap<i32, (usize, usize, usize)>,
+    pub skin_views: HashMap<i32, (u64, usize, usize)>,
+    /// Native bind pose arrays handed out by `Mesh.GetBindposes`.
+    pub bind_pose_views: HashMap<i32, (u64, usize)>,
     // Only requested plugin buffer views occupy guest storage.
     pub plugin_mesh_views: HashMap<(i32, Option<i32>), (u64, usize)>,
     pub plugin_events: Vec<(crysirror_dotnet::clr::heap::RootedObject, i32)>,

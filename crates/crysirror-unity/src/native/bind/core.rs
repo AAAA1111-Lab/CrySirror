@@ -239,7 +239,8 @@ fn create_attached_component(e: &Engine, vm: &mut Runtime, go: i32, ty: &TypeHan
         let kind = if is_script {
             Kind::Script(Script { go: Some(go), enabled: true, ..Script::default() })
         } else {
-            Kind::Component(Component { go, enabled: true, fields: Default::default(), file: None })
+            let fields = if class == crate::particles::PARTICLE_SYSTEM { crate::particles::added_system() } else { Default::default() };
+            Kind::Component(Component { go, enabled: true, fields, file: None })
         };
         w.insert(vm, id, wrapper, class, ty.clone(), gname, kind)?;
         w.go_mut(go)?.components.push(id);

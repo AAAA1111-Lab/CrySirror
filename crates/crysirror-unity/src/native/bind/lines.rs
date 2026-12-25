@@ -97,10 +97,7 @@ pub(crate) fn rdp_keep(points: &[Vec3], tolerance: f32) -> Vec<usize> {
 pub(crate) fn curve_object(e: &Engine, vm: &mut Runtime, id: i32, path: &str) -> R<Value> {
     let (f, _) = props::component_fields(e, id)?;
     let fields = match props::field(&f, path) { Some(managed::Value::Struct(s)) => s.clone(), _ => Fields::default() };
-    let ty = e.managed_type(vm, "UnityEngine.AnimationCurve")?;
-    let obj = vm.new_object(&ty)?;
-    super::values::restore_native(e, vm, "UnityEngine.AnimationCurve", obj, &fields)?;
-    Ok(Value::Object(obj))
+    super::values::native_object(e, vm, "UnityEngine.AnimationCurve", &fields)
 }
 
 pub(crate) fn store_curve(e: &Engine, vm: &mut Runtime, id: i32, path: &str, curve: &Value) -> R<()> {
@@ -240,10 +237,7 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         on(vm, e, ty, &["get_colorGradient", "GetColorGradientCopy"], 0, false, |e, vm, a| {
             let (f, _) = props::component_fields(e, me(e, a)?)?;
             let fields = match props::field(&f, "m_Parameters.colorGradient") { Some(managed::Value::Struct(s)) => s.clone(), _ => Fields::default() };
-            let ty = e.managed_type(vm, "UnityEngine.Gradient")?;
-            let obj = vm.new_object(&ty)?;
-            super::values::restore_native(e, vm, "UnityEngine.Gradient", obj, &fields)?;
-            Ok(Some(Value::Object(obj)))
+            super::values::native_object(e, vm, "UnityEngine.Gradient", &fields).map(Some)
         });
         on(vm, e, ty, &["set_colorGradient", "SetColorGradient"], 1, false, |e, vm, a| {
             let id = me(e, a)?;

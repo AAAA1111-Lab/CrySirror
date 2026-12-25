@@ -113,8 +113,8 @@ pub(super) fn data_pose(e: &Engine, id: i32) -> R<(Vec3, Quat)> {
 }
 
 /// Make `surface` the data of asset `id`: its registered instances use it
-/// from now on, and its source bounds and build climb are recorded.
-pub(super) fn install_built(e: &Engine, id: i32, surface: Surface, center: Vec3, extents: Vec3, climb: f32) -> R<()> {
+/// from now on, and its source bounds and build settings are recorded.
+pub(super) fn install_built(e: &Engine, id: i32, surface: Surface, center: Vec3, extents: Vec3, built: &crate::navmesh::build::Settings) -> R<()> {
     let surface = Arc::new(surface);
     {
         let mut w = e.world()?;
@@ -126,7 +126,14 @@ pub(super) fn install_built(e: &Engine, id: i32, surface: Surface, center: Vec3,
                 ("m_Center".into(), Field::Floats(center.to_array().to_vec())),
                 ("m_Extent".into(), Field::Floats(extents.to_array().to_vec())),
             ])));
-            f.set("m_NavMeshBuildSettings", Field::Struct(Fields(vec![("agentClimb".into(), Field::Float(f64::from(climb)))])));
+            f.set("m_NavMeshBuildSettings", Field::Struct(Fields([
+                ("agentRadius", built.radius),
+                ("agentHeight", built.height),
+                ("agentSlope", built.slope_degrees),
+                ("agentClimb", built.climb),
+                ("cellSize", built.cell),
+                ("minRegionArea", built.min_region_area),
+            ].map(|(name, v)| (name.into(), Field::Float(f64::from(v)))).to_vec())));
         }
     }
     let mut settings = data(e)?;

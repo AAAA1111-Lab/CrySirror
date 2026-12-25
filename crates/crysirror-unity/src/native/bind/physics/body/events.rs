@@ -380,6 +380,14 @@ fn fill_records(e: &Engine, vm: &mut Runtime, events: &[Event], base: usize, [he
     Ok(())
 }
 
+const MODIFIED: &str = "UnityEngine.ModifiableContactPair";
+
+/// The live component a contact shape or actor pointer stands for.
+fn shape_component(e: &Engine, pointer: &Value) -> R<Option<i32>> {
+    let w = e.world()?;
+    Ok(i32::try_from(pointer.as_native_int()?).ok().and_then(|id| w.generation_from_instance_id(id)))
+}
+
 pub(super) fn install(vm: &mut Runtime, e: &Shared) {
     for (name, collider) in [("GetColliderByInstanceID", true), ("GetBodyByInstanceID", false)] {
         on(vm, e, PHYS, &[name], 1, true, move |e, vm, a| {
@@ -404,6 +412,40 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
     on(vm, e, PHYS, &["ResolveShapeToInstanceID", "ResolveActorToInstanceID"], 1, true, |_, _, a| {
         Ok(Some(Value::I32(a[0].as_native_int()? as i32)))
     });
+    // 6000.5 moved these to the contact pair and returns entity ids.
+    on(vm, e, MODIFIED, &["ResolveShapeToEntityId", "ResolveActorToEntityId"], 1, true, |_, _, a| Ok(Some(Value::I32(a[0].as_native_int()? as i32))));
+    on(vm, e, MODIFIED, &["TranslateTriangleIndex"], 2, true, |_, _, a| Ok(Some(a[1].clone())));
+    on(vm, e, PHYS, &["IsShapeTrigger"], 1, true, |e, _, a| {
+        let id = shape_component(e, &a[0])?.ok_or_else(|| host("contact shape of a destroyed collider"))?;
+        let trigger = crate::native::bind::props::get_num(e, id, "m_IsTrigger", 0.)? != 0.;
+        Ok(crate::native::math::boolean(trigger))
+    });
+    for (name, velocities) in [
+        ("GetActorLinearVelocity_Injected", ["get_linearVelocity_Injected", "get_velocity_Injected"]),
+        ("GetActorAngularVelocity_Injected", ["get_angularVelocity_Injected", "get_angularVelocity_Injected"]),
+    ] {
+        let getter = |vm: &Runtime, owner: &str| velocities.iter().find_map(|name| super::super::super::generated_wrappers::shared(vm, e, owner, name, 1, false));
+        let (rigid, articulated) = (getter(vm, "UnityEngine.Rigidbody"), getter(vm, "UnityEngine.ArticulationBody"));
+        for owner in [PHYS, MODIFIED] {
+            let (rigid, articulated) = (rigid.clone(), articulated.clone());
+            on(vm, e, owner, &[name], 2, true, move |e, vm, a| {
+                // A static actor has no body.
+                let Some(id) = shape_component(e, &a[0])? else {
+                    e.layouts.put_vec3(vm, &a[1], glam::Vec3::ZERO)?;
+                    return Ok(None);
+                };
+                let (class, body) = { let w = e.world()?; (w.obj(id)?.class, w.wrapper(id)?) };
+                let getter = if class == crate::native::world::ARTICULATION { &articulated } else { &rigid };
+                match getter {
+                    Some(getter) if matches!(class, 54 | crate::native::world::ARTICULATION) => getter(vm, &[body, a[1].clone()]),
+                    _ => {
+                        e.layouts.put_vec3(vm, &a[1], glam::Vec3::ZERO)?;
+                        Ok(None)
+                    }
+                }
+            });
+        }
+    }
     // The backend keeps the source triangle order when cooking.
     on(vm, e, PHYS, &["TranslateTriangleIndex", "TranslateTriangleIndexFromID"], 2, true, |_, _, a| Ok(Some(a[1].clone())));
     for (name, phase) in [

@@ -83,6 +83,71 @@ pub struct ParticleImport {
     pub time_dependent: bool,
 }
 
+/// The modules of a system a script adds: emission and a cone shape are on,
+/// every other module is off.
+pub(crate) fn added_system() -> Fields {
+    let constant = |v: f64| {
+        Value::Struct(Fields(vec![("minMaxState".into(), Value::Int(0)), ("scalar".into(), Value::Float(v)), ("minScalar".into(), Value::Float(v))]))
+    };
+    let spread = |v: f64| {
+        Value::Struct(Fields(vec![("value".into(), Value::Float(v)), ("mode".into(), Value::Int(0)), ("spread".into(), Value::Float(0.)), ("speed".into(), constant(1.))]))
+    };
+    let white = Value::Struct(Fields(vec![
+        ("minMaxState".into(), Value::Int(0)),
+        ("minColor".into(), Value::Floats(vec![1.; 4])),
+        ("maxColor".into(), Value::Floats(vec![1.; 4])),
+    ]));
+    let module = |rows: Vec<(&str, Value)>| {
+        let mut fields = vec![("enabled".to_owned(), Value::Bool(true))];
+        fields.extend(rows.into_iter().map(|(k, v)| (k.to_owned(), v)));
+        Value::Struct(Fields(fields))
+    };
+    Fields(vec![
+        ("lengthInSec".into(), Value::Float(5.)),
+        ("simulationSpeed".into(), Value::Float(1.)),
+        ("looping".into(), Value::Bool(true)),
+        ("prewarm".into(), Value::Bool(false)),
+        ("playOnAwake".into(), Value::Bool(true)),
+        ("useUnscaledTime".into(), Value::Bool(false)),
+        ("startDelay".into(), constant(0.)),
+        ("moveWithTransform".into(), Value::Int(0)),
+        ("scalingMode".into(), Value::Int(1)),
+        ("InitialModule".into(), module(vec![
+            ("startLifetime", constant(5.)),
+            ("startSpeed", constant(5.)),
+            ("startColor", white),
+            ("startSize", constant(1.)),
+            ("startSizeY", constant(1.)),
+            ("startSizeZ", constant(1.)),
+            ("startRotationX", constant(0.)),
+            ("startRotationY", constant(0.)),
+            ("startRotation", constant(0.)),
+            ("randomizeRotationDirection", Value::Float(0.)),
+            ("maxNumParticles", Value::Int(1000)),
+            ("size3D", Value::Bool(false)),
+            ("rotation3D", Value::Bool(false)),
+            ("gravityModifier", constant(0.)),
+        ])),
+        ("ShapeModule".into(), module(vec![
+            ("type", Value::Int(4)),
+            ("angle", Value::Float(25.)),
+            ("length", Value::Float(5.)),
+            ("radiusThickness", Value::Float(1.)),
+            ("m_Position", Value::Floats(vec![0.; 3])),
+            ("m_Rotation", Value::Floats(vec![0.; 3])),
+            ("m_Scale", Value::Floats(vec![1.; 3])),
+            ("radius", spread(1.)),
+            ("arc", spread(360.)),
+        ])),
+        ("EmissionModule".into(), module(vec![
+            ("rateOverTime", constant(10.)),
+            ("rateOverDistance", constant(0.)),
+            ("m_BurstCount", Value::Int(0)),
+            ("m_Bursts", Value::Array(Vec::new())),
+        ])),
+    ])
+}
+
 fn f(v: &Fields, k: &str) -> f32 {
     v.float(k).unwrap_or(0.) as f32
 }
@@ -369,7 +434,7 @@ fn convert_system(ps:&Fields, renderer:Option<&Fields>, world:Mat4, material:Opt
     let shape_spec = match shape.map(|s| (s.int("type").unwrap_or(4), s)) {
         None => SpawnShape::Point,
         Some((t, s)) => {
-            let radius = s.fields("radius").map_or(1., |r| f(r, "value"));
+            let radius = s.fields("radius").map_or_else(|| s.float("radius").unwrap_or(1.) as f32, |r| f(r, "value"));
             let thickness = s.float("radiusThickness").unwrap_or(1.) as f32;
             let k = scale * shape_scale;
             match t {

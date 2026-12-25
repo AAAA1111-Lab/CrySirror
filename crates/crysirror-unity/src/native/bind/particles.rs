@@ -277,7 +277,7 @@ pub(crate) fn from_serialized(e: &Engine, vm: &mut Runtime, ty: &TypeHandle, v: 
         }
         ("UnityEngine.ParticleSystem/MinMaxGradient" | "UnityEngine.ParticleSystem+MinMaxGradient", managed::Value::Struct(f)) => min_max_gradient(e, vm, ty, f)?,
         ("System.Boolean", _) => Value::I32(i32::from(num(v).unwrap_or(0.0) != 0.0)),
-        ("System.Single", managed::Value::Struct(f)) => Value::F32(f.float("scalar").unwrap_or(0.0) as f32),
+        ("System.Single", managed::Value::Struct(f)) => Value::F32(f.float("scalar").or_else(|| f.float("value")).unwrap_or(0.0) as f32),
         ("System.Single", _) => Value::F32(num(v).unwrap_or(0.0) as f32),
         ("System.Int32" | "System.UInt32", _) => Value::I32(num(v).unwrap_or(0.0) as i64 as i32),
         (_, managed::Value::Floats(c)) if name.starts_with("UnityEngine.Vector") || name == "UnityEngine.Color" => e.layouts.make(vm, &name, c)?,
@@ -301,13 +301,6 @@ fn set_struct_field(vm: &mut Runtime, s: &mut StructValue, ty: &TypeHandle, fiel
     Ok(())
 }
 
-fn native_object(e: &Engine, vm: &mut Runtime, class: &str, f: &Fields) -> R<Value> {
-    let ty = e.managed_type(vm, class)?;
-    let obj = vm.new_object(&ty)?;
-    super::values::restore_native(e, vm, class, obj, f)?;
-    Ok(Value::Object(obj))
-}
-
 fn min_max_curve(e: &Engine, vm: &mut Runtime, ty: &TypeHandle, f: &Fields) -> R<Value> {
     let mut s = match vm.default_value(ty)? {
         Value::Struct(s) => *s,
@@ -322,12 +315,57 @@ fn min_max_curve(e: &Engine, vm: &mut Runtime, ty: &TypeHandle, f: &Fields) -> R
     if matches!(mode, 1 | 2) {
         for (src, dst) in [("maxCurve", "m_CurveMax"), ("minCurve", "m_CurveMin")] {
             if let Some(c) = f.fields(src) {
-                let v = native_object(e, vm, "UnityEngine.AnimationCurve", c)?;
+                let v = super::values::native_object(e, vm, "UnityEngine.AnimationCurve", c)?;
                 set_struct_field(vm, &mut s, ty, dst, v)?;
             }
         }
     }
     Ok(Value::Struct(Box::new(s)))
+}
+
+/// `curve` (a `MinMaxCurve`) with its own copies of its curve objects.
+fn own_curve(e: &Engine, vm: &mut Runtime, curve: &Value) -> R<Value> {
+    let Value::Struct(s) = curve else { return Ok(curve.clone()) };
+    let ty = s.ty.clone();
+    let mut out = s.clone();
+    for name in ["m_CurveMin", "m_CurveMax"] {
+        if let Value::Object(source) = super::extras::get_field(vm, curve, name)? {
+            let Ok(super::values::NativeValue::Curve(keys)) = e.native_get(super::values::ptr(vm, &Value::Object(source))?) else { continue };
+            let copy = super::values::native_object(e, vm, "UnityEngine.AnimationCurve", &curve_fields(&keys))?;
+            set_struct_field(vm, &mut out, &ty, name, copy)?;
+        }
+    }
+    Ok(Value::Struct(out))
+}
+
+/// A `MinMaxCurveBlittable`: its curves are native pointers, kept alive by the
+/// objects added to `keep`.
+fn blittable_curve(e: &Engine, vm: &mut Runtime, ty: &TypeHandle, f: &Fields, keep: &mut Vec<RootedObject>) -> R<Value> {
+    let mut constants = f.clone();
+    constants.0.retain(|(name, _)| name != "maxCurve" && name != "minCurve");
+    let Value::Struct(mut s) = min_max_curve(e, vm, ty, &constants)? else { return Err(host("MinMaxCurve layout")) };
+    for (src, dst) in [("maxCurve", "m_CurveMax"), ("minCurve", "m_CurveMin")] {
+        if let Some(c) = f.fields(src) {
+            let Value::Object(curve) = super::values::native_object(e, vm, "UnityEngine.AnimationCurve", c)? else { continue };
+            keep.push(vm.root(curve)?);
+            let pointer = vm.get_field(curve, "m_Ptr")?;
+            set_struct_field(vm, &mut s, ty, dst, pointer)?;
+        }
+    }
+    Ok(Value::Struct(s))
+}
+
+/// The type of a burst's count when it holds native curve pointers (2023.2+).
+fn blittable_count(vm: &mut Runtime, burst: &StructValue) -> R<Option<TypeHandle>> {
+    for (field, value) in burst.fields.iter() {
+        if let Value::Struct(count) = value
+            && vm.assembly(field.assembly)?.field(field.token)?.name == "m_Count"
+        {
+            let ty = count.ty.clone();
+            return Ok(vm.type_name(&ty)?.ends_with("MinMaxCurveBlittable").then_some(ty));
+        }
+    }
+    Ok(None)
 }
 
 fn min_max_gradient(e: &Engine, vm: &mut Runtime, ty: &TypeHandle, f: &Fields) -> R<Value> {
@@ -345,7 +383,7 @@ fn min_max_gradient(e: &Engine, vm: &mut Runtime, ty: &TypeHandle, f: &Fields) -
     if matches!(mode, 1 | 3 | 4) {
         for (src, dst) in [("maxGradient", "m_GradientMax"), ("minGradient", "m_GradientMin")] {
             if let Some(g) = f.fields(src) {
-                let v = native_object(e, vm, "UnityEngine.Gradient", g)?;
+                let v = super::values::native_object(e, vm, "UnityEngine.Gradient", g)?;
                 set_struct_field(vm, &mut s, ty, dst, v)?;
             }
         }
@@ -389,7 +427,9 @@ fn get_value(e: &Engine, vm: &mut Runtime, ps: i32, module: &str, prop: &str, ke
     }
     let (path, multiplier) = serialized_path(module, prop);
     let (fields, _) = props::component_fields(e, ps)?;
+    let mut roots = Vec::new();
     let initial = match props::field(&fields, &path).cloned() {
+        _ if module == "EmissionModule" && prop == "burst" => serialized_burst(e, vm, ty, &fields, key_suffix, &mut roots)?,
         Some(v) => from_serialized(e, vm, ty, &v, multiplier)?,
         None => None,
     };
@@ -400,9 +440,43 @@ fn get_value(e: &Engine, vm: &mut Runtime, ps: i32, module: &str, prop: &str, ke
     };
     let mut refs = Vec::new();
     collect_refs(&v, &mut refs);
-    let roots = refs.into_iter().map(|o| vm.root(o)).collect::<Result<Vec<_>, _>>()?;
+    for o in refs {
+        roots.push(vm.root(o)?);
+    }
     e.particles()?.values.insert((ps, key), (v.clone(), roots, None));
     Ok(v)
+}
+
+/// `[index]` of the serialized bursts as a managed `Burst`.
+fn serialized_burst(e: &Engine, vm: &mut Runtime, ty: &TypeHandle, fields: &Fields, index: &str, keep: &mut Vec<RootedObject>) -> R<Option<Value>> {
+    let Some(managed::Value::Array(bursts)) = props::field(fields, "EmissionModule.m_Bursts") else { return Ok(None) };
+    let index = burst_index(index);
+    let Some(managed::Value::Struct(burst)) = index.and_then(|i| bursts.get(i)) else { return Ok(None) };
+    let Value::Struct(mut out) = vm.default_value(ty)? else { return Ok(None) };
+    let number = |name: &str, default: f64| burst.float(name).unwrap_or(default) as f32;
+    set_struct_field(vm, &mut out, ty, "m_Time", Value::F32(number("time", 0.)))?;
+    if let Some(count) = burst.fields("countCurve") {
+        let count = match blittable_count(vm, &out)? {
+            Some(curve) => blittable_curve(e, vm, &curve, count, keep)?,
+            None => {
+                let curve = e.managed_type(vm, "UnityEngine.ParticleSystem+MinMaxCurve")?;
+                min_max_curve(e, vm, &curve, count)?
+            }
+        };
+        set_struct_field(vm, &mut out, ty, "m_Count", count)?;
+    }
+    for (from, to) in [("minCount", "m_MinCount"), ("maxCount", "m_MaxCount"), ("cycleCount", "m_RepeatCount")] {
+        if let Some(n) = burst.int(from) {
+            set_struct_field(vm, &mut out, ty, to, Value::I32(n as i32))?;
+        }
+    }
+    set_struct_field(vm, &mut out, ty, "m_RepeatInterval", Value::F32(number("repeatInterval", 0.01)))?;
+    set_struct_field(vm, &mut out, ty, "m_InvProbability", Value::F32(1. - number("probability", 1.)))?;
+    Ok(Some(Value::Struct(out)))
+}
+
+fn burst_index(suffix: &str) -> Option<usize> {
+    suffix.strip_prefix('[')?.strip_suffix(']')?.parse().ok()
 }
 
 fn curve_multiplier_source<'a>(module: &str, prop: &'a str) -> Option<&'a str> {
@@ -426,9 +500,43 @@ fn set_value(e: &Engine, vm: &mut Runtime, ps: i32, module: &str, prop: &str, ke
         set_struct_field(vm, &mut curve, &ty, "m_ConstantMax", v)?;
         return set_value(e, vm, ps, module, axis, key_suffix, Value::Struct(curve));
     }
+    let mut v = v;
+    let mut roots = Vec::new();
+    // Curves and gradients belong to the caller, so the system keeps copies.
+    if let Value::Struct(s) = &v
+        && s.fields.iter().any(|(_, v)| matches!(v, Value::Object(_)))
+    {
+        let ty = s.ty.clone();
+        let name = vm.type_name(&ty)?;
+        if name.ends_with("MinMaxCurve") {
+            v = own_curve(e, vm, &v)?;
+        } else if name.ends_with("MinMaxGradient") && let Some(managed::Value::Struct(f)) = to_serialized(e, vm, &v, prop)? {
+            v = min_max_gradient(e, vm, &ty, &f)?;
+        }
+    }
+    if module == "EmissionModule" && prop == "burst"
+        && let Value::Struct(burst) = &mut v
+        && let Some(curve) = blittable_count(vm, burst)?
+    {
+        let ty = burst.ty.clone();
+        let count = super::extras::get_field(vm, &Value::Struct(burst.clone()), "m_Count")?;
+        if let Some(managed::Value::Struct(count)) = to_serialized(e, vm, &count, "count")? {
+            let count = blittable_curve(e, vm, &curve, &count, &mut roots)?;
+            set_struct_field(vm, burst, &ty, "m_Count", count)?;
+        }
+    } else if module == "EmissionModule" && prop == "burst"
+        && let Value::Struct(burst) = &mut v
+        && let Ok(count) = super::extras::get_field(vm, &Value::Struct(burst.clone()), "m_Count")
+    {
+        let ty = burst.ty.clone();
+        let count = own_curve(e, vm, &count)?;
+        set_struct_field(vm, burst, &ty, "m_Count", count)?;
+    }
     let mut refs = Vec::new();
     collect_refs(&v, &mut refs);
-    let roots = refs.into_iter().map(|o| vm.root(o)).collect::<Result<Vec<_>, _>>()?;
+    for o in refs {
+        roots.push(vm.root(o)?);
+    }
     let mut p = e.particles()?;
     p.values_revision += 1;
     let revision = p.values_revision;
@@ -442,7 +550,8 @@ fn owner(e: &Engine, vm: &mut Runtime, first: &Value, by_module: bool) -> R<Opti
         return Ok(e.world()?.try_id(first));
     }
     let v = crate::native::math::deref(vm, first)?;
-    let Value::Struct(s) = v else { return Ok(None) };
+    // 2018.3 passes the system itself with every operand of the later calls.
+    let Value::Struct(s) = v else { return Ok(e.world()?.try_id(&v)) };
     for (f, value) in s.fields.iter() {
         if vm.assembly(f.assembly)?.field(f.token)?.name == "m_ParticleSystem" {
             return Ok(e.world()?.try_id(value));
@@ -611,7 +720,8 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     }
     for (names, arities) in [
         (&["TriggerSubEmitter", "Internal_TriggerSubEmitter"][..], &[1usize, 2, 3, 4][..]),
-        (&["TriggerSubEmitterForParticle_Injected"][..], &[2usize][..]),
+        (&["TriggerSubEmitterForParticle_Injected", "TriggerSubEmitterForParticles"][..], &[2usize][..]),
+        (&["TriggerSubEmitterForAllParticles"][..], &[1usize][..]),
     ] {
       for &arity in arities {
         on(vm, e, PS, names, arity, false, |e, _, _| {
@@ -697,15 +807,30 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
                 if md.body.is_some() || md.flags & 0x0400 != 0 {
                     continue;
                 }
-                plans.push((type_name.clone(), module.clone(), md.name.clone(), md.signature.clone()));
+                // From 2023.2 curves cross as native pointers inside
+                // `…Blittable` structs; the public method is served instead,
+                // so its curve objects stay managed.
+                let public = md.name.strip_suffix("_Injected").and_then(|n| n.strip_suffix("Blittable"));
+                if let Some(public) = public {
+                    // The call also takes the module, and a getter's result.
+                    let hidden = usize::from(!md.signature.has_this) + usize::from(public.starts_with(['g', 'G']) && md.signature.return_type == TypeSig::Void);
+                    let found = def.methods.iter().filter_map(|t| asm.method(*t).ok()).find(|p| {
+                        p.name == public && p.body.is_some() && p.signature.has_this && p.signature.params.len() + hidden == md.signature.params.len()
+                    });
+                    if let Some(found) = found {
+                        plans.push((type_name.clone(), module.clone(), found.name.clone(), found.signature.clone(), Some(md.token)));
+                        continue;
+                    }
+                }
+                plans.push((type_name.clone(), module.clone(), md.name.clone(), md.signature.clone(), None));
             }
         }
     }
     let asm_id = root.assembly;
-    for (type_name, module, name, sig) in plans {
+    for (type_name, module, name, sig, replaces) in plans {
         let is_static = !sig.has_this;
         let arity = sig.params.len();
-        if vm.has_named_binding(&type_name, &name, arity, is_static) {
+        if vm.has_named_binding(&type_name, &name, arity, is_static) || super::generated_wrappers::serves(e, &type_name, &name, arity, is_static) {
             continue;
         }
         let bare = name.trim_start_matches("INTERNAL_CALL_").trim_start_matches("INTERNAL_").trim_end_matches("_Injected");
@@ -721,9 +846,10 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
             c.make_ascii_lowercase();
         }
         // Owner: `this` (ParticleSystem), a ParticleSystem first parameter, or a module struct.
-        let first_is_module = matches!(sig.params.first(), Some(TypeSig::ByRef(_))) && is_static && type_name != PS;
+        // From 2023.1 most are instance InternalCalls on the module struct.
+        let first_is_module = type_name != PS && (!is_static || matches!(sig.params.first(), Some(TypeSig::ByRef(_))));
         let first_is_system = is_static && !first_is_module;
-        let skip = usize::from(first_is_system || first_is_module);
+        let skip = usize::from(is_static && (first_is_system || first_is_module));
         let rest = &sig.params[skip.min(sig.params.len())..];
         // Value: the return, or the last (byref) parameter; ints before it index.
         let (value_sig, out_param, extra) = if getter {
@@ -744,7 +870,7 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         let type_name: &'static str = Box::leak(type_name.into_boxed_str());
         let module: &'static str = Box::leak(module.into_boxed_str());
         let prop: &'static str = Box::leak(prop.into_boxed_str());
-        on(vm, e, type_name, &[label], arity, is_static, move |e, vm, a| {
+        let call = move |e: &Engine, vm: &mut Runtime, a: &[Value]| -> R<Option<Value>> {
             let Some(ps) = owner(e, vm, &a[0], first_is_module)? else { return Ok(if getter && !out_param { Some(vm.default_value(&value_ty)?) } else { None }) };
             let start = if is_static { skip } else { 1 };
             let suffix: String = a[start..start + extra].iter().map(|v| format!("[{}]", v.as_i32().unwrap_or(0))).collect();
@@ -760,7 +886,17 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
                 set_value(e, vm, ps, module, prop, &suffix, v)?;
                 Ok(None)
             }
-        });
+        };
+        let Some(icall) = replaces else {
+            on(vm, e, type_name, &[label], arity, is_static, call);
+            continue;
+        };
+        let parameters: Result<Vec<String>, _> = sig.params.iter().map(|p| vm.signature_type(asm_id, p, &[], &[]).and_then(|t| vm.type_name(&t))).collect();
+        let Ok(parameter_types) = parameters else { continue };
+        let engine = e.clone();
+        let key = crysirror_dotnet::clr::runtime::MethodKey { type_name: type_name.into(), name: label.into(), parameter_types, is_static };
+        vm.bind(key, move |vm, a| call(&engine, vm, a).map_err(|err| super::native_error(&engine, vm, &format!("{type_name}::{label}"), err)));
+        super::generated_wrappers::cover(e, type_name, icall);
     }
 }
 
@@ -1059,7 +1195,20 @@ pub(crate) fn effective_fields(e: &Engine, vm: &mut Runtime, id: i32) -> R<Field
     overrides.sort_unstable_by_key(|(revision, _, _)| *revision);
     for (_, key, value) in overrides {
         let Some((module, prop)) = key.split_once('.') else { continue };
-        // Indexed entries (bursts, sprites) keep their serialized arrays.
+        if module == "EmissionModule" && let Some(index) = prop.strip_prefix("burst").and_then(burst_index) {
+            let Some(burst) = to_serialized(e, vm, &value, prop)? else { continue };
+            let mut bursts = match props::field(&fields, "EmissionModule.m_Bursts") {
+                Some(managed::Value::Array(bursts)) => bursts.clone(),
+                _ => Vec::new(),
+            };
+            if bursts.len() <= index {
+                bursts.resize(index + 1, managed::Value::Struct(Fields::default()));
+            }
+            bursts[index] = burst;
+            props::set_field(&mut fields, "EmissionModule.m_Bursts", managed::Value::Array(bursts));
+            continue;
+        }
+        // Other indexed entries (sprites) keep their serialized arrays.
         if prop.contains('[') {
             continue;
         }
@@ -1072,9 +1221,22 @@ pub(crate) fn effective_fields(e: &Engine, vm: &mut Runtime, id: i32) -> R<Field
             };
             props::set_field(&mut existing, "scalar", serialized);
             props::set_field(&mut fields, &path, managed::Value::Struct(existing));
+        } else if let Some(managed::Value::Struct(s)) = props::field(&fields, &path)
+            && s.float("value").is_some()
+            && !matches!(serialized, managed::Value::Struct(_))
+        {
+            // Shape radius and arc keep their spread beside the value.
+            props::set_field(&mut fields, &format!("{path}.value"), serialized);
         } else {
             props::set_field(&mut fields, &path, serialized);
         }
+    }
+    let count = props::field(&fields, "EmissionModule.m_BurstCount").and_then(|v| props::num(Some(v)));
+    if let (Some(count), Some(managed::Value::Array(bursts))) = (count, props::field(&fields, "EmissionModule.m_Bursts"))
+        && bursts.len() > count.max(0.) as usize
+    {
+        let kept = bursts[..count.max(0.) as usize].to_vec();
+        props::set_field(&mut fields, "EmissionModule.m_Bursts", managed::Value::Array(kept));
     }
     Ok(fields)
 }
@@ -1121,7 +1283,7 @@ pub(crate) fn to_serialized(e: &Engine, vm: &mut Runtime, v: &Value, prop: &str)
                 .collect();
             let get = |field: &str| -> Option<Value> { named.iter().find(|(n, _)| n == field).map(|(_, v)| v.clone()) };
             let num = |v: Option<Value>| v.and_then(|v| f32_arg(&v).ok()).unwrap_or(0.0);
-            if name.ends_with("MinMaxCurve") {
+            if name.ends_with("MinMaxCurve") || name.ends_with("MinMaxCurveBlittable") {
                 let mode = get("m_Mode").and_then(|v| v.as_i32().ok()).unwrap_or(0);
                 let multiplier = num(get("m_CurveMultiplier"));
                 let (min, max) = (num(get("m_ConstantMin")), num(get("m_ConstantMax")));
@@ -1131,11 +1293,32 @@ pub(crate) fn to_serialized(e: &Engine, vm: &mut Runtime, v: &Value, prop: &str)
                     ("minScalar".into(), managed::Value::Float(f64::from(min))),
                 ];
                 for (src, dst) in [("m_CurveMax", "maxCurve"), ("m_CurveMin", "minCurve")] {
-                    if let Some(Value::Object(o)) = get(src)
-                        && let Ok(Value::NativeInt(p)) = vm.get_field(o, "m_Ptr")
+                    let pointer = match get(src) {
+                        Some(Value::Object(o)) => vm.get_field(o, "m_Ptr").ok(),
+                        pointer => pointer,
+                    };
+                    if let Some(Value::NativeInt(p)) = pointer
                         && let Ok(super::values::NativeValue::Curve(c)) = e.native_get(p)
                     {
                         out.push((dst.into(), managed::Value::Struct(curve_fields(&c))));
+                    }
+                }
+                managed::Value::Struct(Fields(out))
+            } else if name.ends_with("ParticleSystem+Burst") || name.ends_with("ParticleSystem/Burst") {
+                let mut out = vec![
+                    ("time".into(), managed::Value::Float(f64::from(num(get("m_Time"))))),
+                    ("cycleCount".into(), managed::Value::Int(get("m_RepeatCount").and_then(|v| v.as_i32().ok()).map_or(1, i64::from))),
+                    ("repeatInterval".into(), managed::Value::Float(f64::from(num(get("m_RepeatInterval"))))),
+                    ("probability".into(), managed::Value::Float(f64::from(1. - num(get("m_InvProbability"))))),
+                ];
+                if let Some(count) = get("m_Count") {
+                    if let Some(count) = to_serialized(e, vm, &count, "count")? {
+                        out.push(("countCurve".into(), count));
+                    }
+                } else {
+                    for (from, to) in [("m_MinCount", "minCount"), ("m_MaxCount", "maxCount")] {
+                        let n = get(from).and_then(|v| v.as_i32().ok()).unwrap_or(0);
+                        out.push((to.into(), managed::Value::Int(i64::from(n))));
                     }
                 }
                 managed::Value::Struct(Fields(out))

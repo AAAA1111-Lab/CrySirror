@@ -154,6 +154,19 @@ public static class Probe {
         Check(rows != null && rows.Length == 2 && rows[1].w == 8, "global rows");
         Check(Shader.GetGlobalMatrix("_ProbeMatrix").m13 == 2, "global matrix");
         Check(Shader.IsKeywordEnabled("_PROBE_KEYWORD"), "keyword");
+
+        // A disabled camera renders through the pipeline when asked.
+        GraphicsSettings.renderPipelineAsset = (RenderPipelineAsset)Pipeline();
+        var preview = new GameObject("preview").AddComponent<Camera>();
+        preview.enabled = false;
+        preview.targetTexture = new RenderTexture(8, 8, 16);
+        preview.Render();
+        Check(Rendered == 2, "Camera.Render: " + Rendered);
+#if R2022_3 || R2023_1 || R2023_2 || R6000_0 || R6000_1 || R6000_2 || R6000_3 || R6000_4 || R6000_5 || R6000_6 || R6000_7
+        var own = preview.targetTexture;
+        preview.SubmitRenderRequest(new RenderPipeline.StandardRequest { destination = new RenderTexture(16, 16, 16) });
+        Check(Rendered == 3 && preview.targetTexture == own, "render request: " + Rendered);
+#endif
         return 1;
     }
 }

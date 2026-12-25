@@ -323,6 +323,26 @@ pub(crate) fn restore_native(e: &Engine, vm: &mut Runtime, class: &str, obj: Obj
     }
 }
 
+/// A managed `AnimationCurve` or `Gradient` owning a new native slot.
+pub(crate) fn native_object(e: &Engine, vm: &mut Runtime, class: &str, f: &Fields) -> R<Value> {
+    let ty = e.managed_type(vm, class)?;
+    let obj = vm.new_object(&ty)?;
+    // No constructor ran, so the object has no native slot yet.
+    let slot = e.native_new(NativeValue::Style(Fields::default()))?;
+    let restored = vm.set_field(obj, "m_Ptr", Value::NativeInt(slot)).map_err(Into::into).and_then(|()| restore_native(e, vm, class, obj, f));
+    if let Err(err) = restored {
+        e.native_drop(slot);
+        return Err(err);
+    }
+    // From 2023 the finalizer releases only slots marked as owned.
+    for field in vm.instance_fields(&ty)? {
+        if vm.assembly(field.assembly)?.field(field.token)?.name == "m_RequiresNativeCleanup" {
+            vm.set_field(obj, "m_RequiresNativeCleanup", Value::I32(1))?;
+        }
+    }
+    Ok(Value::Object(obj))
+}
+
 pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     const AC: &str = "UnityEngine.AnimationCurve";
     on(vm, e, AC, &["Internal_Create"], 1, true, |e, vm, a| {

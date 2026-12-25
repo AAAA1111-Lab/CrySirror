@@ -409,7 +409,7 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
     });
     on(vm, e, C, &["RenderDontRestore"], 0, false, |e, vm, a| {
         let id = camera_id(e, &a[0])?;
-        render_target(e, vm, id)?;
+        crate::native::bind::srp::render_camera(e, vm, id)?;
         Ok(None)
     });
     let _ = (bool_arg, put);

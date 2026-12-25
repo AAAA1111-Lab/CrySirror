@@ -307,6 +307,20 @@ pub(super) fn is_planned(e: &Engine, owner: &str, name: &str, arity: usize, is_s
         .is_ok_and(|p| p.0.as_ref().is_some_and(|p| p.contains_key(&(owner.into(), name.into(), arity, is_static))))
 }
 
+/// Whether a shared handler will serve this InternalCall, by itself or
+/// through its generated method.
+pub(super) fn serves(e: &Engine, owner: &str, icall: &str, arity: usize, is_static: bool) -> bool {
+    is_planned(e, owner, icall, arity, is_static)
+        || e.wrappers.lock().is_ok_and(|p| p.0.as_ref().is_some_and(|p| p.values().any(|p| p.owner == owner && p.icall.1 == arity && p.icall.0 == icall)))
+}
+
+/// Record that the host serves a caller of this InternalCall instead.
+pub(super) fn cover(e: &Engine, owner: &str, icall: u32) {
+    if let Ok(mut plans) = e.wrappers.lock() {
+        plans.1.insert((owner.into(), icall));
+    }
+}
+
 fn bind(vm: &mut Runtime, e: &Shared, p: Pending) {
     if vm.has_any_binding(&p.owner, &p.icall.0, p.icall.1, true) {
         return;

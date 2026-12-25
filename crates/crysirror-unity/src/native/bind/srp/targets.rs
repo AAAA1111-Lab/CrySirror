@@ -64,9 +64,13 @@ fn of_texture(e: &Engine, id: i32) -> R<Output> {
     if let Some(output) = classify(&name) {
         return Ok(output);
     }
-    let camera = e.gfx()?.srp.camera;
+    let camera = {
+        let g = e.gfx()?;
+        g.srp.camera.or(g.srp.alone)
+    };
+    // A script's reference holds the instance id.
     if let Some(cam) = camera
-        && props::component_fields(e, cam)?.0.pptr("m_TargetTexture").is_some_and(|p| p.file_id == 0 && p.path_id == i64::from(id))
+        && props::component_fields(e, cam)?.0.pptr("m_TargetTexture").is_some_and(|p| matches!(p.file_id, 0 | props::INSTANCE_FILE) && p.path_id == i64::from(id))
     {
         return Ok(Output::Scene);
     }

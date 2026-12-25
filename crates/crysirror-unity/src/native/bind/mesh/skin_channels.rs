@@ -91,23 +91,19 @@ fn add_frame(m: &mut MeshData, name: String, weight: f32, d: Vec<BlendDelta>) ->
     Ok(())
 }
 
+fn content(parts: &[&[u8]]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::hash::DefaultHasher::new();
+    parts.hash(&mut hasher);
+    hasher.finish()
+}
+
 /// Native `BoneWeight1` rows (weight f32, bone i32; heaviest first, zero
-/// weights left out) and per-vertex counts of a mesh's skin, kept while the
-/// skin data is unchanged.
+/// weights left out) and per-vertex counts of a mesh's skin, kept while
+/// their content is unchanged: a skin may be edited in place.
 fn skin_view(e: &Engine, vm: &mut Runtime, id: i32) -> R<(usize, usize)> {
     let (_, skin) = mesh_skin(e, id)?;
     let Some(skin) = skin else { return Ok((0, 0)) };
-    let identity = Arc::as_ptr(&skin) as usize;
-    let previous = e.gfx()?.skin_views.get(&id).copied();
-    if let Some((i, w, c)) = previous {
-        if i == identity {
-            return Ok((w, c));
-        }
-        // The skin changed: the old arrays (invalid after a mesh edit, as
-        // in the player) are released.
-        vm.release_domain_storage(w)?;
-        vm.release_domain_storage(c)?;
-    }
     let mut rows = Vec::new();
     let mut counts = Vec::with_capacity(skin.weights.len());
     for (w, j) in skin.weights.iter().zip(&skin.joints) {
@@ -119,6 +115,17 @@ fn skin_view(e: &Engine, vm: &mut Runtime, id: i32) -> R<(usize, usize)> {
             rows.extend_from_slice(&i32::from(b).to_le_bytes());
         }
     }
+    let identity = content(&[&rows, &counts]);
+    let previous = e.gfx()?.skin_views.get(&id).copied();
+    if let Some((i, w, c)) = previous {
+        if i == identity {
+            return Ok((w, c));
+        }
+        // The skin changed: the old arrays (invalid after a mesh edit, as
+        // in the player) are released.
+        vm.release_domain_storage(w)?;
+        vm.release_domain_storage(c)?;
+    }
     let weights = vm.allocate_domain_storage(rows.len().max(1), 16)?;
     vm.write_native(weights, &rows)?;
     let per_vertex = vm.allocate_domain_storage(counts.len().max(1), 16)?;
@@ -127,7 +134,30 @@ fn skin_view(e: &Engine, vm: &mut Runtime, id: i32) -> R<(usize, usize)> {
     Ok((weights, per_vertex))
 }
 
+/// The bind poses as native matrices, kept while they are unchanged.
+fn bind_pose_view(e: &Engine, vm: &mut Runtime, id: i32) -> R<usize> {
+    let (_, skin) = mesh_skin(e, id)?;
+    let Some(skin) = skin else { return Ok(0) };
+    let bytes: Vec<u8> = skin.bind_poses.iter().flatten().flat_map(|v| v.to_le_bytes()).collect();
+    let identity = content(&[&bytes]);
+    let previous = e.gfx()?.bind_pose_views.get(&id).copied();
+    if let Some((i, address)) = previous {
+        if i == identity {
+            return Ok(address);
+        }
+        vm.release_domain_storage(address)?;
+    }
+    let address = vm.allocate_domain_storage(bytes.len().max(1), 16)?;
+    vm.write_native(address, &bytes)?;
+    e.gfx()?.bind_pose_views.insert(id, (identity, address));
+    Ok(address)
+}
+
 pub(super) fn install(vm: &mut Runtime, e: &Shared) {
+    on(vm, e, M, &["GetBindposesArray"], 0, false, |e, vm, a| {
+        let id = e.world()?.id(&a[0])?;
+        Ok(Some(Value::NativeInt(bind_pose_view(e, vm, id)? as isize)))
+    });
     on(vm, e, M, &["GetAllBoneWeightsArray"], 0, false, |e, vm, a| {
         let id = e.world()?.id(&a[0])?;
         Ok(Some(Value::NativeInt(skin_view(e, vm, id)?.0 as isize)))

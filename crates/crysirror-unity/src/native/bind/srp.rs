@@ -45,6 +45,8 @@ pub(crate) struct Pipeline {
     stereo: Option<i32>,
     camera: Option<i32>,
     cameras_2019: Vec<i32>,
+    /// The camera `Camera.Render` runs the pipeline for.
+    alone: Option<i32>,
     legacy2017: legacy2017::Results,
     pending_2019: Vec<context::Queued2019>,
     /// `RendererList`s of this render loop, by index.
@@ -165,6 +167,11 @@ fn configured(e: &Engine) -> R<Option<(crate::PPtr, Option<usize>)>> {
 }
 
 fn install_settings(vm: &mut Runtime, e: &Shared) {
+    on(vm, e, "UnityEngine.Camera", &["SubmitRenderRequestsInternal"], 1, false, |e, vm, a| {
+        let camera = e.world()?.id(&a[0])?;
+        render_request(e, vm, camera, &a[1])?;
+        Ok(None)
+    });
     on(vm, e, "UnityEngine.Rendering.GraphicsSettings", &["get_INTERNAL_currentRenderPipeline"], 0, true, |e, vm, _| {
         Ok(Some(match configured(e)? {
             Some((p, file)) => props::resolve_pointer(e, vm, file, Some(p))?,
@@ -207,6 +214,61 @@ pub(crate) fn run(e: &Engine, vm: &mut Runtime) -> R<()> {
 pub(super) fn render_once(e: &Engine, vm: &mut Runtime, pipe: Value) -> R<()> {
     let cameras = camera::cameras(e)?;
     invoke_pipeline(e, vm, pipe, cameras, modern(&e.unity_version))
+}
+
+/// `Camera.Render`: the current pipeline renders this camera alone into its
+/// target now. The frame's own recorded commands stay as they were.
+pub(super) fn render_camera(e: &Engine, vm: &mut Runtime, camera: i32) -> R<()> {
+    let modern = modern(&e.unity_version);
+    let pipeline = if modern || experimental(&e.unity_version) { configured(e)? } else { None };
+    let Some((ptr, file)) = pipeline else { return camera::render_target(e, vm, camera) };
+    let pipe = props::resolve_pointer(e, vm, file, Some(ptr))?;
+    if pipe.is_null() {
+        return Err(host("unresolved custom render pipeline"));
+    }
+    let (active, submitted) = {
+        let mut g = e.gfx()?;
+        if g.srp.running {
+            drop(g);
+            e.warn("Camera.Render: recursive rendering is not supported in a scriptable render pipeline");
+            return Ok(());
+        }
+        g.srp.alone = Some(camera);
+        (g.srp.active, std::mem::take(&mut g.srp.submitted))
+    };
+    let result = invoke_pipeline(e, vm, pipe, vec![camera], modern).and_then(|()| camera::render_target(e, vm, camera));
+    let mut g = e.gfx()?;
+    g.srp.alone = None;
+    g.srp.active = active;
+    g.srp.submitted = submitted;
+    result
+}
+
+/// `Camera.SubmitRenderRequest` with the requests the pipelines share: one
+/// camera into the request's texture. A camera stack is not added.
+fn render_request(e: &Engine, vm: &mut Runtime, camera: i32, request: &Value) -> R<()> {
+    let object = request.as_object()?;
+    let ty = vm.runtime_type(request)?;
+    let name = vm.type_name(&ty)?;
+    if !name.ends_with("StandardRequest") && !name.ends_with("SingleCameraRequest") {
+        return Err(host(format!("render request {name}")));
+    }
+    if vm.get_field(object, "mipLevel")?.as_i32()? != 0 || vm.get_field(object, "slice")?.as_i32()? != 0 {
+        return Err(host("render request into a mip level or slice"));
+    }
+    let destination = vm.get_field(object, "destination")?;
+    let target = e.world()?.try_id(&destination);
+    // TextureDimension.Cube
+    if let Some(target) = target
+        && props::get_num(e, target, "m_Dimension", 2.)? as i32 == 4
+    {
+        return Err(host("render request into a cubemap face"));
+    }
+    let own = props::get_object(e, vm, camera, "m_TargetTexture")?;
+    props::set_object(e, camera, "m_TargetTexture", &destination)?;
+    let result = render_camera(e, vm, camera);
+    props::set_object(e, camera, "m_TargetTexture", &own)?;
+    result
 }
 
 /// Version-specific managed call boundary: 2018 passes the camera array,
@@ -576,10 +638,12 @@ fn gather(e: &Engine, vm: &mut Runtime, planes: &[Vec4], vp: Mat4, layers: u32, 
     }
     Ok((lights, probes, objects))
 }
-/// The active camera whose world-to-camera matrix produced a cull.
+/// The rendering camera whose world-to-camera matrix produced a cull.
 fn cull_camera(e: &Engine, view: Mat4) -> R<i32> {
-    camera::cameras(e)?
+    let alone = e.gfx()?.srp.alone;
+    alone
         .into_iter()
+        .chain(camera::cameras(e)?)
         .find(|&id| camera::view(e, id).is_ok_and(|v| v.world_to_camera.abs_diff_eq(view, 1e-5)))
         .ok_or_else(|| host("no active camera for cull"))
 }
