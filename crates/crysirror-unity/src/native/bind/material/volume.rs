@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Runtime-created volume textures. Coordinates increase first in x, then
 //! y, then slice z. Apply makes CPU edits visible as one immutable revision.
+use super::pages;
 use super::{asset_fields, color_array, is_readable, new_asset, require_readable};
 use crate::managed::{Fields, Value as Field};
 use crate::native::{
@@ -121,6 +122,69 @@ impl Volume {
             .map_err(|_| host("Texture3D read allocation"))?;
         v.resize(n, self.convert([0; 4]));
         Ok(Arc::new(v))
+    }
+    /// Levels in memory order: a volume's whole mips, or for arrays and
+    /// cubemaps each slice with its own chain.
+    fn raw_order(&self) -> Vec<(i32, Option<i32>)> {
+        let mips = 0..self.edits.len() as i32;
+        if self.array {
+            (0..self.dims[2] as i32).flat_map(|z| mips.clone().map(move |m| (m, Some(z)))).collect()
+        } else {
+            mips.map(|m| (m, None)).collect()
+        }
+    }
+    fn texel_size(&self) -> usize {
+        match self.format {
+            1 | 63 => 1,
+            3 => 3,
+            _ => 4,
+        }
+    }
+    /// The byte offset of a level of `element`, or of a volume's slice.
+    pub(super) fn raw_offset(&self, element: i32, mip: i32, depth: i32) -> R<usize> {
+        let (_, extent) = self.level(mip)?;
+        let layers = if self.array { 1 } else { extent[2] as i32 };
+        if element < 0 || element >= if self.array { self.dims[2] as i32 } else { 1 } || depth < 0 || depth >= layers {
+            return Err(host("pixel data of an element or slice out of range"));
+        }
+        let mut texels = depth as usize * extent[0] * extent[1];
+        for (m, slice) in self.raw_order() {
+            if m == mip && slice.is_none_or(|z| z == element) {
+                break;
+            }
+            let (_, extent) = self.level(m)?;
+            texels += extent[0] * extent[1] * if self.array { 1 } else { extent[2] };
+        }
+        Ok(texels * self.texel_size())
+    }
+    /// The CPU copy in the texture's own format.
+    pub(super) fn raw(&self) -> R<Vec<u8>> {
+        let mut out = Vec::new();
+        for (mip, slice) in self.raw_order() {
+            let texels = match slice {
+                Some(z) => self.read_slice(mip, z)?,
+                None => (*self.read(mip)?).clone(),
+            };
+            out.extend(super::textures::encode_texels(texels.as_flattened(), self.format)?);
+        }
+        Ok(out)
+    }
+    /// Replace every level by bytes laid out as in `raw`.
+    pub(super) fn set_raw(&mut self, bytes: &[u8]) -> R<()> {
+        let size = self.texel_size();
+        let mut levels = vec![Vec::new(); self.edits.len()];
+        let mut at = 0;
+        for (mip, slice) in self.raw_order() {
+            let (i, extent) = self.level(mip)?;
+            let count = extent[0] * extent[1] * if slice.is_some() { 1 } else { extent[2] };
+            let part = bytes.get(at..at + count * size).ok_or_else(|| host("mapped texture data size changed"))?;
+            levels[i].extend(decode_texels(part, self.format, count)?);
+            at += count * size;
+        }
+        for (mip, level) in levels.into_iter().enumerate() {
+            self.write(mip as i32, level)?;
+        }
+        Ok(())
     }
     fn apply(&mut self, mips: bool, release: bool) -> R<()> {
         self.level(0)?;
@@ -309,6 +373,7 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
         on(vm, e, OWNER, &[set], 2, false, move |e, vm, a| {
             let id = e.world()?.id(&a[0])?;
             require_readable(e, id)?;
+            pages::sync(e, vm, id)?;
             let mip = a[2].as_i32()?;
             let colors = pixel_array(e, vm, &a[1], packed)?;
             e.gfx()?
@@ -316,11 +381,13 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
                 .get_mut(&id)
                 .ok_or_else(|| host("unavailable serialized Texture3D pixels"))?
                 .write(mip, colors)?;
+            pages::refresh(e, vm, id)?;
             Ok(None)
         });
         on(vm, e, OWNER, &[get], 1, false, move |e, vm, a| {
             let id = e.world()?.id(&a[0])?;
             require_readable(e, id)?;
+            pages::sync(e, vm, id)?;
             let data = e
                 .gfx()?
                 .volumes
@@ -337,9 +404,10 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
         &["Apply", "ApplyImpl"],
         2,
         false,
-        |e, _, a| {
+        |e, vm, a| {
             let id = e.world()?.id(&a[0])?;
             require_readable(e, id)?;
+            pages::sync(e, vm, id)?;
             let release = bool_arg(&a[2])?;
             e.gfx()?
                 .volumes
@@ -409,20 +477,24 @@ pub(super) fn install_array(vm: &mut Runtime, e: &Shared) {
         on(vm, e, ARRAY, &[set], 3, false, move |e, vm, a| {
             let id = e.world()?.id(&a[0])?;
             require_readable(e, id)?;
+            pages::sync(e, vm, id)?;
             let colors = pixel_array(e, vm, &a[1], packed)?;
             e.gfx()?.volumes.get_mut(&id).ok_or_else(|| host("unavailable serialized Texture2DArray pixels"))?.write_slice(a[3].as_i32()?, a[2].as_i32()?, colors)?;
+            pages::refresh(e, vm, id)?;
             Ok(None)
         });
         on(vm, e, ARRAY, &[get], 2, false, move |e, vm, a| {
             let id = e.world()?.id(&a[0])?;
             require_readable(e, id)?;
+            pages::sync(e, vm, id)?;
             let data = e.gfx()?.volumes.get(&id).ok_or_else(|| host("unavailable serialized Texture2DArray pixels"))?.read_slice(a[2].as_i32()?, a[1].as_i32()?)?;
             color_array(e, vm, &data, packed).map(Some)
         });
     }
-    on(vm, e, ARRAY, &["Apply", "ApplyImpl"], 2, false, |e, _, a| {
+    on(vm, e, ARRAY, &["Apply", "ApplyImpl"], 2, false, |e, vm, a| {
         let id = e.world()?.id(&a[0])?;
         require_readable(e, id)?;
+        pages::sync(e, vm, id)?;
         let release = bool_arg(&a[2])?;
         e.gfx()?.volumes.get_mut(&id).ok_or_else(|| host("unavailable serialized Texture2DArray pixels"))?.apply(bool_arg(&a[1])?, release)?;
         if release {
@@ -537,9 +609,10 @@ pub(super) fn install_cube(vm: &mut Runtime, e: &Shared) {
             let id = e.world()?.id(&a[0])?;
             Ok(boolean(is_readable(e, id)?))
         });
-        on(vm, e, owner, &["Apply", "ApplyImpl"], 2, false, |e, _, a| {
+        on(vm, e, owner, &["Apply", "ApplyImpl"], 2, false, |e, vm, a| {
             let id = e.world()?.id(&a[0])?;
             require_readable(e, id)?;
+            pages::sync(e, vm, id)?;
             let release = bool_arg(&a[2])?;
             if let Some(v) = e.gfx()?.volumes.get_mut(&id) {
                 v.apply(bool_arg(&a[1])?, release)?;
@@ -569,34 +642,37 @@ pub(super) fn install_cube(vm: &mut Runtime, e: &Shared) {
         }
         Ok(element * 6 + f)
     };
-    let volume = |e: &Engine, this: &Value| -> R<i32> {
+    let volume = |e: &Engine, vm: &mut Runtime, this: &Value| -> R<i32> {
         let id = e.world()?.id(this)?;
         require_readable(e, id)?;
+        pages::sync(e, vm, id)?;
         if !e.gfx()?.volumes.contains_key(&id) {
             return Err(host("cubemap has no CPU pixel copy (only script-created cubemaps are readable here)"));
         }
         Ok(id)
     };
     on(vm, e, CUBE, &["SetPixels"], 3, false, move |e, vm, a| {
-        let id = volume(e, &a[0])?;
+        let id = volume(e, vm, &a[0])?;
         let colors = pixel_array(e, vm, &a[1], false)?;
         e.gfx()?.volumes.get_mut(&id).ok_or_else(|| host("cubemap"))?.write_slice(a[3].as_i32()?, slice(&a[2], 0)?, colors)?;
+        pages::refresh(e, vm, id)?;
         Ok(None)
     });
     on(vm, e, CUBE, &["GetPixels"], 2, false, move |e, vm, a| {
-        let id = volume(e, &a[0])?;
+        let id = volume(e, vm, &a[0])?;
         let data = e.gfx()?.volumes.get(&id).ok_or_else(|| host("cubemap"))?.read_slice(a[2].as_i32()?, slice(&a[1], 0)?)?;
         color_array(e, vm, &data, false).map(Some)
     });
     for (get, set, packed) in [("GetPixels", "SetPixels", false), ("GetPixels32", "SetPixels32", true)] {
         on(vm, e, CUBE_ARRAY, &[set], 4, false, move |e, vm, a| {
-            let id = volume(e, &a[0])?;
+            let id = volume(e, vm, &a[0])?;
             let colors = pixel_array(e, vm, &a[1], packed)?;
             e.gfx()?.volumes.get_mut(&id).ok_or_else(|| host("cubemap array"))?.write_slice(a[4].as_i32()?, slice(&a[2], a[3].as_i32()?)?, colors)?;
+            pages::refresh(e, vm, id)?;
             Ok(None)
         });
         on(vm, e, CUBE_ARRAY, &[get], 3, false, move |e, vm, a| {
-            let id = volume(e, &a[0])?;
+            let id = volume(e, vm, &a[0])?;
             let data = e.gfx()?.volumes.get(&id).ok_or_else(|| host("cubemap array"))?.read_slice(a[3].as_i32()?, slice(&a[1], a[2].as_i32()?)?)?;
             color_array(e, vm, &data, packed).map(Some)
         });
@@ -610,21 +686,21 @@ pub(super) fn install_cube(vm: &mut Runtime, e: &Shared) {
         Ok((face as usize, (y * n + x) as usize))
     };
     on(vm, e, CUBE, &["GetPixelImpl_Injected"], 4, false, move |e, vm, a| {
-        let id = volume(e, &a[0])?;
+        let id = volume(e, vm, &a[0])?;
         let (face, at) = texel(e, id, slice(&a[1], 0)?, a[2].as_i32()?, a[3].as_i32()?)?;
         let p = e.gfx()?.volumes.get(&id).ok_or_else(|| host("cubemap"))?.read_slice(0, face as i32)?[at];
         e.layouts.put_color(vm, &a[4], p.map(|c| f32::from(c) / 255.0))?;
         Ok(None)
     });
     on(vm, e, CUBE, &["INTERNAL_CALL_GetPixel"], 5, true, move |e, vm, a| {
-        let id = volume(e, &a[0])?;
+        let id = volume(e, vm, &a[0])?;
         let (face, at) = texel(e, id, slice(&a[1], 0)?, a[2].as_i32()?, a[3].as_i32()?)?;
         let p = e.gfx()?.volumes.get(&id).ok_or_else(|| host("cubemap"))?.read_slice(0, face as i32)?[at];
         e.layouts.put_color(vm, &a[4], p.map(|c| f32::from(c) / 255.0))?;
         Ok(None)
     });
     let set_texel = move |e: &Engine, vm: &mut Runtime, this: &Value, face: &Value, x: &Value, y: &Value, color: &Value| -> R<Option<Value>> {
-        let id = volume(e, this)?;
+        let id = volume(e, vm, this)?;
         let (face, at) = texel(e, id, slice(face, 0)?, x.as_i32()?, y.as_i32()?)?;
         let c = e.layouts.color(vm, color)?.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8);
         let mut g = e.gfx()?;
@@ -632,6 +708,8 @@ pub(super) fn install_cube(vm: &mut Runtime, e: &Shared) {
         let mut face_pixels = v.read_slice(0, face as i32)?;
         face_pixels[at] = c;
         v.write_slice(0, face as i32, face_pixels)?;
+        drop(g);
+        pages::refresh(e, vm, id)?;
         Ok(None)
     };
     on(vm, e, CUBE, &["SetPixelImpl_Injected"], 4, false, move |e, vm, a| set_texel(e, vm, &a[0], &a[1], &a[2], &a[3], &a[4]));
@@ -642,6 +720,7 @@ pub(super) fn install_cube(vm: &mut Runtime, e: &Shared) {
     let set_data_from = |e: &Engine, vm: &mut Runtime, this: &Value, data: &Value, count: Option<i32>, mip: i32, slice_index: i32, element_size: i32, start: i32| -> R<Option<Value>> {
         let id = e.world()?.id(this)?;
         require_readable(e, id)?;
+        pages::sync(e, vm, id)?;
         let bytes = match count {
             None => element_range(vm, data, start, element_size)?,
             Some(count) => {
@@ -663,6 +742,8 @@ pub(super) fn install_cube(vm: &mut Runtime, e: &Shared) {
             let texels = decode_texels(&bytes, format, extent[0] * extent[1])?;
             v.write_slice(mip, slice_index, texels)?;
         }
+        drop(g);
+        pages::refresh(e, vm, id)?;
         Ok(boolean(true))
     };
     let set_data = move |e: &Engine, vm: &mut Runtime, this: &Value, data: &Value, mip: i32, slice_index: i32, element_size: i32, start: i32| set_data_from(e, vm, this, data, None, mip, slice_index, element_size, start);
@@ -693,6 +774,7 @@ pub(super) fn install_cube(vm: &mut Runtime, e: &Shared) {
     on(vm, e, OWNER, &["GetPixelImpl_Injected"], 5, false, move |e, vm, a| {
         let id = e.world()?.id(&a[0])?;
         require_readable(e, id)?;
+        pages::sync(e, vm, id)?;
         let at = voxel(e, id, a[2].as_i32()?, a[3].as_i32()?, a[4].as_i32()?)?;
         let p = e.gfx()?.volumes.get(&id).ok_or_else(|| host("Texture3D"))?.read(a[1].as_i32()?.max(0))?[at];
         e.layouts.put_color(vm, &a[5], p.map(|c| f32::from(c) / 255.0))?;
@@ -701,6 +783,7 @@ pub(super) fn install_cube(vm: &mut Runtime, e: &Shared) {
     on(vm, e, OWNER, &["SetPixelImpl_Injected"], 5, false, move |e, vm, a| {
         let id = e.world()?.id(&a[0])?;
         require_readable(e, id)?;
+        pages::sync(e, vm, id)?;
         let at = voxel(e, id, a[2].as_i32()?, a[3].as_i32()?, a[4].as_i32()?)?;
         let c = e.layouts.color(vm, &a[5])?.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8);
         let mip = a[1].as_i32()?.max(0);
@@ -709,11 +792,14 @@ pub(super) fn install_cube(vm: &mut Runtime, e: &Shared) {
         let mut level = (*v.read(mip)?).clone();
         level[at] = c;
         v.write(mip, level)?;
+        drop(g);
+        pages::refresh(e, vm, id)?;
         Ok(None)
     });
     on(vm, e, OWNER, &["GetPixelBilinearImpl_Injected"], 5, false, |e, vm, a| {
         let id = e.world()?.id(&a[0])?;
         require_readable(e, id)?;
+        pages::sync(e, vm, id)?;
         let uvw = [crate::native::math::f32_arg(&a[2])?, crate::native::math::f32_arg(&a[3])?, crate::native::math::f32_arg(&a[4])?];
         let g = e.gfx()?;
         let v = g.volumes.get(&id).ok_or_else(|| host("Texture3D"))?;

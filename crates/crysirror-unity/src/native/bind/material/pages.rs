@@ -185,6 +185,25 @@ pub(super) fn mapped(e: &Engine, vm: &mut Runtime, id: i32) -> R<Option<Vec<u8>>
     let view = e.gfx()?.pages.mapped.get(&id).copied();
     view.map(|(p, len)| vm.read_native(p, len)).transpose()
 }
+/// Take what the guest wrote through a volume's mapped memory.
+pub(super) fn sync(e: &Engine, vm: &mut Runtime, id: i32) -> R<()> {
+    if let Some(bytes) = mapped(e, vm, id)?
+        && let Some(v) = e.gfx()?.volumes.get_mut(&id)
+    {
+        v.set_raw(&bytes)?;
+    }
+    Ok(())
+}
+/// Show other writes to a volume through its mapped memory.
+pub(super) fn refresh(e: &Engine, vm: &mut Runtime, id: i32) -> R<()> {
+    let (address, bytes) = {
+        let g = e.gfx()?;
+        let Some(&(address, _)) = g.pages.mapped.get(&id) else { return Ok(()) };
+        let Some(v) = g.volumes.get(&id) else { return Ok(()) };
+        (address, v.raw()?)
+    };
+    vm.write_native(address, &bytes)
+}
 pub(super) fn flush(e: &Engine, vm: &mut Runtime, id: i32) -> R<()> {
     if let Some(bytes) = mapped(e, vm, id)? {
         if !mips::stage_raw(e, id, bytes)? {
@@ -201,7 +220,11 @@ fn map(e: &Engine, vm: &mut Runtime, id: i32) -> R<usize> {
     if let Some((address, _)) = view {
         return Ok(address);
     }
-    let bytes = textures::raw_data(e, id)?;
+    let volume = e.gfx()?.volumes.get(&id).map(|v| v.raw()).transpose()?;
+    let bytes = match volume {
+        Some(bytes) => bytes,
+        None => textures::raw_data(e, id)?,
+    };
     let address = vm.allocate_domain_storage(bytes.len().max(1), 16)?;
     if let Err(err) = vm.write_native(address, &bytes) {
         vm.release_domain_storage(address)?;
@@ -231,9 +254,31 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
         let id = e.world()?.id(&a[0])?;
         Ok(Some(Value::NativeInt(map(e, vm, id)? as isize)))
     });
+    // Volumes, arrays and cubemaps map their whole CPU copy.
+    for (owner, name, arity) in [
+        ("UnityEngine.Texture3D", "GetImageDataPointer", 0usize), ("UnityEngine.Texture3D", "GetImageData", 0),
+        ("UnityEngine.Texture2DArray", "GetImageDataPointer", 0), ("UnityEngine.Texture2DArray", "GetImageData", 0),
+        ("UnityEngine.CubemapArray", "GetImageDataPointer", 0), ("UnityEngine.CubemapArray", "GetImageData", 0),
+        ("UnityEngine.Cubemap", "GetWritableImageData", 1),
+    ] {
+        on(vm, e, owner, &[name], arity, false, |e, vm, a| {
+            let id = e.world()?.id(&a[0])?;
+            if !e.gfx()?.volumes.contains_key(&id) {
+                return Err(host("pixel data of a texture without a CPU pixel copy"));
+            }
+            Ok(Some(Value::NativeInt(map(e, vm, id)? as isize)))
+        });
+    }
     // 6000.4: (element, mip level, depth slice) of any texture.
     on(vm, e, "UnityEngine.Texture", &["GetWritableImageDataImpl"], 3, false, |e, vm, a| {
         let id = e.world()?.id(&a[0])?;
+        let offset = match e.gfx()?.volumes.get(&id) {
+            Some(v) => Some(v.raw_offset(a[1].as_i32()?, a[2].as_i32()?, a[3].as_i32()?)?),
+            None => None,
+        };
+        if let Some(offset) = offset {
+            return Ok(Some(Value::NativeInt((map(e, vm, id)? + offset) as isize)));
+        }
         if a[1].as_i32()? != 0 || a[3].as_i32()? != 0 || e.world()?.obj(id)?.class != 28 {
             return Err(host("writable image data of a texture that is not a Texture2D"));
         }

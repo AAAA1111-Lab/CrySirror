@@ -330,21 +330,24 @@ fn textures(vm: &mut Runtime, e: &Shared) {
         let Some(wide) = wide_result(vm, TEXTURE, name, 2) else { continue };
         on(vm, e, TEXTURE, &[name], 2, false, move |e, _, a| {
             let id = e.world()?.id(&a[0])?;
-            let (mip, element) = (index(&a[1])?, index(&a[2])?);
+            index(&a[2])?;
+            let mip = index(&a[1])?;
             let format = format_utility::texture_format_of(e, id)?;
             let (width, height) = material::texture_size(e, id)?;
             let f = material::asset_fields(e, id)?.0;
-            let depth = f.int("m_Depth").filter(|_| f.int("m_TextureDimension") == Some(3)).unwrap_or(1);
+            let volume = f.int("m_TextureDimension") == Some(3) || e.world()?.obj(id)?.class == material::volume::CLASS;
+            let depth = f.int("m_Depth").filter(|_| volume).unwrap_or(1);
             let level = |mip: u32| format_utility::mip_size(format, (width as u32 >> mip).max(1), (height as u32 >> mip).max(1), (depth as u32 >> mip).max(1));
             let mips = f.int("m_MipCount").unwrap_or(1).clamp(1, 32) as u32;
-            if mip >= mips {
+            // The offset at the mip count is the length of a whole chain,
+            // which the callers multiply by their element.
+            if mip > mips || (mip == mips && name == "GetPixelDataSize") {
                 return Err(host(format!("mip level {mip} out of range")));
             }
             let size = if name == "GetPixelDataSize" {
                 level(mip)?
             } else {
-                let chain = (0..mips).try_fold(0u64, |n, m| level(m).map(|s| n + s))?;
-                (0..mip).try_fold(chain * u64::from(element), |n, m| level(m).map(|s| n + s))?
+                (0..mip).try_fold(0u64, |n, m| level(m).map(|s| n + s))?
             };
             Ok(Some(if wide { Value::I64(size as i64) } else { Value::I32(i32::try_from(size).map_err(|_| host("texture data exceeds Int32"))?) }))
         });
