@@ -1660,56 +1660,24 @@ impl QlieVm {
                 m.assign(&a[1], first)?;
             }
             "fmt" => {
+                // 6D85FD / 6B044E: `\fmt` formats `(format, value)` pairs via
+                // Delphi `SysUtils.Format` (WideFormatBuf), swallowing per-pair
+                // conversion errors and clearing all result slots before writing
+                // `ResultStr[0]`.
                 let mut output = String::new();
-                let mut i = 0;
-                while i < a.len() {
-                    let format = m.eval(&a[i])?.text();
-                    i += 1;
-                    let chars = format.chars().collect::<Vec<_>>();
-                    let mut at = 0;
-                    while at < chars.len() {
-                        if chars[at] == '%' && at + 1 < chars.len() {
-                            if chars[at + 1] == '%' {
-                                output.push('%');
-                                at += 2;
-                                continue;
-                            }
-                            let start = at;
-                            at += 1;
-                            while at < chars.len() && !chars[at].is_ascii_alphabetic() {
-                                at += 1;
-                            }
-                            ensure!(at < chars.len() && i < a.len(), "QLIE format arguments");
-                            let spec = chars[start..=at].iter().collect::<String>();
-                            let value = m.eval(&a[i])?;
-                            i += 1;
-                            use crysirror_text::printf32::{
-                                Printf32Argument, format_printf32_bytes,
-                            };
-                            let text = value.text();
-                            let argument = if chars[at] == 's' {
-                                ensure!(
-                                    spec == "%s",
-                                    "QLIE Unicode string field formatting profile is not installed"
-                                );
-                                Printf32Argument::Bytes(text.as_bytes())
-                            } else {
-                                Printf32Argument::Word(value.integer()? as u32)
-                            };
-                            let formatted = format_printf32_bytes(
-                                spec.as_bytes(),
-                                &[argument],
-                                1024 * 1024 - output.len(),
-                            )?;
-                            output += &String::from_utf8(formatted.bytes)
-                                .context("QLIE formatted Unicode output")?;
-                            at += 1;
-                        } else {
-                            output.push(chars[at]);
-                            at += 1
-                        }
+                for pair in a.chunks_exact(2) {
+                    if pair[0].trim().is_empty() {
+                        continue;
+                    }
+                    let format = m.eval(&pair[0])?.text();
+                    let value = m.eval(&pair[1])?;
+                    if let Some(piece) =
+                        format_native_fmt_pair(&format, &value, FMT_OUTPUT_LIMIT - output.len())?
+                    {
+                        output.push_str(&piece);
                     }
                 }
+                m.clear_results();
                 m.result_text(0, output);
             }
             "rep" | "div" => {
@@ -1942,6 +1910,223 @@ impl VmFactory for Factory {
         )?))
     }
 }
+const FMT_OUTPUT_LIMIT: usize = 1024 * 1024;
+
+/// Formats one `(format, value)` pair following native `\fmt` (`6D85FD`) and
+/// Delphi `SysUtils.WideFormatBuf` (`417170`): `%[index:][-][width][.prec]type`
+/// with UTF-16 code-unit string widths/precisions, uppercase hex (`x`/`X`),
+/// and integer zero-padding precision clamped at `<= 16`.
+///
+/// Returns `Ok(None)` when a conversion raises `EConvertError` in native
+/// Delphi (missing argument index or unsupported conversion letter), which
+/// native `\fmt` catches and skips. Returns `Err` only on budget overflow.
+fn format_native_fmt_pair(format: &str, value: &Value, max_bytes: usize) -> Result<Option<String>> {
+    fn parse_uint(
+        chars: &[char],
+        at: &mut usize,
+        next_arg: &mut usize,
+        value: &Value,
+        negative_as_unlimited: bool,
+    ) -> Result<usize> {
+        if chars.get(*at) == Some(&'*') {
+            *at += 1;
+            if *next_arg < 1 {
+                *next_arg += 1;
+                let n = value.integer()?;
+                if n < 0 {
+                    return Ok(if negative_as_unlimited { usize::MAX } else { 0 });
+                }
+                return Ok(n as usize);
+            }
+            return Ok(0);
+        }
+        let mut n = 0usize;
+        while let Some(&ch) = chars.get(*at) {
+            if !ch.is_ascii_digit() {
+                break;
+            }
+            n = n
+                .checked_mul(10)
+                .and_then(|v| v.checked_add((ch as u8 - b'0') as usize))
+                .context("QLIE format field overflow")?;
+            *at += 1;
+        }
+        Ok(n)
+    }
+
+    let chars = format.chars().collect::<Vec<_>>();
+    let mut out = String::new();
+    let mut at = 0usize;
+    let mut next_arg = 0usize;
+
+    while at < chars.len() {
+        let ch = chars[at];
+        if ch != '%' {
+            ensure!(
+                out.len()
+                    .checked_add(ch.len_utf8())
+                    .is_some_and(|n| n <= max_bytes),
+                "QLIE formatted output exceeds budget"
+            );
+            out.push(ch);
+            at += 1;
+            continue;
+        }
+        at += 1;
+        if at >= chars.len() {
+            break;
+        }
+        if chars[at] == '%' {
+            ensure!(
+                out.len().checked_add(1).is_some_and(|n| n <= max_bytes),
+                "QLIE formatted output exceeds budget"
+            );
+            out.push('%');
+            at += 1;
+            continue;
+        }
+
+        let mut left;
+        let width;
+        loop {
+            if at >= chars.len() {
+                return Ok(Some(out));
+            }
+            left = if chars[at] == '-' {
+                at += 1;
+                if at >= chars.len() {
+                    return Ok(Some(out));
+                }
+                true
+            } else {
+                false
+            };
+            let number = parse_uint(&chars, &mut at, &mut next_arg, value, false)?;
+            if at >= chars.len() {
+                return Ok(Some(out));
+            }
+            if chars[at] == ':' {
+                next_arg = number;
+                at += 1;
+                continue;
+            }
+            width = number;
+            break;
+        }
+
+        let precision = if chars[at] == '.' {
+            at += 1;
+            if at >= chars.len() {
+                return Ok(Some(out));
+            }
+            let prec = parse_uint(&chars, &mut at, &mut next_arg, value, true)?;
+            if at >= chars.len() {
+                return Ok(Some(out));
+            }
+            if prec == usize::MAX {
+                None
+            } else {
+                Some(prec)
+            }
+        } else {
+            None
+        };
+
+        let conversion = chars[at].to_ascii_uppercase();
+        at += 1;
+
+        if next_arg >= 1 {
+            return Ok(None);
+        }
+        next_arg += 1;
+
+        match conversion {
+            'S' => {
+                let text = value.text();
+                let (slice, utf16_len) = match precision {
+                    Some(limit) => {
+                        let mut units = 0usize;
+                        let mut byte_end = 0usize;
+                        for c in text.chars() {
+                            let len16 = c.len_utf16();
+                            if units.saturating_add(len16) > limit {
+                                break;
+                            }
+                            units += len16;
+                            byte_end += c.len_utf8();
+                        }
+                        (&text[..byte_end], units)
+                    }
+                    None => (text.as_str(), text.encode_utf16().count()),
+                };
+                let pad = width.saturating_sub(utf16_len);
+                ensure!(
+                    out.len()
+                        .checked_add(slice.len())
+                        .and_then(|n| n.checked_add(pad))
+                        .is_some_and(|n| n <= max_bytes),
+                    "QLIE formatted output exceeds budget"
+                );
+                if !left {
+                    for _ in 0..pad {
+                        out.push(' ');
+                    }
+                }
+                out.push_str(slice);
+                if left {
+                    for _ in 0..pad {
+                        out.push(' ');
+                    }
+                }
+            }
+            'D' | 'U' | 'X' => {
+                let n = value.integer()?;
+                let min_digits = precision.filter(|&p| p <= 16).unwrap_or(0);
+                let (negative, digits) = match conversion {
+                    'D' => (n < 0, n.unsigned_abs().to_string()),
+                    'U' => (false, (n as u32).to_string()),
+                    'X' => (false, format!("{:X}", n as u32)),
+                    _ => unreachable!(),
+                };
+                let zeroes = min_digits.saturating_sub(digits.len());
+                let body_len = usize::from(negative) + zeroes + digits.len();
+                let pad = width.saturating_sub(body_len);
+                ensure!(
+                    out.len()
+                        .checked_add(body_len)
+                        .and_then(|n| n.checked_add(pad))
+                        .is_some_and(|n| n <= max_bytes),
+                    "QLIE formatted output exceeds budget"
+                );
+                if !left {
+                    for _ in 0..pad {
+                        out.push(' ');
+                    }
+                }
+                if negative {
+                    out.push('-');
+                }
+                for _ in 0..zeroes {
+                    out.push('0');
+                }
+                out.push_str(&digits);
+                if left {
+                    for _ in 0..pad {
+                        out.push(' ');
+                    }
+                }
+            }
+            _ => return Ok(None),
+        }
+    }
+
+    Ok(Some(out))
+}
+
+fn unwrap_brace_literal(raw: &str) -> Option<&str> {
+    raw.trim().strip_prefix('{')?.strip_suffix('}')
+}
+
 /// Whether the single per-millisecond dispatch slot may run this pass.
 ///
 /// The per-frame event is due again on every millisecond it has not just run
@@ -1950,10 +2135,6 @@ impl VmFactory for Factory {
 /// A pending click therefore opens the slot even when the frame event already
 /// ran within this millisecond (6A1xxx: the native dispatcher services the
 /// button before the frame callback).
-fn unwrap_brace_literal(raw: &str) -> Option<&str> {
-    raw.trim().strip_prefix('{')?.strip_suffix('}')
-}
-
 fn dispatch_slot_open(button_due: bool, frame_event_ran_this_ms: bool) -> bool {
     button_due || !frame_event_ran_this_ms
 }
@@ -2587,5 +2768,118 @@ mod dispatch_slot_tests {
             vm.objects["tm"].properties.get("timer/label"),
             Some(&vec![Value::Text("@@timer-01@".into())])
         );
+    }
+
+    #[test]
+    fn fmt_supports_unicode_string_fields_delphi_numbers_and_pair_semantics() {
+        use super::{format_native_fmt_pair, FMT_OUTPUT_LIMIT};
+        use crate::expression::Value;
+        use crysirror_core::{
+            path::VfsPath,
+            service::{FileSystem, HostServices},
+            state::{ClientId, Command},
+            Result as CoreResult,
+        };
+        use std::{collections::BTreeMap, sync::Arc};
+
+        struct NoopHost;
+        impl FileSystem for NoopHost {
+            fn read(&mut self, _: ClientId, _: &VfsPath) -> CoreResult<Vec<u8>> {
+                unreachable!()
+            }
+            fn write_atomic(&mut self, _: ClientId, _: &VfsPath, _: &[u8]) -> CoreResult<()> {
+                unreachable!()
+            }
+        }
+        impl HostServices for NoopHost {
+            fn now_ms(&self) -> u64 {
+                0
+            }
+            fn submit(&mut self, _: ClientId, _: &[Command]) -> CoreResult<()> {
+                Ok(())
+            }
+            fn submit_engine(&mut self, _: ClientId, _: u32, _: &[u8]) -> CoreResult<()> {
+                Ok(())
+            }
+        }
+
+        let src = concat!(
+            "\u{feff}@@top\n",
+            "\t\\fmt,\"%d/\",2,\"%d\",5\n",
+            "\t\\fmt,\"%5s\",ResultStr[0]\n",
+            "\t\\fmt,\"%-5s\",\"あい\"\n",
+            "\t\\fmt,\"%5.2s\",\"あいうえ\"\n",
+            "\t\\fmt,\"%.0s\",\"abc\"\n",
+            "\t\\fmt,\"[c,$FF%.6x]\",6699\n",
+            "\t\\fmt,\"%3d%%\",5\n",
+            "\t\\fmt,\"%.2d\",-5,\"|%.0d\",0,\"|%u\",-1\n",
+            "\t\\fmt,\"plain.b\",\"unused\"\n",
+            "\t\\fmt,\"lone_arg\"\n",
+            "\t\\fmt,\"%0:s-%0:S\",\"ab\"\n",
+            "\t\\fmt,\"%d/%d\",1,\"ok=%d\",7\n",
+        );
+        let program = Arc::new(crate::program::Program::parse("startup.s", src.as_bytes()).unwrap());
+        let mut machine = super::Machine::new(
+            BTreeMap::from([("startup.s".into(), program.clone())]),
+            "startup.s",
+        )
+        .unwrap();
+        let mut vm = test_vm();
+        let mut host = NoopHost;
+
+        let run_fmt = |vm: &mut super::QlieVm,
+                       host: &mut NoopHost,
+                       machine: &mut super::Machine,
+                       idx: usize|
+         -> String {
+            assert!(vm.native(host, machine, &program.code[idx]).unwrap());
+            machine.value("ResultStr[0]").unwrap().text()
+        };
+
+        // Prior ResultInt[0] must be cleared by `\fmt` after args are evaluated.
+        machine.result(0, Value::Int(99));
+        assert_eq!(run_fmt(&mut vm, &mut host, &mut machine, 0), "2/5");
+        assert_eq!(machine.value("ResultInt[0]").unwrap(), Value::Int(0));
+
+        // Reads previous ResultStr[0] ("2/5") before clearing results.
+        assert_eq!(run_fmt(&mut vm, &mut host, &mut machine, 1), "  2/5");
+        assert_eq!(run_fmt(&mut vm, &mut host, &mut machine, 2), "あい   ");
+        assert_eq!(run_fmt(&mut vm, &mut host, &mut machine, 3), "   あい");
+        assert_eq!(run_fmt(&mut vm, &mut host, &mut machine, 4), "");
+        assert_eq!(run_fmt(&mut vm, &mut host, &mut machine, 5), "[c,$FF001A2B]");
+        assert_eq!(run_fmt(&mut vm, &mut host, &mut machine, 6), "  5%");
+        assert_eq!(
+            run_fmt(&mut vm, &mut host, &mut machine, 7),
+            "-05|0|4294967295"
+        );
+        assert_eq!(run_fmt(&mut vm, &mut host, &mut machine, 8), "plain.b");
+        assert_eq!(run_fmt(&mut vm, &mut host, &mut machine, 9), "");
+        assert_eq!(run_fmt(&mut vm, &mut host, &mut machine, 10), "ab-ab");
+        // First pair ("%d/%d", 1) fails conversion (missing 2nd arg) and is skipped; second pair succeeds.
+        assert_eq!(run_fmt(&mut vm, &mut host, &mut machine, 11), "ok=7");
+
+        // Direct unit checks for edge cases: negative zero-padding, i32::MIN,
+        // UTF-16 surrogate pair boundary, and budget enforcement.
+        assert_eq!(
+            format_native_fmt_pair("%.2d", &Value::Int(-5), FMT_OUTPUT_LIMIT).unwrap(),
+            Some("-05".into())
+        );
+        assert_eq!(
+            format_native_fmt_pair("%.0d", &Value::Int(0), FMT_OUTPUT_LIMIT).unwrap(),
+            Some("0".into())
+        );
+        assert_eq!(
+            format_native_fmt_pair("%d", &Value::Int(i32::MIN), FMT_OUTPUT_LIMIT).unwrap(),
+            Some("-2147483648".into())
+        );
+        assert_eq!(
+            format_native_fmt_pair("%-5.2s", &Value::Text("😀a".into()), FMT_OUTPUT_LIMIT).unwrap(),
+            Some("😀   ".into())
+        );
+        assert_eq!(
+            format_native_fmt_pair("%5.1s", &Value::Text("😀a".into()), FMT_OUTPUT_LIMIT).unwrap(),
+            Some("     ".into())
+        );
+        assert!(format_native_fmt_pair("%2000000s", &Value::Text("a".into()), FMT_OUTPUT_LIMIT).is_err());
     }
 }
