@@ -165,11 +165,18 @@ impl Adopted {
         let gpu = Arc::new(gpu);
         let shared = Arc::new(crysirror_wgpu::Gpu { adapter: gpu.adapter.clone(), device: gpu.device.clone(), queue: gpu.queue.clone() });
         crate::log("adopted: renderer: create");
-        let renderer = Renderer::new(shared, wgpu::TextureFormat::Rgba8UnormSrgb);
+        let mut renderer = Renderer::new(shared.clone(), wgpu::TextureFormat::Rgba8UnormSrgb);
+        if let Err(e) = renderer.prepare_native_transitions(|src| gpu.prepare_canvas(src, src)) {
+            crate::log(&format!("extended composite transitions unavailable: {e}"));
+        }
         core.rt().host.mesh_frame_history = Some(renderer.mesh_frame_history_provider());
-        // No program device yet: script GLSL Canvas programs need validation of
-        // naga's GLSL frontend and Stencil8 targets on deko3d and GXM, so
-        // adapters keep their CPU reference devices here.
+        if core.rt().project.clients.iter().any(|c| c.adapter == "krkr") {
+            let native = gpu.clone();
+            match crysirror_wgpu::program_device::ProgramDevices::precompiled(shared, move |vs, fs| native.prepare_canvas(vs, fs)) {
+                Ok(provider) => core.rt().host.program_device = Some(provider),
+                Err(e) => crate::log(&format!("Canvas using CPU built-ins: {e:#}")),
+            }
+        }
         core.rt().set_canvas_image_presenter(true);
         crate::log("adopted: settle");
         player::settle_vm_preparations(core.rt())?;

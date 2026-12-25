@@ -148,7 +148,7 @@ fn constructor(rt: &mut Rt, g: ObjectHandle, name: &str, f: impl Fn(&mut Rt, Opt
     rt.add_object_class_info(c, name);
     rt.set_object_member(g, name, Variant::Object(c));
 }
-fn budget(len: usize, what: &str) -> Result<()> {
+pub(super) fn budget(len: usize, what: &str) -> Result<()> {
     if len >= MAX_OBJECTS { Err(err(format!("{what} object budget"))) } else { Ok(()) }
 }
 
@@ -272,7 +272,7 @@ fn img(rt: &mut Rt, t: Option<ObjectHandle>, what: &str) -> Result<(ObjectHandle
     let i = rt.host().draws.images.get(&h.0).ok_or_else(|| err("Image is not constructed"))?.clone();
     Ok((h, i))
 }
-fn new_image(rt: &mut Rt, h: ObjectHandle, value: Option<super::Img>, flavor: Flavor) {
+pub(super) fn new_image(rt: &mut Rt, h: ObjectHandle, value: Option<super::Img>, flavor: Flavor) {
     rt.host_mut().draws.images.insert(h.0, value);
     rt.add_object_class_info(h, "Image");
     install_image(rt, h, flavor);

@@ -118,7 +118,12 @@ pub fn layout(lib: &dyn FontLibrary, mut request: ShapeRequest, style: Style) ->
         let mut clusters = Vec::<(usize, f32)>::new();
         if style.wrap != Wrap::None && !raw.is_empty() {
             request.text = raw.into();
-            for glyph in lib.shape(&request)? {
+            let mut glyphs=lib.shape(&request)?;
+            // Wrap in logical order, then shape each line in visual order.
+            if request.direction==crysirror_core::service::ShapeDirection::RightToLeft {
+                glyphs.reverse();
+            }
+            for glyph in glyphs {
                 let pos = glyph.cluster as usize;
                 ensure!(
                     pos < raw.len() && raw.is_char_boundary(pos),

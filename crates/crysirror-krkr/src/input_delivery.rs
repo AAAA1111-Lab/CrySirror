@@ -136,24 +136,18 @@ impl KrkrVm {
     ) -> Result<Option<Option<crysirror_core::input_buffer::InputReceipt>>> {
         if self.input_delivery.is_none() {
             let rt = self.rt.as_mut().context("KiriKiri runtime absent")?;
-            rt.host_mut().input = frame;
-            rt.host_mut().input.buttons_down |= frame.buttons_pressed;
-            let window = rt
-                .host()
-                .modal_windows
-                .last()
-                .map(|m| ObjectHandle(m.window))
-                .or_else(|| {
-                    rt.host()
-                        .windows
-                        .iter()
-                        .find(|(_, w)| w.visible && w.output)
-                        .map(|(id, _)| ObjectHandle(*id))
-                });
+            let screen_point=[frame.pointer_x,frame.pointer_y];
+            let moved=screen_point!=self.last_pointer;
+            let mut frame=frame;
+            let window=if rt.host().event_disabled {None} else {
+                crate::window_stack::route(rt,&mut frame,self.last_down,moved)?
+            };
+            rt.host_mut().input=frame;
+            rt.host_mut().input.buttons_down|=frame.buttons_pressed;
             if rt.host().event_disabled || window.is_none() {
                 self.ctrl_repeat_at = None;
                 self.last_down = frame.buttons_down;
-                self.last_pointer = [frame.pointer_x, frame.pointer_y];
+                self.last_pointer = screen_point;
                 return Ok(Some(receipt));
             }
             let window = window.unwrap();
@@ -163,7 +157,7 @@ impl KrkrVm {
                 | (i64::from(bits & buttons::MOUSE_LEFT != 0) << 3)
                 | (i64::from(bits & buttons::MOUSE_RIGHT != 0) << 4);
             let mask = buttons::MOUSE_LEFT | buttons::MOUSE_RIGHT;
-            let moved = [frame.pointer_x, frame.pointer_y] != self.last_pointer;
+
             let active = moved
                 || ((frame.buttons_down ^ self.last_down) | frame.buttons_pressed) & mask != 0;
             let recheck = rt.host().now.saturating_sub(rt.host().mouse.last_recheck) > 1000;
@@ -178,7 +172,7 @@ impl KrkrVm {
             if moved {
                 actions.push_back(Action::Hook { msg: 0x200, w: mk, l: point, count: 2 });
                 rt.set_object_member(window, "__temporary_cursor_hide", Variant::Integer(0));
-                self.last_pointer = [frame.pointer_x, frame.pointer_y];
+                self.last_pointer = screen_point;
                 actions.push_back(Action::Call(
                     window,
                     "onMouseMove",
@@ -558,8 +552,10 @@ impl KrkrVm {
             delivery.hit_candidates = None;
             return Ok(Some(Some(hit)));
         }
+        let window=delivery.window.0;
         let candidates = delivery.hit_candidates.get_or_insert_with(|| {
-            self.rt.as_ref().unwrap().host().hits(x, y).into()
+            let host=self.rt.as_ref().unwrap().host();
+            host.hits(x,y).into_iter().filter(|(id,_,_)|host.layers.get(id).is_some_and(|l|l.window==window)).collect()
         });
         while let Some(&(id, lx, ly)) = candidates.front() {
             let rt = self.rt.as_mut().unwrap();

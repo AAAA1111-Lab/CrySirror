@@ -189,9 +189,11 @@ mod tests {
             assert_eq!(roundtrip.resource_types()?, vec![key.clone()]);
             assert_eq!(roundtrip.raw_resources(&key, &|| Ok(()))?, vec![row]);
             rows[0].1.bytes.resize(400, 0);
-            assert!(image.with_resources(&rows).is_err());
+            assert!(image.with_resources(&rows).unwrap_err().is::<ResourceDirectoryFull>());
             b[dirs+32..dirs+36].copy_from_slice(&912u32.to_le_bytes());
             assert!(PeData::parse(&b)?.with_resources(&[]).is_err());
+            let signed = PeData::parse(&b)?.with_resources(&rows).unwrap_err();
+            assert!(!signed.is::<ResourceDirectoryFull>());
         }
         Ok(())
     }
@@ -301,3 +303,15 @@ mod raw_resources;
 pub use raw_resources::PeRawResource;
 
 mod resource_directory;
+
+/// A validated edit would exceed the existing PE resource directory span.
+/// Callers can distinguish this from invalid input and policy failures.
+#[derive(Debug)]
+pub struct ResourceDirectoryFull;
+
+impl std::fmt::Display for ResourceDirectoryFull {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("insufficient space in resource directory")
+    }
+}
+impl std::error::Error for ResourceDirectoryFull {}

@@ -43,11 +43,18 @@ pub(crate) fn confirm(rt: &mut Rt, _: Option<ObjectHandle>, args: Vec<Variant>) 
     open(rt, "System.confirm", dialog)
 }
 
-pub(crate) fn open(rt: &mut Rt, method: &str, mut dialog: DialogSpec) -> Result<Variant> {
+pub(crate) fn open(rt: &mut Rt, method: &str, dialog: DialogSpec) -> Result<Variant> {
     let host = rt.host_mut();
     if !host.can_suspend {
         return Err(unsupported(method, "a resumable TJS boundary"));
     }
+    show(rt, method, dialog)?;
+    rt.request_suspend();
+    Ok(Variant::Integer(0))
+}
+
+pub(crate) fn show(rt: &mut Rt, method: &str, mut dialog: DialogSpec) -> Result<()> {
+    let host = rt.host_mut();
     if host.dialog_pending.is_some() {
         return Err(TjsError::runtime(format!(
             "{method}: a message box is already open"
@@ -60,8 +67,7 @@ pub(crate) fn open(rt: &mut Rt, method: &str, mut dialog: DialogSpec) -> Result<
     host.ui_op(json!({"op": "open_dialog", "dialog": dialog}));
     host.dialog_serial = dialog.id;
     host.dialog_pending = Some(dialog.id);
-    rt.request_suspend();
-    Ok(Variant::Integer(0))
+    Ok(())
 }
 
 pub(crate) fn poll(
@@ -83,6 +89,9 @@ pub(crate) fn poll(
         return Ok(false);
     };
     rt.host_mut().dialog_pending = None;
+    if let Some(picker) = rt.host_mut().directory_picker.take() {
+        return picker.advance(rt, event.value as u32).map_err(|e| anyhow::anyhow!("{e}"));
+    }
     let now = rt.host().now;
     let result = rt.host_mut().record.dialog_result(id, event.value as i64, now);
     rt.set_resume_value(Variant::Integer(result));

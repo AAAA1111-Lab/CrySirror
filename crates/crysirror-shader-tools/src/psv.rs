@@ -885,6 +885,26 @@ pub fn export(
     }
     Ok(result)
 }
+// Canvas uses std140. Scalar/vector array elements have already been
+// widened to four lanes by glsl_program::source. Matrices occupy a series
+// of 16-byte columns, including the padding after each mat3 column.
+fn canvas_shape(module: &naga::Module, ty: naga::Handle<naga::Type>) -> Result<(u32, u32, bool)> {
+    use naga::{ArraySize, ScalarKind, TypeInner};
+    let (ty, count) = match &module.types[ty].inner {
+        TypeInner::Array { base, size: ArraySize::Constant(n), .. } => (*base, n.get()),
+        _ => (ty, 1),
+    };
+    let (lanes, columns, scalar) = match &module.types[ty].inner {
+        TypeInner::Scalar(s) => (1, 1, s),
+        TypeInner::Vector { size, scalar } => (*size as u32, 1, scalar),
+        TypeInner::Matrix { columns, rows, scalar } => (*rows as u32, *columns as u32, scalar),
+        _ => anyhow::bail!("unsupported Canvas uniform layout"),
+    };
+    let vectors = count.checked_mul(columns).context("Canvas uniform extent")?;
+    ensure!(scalar.width == 4 && (1..=4096).contains(&vectors), "Canvas uniform extent");
+    Ok((lanes, vectors, scalar.kind == ScalarKind::Float))
+}
+
 fn export_one(
     out: &Path,
     module_name: &str,
@@ -1018,13 +1038,21 @@ fn export_one(
         naga::valid::Capabilities::all(),
     )
     .validate(&module)?;
-    let uniforms:Vec<_>=module.global_variables.iter().filter(|(_,g)|g.space==naga::AddressSpace::Uniform).map(|(_,g)|{
-  let members=match &module.types[g.ty].inner {
-   naga::TypeInner::Struct{members,..}=>members.iter().map(|m|json!({"name":m.name,"byte_offset":m.offset,"type":format!("{:?}",module.types[m.ty].inner)})).collect::<Vec<_>>(),
-   _=>Vec::new(),
-  };
-  json!({"name":g.name,"group":g.binding.as_ref().map(|b|b.group),"binding":g.binding.as_ref().map(|b|b.binding),"members":members})
- }).collect();
+    let mut uniforms = Vec::new();
+    for (_, g) in module.global_variables.iter().filter(|(_,g)| g.space == naga::AddressSpace::Uniform) {
+        let mut fields = Vec::new();
+        if let naga::TypeInner::Struct { members, .. } = &module.types[g.ty].inner {
+            for m in members {
+                let mut field = json!({"name":m.name, "byte_offset":m.offset, "type":format!("{:?}",module.types[m.ty].inner)});
+                if module_name.starts_with("canvas_") {
+                    let (lanes, vectors, floating) = canvas_shape(&module, m.ty)?;
+                    field["shape"] = json!({"lanes":lanes,"vectors":vectors,"float":floating});
+                }
+                fields.push(field);
+            }
+        }
+        uniforms.push(json!({"name":g.name,"group":g.binding.as_ref().map(|b|b.group),"binding":g.binding.as_ref().map(|b|b.binding),"members":fields}));
+    }
     let options = hlsl::Options {
         restrict_indexing: false,
         force_loop_bounding: false,
@@ -1259,4 +1287,18 @@ pub fn import(args: Vec<String>) -> Result<()> {
         cg_files.len()
     );
     Ok(())
+}
+
+#[test]
+fn canvas_uniform_columns_and_array_slots_are_retained() {
+    let module = naga::front::wgsl::parse_str(
+        "struct Params { model: mat4x4<f32>, normal: mat3x3<f32>, weights: array<vec4<f32>, 129> }
+         @group(0) @binding(0) var<uniform> params: Params;",
+    ).unwrap();
+    let (_, g) = module.global_variables.iter().next().unwrap();
+    let naga::TypeInner::Struct { members, .. } = &module.types[g.ty].inner else {
+        panic!("uniform block")
+    };
+    let shapes: Vec<_> = members.iter().map(|m| canvas_shape(&module, m.ty).unwrap()).collect();
+    assert_eq!(shapes, [(4, 4, true), (3, 3, true), (4, 129, true)]);
 }

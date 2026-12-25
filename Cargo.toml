@@ -9,6 +9,7 @@ members = [
     "crates/crysirror-codec-emote",
 
     "crates/crysirror-io",
+    "crates/crysirror-sqlite-vfs",
     "crates/crysirror-tasks",
     "crates/crysirror-vfx",
     "crates/crysirror-dxbc",

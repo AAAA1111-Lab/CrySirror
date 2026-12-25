@@ -70,10 +70,8 @@
 //!   `src/core/environ/win32/TVPWindow.cpp:636-761`. krkr2 trunk keeps this
 //!   geometry in `Win32/WindowImpl.cpp` instead, which is why the two trees'
 //!   line numbers differ);
-//! * `Window.ncHitTest`'s argument count check and the reference's own
-//!   null-handle answer: nothing in this engine writes `Window.HWND`, so
-//!   `SendMessage` reaches no window and answers 0, never an `HT*` code
-//!   (`main.cpp:332-339`);
+//! * Window.ncHitTest and modeless movement use logical client rectangles.
+//!   Mouse callbacks match wtnbgo/windowEx 518a5897 main.cpp:759-842.
 //! * `MenuItem.rightJustify` / `bmpItem` / `bmpChecked` / `bmpUnchecked`
 //!   including the `no layer object.` error for a non-`Layer` value
 //!   (`main.cpp:1116-1170`).
@@ -85,7 +83,7 @@
 //! gap once through the host log:
 //!
 //! * **desktop window operations** — `minimize`/`maximize`/`showRestore`/
-//!   `focusMenuByKey`/`bringTo`/`sendToBack`/`resetWindowIcon`/
+//!   `focusMenuByKey`/`resetWindowIcon`/
 //!   `setWindowIcon`/`resetExSystemMenu`/`setOverlayBitmap` and the
 //!   `maximizeBox`/`minimizeBox`/`maximized`/`minimized` state: the reference
 //!   `PostMessage`s `SC_*` commands and reads `GetWindowLong`/
@@ -99,11 +97,6 @@
 //!   `getMonitorInfo` / `getCursorPos` / `setCursorPos` (`main.cpp:1826-1918`);
 //! * **host metrics** — `System.getSystemMetrics` for every metric the engine
 //!   does not publish, and `System.getDoubleClickTime`;
-//! * **a window message channel** — the `on*` extended events
-//!   (`WINDOW_EX_EVENTS` below), `non-client events and
-//!   `Pad.registerExEvent`'s `onClose`;
-//! * **Win32 menu backing** — the menu-bar update the
-//!   `MenuItem` icon properties perform after storing their value;
 //! * **a `Pad` class** (krkr2 `src/core/utils/PadIntf.cpp`) and a
 //!   `Debug.console` object (console.dll): `NCB_ATTACH_CLASS_WITH_HOOK`
 //!   attaches to the existing class only, which is what
@@ -921,7 +914,7 @@ fn set_state_value(
     }
 }
 
-fn state_flag(runtime: &Runtime<KrkrHost>, this_obj: Option<ObjectHandle>, name: &str) -> bool {
+pub(crate) fn state_flag(runtime: &Runtime<KrkrHost>, this_obj: Option<ObjectHandle>, name: &str) -> bool {
     state_value(runtime, this_obj, name).is_truthy()
 }
 
@@ -938,11 +931,107 @@ pub(crate) fn dispatch_message(
     wparam: i64,
     lparam: i64,
 ) -> anyhow::Result<bool> {
-    if !rt.object_valid(window) {
+    if message_result(rt, window, message, wparam, lparam)? != 0 || !rt.object_valid(window) {
+        return Ok(true);
+    }
+    if !rt.host().loaded_plugins.contains("windowex.dll") {
         return Ok(false);
     }
-    let Some(h) = state_value(rt, Some(window), "messageHooks").object_handle() else {
+    let (x, y) = (lparam & 65535, (lparam >> 16) & 65535);
+    let (name, values) = match message {
+        0x20 if state_flag(rt, Some(window), "enableNCMouseEvent") => {
+            ("onNonCapMouseEvent", vec![x, y])
+        }
+        0xa0 => ("onNcMouseMove", vec![x, y, wparam, 0]),
+        0xa1 | 0xa4 | 0xa7 => ("onNcMouseDown", vec![x, y, (message - 0xa1) / 3, wparam]),
+        0xa2 | 0xa5 | 0xa8 => ("onNcMouseUp", vec![x, y, (message - 0xa2) / 3, wparam]),
+        0x2a2 => ("onNcMouseLeave", vec![]),
+        0x231 => ("onMoveSizeBegin", vec![]),
+        0x232 => ("onMoveSizeEnd", vec![]),
+        3 => ("onMove", vec![x, y]),
+        _ => return Ok(false),
+    };
+    let Some(event) = WINDOW_EX_EVENTS.iter().find(|e| e.name == name) else {
         return Ok(false);
+    };
+    if event.deferred && !state_flag(rt, Some(window), name)
+        || !member_in_class_chain(rt, window, name)
+    {
+        return Ok(false);
+    }
+    debug_assert_eq!(event.params as usize, values.len());
+    let old = std::mem::replace(&mut rt.host_mut().can_suspend, false);
+    let answer = rt.call_object_method_during_suspend(
+        window,
+        name,
+        values.into_iter().map(Variant::Integer).collect(),
+    );
+    rt.host_mut().can_suspend = old;
+    let answer = answer?;
+    Ok(!rt.object_valid(window) || message == 0x20 && answer.is_truthy())
+}
+
+pub(crate) fn hit_code(rt: &Runtime<KrkrHost>, h: ObjectHandle, x: i64, y: i64) -> i64 {
+    let hit = rt.host().windows.get(&h.0).map_or(0, |w| w.hit_code(x, y));
+    if matches!(hit, 10..=17) && state_flag(rt, Some(h), "disableResize") {
+        18
+    } else {
+        hit
+    }
+}
+
+pub(crate) fn adjust_rect(
+    rt: &mut Runtime<KrkrHost>,
+    h: ObjectHandle,
+    hit: i64,
+) -> anyhow::Result<()> {
+    let name = if hit == 2 { "onMoving" } else { "onResizing" };
+    if !rt.object_valid(h) || !state_flag(rt, Some(h), name) || !member_in_class_chain(rt, h, name)
+    {
+        return Ok(());
+    }
+    let Some(w) = rt.host().windows.get(&h.0) else {
+        return Ok(());
+    };
+    let ([x, y], [w, hgt]) = (w.origin, w.inner);
+    let rect = rect_object(rt, x, y, w, hgt);
+    if hit != 2 {
+        let edge = match hit {
+            10 => 1,
+            11 => 2,
+            12 => 3,
+            13 => 4,
+            14 => 5,
+            15 => 6,
+            16 => 7,
+            17 => 8,
+            _ => 0,
+        };
+        rt.set_object_member(rect, "type", Variant::Integer(edge));
+    }
+    let old = std::mem::replace(&mut rt.host_mut().can_suspend, false);
+    let answer = rt.call_object_method_during_suspend(h, name, vec![Variant::Object(rect)]);
+    rt.host_mut().can_suspend = old;
+    if answer?.is_truthy() && rt.object_valid(rect) {
+        let number = |key: &str| rt.object_member(rect, key).to_integer();
+        let pos = [number("x")?, number("y")?];
+        let size = [number("w")?.clamp(1, 16384), number("h")?.clamp(1, 16384)];
+        rt.host_mut().place(h.0, pos, size);
+    }
+    Ok(())
+}
+pub(crate) fn message_result(
+    rt: &mut Runtime<KrkrHost>,
+    window: ObjectHandle,
+    message: i64,
+    wparam: i64,
+    lparam: i64,
+) -> anyhow::Result<i64> {
+    if !rt.object_valid(window) {
+        return Ok(0);
+    }
+    let Some(h) = state_value(rt, Some(window), "messageHooks").object_handle() else {
+        return Ok(0);
     };
     let word = rt
         .array_elements(h)
@@ -951,7 +1040,7 @@ pub(crate) fn dispatch_message(
         .unwrap_or(0);
     const CALLBACK: &str = "onWindowsMessageHook";
     if word & (1 << (message & 31)) == 0 || !member_in_class_chain(rt, window, CALLBACK) {
-        return Ok(false);
+        return Ok(0);
     }
     let args = [message, wparam, lparam, 0].map(|n| Variant::Integer(n as i32 as i64));
     let old = rt.host().can_suspend;
@@ -960,7 +1049,6 @@ pub(crate) fn dispatch_message(
     rt.host_mut().can_suspend = old;
     answer
         .and_then(|v| v.to_integer())
-        .map(|n| n != 0 || !rt.object_valid(window))
         .map_err(|e| anyhow::anyhow!("{CALLBACK}: {e}"))
 }
 
@@ -1135,15 +1223,7 @@ fn window_register_ex_event(
         for event in WINDOW_EX_EVENTS.iter().filter(|event| event.deferred) {
             let present = member_in_class_chain(runtime, this, event.name);
             set_state_flag(runtime, Some(this), event.name, present);
-            if present {
-                log_once(runtime, event.name, || {
-                    format!(
-                        "windowEx.dll: {} handler present ({} argument(s)); no window message \
-                         channel delivers it yet",
-                        event.name, event.params
-                    )
-                });
-            }
+
         }
     }
     Ok(Variant::Void)
@@ -1323,15 +1403,14 @@ fn window_nc_hit_test(
     if args.len() < 2 {
         return Err(TjsError::bad_param_count());
     }
-    let _x = args[0].to_integer()? & 0xFFFF;
-    let _y = args[1].to_integer()? & 0xFFFF;
-    // `*r = (tjs_int)::SendMessage(GetHWND(obj), WM_NCHITTEST, 0, …)`
-    // (`main.cpp:337`) reads the handle off the object's `HWND` property
-    // (`:47-51`). Nothing in this engine ever writes `Window.HWND`, so the
-    // reference's own null-handle path is the one that applies: the message
-    // goes nowhere and `SendMessage` answers 0 — never an `HT*` code, which a
-    // window-less object cannot produce.
-    Ok(Variant::Integer(0))
+    let x=args[0].to_integer()?;
+    let y=args[1].to_integer()?;
+    let Some(h)=window_instance(_runtime,_this_obj) else {return Ok(Variant::Integer(0));};
+    let code=message_result(_runtime,h,0x84,0,(x&65535)|((y&65535)<<16))
+        .map_err(|e|TjsError::runtime(e.to_string()))?;
+    Ok(Variant::Integer(if code!=0 {code} else {
+        hit_code(_runtime,h,x,y)
+    }))
 }
 
 fn window_set_message_hook(
@@ -1365,10 +1444,7 @@ fn window_bring_to(
     _this_obj: Option<ObjectHandle>,
     _args: Vec<Variant>,
 ) -> Result<Variant> {
-    // `SetWindowPos` z-ordering (`main.cpp:364-397`). The argument is only
-    // parsed inside the `hwnd != NULL` branch, so there is nothing to validate
-    // for a window without a handle.
-    log_gap_once(runtime, "Window.bringTo", CAP_WINDOW_OPS);
+    if let Some(h)=window_instance(runtime,_this_obj) {runtime.host_mut().arrange(h.0,true);}
     Ok(Variant::Void)
 }
 
@@ -1377,8 +1453,7 @@ fn window_send_to_back(
     _this_obj: Option<ObjectHandle>,
     _args: Vec<Variant>,
 ) -> Result<Variant> {
-    // `HWND_BOTTOM` (`main.cpp:398-405`).
-    log_gap_once(runtime, "Window.sendToBack", CAP_WINDOW_OPS);
+    if let Some(h)=window_instance(runtime,_this_obj) {runtime.host_mut().arrange(h.0,false);}
     Ok(Variant::Void)
 }
 
@@ -1556,16 +1631,10 @@ fn menu_item_property_set(
                 // up empty and reads 0.
                 _ => Variant::Void,
             };
+            if let Some(h)=this_object(runtime,this_obj) {crate::menus::set_bitmap(runtime,h,name,&stored)?;}
             set_state_value(runtime, this_obj, name, stored);
         }
     }
-    let member = match name {
-        "rightJustify" => "MenuItem.rightJustify",
-        "bmpChecked" => "MenuItem.bmpChecked",
-        "bmpUnchecked" => "MenuItem.bmpUnchecked",
-        _ => "MenuItem.bmpItem",
-    };
-    log_gap_once(runtime, member, CAP_MENUS);
     Ok(())
 }
 

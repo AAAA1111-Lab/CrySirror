@@ -17,6 +17,8 @@ mod classes;
 mod gdiplus;
 pub(crate) use agg::install as install_agg;
 mod paint;
+mod record;
+pub(crate) use record::poll_metafile;
 pub(crate) use gdiplus::install as install_gdiplus;
 use crate::natives::{Rt, object_arg, properties, this_of, unsupported};
 use crysirror_core::vector_scene::{VectorBrush, VectorNode};
@@ -90,6 +92,8 @@ pub(crate) struct State {
     apps: BTreeMap<usize, Vec<Info>>,
     paths: BTreeMap<usize, Path>,
     layers: BTreeMap<usize, Layer>,
+    pub(crate) records: BTreeMap<usize, crysirror_image::vector_record::Recording>,
+    metafile: Option<record::Pending>,
     matrices: BTreeMap<usize, (Affine2, i64)>,
     images: BTreeMap<usize, Option<Img>>,
     fonts: BTreeMap<usize, Font>,
@@ -105,6 +109,7 @@ impl State {
         self.apps.remove(&id);
         self.paths.remove(&id);
         self.layers.remove(&id);
+        self.records.remove(&id);
         self.matrices.remove(&id);
         self.images.remove(&id);
         self.fonts.remove(&id);
@@ -252,6 +257,7 @@ fn data(rt: &mut Rt, h: ObjectHandle) -> Result<&mut Layer> {
     rt.host().layer(h)?;
     let live = rt.host().layers.keys().copied().collect::<std::collections::BTreeSet<_>>();
     let state = &mut rt.host_mut().draws;
+    state.records.retain(|k, _| live.contains(k));
     state.layers.retain(|k, _| live.contains(k));
     Ok(state.layers.entry(h.0).or_default())
 }
@@ -259,11 +265,19 @@ fn data(rt: &mut Rt, h: ObjectHandle) -> Result<&mut Layer> {
 /// Resolve a storage image to an engine asset input; waits for decoded
 /// metadata like Layer.loadImages (the native call is retried).
 pub(crate) fn load_image(rt: &mut Rt, name: &str) -> Result<Img> {
+    if name.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("emf"))
+        || rt.host().storage()?.save_exists(name)
+    {
+        return record::metafile(rt, name);
+    }
     let path = rt
         .host()
         .storage()?
-        .resolve_with(name, &[".tlg", ".png", ".jpg", ".jpeg", ".bmp", ".webp"])
+        .resolve_with(name, &[".tlg", ".png", ".jpg", ".jpeg", ".bmp", ".webp", ".emf"])
         .ok_or_else(|| TjsError::runtime(format!("cannot open:{name}")))?;
+    if path.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("emf")) {
+        return record::metafile(rt, &path);
+    }
     if let Some((_, error)) = rt.host_mut().image_metadata_failure.take_if(|(failed, _)| failed == &path) {
         return Err(TjsError::runtime(format!("cannot open:{name}: {error}")));
     }
@@ -414,6 +428,7 @@ fn submit(rt: &mut Rt, h: ObjectHandle, nodes: Vec<VectorNode>, bitmap: Option<S
     if nodes.is_empty() {
         return Ok(());
     }
+    let staged = record::stage(rt, h, &nodes, bitmap.as_ref())?;
     match bitmap {
         None => {
             let effect = serde_json::to_value(ImageEffect::VectorScene { nodes }).map_err(err)?;
@@ -426,6 +441,7 @@ fn submit(rt: &mut Rt, h: ObjectHandle, nodes: Vec<VectorNode>, bitmap: Option<S
             crate::image_api::begin_pair(rt, h, src, ImageEffect::VectorScenePair { nodes }, what)?;
         }
     }
+    if let Some(record) = staged { rt.host_mut().draws.records.insert(h.0, record); }
     Ok(())
 }
 /// Keep consecutive brushes sharing a texture in one scene. A solid brush
@@ -436,9 +452,11 @@ fn submit_appearance(rt: &mut Rt, h: ObjectHandle, infos: &[Info], nodes: Vec<Ve
     let mut passes = Vec::new();
     let mut group = Vec::new();
     let mut texture: Option<&Img> = None;
+    let mut sizes = Vec::new();
     for (info, node) in infos.iter().zip(nodes) {
         if let Some(next) = info.texture() {
             if let Some(prev) = texture.filter(|prev| prev.path != next.path) {
+                sizes.push(prev.size);
                 passes.push((prev.input.clone(), ImageEffect::VectorScenePair { nodes: std::mem::take(&mut group) }));
             }
             texture = Some(next);
@@ -447,7 +465,19 @@ fn submit_appearance(rt: &mut Rt, h: ObjectHandle, infos: &[Info], nodes: Vec<Ve
     }
     if let Some(last) = texture {
         passes.push((last.input.clone(), ImageEffect::VectorScenePair { nodes: group }));
-        crate::image_api::begin_with_inputs(rt, h, passes, what)
+        sizes.push(last.size);
+        let mut staged = rt.host().draws.records.get(&h.0).cloned();
+        if let Some(rec) = &mut staged {
+            let view = data(rt, h)?.view;
+            for ((input, effect), size) in passes.iter().zip(sizes) {
+                if let ImageEffect::VectorScenePair { nodes } = effect {
+                    rec.append(nodes.clone(), Some((input.clone(), size)), view).map_err(err)?;
+                }
+            }
+        }
+        crate::image_api::begin_with_inputs(rt, h, passes, what)?;
+        if let Some(record) = staged { rt.host_mut().draws.records.insert(h.0, record); }
+        Ok(())
     } else {
         submit(rt, h, group, None, what)
     }
@@ -941,11 +971,6 @@ fn install_layer(rt: &mut Rt, layer: ObjectHandle, flavor: Flavor) {
         for name in ["saveImage","getColorRegionRects"] {
             rt.register_object_native(layer,name,move |rt:&mut Rt,t,a:Vec<Variant>|crate::image_api::draw_capture(rt,t,a,name));
         }
-        for name in ["redrawRecord", "saveRecord", "loadRecord", "getRecordImage"] {
-            rt.register_object_native(layer, name, move |_rt: &mut Rt, _t, _a: Vec<Variant>| {
-                Err(unsupported(&format!("Layer.{name}"),"GDI+ EMF+ metafile recording"))
-            });
-        }
     } else {
         rt.register_object_native(layer, "drawStringArea", |rt: &mut Rt, t, a: Vec<Variant>| {
             argc(&a, 10)?;
@@ -964,10 +989,8 @@ fn install_layer(rt: &mut Rt, layer: ObjectHandle, flavor: Flavor) {
             let run = shape_area(rt, &font, &text, wrap, size[0])?;
             draw_vector_text(rt, h, &infos, run, at, Some((size, align)))
         });
-        rt.register_object_native(layer, "getRecordImage", |_rt: &mut Rt, _t, _a: Vec<Variant>| {
-            Err(unsupported("Layer.getRecordImage", "recorded vector command images"))
-        });
     }
+    record::install(rt, layer, flavor);
     rt.register_object_native(layer, "clear", |rt: &mut Rt, t, a: Vec<Variant>| {
         argc(&a, 1)?;
         let h = this_of(rt, t, "Layer.clear")?;
@@ -979,7 +1002,13 @@ fn install_layer(rt: &mut Rt, layer: ObjectHandle, flavor: Flavor) {
         }
         let c = color(a[0].to_integer()?);
         rt.host_mut().canvas_op(serde_json::json!({"op":"clear","id":l.slot,"color":c}));
-        rt.host_mut().layer_mut(h)?.blank = c[3] == 0;
+        if let Some(rec) = rt.host_mut().draws.records.get_mut(&h.0) { rec.clear(c); }
+        let target = rt.host_mut().layer_mut(h)?;
+        target.blank = c[3] == 0;
+        target.image_source = Some(crysirror_core::image_processing::ImageInput::Solid {
+            size: [l.image_width as u32, l.image_height as u32], color: c
+        });
+        target.full_alpha = Some(c[3]);
         Ok(Variant::Void)
     });
     for name in [
@@ -1010,7 +1039,12 @@ fn install_layer(rt: &mut Rt, layer: ObjectHandle, flavor: Flavor) {
             let d = data(rt, h)?;
             let dest = if name.contains("View") { &mut d.view } else { &mut d.transform };
             // Matrix::Rotate/Scale/Translate(..., MatrixOrderAppend).
+            let previous = *dest;
             *dest = if name.starts_with("set") || name.starts_with("reset") { m } else { vector::append_affine(*dest, m).map_err(err)? };
+            if name.contains("View") && let Err(error) = record::redraw(rt, h) {
+                data(rt, h)?.view = previous;
+                return Err(error);
+            }
             Ok(Variant::Void)
         });
     }
@@ -1064,13 +1098,16 @@ fn install_layer(rt: &mut Rt, layer: ObjectHandle, flavor: Flavor) {
             ),
             (
                 "record",
-                |_, _| Ok(Variant::Integer(0)),
-                |_, _, v| {
-                    if v.is_truthy() {
-                        Err(unsupported("Layer.record", "recorded vector command images"))
-                    } else {
-                        Ok(())
-                    }
+                |rt, t| {
+                    let h = this_of(rt, t, "Layer.record")?;
+                    Ok(Variant::Integer(rt.host().draws.records.contains_key(&h.0) as i64))
+                },
+                |rt, t, v| {
+                    let h = this_of(rt, t, "Layer.record")?;
+                    data(rt, h)?;
+                    let records = &mut rt.host_mut().draws.records;
+                    if v.is_truthy() { records.entry(h.0).or_default(); } else { records.remove(&h.0); }
+                    Ok(())
                 },
             ),
         ],

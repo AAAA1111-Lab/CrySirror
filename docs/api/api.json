@@ -8534,6 +8534,24 @@
       "fields": [
         {
           "default": null,
+          "doc": "Replace alpha by RGB inequality. An omitted key uses the first row.",
+          "name": "color_key",
+          "rust_type": "rgb: Option<[u8; 3]>"
+        },
+        {
+          "default": null,
+          "doc": "Select a transparent source index before palette information is lost.",
+          "name": "palette_key",
+          "rust_type": "index: u8"
+        },
+        {
+          "default": null,
+          "doc": "Composite straight alpha on a constant opaque color in byte space.",
+          "name": "alpha_matte",
+          "rust_type": "rgb: [u8; 3]"
+        },
+        {
+          "default": null,
           "doc": "Remove alpha-marked border and resize nine retained image cells.",
           "name": "nine_patch",
           "rust_type": "width: u32, height: u32"
@@ -9197,6 +9215,18 @@
           "doc": "Separable Gaussian on premultiplied floating RGBA, clamped image edges.",
           "name": "gaussian_blur",
           "rust_type": "sigma: f32"
+        },
+        {
+          "default": null,
+          "doc": "Strength of the difference from a smoothed copy. Alpha is preserved.",
+          "name": "unsharp_mask",
+          "rust_type": "radius: f32, amount: f32"
+        },
+        {
+          "default": null,
+          "doc": "Exclusive right and bottom edges in source pixel coordinates.",
+          "name": "red_eye_correction",
+          "rust_type": "areas: Vec<[i32; 4]>"
         },
         {
           "default": null,
@@ -28120,7 +28150,7 @@
           "default": null,
           "doc": "Copy `rect` of `source` through an affine map of source-surface coordinates (`[a, b, c, d, tx, ty]`: x' = a·x + c·y + tx, y' = b·x + d·y + ty) without skew. `replace` replaces the covered destination region; it requires an axis-aligned result.",
           "name": "transform_copy",
-          "rust_type": "source: u32, destination: u32, rect: [f32; 4], matrix: [f32; 6], replace: bool, clip: Option<[f32; 4]>, opacity: u8"
+          "rust_type": "source: u32, destination: u32, rect: [f32; 4], matrix: [f32; 6], replace: bool, clip: Option<[f32; 4]>, opacity: u8, atop: Option<AtopMode>"
         },
         {
           "default": null,
@@ -29280,6 +29310,12 @@
           "default": false,
           "doc": "Display committed text without accepting edits.",
           "name": "read_only",
+          "rust_type": "bool"
+        },
+        {
+          "default": false,
+          "doc": "Paint one bullet per grapheme and keep the original edit buffer.",
+          "name": "password",
           "rust_type": "bool"
         },
         {
@@ -31106,6 +31142,12 @@
           "rust_type": "String"
         },
         {
+          "default": null,
+          "doc": "Optional client asset or 14 by 14 RGBA menu preview.",
+          "name": "bitmap",
+          "rust_type": "Option<MenuBitmap>"
+        },
+        {
           "default": true,
           "doc": "Whether this item participates in layout.",
           "name": "visible",
@@ -31948,7 +31990,7 @@
       "used_by": "UiEvent.widget client/local identity"
     }
   ],
-  "fingerprint": "32b175564969b808",
+  "fingerprint": "453270268dfaa046",
   "generated_by": "crysirror-engine api_doc (tests/api_docs.rs)",
   "globals": [
     {

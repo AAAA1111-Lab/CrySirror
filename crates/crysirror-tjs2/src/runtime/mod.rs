@@ -352,6 +352,7 @@ pub struct Runtime<H: TjsHost = NoHost> {
     /// `this` of the script frame that issued the current call (krkr passes
     /// it as objthis to static native members such as scriptsEx functions).
     pub(crate) native_caller_this: Option<ObjectHandle>,
+    pub(crate) native_real_outputs: Option<(usize, Vec<f64>)>,
     native_result_needed: bool,
     pub(crate) suspended_call: Option<SuspendedCallStack>,
     pub(crate) parked_calls: Vec<SuspendedCallStack>,
@@ -423,6 +424,7 @@ impl<H: TjsHost + 'static> Runtime<H> {
             max_call_depth: 1024,
             suspend_requested: false,
             native_caller_this: None,
+            native_real_outputs: None,
             native_result_needed: true,
             suspended_call: None,
             parked_calls: Vec::new(),
@@ -1322,6 +1324,13 @@ impl<H: TjsHost + 'static> Runtime<H> {
     /// `this` of the script frame whose call reached the running native.
     pub fn native_caller_this(&self) -> Option<ObjectHandle> {
         self.native_caller_this
+    }
+
+    /// Replace consecutive numeric arguments in the calling bytecode frame.
+    /// A failed call discards the staged writes. Expressions that were
+    /// evaluated into temporaries remain temporaries.
+    pub fn write_native_reals(&mut self, first: usize, values: &[f64]) {
+        self.native_real_outputs = Some((first, values.to_vec()));
     }
 
     /// Whether the active native call received a result slot from its caller.

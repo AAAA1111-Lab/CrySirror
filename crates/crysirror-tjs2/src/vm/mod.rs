@@ -586,6 +586,9 @@ impl<'bc, 'rt, H: TjsHost + 'static> Vm<'bc, 'rt, H> {
     ) -> Result<Option<Variant>> {
         match continuation {
             Continuation::Root => Ok(Some(value)),
+            Continuation::NativeReals { .. } => Err(TjsError::runtime(
+                "native outputs require an immediate caller",
+            )),
             Continuation::CallerRegister { dest } => {
                 if let Some(dest) = dest
                     && let Some(caller) = stack.last_mut()
@@ -975,7 +978,8 @@ impl<'bc, 'rt, H: TjsHost + 'static> Vm<'bc, 'rt, H> {
             99 | 102 => {
                 self.runtime.native_caller_this = frame.this_obj;
                 let callee = frame.get(inst.operands[1])?;
-                let args = self.materialize_call_args(frame, object, inst.call_args.as_ref())?;
+                let mut direct = Vec::new();
+                let args = self.materialize_call_args(frame, object, inst.call_args.as_ref(), &mut direct)?;
                 let continuation = Continuation::CallerRegister {
                     dest: (inst.operands[0] != 0).then_some(inst.operands[0]),
                 };
@@ -985,7 +989,7 @@ impl<'bc, 'rt, H: TjsHost + 'static> Vm<'bc, 'rt, H> {
                     args,
                     inst.opcode == 102,
                     continuation,
-                )? {
+                )?.write_arguments(frame, inst.call_args.as_ref(), &direct)? {
                     CallOutcome::Immediate(value, Continuation::CallerRegister { dest }) => {
                         if let Some(dest) = dest {
                             frame.set(dest, value)?;
@@ -1012,7 +1016,8 @@ impl<'bc, 'rt, H: TjsHost + 'static> Vm<'bc, 'rt, H> {
                 self.runtime.native_caller_this = frame.this_obj;
                 let object_value = frame.get(inst.operands[1])?;
                 let name = self.data_slot_string(object, inst.operands[2])?;
-                let args = self.materialize_call_args(frame, object, inst.call_args.as_ref())?;
+                let mut direct = Vec::new();
+                let args = self.materialize_call_args(frame, object, inst.call_args.as_ref(), &mut direct)?;
                 let continuation = Continuation::CallerRegister {
                     dest: (inst.operands[0] != 0).then_some(inst.operands[0]),
                 };
@@ -1022,7 +1027,7 @@ impl<'bc, 'rt, H: TjsHost + 'static> Vm<'bc, 'rt, H> {
                     args,
                     frame.this_obj,
                     continuation,
-                )? {
+                )?.write_arguments(frame, inst.call_args.as_ref(), &direct)? {
                     CallOutcome::Immediate(value, Continuation::CallerRegister { dest }) => {
                         if let Some(dest) = dest {
                             frame.set(dest, value)?;
@@ -1049,7 +1054,8 @@ impl<'bc, 'rt, H: TjsHost + 'static> Vm<'bc, 'rt, H> {
                 self.runtime.native_caller_this = frame.this_obj;
                 let object_value = frame.get(inst.operands[1])?;
                 let name = self.key_from_variant(&frame.get(inst.operands[2])?)?;
-                let args = self.materialize_call_args(frame, object, inst.call_args.as_ref())?;
+                let mut direct = Vec::new();
+                let args = self.materialize_call_args(frame, object, inst.call_args.as_ref(), &mut direct)?;
                 let continuation = Continuation::CallerRegister {
                     dest: (inst.operands[0] != 0).then_some(inst.operands[0]),
                 };
@@ -1059,7 +1065,7 @@ impl<'bc, 'rt, H: TjsHost + 'static> Vm<'bc, 'rt, H> {
                     args,
                     frame.this_obj,
                     continuation,
-                )? {
+                )?.write_arguments(frame, inst.call_args.as_ref(), &direct)? {
                     CallOutcome::Immediate(value, Continuation::CallerRegister { dest }) => {
                         if let Some(dest) = dest {
                             frame.set(dest, value)?;

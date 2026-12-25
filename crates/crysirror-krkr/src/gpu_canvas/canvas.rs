@@ -601,67 +601,20 @@ fn draw_9patch(rt: &mut Rt, c: H, a: &[V]) -> Result<V> {
 /// colour's alpha as straight alpha, cropped to the inked pixels; (left, top)
 /// is the crop's offset from the text frame's top-left.
 fn text_image(rt: &mut Rt, font: H, text: &str, color: u32) -> Result<Option<(SurfaceLevel, [i32; 2])>> {
-    for p in ["bold", "underline", "strikeout"] {
-        if crate::natives::font_property(rt, font, p).is_truthy() {
-            return Err(crate::natives::unsupported(&format!("Canvas.drawText with Font.{p}"), "styled glyph images for Canvas text"));
-        }
-    }
-    let size = crate::natives::font_size(rt, font)?;
-    let runs = crate::font_resources::text_runs(rt, font, size, text)?;
-    if runs.len() != 1 || runs[0].mapped {
-        return Err(crate::natives::unsupported("Canvas.drawText with mapped bitmap glyphs", "bitmap font runs in Canvas text"));
-    }
-    let run = &runs[0];
-    let fail = |e: crysirror_core::Error| TjsError::runtime(format!("Canvas.drawText: {e}"));
-    let host = rt.host();
-    let lib = host.fonts.library.as_ref().ok_or_else(|| err("engine font library absent"))?;
-    let placements = host
-        .text_measurement
-        .as_ref()
-        .ok_or_else(|| err("engine text measurement handle absent"))?
-        .position_simple(&run.alias, run.raster.draw, run.text)
-        .map_err(fail)?;
-    let mut cells = Vec::with_capacity(placements.len());
-    let (mut l, mut t, mut r, mut b) = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
-    for p in &placements {
-        let id = lib.glyph_id(&run.alias, p.character).map_err(fail)?;
-        let cell = lib.glyph_cell(&run.alias, f32::from(run.raster.draw), id).map_err(fail)?;
-        let at = [p.baseline[0].round() as i32 + cell.origin[0], p.baseline[1].round() as i32 + run.raster.offset_y + cell.origin[1]];
-        for y in 0..cell.height as i32 {
-            for x in 0..cell.width as i32 {
-                if cell.coverage[(y * cell.width as i32 + x) as usize] > 0. {
-                    (l, t, r, b) = (l.min(at[0] + x), t.min(at[1] + y), r.max(at[0] + x), b.max(at[1] + y));
-                }
-            }
-        }
-        cells.push((at, cell));
-    }
-    if r < l {
-        return Ok(None);
-    }
-    let (w, h) = ((r - l + 1) as u32, (b - t + 1) as u32);
-    if u64::from(w) * u64::from(h) > 16 << 20 {
-        return Err(err("Canvas.drawText: text image too large"));
-    }
-    let rgb = [(color >> 16) as u8, (color >> 8) as u8, color as u8];
-    let opa = (color >> 24) as f32;
-    // Unwritten pixels keep the colour with alpha 0, so filtered edges do
-    // not darken.
-    let mut acc = vec![0f32; w as usize * h as usize];
-    for (at, cell) in &cells {
-        for y in 0..cell.height as i32 {
-            for x in 0..cell.width as i32 {
-                let c = cell.coverage[(y * cell.width as i32 + x) as usize];
-                let (px, py) = (at[0] + x - l, at[1] + y - t);
-                if c > 0. && px >= 0 && py >= 0 && (px as u32) < w && (py as u32) < h {
-                    let a = &mut acc[(py as u32 * w + px as u32) as usize];
-                    *a = (*a + c).min(1.);
-                }
-            }
-        }
-    }
-    let rgba = acc.iter().flat_map(|c| [rgb[0], rgb[1], rgb[2], (c * opa).round().clamp(0., 255.) as u8]).collect();
-    Ok(Some((SurfaceLevel { width: w, height: h, rgba }, [l, t])))
+    let style = ["bold","underline","strikeout"].map(|p| crate::natives::font_property(rt,font,p).is_truthy());
+    let size=crate::natives::font_size(rt,font)?;
+    let runs=crate::font_resources::text_runs(rt,font,size,text)?;
+    let host=rt.host();
+    let lib=host.fonts.library.as_deref().ok_or_else(||err("engine font library absent"))?;
+    let layout=host.text_measurement.as_deref().ok_or_else(||err("engine text measurement handle absent"))?;
+    let spans=runs.iter().map(|r|crysirror_text::simple_ink::Span {
+        font:&r.alias,text:r.text,size:r.raster.draw,offset_y:r.raster.offset_y,
+        style:if r.mapped {[false;3]} else {style},
+    });
+    let Some(cell)=crysirror_text::simple_ink::raster(lib,layout,spans).map_err(err)? else { return Ok(None) };
+    let [a,r,g,b]=color.to_be_bytes();
+    let rgba=cell.coverage.into_iter().flat_map(|x| [r,g,b,(x*f32::from(a)).round() as u8]).collect();
+    Ok(Some((SurfaceLevel {width:cell.width,height:cell.height,rgba},cell.origin)))
 }
 /// `DrawText`: the text image through the default shader at (x, y) plus its
 /// crop offset, under the Canvas matrix.
@@ -1093,7 +1046,7 @@ fn draw_layer(rt: &mut Rt, h: H, layer: H, m: [f32; 6], opacity: i64) -> Result<
     st(rt).invalidate(tobj);
     r
 }
-fn compositor_capture(rt: &mut Rt, h: H, a: &[V]) -> Result<()> {
+pub(super) fn compositor_capture(rt: &mut Rt, h: H, a: &[V], screen:Option<H>) -> Result<()> {
     let layer = layer_arg(rt, arg(a, 0)?)?;
     let callback = a.get(1).cloned().unwrap_or(V::Void);
     let param = a.get(2).cloned().unwrap_or(V::Void);
@@ -1122,9 +1075,10 @@ fn compositor_capture(rt: &mut Rt, h: H, a: &[V]) -> Result<()> {
     k.surface = size.map(|v| v as i32);
     k.clear_color = color;
     begin_drawing(rt, c)?;
-    let result = match callback {
-        V::Void | V::Null => Ok(V::Void),
-        cb => {
+    let result = match (screen, callback) {
+        (Some(d), _) => super::window::on_draw(rt, d),
+        (None, V::Void | V::Null) => Ok(V::Void),
+        (None, cb) => {
             let cb = match cb {
                 V::Closure(cl) if cl.this_obj.is_none() => V::Closure(Closure::new(cl.object, Some(h))),
                 V::Closure(cl) => V::Closure(Closure::new(cl.object, Some(h))),
@@ -1146,10 +1100,10 @@ fn compositor_capture(rt: &mut Rt, h: H, a: &[V]) -> Result<()> {
     let out = read(rt, target, [0, 0, size[0], size[1]])?;
     end_drawing(rt, c)?;
     let unpremultiply = comp(rt, h)?.unpremultiply;
-    if rt.host().can_suspend && rt.host().gpu.pending.is_none() {
+    if (screen.is_some() || rt.host().can_suspend) && rt.host().gpu.pending.is_none() {
         submit(rt)?;
         st(rt).pending = Some((layer, size, out, unpremultiply));
-        rt.request_suspend();
+        if screen.is_none(){rt.request_suspend();}
         return Ok(());
     }
     finish(rt)?;
@@ -1178,7 +1132,7 @@ fn install_compositor(rt: &mut Rt) {
     method(rt, c, "capture", |rt, t, a| {
         let h = this_of(rt, t, "GLCompositor.capture")?;
         comp(rt, h)?;
-        compositor_capture(rt, h, &a)?;
+        compositor_capture(rt, h, &a,None)?;
         Ok(V::Void)
     });
     method(rt, c, "drawLayer", |rt, t, a| {

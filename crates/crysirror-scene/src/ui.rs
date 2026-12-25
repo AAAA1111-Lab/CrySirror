@@ -188,6 +188,9 @@ pub struct WidgetSpec {
     /// Display committed text without accepting edits.
     #[serde(default)]
     pub read_only:bool,
+    /// Paint one bullet per grapheme and keep the original edit buffer.
+    #[serde(default)]
+    pub password:bool,
     /// Disable automatic line wrapping while retaining explicit newlines.
     #[serde(default)]
     pub no_wrap:bool,
@@ -733,7 +736,7 @@ impl UiSystem {
                     } else { w.spec.text.pop(); }
                 }
                 UiCommand::Focus { id } => {
-                    ensure!(editable(owner, *id), "text field is not editable");
+                    ensure!(keyboard_target(owner, *id), "widget cannot receive focus");
                     staged.focus_suppressed.remove(&(client.0, *id));
                     staged.focus = Some(WidgetId {
                         owner: client.0,
@@ -1870,7 +1873,7 @@ impl UiSystem {
                 r[2] = (r[2] - 2. * f32::from(s.text_inset[0])).max(1.);
                 r[3] = (r[3] - 2. * f32::from(s.text_inset[1])).max(1.);
                 let text = if s.kind == WidgetKind::TextField {
-                    if s.multiline{s.text.split('\n').skip(s.scroll_lines as usize).collect::<Vec<_>>().join("\n")}else{s.text.clone()}
+                    if s.password {edit::masked(&s.text)}else if s.multiline{s.text.split('\n').skip(s.scroll_lines as usize).collect::<Vec<_>>().join("\n")}else{s.text.clone()}
                 } else {
                     s.text.replace("{value}", &format!("{:.2}", w.value))
                 };
@@ -1909,7 +1912,11 @@ fn editable(owner: &BTreeMap<u32, Widget>, id: u32) -> bool {
     let Some(w) = owner.get(&id) else {
         return false;
     };
-    if w.spec.kind != WidgetKind::TextField || !w.spec.keyboard_focusable || w.spec.read_only {
+    w.spec.kind == WidgetKind::TextField && !w.spec.read_only && keyboard_target(owner,id)
+}
+fn keyboard_target(owner:&BTreeMap<u32,Widget>,id:u32)->bool {
+    if !owner.get(&id).is_some_and(|w| w.spec.keyboard_focusable && w.spec.kind!=WidgetKind::Label &&
+        !(w.spec.kind==WidgetKind::TextField && w.spec.read_only)) {
         return false;
     }
     let mut current = Some(id);

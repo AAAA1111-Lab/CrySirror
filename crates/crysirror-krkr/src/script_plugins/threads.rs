@@ -164,7 +164,7 @@ fn wait_args(rt: &Rt, a: &[V]) -> Result<(Vec<Value>, Vec<i64>)> {
     Ok((args, deps))
 }
 fn fork(rt: &mut Rt, source: &str, a: &[V]) -> Result<V> {
-    let (values, dependencies) = wait_args(rt, a)?;
+    let (values, dependencies) = bindings::arguments(rt, a, true)?;
     let state = &mut rt.host_mut().scripts;
     let ticket = state
         .next_thread
@@ -175,7 +175,7 @@ fn fork(rt: &mut Rt, source: &str, a: &[V]) -> Result<V> {
         .sq
         .as_mut()
         .unwrap()
-        .fork(source, &values)
+        .fork_bound(source, &values)
         .map_err(err)?;
     let h = rt.alloc_ordinary_object();
     rt.add_object_class_info(h, "Thread");
@@ -230,6 +230,9 @@ fn fork(rt: &mut Rt, source: &str, a: &[V]) -> Result<V> {
                 return Ok(V::Void);
             };
             if name == "exit" {
+                if state.sq_busy {
+                    return Err(err("cannot exit during Squirrel callback"));
+                }
                 let id = state.finish_job(i);
                 state.sq.as_mut().unwrap().cancel(id).map_err(err)?;
                 rt.set_object_member(h, "__sq_result", a.first().cloned().unwrap_or(V::Null));
@@ -283,7 +286,15 @@ fn drive(rt: &mut Rt, dt: i64, callback: Option<V>) -> Result<V> {
         let id = job.id;
         let ticket = job.ticket;
         let wake = job.wake.take();
-        let outcome = state.sq.as_mut().unwrap().step(id, &wake, 100_000);
+        let outcome = bindings::enter(rt, |vm| vm.step(id, &wake, 100_000));
+        let state = &mut rt.host_mut().scripts;
+        // Callback invalidation can remove or reorder any job, including this one.
+        let Some(i) = state.jobs.iter().position(|j| j.ticket == ticket) else {
+            state.drain_notifications(None)?;
+            outcome.map_err(err)?;
+            continue;
+        };
+        let job = &mut state.jobs[i];
         let (suspended, result) = match outcome {
             Ok(v) => v,
             Err(e) => {
@@ -364,7 +375,7 @@ pub(super) fn install(rt: &mut Rt, scripts: H) -> Result<()> {
             .ok_or_else(TjsError::bad_param_count)?
             .to_integer()?
             .max(0);
-        if rt.host().scripts.driving {
+        if rt.host().scripts.driving || rt.host().scripts.sq_busy {
             return Err(err("recursive driveSQ"));
         }
         let cb = a

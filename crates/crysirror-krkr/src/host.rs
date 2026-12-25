@@ -94,6 +94,12 @@ pub struct WindowState {
     /// The desktop output is selected at construction, independently of heap
     /// handle ordering (GC may reuse a lower handle for a hidden helper).
     pub output: bool,
+    pub origin:[i64;2],
+    pub decorated:bool,
+    pub resizable:bool,
+    pub close_pending:bool,
+    pub caption:String,
+    pub chrome:Option<Value>,
     pub menu: Option<usize>,
     pub primary: Option<usize>,
     pub(crate) views: Vec<crate::d2d_view::View>,
@@ -265,6 +271,7 @@ pub struct KrkrHost {
     slot_owners: Vec<Option<usize>>,
     pub(crate) layer_instances: BTreeSet<usize>,
     pub(crate) fftgraph:crate::fftgraph::Graph,
+    pub(crate) stack:crate::window_stack::Stack,
     pub windows: BTreeMap<usize, WindowState>,
     pub timers: BTreeMap<usize, TimerState>,
     pub deferred: crysirror_core::deferred_dispatch::DeferredDispatch,
@@ -277,6 +284,7 @@ pub struct KrkrHost {
     pub menus_revision: u64,
     /// WIN32Dialog.messageBox waiting on an engine dialog: (dialog id).
     pub dialog_pending: Option<u32>,
+    pub(crate) directory_picker: Option<crate::storage_plugins::picker::Picker>,
     pub(crate) input_prompt: Option<crate::edit_dialog::Prompt>,
     pub(crate) prompt_release_mask: u64,
     pub dialog_serial: u32,
@@ -450,6 +458,7 @@ impl KrkrHost {
             layer_instances: BTreeSet::new(),
             fftgraph:Default::default(),
             windows: BTreeMap::new(),
+            stack:Default::default(),
             timers: BTreeMap::new(),
             parsers: BTreeMap::new(),
             deferred: crysirror_core::deferred_dispatch::DeferredDispatch::new(4096)
@@ -459,6 +468,7 @@ impl KrkrHost {
             popup: None,
             menus_revision: 0,
             dialog_pending: None,
+            directory_picker: None,
             input_prompt: None,
             prompt_release_mask: 0,
             dialog_serial: 0,
@@ -938,8 +948,13 @@ impl KrkrHost {
         l.attached = false;
         let hint = !std::mem::take(&mut l.hint).is_empty();
         let tooltip_id = l.slot;
+        let window_id=l.window;
         let (presentation, container) = (l.presentation(), l.container());
         if hint { self.ui_op(json!({"op":"remove_tooltip","id":tooltip_id})); }
+        if let Some(w)=self.windows.get_mut(&window_id) && w.chrome.as_ref().is_some_and(|c|c[0]["id"]==0x4700_0000u32+tooltip_id) {
+            w.chrome=None;
+            for delta in [0,0x10000,0x20000]{self.layer_op(json!({"op":"remove","id":0x4700_0000u32+tooltip_id+delta}));}
+        }
         self.canvas_op(json!({"op":"hide","layer":presentation}));
         self.layer_op(json!({"op":"remove","id":container}));
     }
@@ -1008,8 +1023,9 @@ impl KrkrHost {
         crate::menus::sync(self)?;
         crate::tooltip::sync_liveness(self)?;
         let mut roots = Vec::new();
-        for (_, w) in self.windows.iter().filter(|(id,_)|!self.modal_windows.iter().any(|m|m.window==**id)) {
-            w.append_roots(&mut roots);
+        for id in &self.stack.order {
+            if self.modal_windows.iter().any(|m|m.window==*id){continue;}
+            if let Some(w)=self.windows.get(id){w.append_roots(&mut roots);}
         }
         for w in self.modal_windows.iter().filter_map(|m|self.windows.get(&m.window)) {
             w.append_roots(&mut roots);
@@ -1041,6 +1057,23 @@ impl KrkrHost {
                 l.major = major;
                 l.dirty = true;
             }
+            if l.parent.is_none() && let Some(w)=self.windows.get_mut(&l.window)
+                && !w.output && w.primary==Some(h) && (w.decorated || w.chrome.is_some()) {
+                let id=0x4700_0000u32+l.slot;
+                let [x,y]=w.origin;
+                let shown=w.visible && w.decorated && !self.modal_windows.iter().any(|m|m.window==l.window);
+                let title=json!({"id":id,"rect":[x,y-24,w.inner[0],24],"visible":shown,
+                    "paint":{"kind":"solid","color":[44,53,68,255]},"order":[major,-5]});
+                let label=json!({"id":id+0x10000,"rect":[x+4,y-23,(w.inner[0]-26).max(1),22],"visible":shown,
+                    "paint":{"kind":"text","text":w.caption,"font":self.font,"size":15,"color":[255,255,255,255],"layout":crysirror_core::service::SIMPLE_TEXT_LAYOUT},"order":[major,-4]});
+                let close=json!({"id":id+0x20000,"rect":[x+w.inner[0]-20,y-23,20,22],"visible":shown,
+                    "paint":{"kind":"text","text":"×","font":self.font,"size":17,"color":[255,255,255,255],"layout":crysirror_core::service::SIMPLE_TEXT_LAYOUT},"order":[major,-3]});
+                let value=json!([title,label,close]);
+                if w.chrome.as_ref()!=Some(&value) && (shown || w.chrome.is_some()) {
+                    for layer in [title,label,close] {containers.push(json!({"op":"put","layer":layer}));}
+                    w.chrome=Some(value);
+                }
+            }
             if !l.dirty {
                 continue;
             }
@@ -1060,6 +1093,13 @@ impl KrkrHost {
                     if let Some(view) = w.views.iter().find(|view| view.layer == h) {
                         view.present(&mut spec, l, w.layer_pos, w.device_zoom.unwrap_or(1.0));
                     }
+                }
+                if let Some(w)=self.windows.get(&window).filter(|w|!w.output && !self.modal_windows.iter().any(|m|m.window==window)) {
+                    for axis in 0..2 {
+                        let pos=spec["rect"][axis].as_f64().unwrap_or(0.);
+                        spec["rect"][axis]=json!(pos+w.origin[axis] as f64);
+                    }
+                    spec["clip"]=json!([-l.left-w.layer_pos[0],-l.top-w.layer_pos[1],w.inner[0],w.inner[1]]);
                 }
                 if let Some(modal)=self.modal_windows.iter().find(|m|m.window==window){
                     spec["rect"][0]=json!(modal.offset[0]+(l.left as f32)*modal.scale);
@@ -1178,6 +1218,7 @@ impl TjsHost for KrkrHost {
         // Keep the cached macro table alive until the parser observes a replacement;
         // the VM may reuse a reclaimed object's numeric handle.
         out.extend(self.parsers.values().filter_map(|parser| parser.macro_table_root()));
+        out.extend(self.directory_picker.as_ref().map(|p| p.params));
         self.extra.roots(out);
         self.wave_data.roots(out);
         self.pads.roots(out);
@@ -1328,7 +1369,13 @@ impl TjsHost for KrkrHost {
                 }
             }
         }
+        self.stack.order.retain(|&id|id!=handle.0);
+        if self.stack.drag.is_some_and(|d|d.0==handle.0){self.stack.drag=None;}
+        if self.stack.nc_hover==Some(handle.0){self.stack.nc_hover=None;}
         if let Some(window) = self.windows.remove(&handle.0) {
+            if let Some(chrome)=window.chrome.as_ref().and_then(Value::as_array) {
+                for c in chrome {self.layer_op(json!({"op":"remove","id":c["id"]}));}
+            }
             let mut roots = Vec::new();
             window.append_roots(&mut roots);
             for root in roots {

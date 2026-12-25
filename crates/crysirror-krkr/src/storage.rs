@@ -75,10 +75,13 @@ struct AutoPath {
     probe_loose: bool,
 }
 
+mod file_info;
+
 pub struct Storage {
     files: Arc<dyn ClientStorage>,
     root: String,
     current_uri: String,
+    file_info: BTreeMap<String, file_info::Overrides>,
     pub(crate) media: Option<crysirror_core::service::MountedMediaCatalog>,
     /// Lowercased path relative to `root` → provider spelling relative to the
     /// asset mount.
@@ -184,11 +187,11 @@ impl Storage {
                 return Ok((Mount::Save, shadow.relative().to_owned()));
             }
         }
-        Ok((Mount::Asset, self.asset_location(name)?))
-    }
-    pub fn metadata(&self, name: &str) -> Result<Option<crysirror_core::service::StorageMetadata>> {
-        let (mount, relative) = self.scoped_location(name)?;
-        self.files.metadata(mount, &relative).map_err(err)
+        let direct = self.asset_location(name)?;
+        if !direct.is_empty() && !name.ends_with('/') && let Some(found) = self.resolve(name) {
+            return Ok((Mount::Asset, found));
+        }
+        Ok((Mount::Asset, direct))
     }
     pub fn directory_entries(&self, name: &str) -> Result<Vec<String>> {
         let (mount, relative) = self.scoped_location(name)?;
@@ -216,6 +219,7 @@ impl Storage {
 
     pub fn new(files: Arc<dyn ClientStorage>, root: &str) -> Result<Self> {
         let mut this = Self {
+            file_info: file_info::load(files.as_ref()),
             files,
             root: root.trim_matches('/').to_owned(),
             current_uri: "file://./".into(),
@@ -1063,6 +1067,21 @@ impl Storage {
         VfsPath::new(Mount::Asset, &path).map_err(err)?;
         Ok((self.files.clone(), path))
     }
+    /// Resolve save overlays before archive/auto paths, just like read_named.
+    /// Encoded wrappers and providers without streams use their normal decoder.
+    #[cfg(not(target_arch="wasm32"))]
+    pub(crate) fn database_reader(&self,name:&str)->Result<Option<Arc<dyn crysirror_core::service::AssetReader>>>{
+        if let Some(path)=overlay_path(name)?.filter(|p|self.files.exists(p)) {
+            return Ok(self.files.open_read(&path).ok());
+        }
+        let Some(path)=self.resolve(name) else {return Ok(None);};
+        if path.contains("://") || self.wrappers.lz4.lock().is_ok_and(|set|set.contains(&path)) {
+            return Ok(None);
+        }
+        let path=VfsPath::new(Mount::Asset,&path).map_err(err)?;
+        Ok(self.files.open_read(&path).or_else(|_|self.files.open_asset(&path)).ok())
+    }
+
     pub fn read_named(&self, name: &str) -> Result<Vec<u8>> {
         if let Some(path) = save_path(name)? {
             return self.files.read(&path).map_err(err);

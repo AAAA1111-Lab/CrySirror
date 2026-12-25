@@ -194,6 +194,7 @@ pub mod stored_mask;
 pub mod temporal_pattern;
 pub mod transition;
 pub mod vector;
+pub mod vector_record;
 pub mod integer_lines;
 pub mod vector_field;
 pub mod vector_scene;
@@ -675,3 +676,5 @@ pub fn encode_png_level(surface: &ImageSurface, level: u8) -> Result<Vec<u8>> {
     PngEncoder::new_with_quality(&mut out, compression, FilterType::Adaptive).write_image(&surface.rgba, surface.width, surface.height, image::ColorType::Rgba8)?;
     Ok(out)
 }
+
+pub mod webp_encode;

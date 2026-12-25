@@ -98,40 +98,224 @@ fn curve(payload: &[u8], check: &dyn Fn() -> Result<()>) -> Result<[u8; 256]> {
     Ok(lut)
 }
 
+// Contrast, HSL, levels and tonal weights approximate CSP. Keep the
+// measured hue rotation and channel threshold, including their rounding.
+fn lightness(p: &mut [u8], saturation: i32, value: i32) {
+    let s = f64::from(saturation.clamp(-100, 100)) / 100.;
+    let v = f64::from(value.clamp(-100, 100)) / 100.;
+    let lo = f64::from(*p[..3].iter().min().unwrap());
+    let hi = f64::from(*p[..3].iter().max().unwrap());
+    let mid = (lo + hi) / 2.;
+    let scale = if hi == lo || s <= 0. {
+        1. + s
+    } else {
+        1. + s * (2. * mid.min(255. - mid) / (hi - lo) - 1.)
+    };
+    for c in &mut p[..3] {
+        let x = (f64::from(*c) - mid) * scale + mid;
+        *c = (x * (1. - v.abs()) + 255. * v.max(0.)).round() as u8;
+    }
+}
+fn luminance(p: &[u8]) -> f64 {
+    (299. * f64::from(p[0]) + 587. * f64::from(p[1]) + 114. * f64::from(p[2])) / 1000.
+}
+fn levels(data: &[u8]) -> Result<[u8; 256]> {
+    let param = |i| word(data, i).map(f64::from);
+    let (black, mid, white, low, high) = (param(0)?, param(4)?, param(8)?, param(12)?, param(16)?);
+    ensure!(
+        black < white && white <= 65535. && low <= 65535. && high <= 65535.,
+        "invalid CLIP levels"
+    );
+    let scale = if white.max(high) > 255. { 257. } else { 1. };
+    let exponent = 0.5f64.ln() / ((mid - black) / (white - black)).clamp(0.001, 0.999).ln();
+    Ok(std::array::from_fn(|i| {
+        let x = ((i as f64 * scale - black) / (white - black)).clamp(0., 1.);
+        ((low + (high - low) * x.powf(exponent)) / scale).round() as u8
+    }))
+}
+fn gradient(data: &[u8]) -> Result<[[u8; 3]; 256]> {
+    // Accept the sampled RGB lookup table or ordered integer stops.
+    if data.len() == 768 {
+        return Ok(std::array::from_fn(|i| {
+            [data[i * 3], data[i * 3 + 1], data[i * 3 + 2]]
+        }));
+    }
+    let count = word(data, 0)? as usize;
+    ensure!(
+        (2..=4096).contains(&count) && data.len() == 4 + 16 * count,
+        "unsupported CLIP gradient stop layout"
+    );
+    let mut stops = Vec::with_capacity(count);
+    for stop in data[4..].chunks_exact(16) {
+        let x = word(stop, 0)?;
+        ensure!(
+            x <= 65535 && stops.last().is_none_or(|&(prev, _)| prev <= x),
+            "CLIP stop position"
+        );
+        let rgb = [word(stop, 4)?, word(stop, 8)?, word(stop, 12)?];
+        ensure!(rgb.iter().all(|&v| v <= 65535), "CLIP stop color");
+        stops.push((x, rgb));
+    }
+    let xmax = match stops[count - 1].0 {
+        0..=100 => 100,
+        101..=255 => 255,
+        _ => 65535,
+    };
+    let scale = if stops.iter().any(|s| s.1.iter().any(|&v| v > 255)) {
+        257.
+    } else {
+        1.
+    };
+    Ok(std::array::from_fn(|i| {
+        let x = i as f64 * f64::from(xmax) / 255.;
+        let j = stops.partition_point(|s| f64::from(s.0) <= x);
+        let (a, c) = stops[j.saturating_sub(1)];
+        let (b, d) = stops[j.min(count - 1)];
+        let t = if a == b {
+            0.
+        } else {
+            (x - f64::from(a)) / f64::from(b - a)
+        };
+        std::array::from_fn(|k| {
+            ((f64::from(c[k]) * (1. - t) + f64::from(d[k]) * t) / scale).round() as u8
+        })
+    }))
+}
 pub(super) fn apply(blob: &[u8], rgba: &mut [u8], check: &dyn Fn() -> Result<()>) -> Result<()> {
     let kind = word(blob, 0)?;
     let data = slice(blob, 8, word(blob, 4)? as usize)?;
-    let table = match kind {
-        1 => {
-            let brightness = word(data, 0)? as i32;
-            std::array::from_fn(|i| (i as i32).saturating_add(brightness).clamp(0, 255) as u8)
+    let param = |i| word(data, i).map(|v| v as i32);
+    let mut visit = |f: &mut dyn FnMut(&mut [u8])| -> Result<()> {
+        for row in rgba.chunks_mut(65536) {
+            check()?;
+            for p in row.chunks_exact_mut(4) {
+                f(p);
+            }
         }
-        3 => curve(data, check)?,
-        4 if data.len() >= 12 => {
-            let degrees = word(data, 0)? as i32;
-            for row in rgba.chunks_mut(65536) {
-                check()?;
-                for pixel in row.chunks_exact_mut(4) {
-                    hue(pixel, degrees);
+        Ok(())
+    };
+    let table: [u8; 256] = match kind {
+        1 => {
+            let brightness = f64::from(param(0)?);
+            let c = if data.len() >= 8 {
+                f64::from(param(4)?.clamp(-100, 100)) / 100.
+            } else {
+                0.
+            };
+            let slope = if c > 0. {
+                1. / (1. - c).max(0.001)
+            } else {
+                1. + c
+            };
+            std::array::from_fn(|i| ((i as f64 - 127.5) * slope + 127.5 + brightness).round() as u8)
+        }
+        2 | 3 => {
+            let step = if kind == 2 { 20 } else { 130 };
+            let lookup = |block: &[u8]| {
+                if kind == 2 {
+                    levels(block)
+                } else {
+                    curve(block, check)
+                }
+            };
+            let master = lookup(data)?;
+            let mut rgb = [master; 3];
+            if data.len() >= 4 * step {
+                for (i, tab) in rgb.iter_mut().enumerate() {
+                    let block = &data[(i + 1) * step..(i + 2) * step];
+                    if block.iter().any(|&b| b != 0) {
+                        let channel = lookup(block)?;
+                        *tab = channel.map(|v| master[v as usize]);
+                    }
                 }
             }
-            return Ok(());
+            return visit(&mut |p| {
+                for i in 0..3 {
+                    p[i] = rgb[i][p[i] as usize]
+                }
+            });
+        }
+        4 => {
+            let (h, s, v) = (param(0)?, param(4)?, param(8)?);
+            return visit(&mut |p| {
+                hue(p, h);
+                lightness(p, s, v);
+            });
+        }
+        5 => {
+            ensure!(data.len() >= 12, "truncated CLIP color balance");
+            let mut shifts = [[0.; 3]; 3];
+            for (i, v) in shifts.iter_mut().enumerate() {
+                for (c, b) in v.iter_mut().enumerate() {
+                    *b = f64::from(
+                        param(if data.len() >= 36 {
+                            i * 12 + c * 4
+                        } else {
+                            c * 4
+                        })?
+                        .clamp(-100, 100),
+                    );
+                }
+            }
+            let preserve = data.len() >= 40 && param(36)? != 0;
+            return visit(&mut |p| {
+                let y = luminance(p);
+                let x = y / 127.5 - 1.;
+                let weights = [(-x).max(0.), 1. - x.abs(), x.max(0.)];
+                for c in 0..3 {
+                    let d = (0..3).map(|i| weights[i] * shifts[i][c]).sum::<f64>();
+                    p[c] = (f64::from(p[c]) + d).round() as u8;
+                }
+                if preserve {
+                    let d = y - luminance(p);
+                    for c in &mut p[..3] {
+                        *c = (f64::from(*c) + d).round() as u8;
+                    }
+                }
+            });
         }
         6 => std::array::from_fn(|i| 255 - i as u8),
+        7 => {
+            let n = param(0)?;
+            ensure!((2..=256).contains(&n), "CLIP posterize levels");
+            let steps = f64::from(n - 1);
+            std::array::from_fn(|i| {
+                ((i as f64 * steps / 255.).round() * 255. / steps).round() as u8
+            })
+        }
         8 => {
-            let cutoff = word(data, 0)? as i32;
+            let cutoff = param(0)?;
             std::array::from_fn(|i| if i as i32 >= cutoff { 255 } else { 0 })
         }
-        _ => bail!("unsupported or truncated CLIP filter {kind}"),
-    };
-    for row in rgba.chunks_mut(65536) {
-        check()?;
-        for p in row.chunks_exact_mut(4) {
-            for c in &mut p[..3] {
-                *c = table[*c as usize];
-            }
+        9 => {
+            let colors = gradient(data)?;
+            return visit(&mut |p| {
+                let i = luminance(p).round() as usize;
+                p[..3].copy_from_slice(&colors[i]);
+            });
         }
-    }
+        _ => bail!("unsupported CLIP filter {kind}"),
+    };
+    visit(&mut |p| {
+        for c in &mut p[..3] {
+            *c = table[*c as usize];
+        }
+    })
+}
+
+#[test]
+fn posterize_and_balance_preserve_coverage() -> Result<()> {
+    let mut p = [127, 128, 4, 83];
+    let blob = |values: &[u32]| {
+        values
+            .iter()
+            .flat_map(|v| v.to_be_bytes())
+            .collect::<Vec<_>>()
+    };
+    apply(&blob(&[7, 4, 2]), &mut p, &|| Ok(()))?;
+    assert_eq!(p, [0, 255, 0, 83]);
+    apply(&blob(&[5, 12, 4, 0, 1]), &mut p, &|| Ok(()))?;
+    assert_eq!(p, [4, 255, 1, 83]);
     Ok(())
 }
 

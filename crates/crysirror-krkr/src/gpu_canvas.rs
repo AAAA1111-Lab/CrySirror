@@ -23,6 +23,7 @@ pub(crate) mod device;
 mod canvas;
 mod matrix;
 mod resources;
+pub(crate) mod window;
 
 use crate::natives::{Rt, object_arg, this_of};
 use crysirror_core::service::{ProgramDevice, SurfaceLevel};
@@ -63,6 +64,7 @@ pub(crate) struct State {
     textures: BTreeMap<usize, resources::Tex>,
     shaders: BTreeMap<usize, resources::Shader>,
     buffers: BTreeMap<usize, resources::VBuf>,
+    next_mapping: i64,
     binders: BTreeMap<usize, resources::Binder>,
     matrices: BTreeMap<usize, [f32; 6]>,
     matrices44: BTreeMap<usize, [[f32; 4]; 4]>,
@@ -72,6 +74,7 @@ pub(crate) struct State {
     drawing: Vec<H>,
     /// A compositor readback the VM waits for: layer, pixels, unpremultiply.
     pending: Option<(H, [u32; 2], Readback, bool)>,
+    screen_job: Option<window::Capture>,
 }
 impl State {
     pub(crate) fn roots(&self, out: &mut Vec<H>) {
@@ -81,6 +84,7 @@ impl State {
         }
     }
     pub(crate) fn invalidate(&mut self, h: H) {
+        if self.screen_job.as_ref().is_some_and(|j|j.owner==h||j.window==h) {self.screen_job=None;}
         if let Some(t) = self.textures.remove(&h.0) {
             self.free(t.id);
         }
@@ -185,10 +189,18 @@ impl State {
 
 /// Allocates a surface id and records its creation.
 fn create(rt: &mut Rt, levels: Vec<SurfaceLevel>) -> Result<Id> {
-    let bytes: usize = levels.iter().map(|l| l.rgba.len()).sum();
+    let base = levels.first().ok_or_else(|| err("empty GPU surface"))?;
+    let mut bytes = 0usize;
+    for (n, level) in levels.iter().enumerate() {
+        // Charge enough for either the authored level or its GPU representation.
+        let w = base.width.checked_shr(n as u32).unwrap_or(0).max(1);
+        let h = base.height.checked_shr(n as u32).unwrap_or(0).max(1);
+        let physical = crysirror_image::rgba_len(w, h).map_err(err)?;
+        bytes = bytes.saturating_add(level.rgba.len().max(physical));
+    }
     let s = st(rt);
     let used: usize = s.sizes.values().sum();
-    if used + bytes > SURFACE_BUDGET {
+    if used.saturating_add(bytes) > SURFACE_BUDGET {
         return Err(err("GPU surface budget exceeded"));
     }
     s.next += 1;
@@ -216,7 +228,7 @@ fn push(rt: &mut Rt, op: Op) -> Result<()> {
     }
     Ok(())
 }
-/// Hands the queue to the worker after the previous batch completed.
+/// Waits for the previous batch, then submits inline or to the device worker.
 fn submit(rt: &mut Rt) -> Result<()> {
     let s = st(rt);
     if s.queue.is_empty() {
@@ -225,13 +237,25 @@ fn submit(rt: &mut Rt) -> Result<()> {
     if let Some(job) = s.running.take() {
         job.wait().map_err(err)?;
     }
-    if s.pool.is_none() {
-        s.pool = Some(TaskPool::new("krkr.gpu", 1, 1).map_err(err)?);
-    }
     let ops = std::mem::take(&mut s.queue);
     let reads = std::mem::take(&mut s.reads);
     s.queued = 0;
     let device = s.device();
+    let inline = device.requires_host_thread();
+    let batch = move |check: &dyn Fn() -> crysirror_core::Result<()>| -> anyhow::Result<()> {
+        let out = device.run(ops, check).map_err(|e| anyhow::anyhow!("Canvas {} device: {e}", device.backend()))?;
+        anyhow::ensure!(out.len() == reads.len(), "GPU readback count");
+        for (slot, px) in reads.iter().zip(out) {
+            *slot.lock().map_err(|_| anyhow::anyhow!("readback lock"))? = Some(px);
+        }
+        Ok(())
+    };
+    if inline {
+        return batch(&|| Ok(())).map_err(err);
+    }
+    if s.pool.is_none() {
+        s.pool = Some(TaskPool::new("krkr.gpu", 1, 1).map_err(err)?);
+    }
     let task = s
         .pool
         .as_ref()
@@ -240,12 +264,7 @@ fn submit(rt: &mut Rt) -> Result<()> {
         .map_err(err)?
         .spawn(move |cancel| {
             let check = || cancel.check().map_err(|e| crysirror_core::Error::Io(e.to_string()));
-            let out = device.run(ops, &check).map_err(|e| anyhow::anyhow!("Canvas {} device: {e}", device.backend()))?;
-            anyhow::ensure!(out.len() == reads.len(), "GPU readback count");
-            for (slot, px) in reads.iter().zip(out) {
-                *slot.lock().map_err(|_| anyhow::anyhow!("readback lock"))? = Some(px);
-            }
-            Ok(())
+            batch(&check)
         })
         .map_err(err)?;
     s.running = Some(task);
@@ -265,7 +284,11 @@ fn take(out: &Readback) -> Result<Vec<u8>> {
 
 /// Writes straight RGBA pixels into a Layer or Bitmap image.
 fn deliver(rt: &mut Rt, layer: H, size: [u32; 2], mut rgba: Vec<u8>, unpremultiply: bool) -> Result<()> {
-    if unpremultiply {
+    if rt.object_member(layer, "__gpuScreen").is_truthy() {
+        // SDLGpuDrawDevice wraps its screen with SDL_BLENDMODE_NONE.
+        // Our output layer must replace every pixel, including transparent black.
+        for alpha in rgba.iter_mut().skip(3).step_by(4) { *alpha = 255; }
+    } else if unpremultiply {
         // tTJSNI_GpuCompositor::Capture
         for p in rgba.chunks_exact_mut(4) {
             let a = u32::from(p[3]);
@@ -310,4 +333,5 @@ pub(crate) fn install(rt: &mut Rt) {
     matrix::install(rt);
     resources::install(rt);
     canvas::install(rt);
+    window::install(rt);
 }

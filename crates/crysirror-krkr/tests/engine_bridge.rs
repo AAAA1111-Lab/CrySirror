@@ -712,6 +712,25 @@ fn authored_wave() -> Vec<u8> {
     b
 }
 #[test]
+fn wave_live_seek_and_frequency_keep_the_voice_active() {
+    let (dir, mut rt) = fixture(r#"
+        var voice = new WaveSoundBuffer(new Window());
+        voice.open("line.wav"); voice.looping = true; voice.play();
+        voice.frequency = 12000;
+        voice.samplePosition = 16;
+        if (voice.frequency != 12000 || voice.status != "play") throw "live voice";
+        voice.position = 2;
+        voice.fade(10000, 180, 120);
+        if (voice.volume != 100000) throw "early gain";
+        voice.stopFade();
+        if (voice.volume != 10000) throw "fade target";
+        Debug.message("wave-controls-ready");
+    "#, &[]);
+    std::fs::write(dir.path().join("assets/game/line.wav"), authored_wave()).unwrap();
+    wait_for_startup_log(&mut rt, InputFrame::default(), "wave-controls-ready");
+}
+
+#[test]
 fn discarded_scripts_eval_runs_the_whole_voice_replay_command() {
     let (dir, mut runtime) = fixture(r#"
         var steps = []; var w = new Window(); var voice = new WaveSoundBuffer(w);
@@ -1702,6 +1721,21 @@ fn image_only_native_transition_reuses_source_canvas_without_extra_surface(){
     assert!(r.host.engine.layers.get(ClientId(1),temporary).is_none());
     let state=serde_json::to_value(&r.host.engine.canvases).unwrap();
     assert_eq!(state["clients"]["1"].as_object().unwrap().len(),3);
+}
+
+#[test]
+fn image_color_keys_do_not_reuse_modified_asset_pixels() {
+    let (_dir, mut rt) = fixture(r#"
+        Storages.addAutoPath("image/");
+        var w = new Window(); var l = new Layer(w, null);
+        if (l.loadImages("chara", 0xc81e1e) !== null || l.getMaskPixel(0,0) !== 0) throw "RGB key";
+        l.loadImages("chara", clAdapt);
+        if (l.getMaskPixel(1,1) !== 0) throw "adaptive key";
+        l.loadImages("chara", 0);
+        if (l.getMaskPixel(0,0) !== 255) throw "keyed cache leaked";
+        Debug.message("keyed-image-ready");
+    "#, &[]);
+    wait_for_startup_log(&mut rt, InputFrame::default(), "keyed-image-ready");
 }
 
 #[test]

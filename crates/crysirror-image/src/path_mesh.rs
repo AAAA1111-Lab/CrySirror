@@ -72,7 +72,7 @@ fn clipped(path: &tiny_skia::Path, even_odd: bool, clips: &[Clip], tolerance: f3
 
 type Point = [f64; 2];
 
-fn flatten(path: &tiny_skia::Path, tolerance: f32) -> Result<Vec<Vec<Point>>> {
+pub(crate) fn flatten(path: &tiny_skia::Path, tolerance: f32) -> Result<Vec<Vec<Point>>> {
     ensure!(tolerance.is_finite() && tolerance > 0., "path tolerance");
     let point = |p: tiny_skia::Point| [f64::from(p.x), f64::from(p.y)];
     // Chord count from the control polygon's second differences.

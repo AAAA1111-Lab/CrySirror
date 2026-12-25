@@ -1166,7 +1166,7 @@ fn install_window(rt: &mut Rt) {
         }
         // Games also derive invisible controller classes from Window. Those
         // objects retain native state without requiring another OS output.
-        // Presentation of a second Window remains an explicit host boundary.
+        // Modeless windows share the host canvas.
         if rt.host().windows.len()>=1024 {return Err(TjsError::runtime("native Window object limit exceeded"));}
         let output=!rt.host().windows.values().any(|window|window.output);
         let [w, height] = rt.host().canvas;
@@ -1174,6 +1174,7 @@ fn install_window(rt: &mut Rt) {
             h.0,
             WindowState {
                 output,
+                origin:[0,0],decorated:false,resizable:false,close_pending:false,caption:String::new(),chrome:None,
                 primary: None,
                 views: Vec::new(),
                 device_zoom: None,
@@ -1183,6 +1184,7 @@ fn install_window(rt: &mut Rt) {
                 menu: None,
             },
         );
+        rt.host_mut().stack.order.push(h.0);
         let root = crate::menus::root(rt, h)?;
         rt.host_mut().windows.get_mut(&h.0).unwrap().menu = Some(root.0);
         rt.host_mut().menus_revision += 1;
@@ -1249,6 +1251,7 @@ fn install_window(rt: &mut Rt) {
                     "an engine-provided draw device",
                 ));
             }
+            crate::gpu_canvas::window::change(rt,h,&v)?;
             rt.set_object_member(h, "__drawDevice", v);
             Ok(())
         },
@@ -1381,15 +1384,18 @@ fn install_window(rt: &mut Rt) {
             },
         );
     }
-    // Desktop placement belongs to the engine host window (as with setPos):
-    // the client canvas is at the origin and writes do not move the window.
     for name in ["left", "top"] {
+        let axis = usize::from(name == "top");
         rt.register_object_native_property(
             class,
             name,
-            |_, _| Ok(Variant::Integer(0)),
-            |_, _, v| {
-                v.to_integer()?;
+            move |rt, t| Ok(Variant::Integer(window_of(rt, t)?.origin[axis])),
+            move |rt, t, v| {
+                let h = this_of(rt, t, "Window")?;
+                let w = window_of(rt, Some(h))?;
+                let mut pos = w.origin;
+                pos[axis] = v.to_integer()?;
+                rt.host_mut().place(h.0, pos, w.inner);
                 Ok(())
             },
         );
@@ -1405,6 +1411,7 @@ fn install_window(rt: &mut Rt) {
             let h = this_of(rt, t, "Window.caption")?;
             let text = v.to_tjs_string()?;
             if is_output_window(rt,h) {rt.host_mut().ui_op(json!({"op":"set_title","text":text}));}
+            window_mut(rt,h)?.caption=text.clone();
             rt.set_object_member(h, "__caption", Variant::String(text));
             Ok(())
         },
@@ -1451,6 +1458,8 @@ fn install_window(rt: &mut Rt) {
                 2 | 4 | 5 => (true, true),
                 _ => return Err(TjsError::runtime("unknown Window.borderStyle")),
             };
+            window_mut(rt,h)?.decorated=decorated;
+            window_mut(rt,h)?.resizable=resizable;
             rt.set_object_member(h, "__borderStyle", Variant::Integer(n));
             rt.host_mut().push_log(format!("Window.borderStyle = {n}"));
             if is_output_window(rt,h) {rt.host_mut().ui_op(
@@ -1466,7 +1475,8 @@ fn install_window(rt: &mut Rt) {
             need_int(&a, 1, "Window.setInnerSize")?,
         );
         check_window_size(rt, w, height)?;
-        window_mut(rt, h)?.inner = [w, height];
+        let pos=window_mut(rt,h)?.origin;
+        rt.host_mut().place(h.0,pos,[w,height]);
         Ok(Variant::Void)
     };
     methods(
@@ -1545,8 +1555,17 @@ fn install_window(rt: &mut Rt) {
             ("setSize", set_inner),
             // The desktop frontend owns the OS window; its position and
             // z-order are not script state.
-            ("setPos", |_, _, _| Ok(Variant::Void)),
-            ("bringToFront", |_, _, _| Ok(Variant::Void)),
+            ("setPos", |rt,t,a|{
+                let h=this_of(rt,t,"Window.setPos")?;
+                let size=window_of(rt,Some(h))?.inner;
+                rt.host_mut().place(h.0,[need_int(&a,0,"Window.setPos")?,need_int(&a,1,"Window.setPos")?],size);
+                Ok(Variant::Void)
+            }),
+            ("bringToFront", |rt, t, _| {
+                let h = this_of(rt, t, "Window.bringToFront")?;
+                rt.host_mut().arrange(h.0, true);
+                Ok(Variant::Void)
+            }),
             ("update", |_, _, _| Ok(Variant::Void)),
             ("add", |_, _, _| Ok(Variant::Void)),
             ("remove", |_, _, _| Ok(Variant::Void)),
@@ -1560,7 +1579,13 @@ fn install_window(rt: &mut Rt) {
                     return Ok(Variant::Void);
                 }
                 if !is_output_window(rt,h) {
-                    return Err(unsupported("secondary Window.close","per-window close-query ownership"));
+                    if !window_mut(rt,h)?.close_pending {
+                        window_mut(rt,h)?.close_pending=true;
+                        rt.set_object_member(h,"__closeDecision",Variant::Integer(1));
+                        rt.call_object_method(h,"onCloseQuery",vec![Variant::Integer(1)])?;
+                        if !rt.is_suspended(){finish_secondary(rt,h)?;}
+                    }
+                    return Ok(Variant::Void);
                 }
                 // A program close supersedes an unanswered user close.
                 rt.host_mut().closing_by_user = false;
@@ -1614,7 +1639,8 @@ fn install_window(rt: &mut Rt) {
         let height = window_mut(rt, h)?.inner[1];
         let w = v.to_integer()?;
         check_window_size(rt, w, height)?;
-        window_mut(rt, h)?.inner[0] = w;
+        let pos=window_mut(rt,h)?.origin;
+        rt.host_mut().place(h.0,pos,[w,height]);
         Ok(())
     };
     let set_h: Setter = |rt, t, v| {
@@ -1622,7 +1648,8 @@ fn install_window(rt: &mut Rt) {
         let w = window_mut(rt, h)?.inner[0];
         let height = v.to_integer()?;
         check_window_size(rt, w, height)?;
-        window_mut(rt, h)?.inner[1] = height;
+        let pos=window_mut(rt,h)?.origin;
+        rt.host_mut().place(h.0,pos,[w,height]);
         Ok(())
     };
     properties(
@@ -1648,9 +1675,6 @@ fn install_window(rt: &mut Rt) {
                 |rt, t| Ok(Variant::Integer(window_of(rt, t)?.visible as i64)),
                 |rt, t, v| {
                     let h = this_of(rt, t, "Window")?;
-                    if boolean(&v) && !is_output_window(rt,h) && !crate::adapter::modal_window::contains(rt.host(),h.0) {
-                        return Err(unsupported("secondary Window.visible=true","multiple engine output windows"));
-                    }
                     let visible = boolean(&v);
                     set_window_visible(rt, h, visible)?;
                     if !visible {
@@ -1677,11 +1701,21 @@ fn is_output_window(rt:&Rt,h:ObjectHandle)->bool {
     rt.host().windows.get(&h.0).is_some_and(|window|window.output)
 }
 
+pub(crate) fn finish_secondary(rt:&mut Rt,h:ObjectHandle)->Result<()> {
+    if let Some(w)=rt.host_mut().windows.get_mut(&h.0) {
+        w.close_pending=false;
+        if rt.object_member(h,"__closeDecision").is_truthy(){set_window_visible(rt,h,false)?;}
+    }
+    Ok(())
+}
+
 fn set_window_visible(rt: &mut Rt, h: ObjectHandle, visible: bool) -> Result<()> {
     let window = window_mut(rt, h)?;
+    let raised=visible && !window.visible;
     window.visible = visible;
     let mut roots = Vec::new();
     window.append_roots(&mut roots);
+    if raised {rt.host_mut().arrange(h.0,true);}
     for root in roots {
         if let Some(layer) = rt.host_mut().layers.get_mut(&root) {
             layer.dirty = true;
@@ -2957,27 +2991,29 @@ fn layer_load_images(rt: &mut Rt, t: Option<ObjectHandle>, a: Vec<Variant>) -> R
     rt.host_mut().before_image_work()?;
     let h = this_of(rt, t, "Layer.loadImages")?;
     let name = string(&a, 0, "Layer.loadImages")?;
+    let key = crate::image_api::load_key(int(&a, 1, 0x1fff_ffff)? as u32)?;
     if crate::media::decodes_images(&name) {
-        if int(&a,1,0x1fffffff)?!=0x1fffffff { return Err(unsupported("Layer.loadImages colour key","colour-keyed image decoding")); }
-        return crate::varfile_plugin::load_image(rt,h,&name);
-    }
-
-    if int(&a, 1, 0x1fffffff)? != 0x1fffffff {
-        return Err(unsupported("Layer.loadImages colour key", "colour-keyed image decoding"));
+        if key.is_none() { return crate::varfile_plugin::load_image(rt,h,&name); }
+        let bytes = rt.read_storage_binary(&name, "")?;
+        return crate::image_api::keyed_bytes(rt, h, &name, bytes, key);
     }
     if rt.host().storage()?.save_exists(&name) {
-        let mut bytes = rt.host().storage()?.read_limited(&name, 64 * 1024 * 1024)
+        let bytes = rt.host().storage()?.read_limited(&name, 64 * 1024 * 1024)
             .map_err(|e| TjsError::runtime(format!("read save image `{name}`: {e}")))?;
-        return crate::image_api::load_save_thumbnail(rt, h, &name, bytes);
+        return crate::image_api::load_save_thumbnail(rt, h, &name, bytes, key);
     }
     #[cfg(not(target_arch = "wasm32"))]
     if crate::media::is_clip(rt, &name) {
-        return crate::visual_plugins::clip::load_image(rt, h, &name);
+        return crate::visual_plugins::clip::load_image(rt, h, &name, key);
     }
     if crate::psbfile_plugin::is_uri(&name) {
-        return crate::psbfile_plugin::load_image(rt, h, &name);
+        return crate::psbfile_plugin::load_image(rt, h, &name, key);
     }
     if crate::psd_plugin::psd_uri(&name).is_some() && rt.host().storage()?.wrappers.psd.is_some() {
+        if key.is_some() {
+            let bytes = rt.host().storage()?.read_named(&name).map_err(|e| TjsError::runtime(e.to_string()))?;
+            return crate::image_api::keyed_bytes(rt, h, &name, bytes, key);
+        }
         return crate::psd_plugin::load_image(rt, h, &name);
     }
     let mut extensions = vec![".tlg", ".png", ".jpg", ".jpeg", ".bmp", ".webp"];
@@ -3014,6 +3050,14 @@ fn layer_load_images(rt: &mut Rt, t: Option<ObjectHandle>, a: Vec<Variant>) -> R
     let [w, ht] = images
         .size(&path)
         .map_err(|e| TjsError::runtime(format!("decode `{path}`: {e}")))?;
+    if let Some(effect) = key {
+        let fingerprint = images.fingerprint(&path).map_err(|e| TjsError::runtime(e.to_string()))?;
+        let size = [w, ht];
+        let source = crysirror_core::image_processing::ImageInput::Asset {
+            path, size, fingerprint: Some(fingerprint),
+        };
+        return crate::image_api::keyed_image(rt, h, source, size, effect);
+    }
     let (w, ht) = (i64::from(w), i64::from(ht));
     rt.host_mut().reset_surface(h, w, ht, [255, 255, 255, 0])?;
     let host = rt.host_mut();
@@ -3068,7 +3112,7 @@ fn fill_province(rt:&mut Rt,h:ObjectHandle,owner:u32,rect:[i64;4],region:u32)->R
     Ok(Variant::Void)
 }
 
-fn layer_fill_rect(rt: &mut Rt, t: Option<ObjectHandle>, a: Vec<Variant>) -> Result<Variant> {
+pub(crate) fn layer_fill_rect(rt: &mut Rt, t: Option<ObjectHandle>, a: Vec<Variant>) -> Result<Variant> {
     let h = this_of(rt, t, "Layer.fillRect")?;
     if raw_draw_face(rt, h) == 3 {
         let owner = rt.host().client;
@@ -3672,7 +3716,11 @@ fn layer_assign_images(rt: &mut Rt, t: Option<ObjectHandle>, a: Vec<Variant>) ->
 /// `drawText(x, y, text, color, opa = 255, aa = true, shadowlevel = 0, ...)`.
 fn layer_draw_text(rt: &mut Rt, t: Option<ObjectHandle>, a: Vec<Variant>) -> Result<Variant> {
     let h = this_of(rt, t, "Layer.drawText")?;
-    check_face(rt, h, "Layer.drawText")?;
+    let atop = match draw_face(rt, h) {
+        0 => false,
+        1 => rt.object_member(h, "__lp_holdAlpha").is_truthy(),
+        _ => { check_face(rt, h, "Layer.drawText")?; false }
+    };
     let (x, y) = (
         need_int(&a, 0, "Layer.drawText")?,
         need_int(&a, 1, "Layer.drawText")?,
@@ -3751,13 +3799,14 @@ fn layer_draw_text(rt: &mut Rt, t: Option<ObjectHandle>, a: Vec<Variant>) -> Res
         foreground.push(json!({"op":"draw","id":slot,"layer":{"id":0,"rect":[x,y,image_width.max(1),image_height.max(1)],"paint":{"kind":"glyph_run","font":alias,"size":size,"color":color,"bold":bold,"glyphs":glyphs}}}));
     }
     let host = rt.host_mut();
-    if host.layer(h)?.full_alpha != Some(255) {
+    if !atop && host.layer(h)?.full_alpha != Some(255) {
         host.layer_mut(h)?.full_alpha = None;
     }
-    for draw in shadows.into_iter().chain(foreground) {
+    for mut draw in shadows.into_iter().chain(foreground) {
+        if atop { draw["atop"] = json!("normal"); }
         host.canvas_op(draw);
     }
-    host.layer_mut(h)?.blank = false;
+    if !atop { host.layer_mut(h)?.blank = false; }
     host.api_calls += 1;
     Ok(Variant::Void)
 }
@@ -3795,21 +3844,31 @@ fn transform_blit(
     opacity: Option<u8>,
     member: &str,
 ) -> Result<Variant> {
-    check_face(rt, h, member)?;
+    // Alpha-on-alpha writes both planes. On the opaque face HoldAlpha
+    // retains the destination alpha for both copies and normal blends.
+    let hold = rt.object_member(h, "__lp_holdAlpha").is_truthy();
+    let atop = match draw_face(rt, h) {
+        0 => None,
+        1 if hold => Some(if opacity.is_none() { "copy" } else { "normal" }),
+        _ => { check_face(rt, h, member)?; None }
+    };
     if rect[2] <= 0. || rect[3] <= 0. || opacity == Some(0) {
         return Ok(Variant::Void);
     }
+    crate::image_api::before_bitmap_call(rt)?;
     let source = rt.host().layer(src)?.clone();
     let dest = rt.host().layer(h)?.clone();
     let host = rt.host_mut();
-    let replace = opacity.is_none() && !dest.blank;
+    let replace = opacity.is_none() && atop.is_none() && !dest.blank;
     host.canvas_op(
         json!({"op":"transform_copy","source":source.slot,"destination":dest.slot,
         "rect":rect,"matrix":matrix,"replace":replace,"clip":dest.draw_clip,
-        "opacity":opacity.unwrap_or(255)}),
+        "opacity":opacity.unwrap_or(255),"atop":atop}),
     );
-    host.layer_mut(h)?.blank = dest.blank && source.blank;
-    host.layer_mut(h)?.full_alpha = None;
+    if atop.is_none() {
+        host.layer_mut(h)?.blank = dest.blank && source.blank;
+        host.layer_mut(h)?.full_alpha = None;
+    }
     host.api_calls += 1;
     Ok(Variant::Void)
 }
@@ -3841,15 +3900,12 @@ fn layer_stretch_copy(rt: &mut Rt, t: Option<ObjectHandle>, a: Vec<Variant>) -> 
 
 /// `Layer.operateStretch(dl, dt, dw, dh, src, sl, st, sw, sh, mode, opacity,
 /// type)`: stretchCopy's geometry blended like operateRect. Normal alpha
-/// modes (omAuto/omAlpha) without holdAlpha are engine blends; others fail
+/// modes (omAuto/omAlpha) use the resolved draw face. Other modes fail
 /// visibly. The stretch filter type selects interpolation quality only; the
 /// renderer's filtered sampling stands in for every type, as in stretchCopy.
 fn layer_operate_stretch(rt: &mut Rt, t: Option<ObjectHandle>, a: Vec<Variant>) -> Result<Variant> {
     const M: &str = "Layer.operateStretch";
     let h = this_of(rt, t, M)?;
-    if rt.object_member(h, "__lp_holdAlpha").to_integer().unwrap_or(0) != 0 {
-        return Err(unsupported(&format!("{M} with holdAlpha"), "keep-alpha transformed canvas blend"));
-    }
     let mode = int(&a, 9, 128)?;
     if !matches!(mode, 2 | 128) {
         return Err(unsupported(&format!("{M} mode {mode}"), "canvas blend operation modes"));
@@ -3945,16 +4001,13 @@ fn affine_matrix(a: &[Variant], [sl, st, sw, sh]: [f64; 4], affine: bool) -> Res
 /// `Layer.operateAffine(src, sl, st, sw, sh, affine, a/x0, b/y0, c/x1, d/y1,
 /// tx/x2, ty/y2, mode=omAuto, opa=255, type)` (krkrz LayerIntf.cpp:7455):
 /// affineCopy's geometry blended like operateStretch -- alpha modes
-/// (omAlpha, or omAuto) without holdAlpha are engine blends, other modes fail
+/// (omAlpha or omAuto) use the resolved draw face. Other modes fail
 /// visibly; the filter type is the renderer's sampling.
 fn layer_operate_affine(rt: &mut Rt, t: Option<ObjectHandle>, a: Vec<Variant>) -> Result<Variant> {
     const M: &str = "Layer.operateAffine";
     let h = this_of(rt, t, M)?;
     if a.len() < 12 {
         return Err(TjsError::bad_param_count());
-    }
-    if rt.object_member(h, "__lp_holdAlpha").to_integer().unwrap_or(0) != 0 {
-        return Err(unsupported(&format!("{M} with holdAlpha"), "keep-alpha transformed canvas blend"));
     }
     let mode = int(&a, 12, 128)?;
     if !matches!(mode, 2 | 128) {

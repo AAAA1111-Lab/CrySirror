@@ -11,12 +11,14 @@
 //!
 //! Member names and constant values are those the reference DLL registers.
 mod state;
+mod view;
+mod query;
 use crate::natives::{int, object_arg, read_only};
 use crate::natives::{methods, string, this_of, unsupported, Rt};
 use crysirror_core::{service::HostServices, state::ClientId};
 use crysirror_puppet::PuppetFrame;
 use crysirror_puppet_eluna::motion::{
-    MotionClock, MotionControl, MotionEvent, MotionJob, MotionModel, MotionSample, MotionStep, MotionTiming,
+    MotionClock, MotionColor, MotionControl, MotionEvent, MotionJob, MotionModel, MotionSample, MotionStep, MotionTiming,
     MotionWorkers,
 };
 use eluna::{EmotePlayerControl, EmoteStaticScene, TimelinePlayMode};
@@ -50,59 +52,7 @@ const PLAY_STEALTH: i64 = 16;
 const MASK_ALPHA: i64 = 1;
 const MASK_STENCIL: i64 = 2;
 
-/// Player methods of the reference registration that need the puppet mapping.
-const PLAYER_METHODS: &[&str] = &[
-    "stop",
-    "setCameraOffset",
-    "releaseSyncWait",
-    "setVariable",
-    "getVariable",
-    "modifyRoot",
-    "setCoord",
-    "setZoom",
-    "setSlant",
-    "setRotate",
-    "setScale",
-    "getLayerNames",
-    "play",
-    "clear",
-    "draw",
-    "drawAffine",
-    "getLayerMotion",
-    "getLayerGetter",
-    "getLayerSetter",
-    "getLayerGetterList",
-    "getCommandList",
-    "getVariableRange",
-    "initPhysics",
-    "startWind",
-    "stopWind",
-    "serialize",
-    "unserialize",
-    "setColor",
-    "getMainTimelineLabelList",
-    "getDiffTimelineLabelList",
-    "getPlayingTimelineInfoList",
-    "playTimeline",
-    "stopTimeline",
-    "fadeOutTimeline",
-    "setTimelineBlendRatio",
-    "getTimelineBlendRatio",
-    "getLoopTimeline",
-    "getTimelinePlaying",
-    "getVariableFrameList",
-    "skip",
-    "skipToSync",
-    "progress",
-    "setDrawAffineTranslateMatrix",
-    "captureCanvas",
-    "unloadUnusedTextures",
-    "getSubImageLayers",
-    "isExistMotion",
-    "findMotion",
-    "findSource",
-];
-
+/// Model and texture leases owned by a motion resource.
 struct Resource {
     model: Arc<MotionModel>,
     /// This model's share of the client texture budget, returned when the
@@ -162,6 +112,16 @@ struct Player {
     manager: usize,
     object: String,
     animation: String,
+    clip_label: String,
+    color: MotionColor,
+    view: view::View,
+    sync_active: bool,
+    sync_waiting: bool,
+    sequence: Arc<()>,
+    edits: BTreeMap<String, eluna::emote::EmoteLayerEdit>,
+    // Parameter id -> (script key, native write mode). The binding mode is
+    // metadata in PlayerVariable.cpp, never a duration.
+    bindings: BTreeMap<String, (String, i32)>,
     resource: Option<Arc<Resource>>,
     clock: MotionClock,
     /// Timelines, variables (and their transitions) and physics: the shared
@@ -193,6 +153,7 @@ struct PendingLoad {
     job: MotionJob<Arc<MotionModel>>,
 }
 struct DrawJob {
+    sequence: Arc<()>,
     target: ObjectHandle,
     player: usize,
     key: StepKey,
@@ -206,8 +167,8 @@ pub struct State {
     adaptors: BTreeMap<usize, usize>,
     workers: Option<MotionWorkers>,
     loading: Option<PendingLoad>,
-    /// Target layer → (target, player, resource, sample).
-    requested: BTreeMap<usize, (ObjectHandle, usize, Arc<Resource>, MotionSample)>,
+    /// Target layer → (target, player, resource, sample, playback identity).
+    requested: BTreeMap<usize, (ObjectHandle, usize, Arc<Resource>, MotionSample, Arc<()>)>,
     drawing: BTreeMap<usize, DrawJob>,
     published: std::collections::BTreeSet<usize>,
     clears: BTreeMap<usize, [f32; 2]>,
@@ -229,6 +190,9 @@ impl State {
     }
 
     pub(crate) fn invalidate(&mut self, id: usize) {
+        for p in self.players.values_mut(){
+            if p.view.canvas==Some(ObjectHandle(id)){p.view.canvas=None;}
+        }
         self.managers.remove(&id);
         self.players.remove(&id);
         self.adaptors.remove(&id);
@@ -323,12 +287,9 @@ pub fn install(rt: &mut Rt) {
     methods(
         rt,
         motion,
-        &[("doAlphaMaskOperation", |_, _, _| {
-            Err(unsupported(
-                "Motion.doAlphaMaskOperation",
-                "shared alpha-mask operation",
-            ))
-        })],
+        // k2 PlayerLayerQuery.cpp:716-725 reproduces the retail static
+        // callback. It rejects calls without a player with TJS_E_INVALIDPARAM.
+        &[("doAlphaMaskOperation", |_, _, _| Err(TjsError::invalid_param()))],
     );
 
     let rm = class(rt, motion, "ResourceManager", |rt, t, _| {
@@ -374,14 +335,6 @@ pub fn install(rt: &mut Rt) {
             |rt,t,a|construct_player(rt,t,a,false)
         };
         let c=class(rt,motion,name,init);
-        for m in PLAYER_METHODS {
-            rt.register_object_native(c, *m, move |_: &mut Rt, _, _| {
-                Err(unsupported(
-                    &format!("Motion.Player.{m}"),
-                    "Motion playback mapped onto the shared puppet service",
-                ))
-            });
-        }
         for (n, v) in [("TimelinePlayFlagParallel", 1), ("TimelinePlayFlagDifference", 2)] {
             rt.set_object_member(c, n, Variant::Integer(v));
         }
@@ -506,6 +459,14 @@ fn construct_player(rt:&mut Rt,t:Option<ObjectHandle>,a:Vec<Variant>,emote:bool)
             manager,
             object: String::new(),
             animation: String::new(),
+            clip_label: String::new(),
+            color: MotionColor::default(),
+            view: view::View::default(),
+            sync_active: false,
+            sync_waiting: false,
+            sequence: Arc::new(()),
+            edits: BTreeMap::new(),
+            bindings: BTreeMap::new(),
             resource: None,
             clock: MotionClock {
                 tick: 0.,
@@ -540,6 +501,43 @@ fn resolve_motion(rt:&Rt,manager:usize,object:&str,animation:&str)->Result<Arc<R
         })
     }).map(|l|l.resource.clone()).ok_or_else(||err(format!("motion {object}/{animation} not loaded")))
 }
+// PlayerCore::setMotion invalidates the old motion and its controllers.
+// Resolve the new model before replacing any live state.
+fn select_motion(rt: &mut Rt, h: ObjectHandle, animation: String) -> Result<()> {
+    let p = player(rt, h)?;
+    if animation == p.animation {
+        return Ok(());
+    }
+    let mut object = p.object.clone();
+    let (resource, control, timing) = if animation.is_empty() {
+        (None, MotionControl::new(), MotionTiming { duration: 0., loop_start: None })
+    } else {
+        let resource = resolve_motion(rt, p.manager, &object, &animation)?;
+        if object.is_empty() {
+            object = resource.model.base_object().to_owned();
+        }
+        let timing = resource.model.timing(&object, &animation).map_err(err)?;
+        let control = MotionControl::for_model(&resource.model);
+        (Some(resource), control, timing)
+    };
+    let p = player_mut(rt, h)?;
+    let speed = p.clock.speed;
+    p.resource = resource;
+    p.object = object;
+    p.animation = animation;
+    p.control = control;
+    p.written.clear();
+    p.edits.clear();
+    p.sequence=Arc::new(());
+    p.bindings.clear();
+    p.affine = [1., 0., 0., 1., 0., 0.];
+    p.step = None;
+    p.clock = MotionClock::new(timing);
+    p.clock.speed = speed;
+    p.clock.playing = p.resource.is_some();
+    Ok(())
+}
+
 fn install_player(rt: &mut Rt, c: ObjectHandle, emote: bool) {
     for key in ["chara", "motion"] {
         rt.register_object_native_property(
@@ -550,6 +548,8 @@ fn install_player(rt: &mut Rt, c: ObjectHandle, emote: bool) {
                 let p = player(rt, h)?;
                 Ok(Variant::String(if key == "chara" {
                     p.object.clone()
+                } else if emote && !p.clip_label.is_empty() {
+                    p.clip_label.clone()
                 } else {
                     p.animation.clone()
                 }))
@@ -558,10 +558,11 @@ fn install_player(rt: &mut Rt, c: ObjectHandle, emote: bool) {
                 let h = this_of(rt, t, key)?;
                 let s = v.to_tjs_string()?;
                 if key == "motion" {
-                    return Err(unsupported(
-                        "Motion.Player.motion assignment",
-                        "play(motion,flags)",
-                    ));
+                    if emote {
+                        player_mut(rt, h)?.clip_label = s;
+                        return Ok(());
+                    }
+                    return select_motion(rt, h, s);
                 }
                 player_mut(rt, h)?.object = s;
                 Ok(())
@@ -582,7 +583,7 @@ fn install_player(rt: &mut Rt, c: ObjectHandle, emote: bool) {
                 let on = match key {
                     "playing" => p.clock.playing,
                     "allplaying" => p.clock.playing || control.is_timeline_playing(""),
-                    _ => p.clock.playing || control.is_timeline_playing("") || control.is_animating(),
+                    _ => p.clock.playing || control.is_timeline_playing("") || control.is_animating() || p.view.active(),
                 };
                 Ok(Variant::Integer(on as i64))
             },
@@ -620,7 +621,7 @@ fn install_player(rt: &mut Rt, c: ObjectHandle, emote: bool) {
                     "opacity" => f64::from(p.opacity) * 255.,
                     "visible" => p.visible as i32 as f64,
                     "completionType" => p.completion as f64,
-                    "colorWeight" => 4286611584.,
+                    "colorWeight" => f64::from(p.color.argb()),
                     "maskMode" => p.mask_mode as f64,
                     _ => unreachable!(),
                 };
@@ -640,7 +641,7 @@ fn install_player(rt: &mut Rt, c: ObjectHandle, emote: bool) {
                     "opacity" if (0. ..=255.).contains(&n) => p.opacity = n as f32 / 255.,
                     "visible" => p.visible = v.is_truthy(),
                     "completionType" if n == 0. || n == 1. || n == 2. => p.completion = n as i64,
-                    "colorWeight" if n == 4286611584. => {}
+                    "colorWeight" => p.color.set(n as i64 as u32, 0., 0.),
                     "maskMode" if n == MASK_ALPHA as f64 || n == MASK_STENCIL as f64 => {
                         p.mask_mode = n as i64
                     }
@@ -694,7 +695,12 @@ fn install_player(rt: &mut Rt, c: ObjectHandle, emote: bool) {
         &[
             ("play", |rt, t, a| {
                 let h = this_of(rt, t, "Motion.Player.play")?;
-                let animation = string(&a, 0, "play")?;
+                let animation = if player(rt, h)?.speed_ratio.is_some() {
+                    let label = optional_label(&a)?;
+                    if label.is_empty() { player(rt, h)?.clip_label.clone() } else { label }
+                } else {
+                    string(&a, 0, "play")?
+                };
                 let flags = int(&a, 1, PLAY_FORCE)?;
                 if flags & !(PLAY_FORCE | PLAY_JOIN | PLAY_CHAIN | PLAY_AS_CAN | PLAY_STEALTH) != 0 {
                     return Err(err(format!("unknown play flags {flags:#x}")));
@@ -729,12 +735,8 @@ fn install_player(rt: &mut Rt, c: ObjectHandle, emote: bool) {
                 {
                     return Ok(Variant::Void);
                 }
-                // PlayerMotionLoad.cpp (krkr2-k2 7149e207) reuses the
-                // active motion for a non-forced same-key request. Only this
-                // case is known for the Join flag on the target profile.
-                if flags & PLAY_JOIN != 0 {
-                    return Err(unsupported("Motion.Player.play PlayFlagJoin","cross-motion join"));
-                }
+                // PlayerMotionLoad.cpp 7149e207: Join has no special
+                // reload path after the same-key fast path above.
                 if !same_model {
                     // A new model brings its own timelines, variables and
                     // controllers; script-written variables carry over.
@@ -755,10 +757,21 @@ fn install_player(rt: &mut Rt, c: ObjectHandle, emote: bool) {
                     p.clock.tick = tick.min(p.clock.timing.duration);
                 }
                 p.resource = Some(resource);
+                if p.speed_ratio.is_some() {
+                    p.clip_label = animation.clone();
+                }
                 p.animation = animation;
                 p.object = object;
-                // A new play starts a new step sequence.
-                p.step = None;
+                // The codec pairs joinTarget nodes by type in traversal
+                // order, including particle emitters. Only the same model
+                // can share resource-backed state across clip boundaries.
+                p.edits.clear();
+                p.sequence=Arc::new(());
+                if flags & PLAY_JOIN != 0 && same_model {
+                    if let (Some((key,_)),Some(r))=(&mut p.step,&p.resource){
+                        *key=step_key(&r.model,&p.object,&p.animation);
+                    }
+                } else {p.step=None;}
                 Ok(Variant::Void)
             }),
             ("stop", |rt, t, _| {
@@ -777,6 +790,7 @@ fn install_player(rt: &mut Rt, c: ObjectHandle, emote: bool) {
                 p.clock.tick = p.clock.timing.duration;
                 p.control.player_mut().seek_sync(p.clock.timing.duration as f32).map_err(err)?;
                 p.step=None;
+                p.sequence=Arc::new(());
                 Ok(Variant::Void)
             }),
             ("getVariable", |rt, t, a| {
@@ -793,45 +807,35 @@ fn install_player(rt: &mut Rt, c: ObjectHandle, emote: bool) {
                 Ok(Variant::Real(value.unwrap_or(0.) as f64))
             }),
             ("setDrawAffineTranslateMatrix", |rt, t, a| {
-                if a.len() != 6 {
-                    return Err(TjsError::bad_param_count());
-                }
                 let h = this_of(rt, t, "setDrawAffineTranslateMatrix")?;
-                let mut m = [0.; 6];
-                for i in 0..6 {
-                    let v = a[i].to_real()?;
-                    if !v.is_finite() {
-                        return Err(err("nonfinite affine"));
-                    }
-                    m[i] = v as f32
-                }
+                let m = view::matrix(rt,&a)?;
                 player_mut(rt, h)?.affine = m;
                 Ok(Variant::Void)
             }),
             ("draw", draw),
             ("clear", |rt, _, a| {
-                if int(&a, 1, 0)? != 0 {
-                    return Err(unsupported(
-                        "Motion.Player.clear color",
-                        "nontransparent puppet clear",
-                    ));
-                }
+                let argb = int(&a, 1, 0)?;
                 let target = target_arg(rt, &a)?;
                 refit(rt, target)?;
                 let l = rt.host().layer(target)?;
                 let size = [l.image_width.max(1) as f32, l.image_height.max(1) as f32];
-                rt.host_mut().motion.clears.insert(target.0, size);
+                let rect = [0, 0, l.width, l.height, argb];
+                crate::natives::layer_fill_rect(rt, Some(target), rect.into_iter().map(Variant::Integer).collect())?;
+                rt.set_object_member(target, "__lp_neutralColor", Variant::Integer(argb));
+                let state = &mut rt.host_mut().motion;
+                state.requested.remove(&target.0);
+                state.drawing.remove(&target.0);
+                state.published.remove(&target.0);
+                state.clears.insert(target.0, size);
                 Ok(Variant::Void)
             }),
-            ("setColor", |_, _, a| {
-                if int(&a, 0, 4286611584)? == 4286611584 && real(&a, 1, 0.)? == 0. {
-                    Ok(Variant::Void)
-                } else {
-                    Err(unsupported(
-                        "Motion.Player.setColor",
-                        "shared puppet color adjustment",
-                    ))
-                }
+            ("setColor", |rt, t, a| {
+                let h = this_of(rt, t, "setColor")?;
+                let color = crate::natives::need_int(&a, 0, "setColor")? as u32;
+                let ticks = finite(&a, 1, 0., "setColor")?;
+                let ease = finite(&a, 2, 0., "setColor")?;
+                player_mut(rt, h)?.color.set(color, ticks, ease);
+                Ok(Variant::Void)
             }),
             ("finalize", |rt, t, _| {
                 let h = this_of(rt, t, "Player.finalize")?;
@@ -844,6 +848,20 @@ fn install_player(rt: &mut Rt, c: ObjectHandle, emote: bool) {
         rt.set_object_member(c, key, Variant::Void);
     }
     install_control(rt, c, emote);
+    // A layer adaptor can supply its own sub-image list. Single-image
+    // canvases, including the built-in adaptor, have no separate planes.
+    rt.register_object_native(c, "getSubImageLayers", |rt: &mut Rt, t, a: Vec<Variant>| {
+        let h = this_of(rt, t, "Motion.Player.getSubImageLayers")?;
+        if let Some(layer) = player(rt, h)?.view.canvas
+            && layer != h && rt.object_valid(layer)
+            && rt.object_member(layer, "getSubImageLayers").object_handle().is_some()
+        {
+            return rt.call_object_method(layer, "getSubImageLayers", a);
+        }
+        Ok(Variant::Void)
+    });
+    view::install(rt,c);
+    query::install(rt,c);
 }
 fn progress(rt: &mut Rt, t: Option<ObjectHandle>, a: Vec<Variant>) -> Result<Variant> {
     let h = this_of(rt, t, "Motion.Player.progress")?;
@@ -862,6 +880,9 @@ fn progress(rt: &mut Rt, t: Option<ObjectHandle>, a: Vec<Variant>) -> Result<Var
     }else{(p.clock.advance_ms(ms).map_err(err)?,Vec::new())};
     // Progress first. A script handler may re-enter the player or release it.
     p.control.progress(ticks).map_err(err)?;
+    p.color.progress(ticks);
+    p.view.progress(ticks);
+    p.sync_active=p.sync_waiting && (p.clock.playing || p.control.player().is_timeline_playing(""));
     if finished{events.push(MotionEvent::Sync)}
     for event in events{
         if !rt.object_valid(h)||!rt.host().motion.players.contains_key(&h.0){break}
@@ -903,7 +924,10 @@ fn refit(rt: &mut Rt, target: ObjectHandle) -> Result<()> {
 }
 fn draw(rt: &mut Rt, t: Option<ObjectHandle>, a: Vec<Variant>) -> Result<Variant> {
     let h = this_of(rt, t, "Motion.Player.draw")?;
-    let target = target_arg(rt, &a)?;
+    draw_sample(rt,h,&a,None)
+}
+fn draw_sample(rt:&mut Rt,h:ObjectHandle,a:&[Variant],matrix:Option<[f32;6]>)->Result<Variant>{
+    let target = target_arg(rt, a)?;
     refit(rt, target)?;
     let layer = rt.host().layer(target)?;
     let size = [
@@ -915,15 +939,24 @@ fn draw(rt: &mut Rt, t: Option<ObjectHandle>, a: Vec<Variant>) -> Result<Variant
         .resource
         .clone()
         .ok_or_else(|| err("draw called before play"))?;
+    let [alpha, r, g, b] = p.color.argb().to_be_bytes();
+    let mut variables = p.control.variables();
+    for (id, (key, _mode)) in &p.bindings {
+        if let Some(value) = variables.get(key).copied() {
+            variables.insert(id.clone(), value);
+        }
+    }
     let sample = MotionSample {
+        edits: p.edits.clone(),
         model: resource.model.clone(),
         object: p.object.clone(),
         animation: p.animation.clone(),
         tick: p.clock.tick,
-        variables: p.control.variables(),
-        affine: p.affine,
+        variables,
+        rgb: [r, g, b],
+        affine: p.view.affine(matrix.unwrap_or(p.affine)),
         size,
-        opacity: if p.visible { p.opacity } else { 0. },
+        opacity: if p.visible { p.opacity * f32::from(alpha) / 255. } else { 0. },
         // Filled when the job launches, from the player's latest step.
         previous: None,
         coverage_masks: p.mask_mode == MASK_ALPHA,
@@ -935,11 +968,13 @@ fn draw(rt: &mut Rt, t: Option<ObjectHandle>, a: Vec<Variant>) -> Result<Variant
             p.clock.timing.loop_start, p.clock.playing, sample.opacity, sample.variables, sample.affine, sample.size
         );
     }
+    let sequence=p.sequence.clone();
+    player_mut(rt,h)?.view.canvas=Some(target);
     rt.host_mut().motion.clears.remove(&target.0);
     rt.host_mut()
         .motion
         .requested
-        .insert(target.0, (target, h.0, resource, sample));
+        .insert(target.0, (target, h.0, resource, sample, sequence));
     let l = rt.host_mut().layer_mut(target)?;
     l.has_image = true;
     l.blank = false;
@@ -1072,10 +1107,10 @@ pub fn poll(rt: &mut Rt, host: &mut dyn HostServices, client: ClientId) -> anyho
             if let Some(p) = rt.host_mut().motion.players.get_mut(&job.player) {
                 // Physics follows the published pose and drives the next
                 // (a pose of a model the player has since left is skipped).
-                if p.resource.as_ref().is_some_and(|r| step_key(&r.model, &p.object, &p.animation) == job.key) {
+                if Arc::ptr_eq(&job.sequence,&p.sequence) && p.resource.as_ref().is_some_and(|r| step_key(&r.model, &p.object, &p.animation) == job.key) {
                     p.control.publish(&step.scene);
+                    p.step = Some((job.key.clone(), step.scene));
                 }
-                p.step = Some((job.key.clone(), step.scene));
             }
             let mut frame = step.frame;
             frame.bind_layers(&job.resource.textures.paths, frame.coverage_masks);
@@ -1115,7 +1150,7 @@ pub fn poll(rt: &mut Rt, host: &mut dyn HostServices, client: ClientId) -> anyho
         if rt.host().motion.drawing.contains_key(&target) {
             continue;
         }
-        let (handle, player, resource, mut sample) =
+        let (handle, player, resource, mut sample, sequence) =
             rt.host_mut().motion.requested.remove(&target).unwrap();
         let key = step_key(&sample.model, &sample.object, &sample.animation);
         sample.previous = rt
@@ -1123,6 +1158,7 @@ pub fn poll(rt: &mut Rt, host: &mut dyn HostServices, client: ClientId) -> anyho
             .motion
             .players
             .get(&player)
+            .filter(|p|Arc::ptr_eq(&p.sequence,&sequence))
             .and_then(|p| p.step.as_ref())
             .filter(|(k, _)| *k == key)
             .map(|(_, scene)| scene.clone());
@@ -1135,6 +1171,7 @@ pub fn poll(rt: &mut Rt, host: &mut dyn HostServices, client: ClientId) -> anyho
         rt.host_mut().motion.drawing.insert(
             target,
             DrawJob {
+                sequence,
                 target: handle,
                 player,
                 key,
@@ -1172,7 +1209,7 @@ fn control_mut<'a>(rt: &'a mut Rt, t: Option<ObjectHandle>, what: &str) -> Resul
 }
 fn finite(args: &[Variant], i: usize, default: f64, what: &str) -> Result<f32> {
     let n = real(args, i, default)?;
-    if !n.is_finite() {
+    if !(n as f32).is_finite() {
         return Err(err(format!("{what}: nonfinite argument {i}")));
     }
     Ok(n as f32)
@@ -1220,10 +1257,21 @@ fn install_control(rt: &mut Rt, c: ObjectHandle, emote: bool) {
         // The motion Player's third argument is a write mode, not a
         // transition time.
         methods(rt, c, &[("setVariable", |rt, t, a| {
-            if int(&a, 2, 0)? != 0 {
-                return Err(unsupported("Motion.Player.setVariable mode", "evaluation-result write modes"));
+            let h = this_of(rt, t, "setVariable")?;
+            let mode = int(&a, 2, 0)? as i32;
+            let name = string(&a, 0, "setVariable")?;
+            let value = need_real(&a, 1, "setVariable")?;
+            if name.is_empty() { return Ok(Variant::Void); }
+            let p = player_mut(rt, h)?;
+            p.control.player_mut().set_variable_immediate(&name, value);
+            // PlayerVariable::splitParameterLabel gives :: priority over /.
+            if let Some((_, id)) = name.rsplit_once("::").or_else(|| name.rsplit_once('/'))
+                && !id.is_empty() {
+                p.bindings.insert(id.to_owned(), (name.clone(), mode));
             }
-            write_variable(rt, t, &a, 0., 0.)
+            p.bindings.insert(name.clone(), (name.clone(), mode));
+            p.written.insert(name);
+            Ok(Variant::Void)
         })]);
     }
     for key in ["hairScale", "partsScale", "bustScale"] {
@@ -1477,7 +1525,11 @@ fn install_control(rt: &mut Rt, c: ObjectHandle, emote: bool) {
                 Ok(Variant::Void)
             }),
             ("skip", |rt, t, _| {
-                control_mut(rt, t, "skip")?.skip();
+                let h=this_of(rt,t,"skip")?;
+                let p=player_mut(rt,h)?;
+                p.control.player_mut().skip();
+                p.view.progress(f32::MAX);
+                p.color.progress(f32::MAX);
                 Ok(Variant::Void)
             }),
             ("pass", |rt, t, _| {

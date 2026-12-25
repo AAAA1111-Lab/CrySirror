@@ -1056,6 +1056,27 @@ fn squirrel_context_compiles_calls_and_returns_arrays() {
         Scripts.registerSQ("entry",%[n:2]);
         if(Scripts.execSQ("return entry.n;")!=2||Scripts.compareSQ(3,4)>=0)throw "register";
         Scripts.unregisterSQ("entry");
+        Scripts.registerSQ("twice",function(x){return x*2;});
+        if(Scripts.execSQ("return twice(21);")!=42)throw "host callback";
+        var nest=%[base:20, add:function(n){return this.base+n;}];
+        if(Scripts.execSQ("return vargv[0].add(22);",nest)!=42)throw "bound member";
+        if(Scripts.execSQ("local f=vargv[0]();return f(21);",function(){return function(x){return x*2;};})!=42)throw "returned callback";
+        var stored=new SQFunction("twice");
+        Scripts.unregisterSQ("twice");
+        if(stored.call(20)!=40)throw "captured callback";
+        var guest=Scripts.loadSQ("return vargv[0]+1;");
+        if(Scripts.execSQ("return vargv[0](41);",guest)!=42)throw "guest round trip";
+        var child=Scripts.forkSQ("return vargv[0](21);",function(x){return x*2;});
+        Scripts.driveSQ(0);
+        if(child.getExitCode()!=42)throw "child callback";
+        Scripts.execSQ("function periodic(t){return t;}");
+        var periodic=new SQContinuous("periodic");
+        periodic.start();periodic.start();periodic.stop();
+        Scripts.compileSQ("return 42;","savedata/compiled.cnut");
+        Scripts.compileStorageSQ("script.nut","savedata/script.cnut",2);
+        if(Scripts.execStorageSQ("savedata/compiled.cnut")!=42)throw "compiled storage";
+        var loaded=Scripts.loadStorageSQ("savedata/compiled.cnut");
+        if(loaded()!=42)throw "load compiled";
         Scripts.saveSQ("savedata/state.nut",%[a:[10,"hello"]],true);
         if(Scripts.execStorageSQ("savedata/state.nut").a[1]!="hello")throw "saved table";
         var job=Scripts.forkSQ("local n=vargv[0];wait(2);local s=wait(\"go\");return s==\"go\" ? n+1 : 0;",41);
@@ -1257,11 +1278,40 @@ fn ole_xml_local_load_navigation_and_retained_nodes() {
         if(all.item(1).getAttribute("id")!="b" || all.item(2)!=null)throw "attributes";
         if(dom.selectSingleNode("/books/book[2]/@id").nodeValue!="b")throw "attr";
         if(dom.selectNodes("//book[@id='b']").item(0).text!="Title")throw "filter";
+        var first=all.item(0), second=all.item(1), attr=first.attributes.getNamedItem("id");
+        first.setAttribute("id", "a&b");
+        if(attr.nodeValue!="a&b" || first.getAttribute("id")!="a&b")throw "attribute alias";
+        attr.nodeValue="revised";
+        first.setAttribute("note","a>b");
+        first.text="<edited>&";
+        if(dom.selectSingleNode("//book[@id='revised']").text!="<edited>&")throw "text write";
+        if(dom.selectSingleNode("//book[last()]/..").nodeName!="books")throw "parent";
+        if(dom.selectNodes("//book[@note]").length!=1 || second.text!="Title")throw "shifted sibling";
+        first.removeAttribute("note");
+        if(dom.selectNodes("//book[@note]").length!=0)throw "attribute removal";
         if(dom.loadXML("<a>") || !dom.parseError.errorCode || !dom.parseError.line)throw "bad xml";
         if(dom.loadXML("<!DOCTYPE x><x/>"))throw "DTD";
         if(!dom.invoke("loadXML","<new/>") || dom.documentElement.nodeName!="new")throw "reload";
         all.reset();
         if(all.nextNode().nextSibling.text!="Title" || root.childNodes.length!=2)throw "retention";
+        var doc=new WIN32OLE("Microsoft.XMLDOM");
+        var r=doc.createElement("root"), a=doc.createElement("a"), b=doc.createElement("b");
+        doc.appendChild(r);
+        var content=doc.createTextNode("A&B");
+        a.appendChild(content);
+        r.appendChild(b); r.insertBefore(a,b);
+        if(doc.xml!="<root><a>A&amp;B</a><b/></root>" || content.parentNode.nodeName!="a")throw "insert";
+        r.appendChild(a);
+        if(b.nextSibling.text!="A&B"||a.previousSibling.nodeName!="b")throw "move";
+        var copy=a.cloneNode(true);
+        var detached=r.replaceChild(copy,b);
+        if(detached.parentNode!=null || r.childNodes.length!=2)throw "replace";
+        r.removeChild(a);
+        content.nodeValue="changed";
+        if(a.parentNode!=null || copy.text!="A&B" || a.text!="changed")throw "detach";
+        r.appendChild(a);
+        var bad=false;try{a.appendChild(r);}catch(e){bad=true;}
+        if(!bad || r.lastChild.text!="changed")throw "transaction";
         Debug.message("xml-ok");
     "#.to_vec()),("books.xml",br#"<books> <book id="a">A&amp;B</book><book id="b"><t>Title</t></book></books>"#.to_vec())],json!({}),"xml-ok");
 }
@@ -1790,6 +1840,42 @@ fn clip_media_exposes_named_readers_and_masked_layer_pixels() -> anyhow::Result<
 }
 
 #[test]
+fn resource_rw_close_discards_edits_requiring_section_growth() {
+    // Data-only PE32 with an empty 96-byte resource directory. A single
+    // numeric entry needs 88 bytes of headers before its payload.
+    let mut pe = vec![0u8; 1024];
+    pe[..2].copy_from_slice(b"MZ");
+    pe[0x80..0x84].copy_from_slice(b"PE\0\0");
+    for (at, value) in [(0x84, 0x14cu16), (0x86, 1), (0x94, 224), (0x98, 0x10b)] {
+        pe[at..at + 2].copy_from_slice(&value.to_le_bytes());
+    }
+    for (at, value) in [
+        (0x3c, 0x80u32), (0xb4, 0x400000), (0xd0, 0x2000), (0xd4, 512),
+        (0xf4, 16), (0x108, 0x1000), (0x10c, 96),
+        (0x180, 512), (0x184, 0x1000), (0x188, 512), (0x18c, 512),
+    ] {
+        pe[at..at + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    pe[0x178..0x17d].copy_from_slice(b".rsrc");
+    run(&[
+        ("resources.bin", pe),
+        ("startup.tjs", br#"
+            Plugins.link("resourceRW.dll");
+            var w = new ResourceWriter("resources.bin");
+            w.writeFromOctet(10, 1, <% 01 02 03 04 05 06 07 08 09 %>);
+            if (w.close() !== void) throw "unexpected close result";
+            var closed = false;
+            try { w.writeFromOctet(10, 1, <% 01 %>); } catch(e) { closed = true; }
+            if (!closed) throw "writer still open";
+            w.close();
+            var r = new ResourceReader("resources.bin");
+            if (r.isExistentResource(10, 1)) throw "partial write";
+            Debug.message("resource-no-growth");
+        "#.to_vec()),
+    ], json!({}), "resource-no-growth");
+}
+
+#[test]
 fn resource_rw_icon_and_version_helpers_roundtrip() {
     run(&[("startup.tjs",br#"
         Plugins.link("resourceRW.dll");
@@ -1830,6 +1916,18 @@ fn gpu_canvas_draws_fills_textures_offscreens_and_stencil_clips() {
         if(m.m11!=2 || m.m31!=4) throw "matrix32 "+m.m11+" "+m.m31;
         var m4=new Matrix44(); m4.setTranslate(1,2,3);
         if(m4.m41!=1 || m4.m43!=3) throw "matrix44";
+        function checkOutputs(a,b) {
+            var x=1,y=2,z=3,w=1;
+            a.transform(x,y);
+            if(x!=6 || y!=4)throw "transform outputs";
+            b["mulVector"](x,y,z,w);
+            if(x!=7 || y!=6 || z!=6 || w!=1)throw "mulVector outputs";
+            x=0; y=0; z=0;
+            var id=new Matrix44();
+            Matrix44.project(id,id,new Rect(10,20,110,60),x,y,z);
+            if(x!=60 || y!=40 || z!=0.5)throw "project outputs";
+        }
+        checkOutputs(m,m4);
         var gc=new GLCompositor(w), c=gc.canvas;
         gc.capture(dest,function(width,height){
             if(width!=8 || height!=8 || c.width!=8) throw "size";

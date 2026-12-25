@@ -695,6 +695,7 @@ impl KrkrVm {
     fn drive_sound(&mut self, h: &mut dyn HostServices) -> Result<bool> {
         for _ in 0..128 {
             let rt = self.rt.as_mut().unwrap();
+            if !crate::draw_plugin::poll_metafile(rt) { return Ok(false); }
             if let Some(path) = rt.host().pending_image_metadata.as_ref() {
                 match rt.host().images.as_ref().context("image metadata unavailable")?.prepare_metadata(path) {
                     Ok(false) => return Ok(false),
@@ -779,6 +780,10 @@ impl KrkrVm {
                     && rt.host().close_decision
                 {
                     rt.host_mut().exit_requested = true;
+                }
+                if rt.host().modal_windows.is_empty() {
+                    let pending:Vec<_>=rt.host().windows.iter().filter_map(|(&id,w)|w.close_pending.then_some(ObjectHandle(id))).collect();
+                    for h in pending {crate::natives::finish_secondary(rt,h)?;}
                 }
                 // Paints in this pass can redraw the cut-in frame and its
                 // clipped portrait separately. Keep the hold across their
@@ -1013,6 +1018,8 @@ impl KrkrVm {
                 }
                 natives::compact_continuous_handlers(self.rt.as_mut().unwrap());
                 p.phase = 4;
+                crate::script_plugins::tick(self.rt.as_mut().unwrap(), p.now as i64)
+                    .map_err(|e| anyhow::anyhow!("{e}"))?;
                 continue;
             }
             // Layer.callOnPaint: before the frame is drawn, each flagged layer
@@ -1043,6 +1050,23 @@ impl KrkrVm {
                 // Complete this callback's resource dependencies before the
                 // next paint callback can enter TJS or mutate its Canvases.
                 continue;
+            }
+            // Freeze the input scene once. Each subsequent phase goes through
+            // drive_sound again so device and bitmap completions precede display.
+            if phase == 5 && crate::gpu_canvas::window::attached(self.rt.as_ref().unwrap()) {
+                self.flush(h)?;
+                if crate::gpu_canvas::window::start(self.rt.as_mut().unwrap(), h, self.client)? {
+                    self.pass.as_mut().unwrap().phase = 6;
+                    continue;
+                }
+            } else if phase == 6 {
+                if !crate::gpu_canvas::window::render(self.rt.as_mut().unwrap())? {
+                    return Ok(VmYield::BudgetExhausted);
+                }
+                self.pass.as_mut().unwrap().phase = 7;
+                continue;
+            } else if phase == 7 {
+                crate::gpu_canvas::window::present(self.rt.as_mut().unwrap());
             }
             self.pass = None;
             self.rt.as_mut().unwrap().host_mut().bitmap_redraw_pending = false;

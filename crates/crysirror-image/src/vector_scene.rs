@@ -147,6 +147,7 @@ fn blend_mode(mode: VectorBlend) -> BlendMode {
         VectorBlend::Difference => BlendMode::Difference,
         VectorBlend::Add => BlendMode::Plus,
         VectorBlend::Alpha => BlendMode::DestinationIn,
+        VectorBlend::Xor => BlendMode::Xor,
         VectorBlend::Erase => BlendMode::DestinationOut,
         VectorBlend::Overlay => BlendMode::Overlay,
         VectorBlend::HardLight => BlendMode::HardLight,

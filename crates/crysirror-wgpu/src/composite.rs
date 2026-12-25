@@ -44,6 +44,7 @@ fn prefetch_input(assets: &mut Assets, primitives: &[Primitive]) -> Result<()> {
 }
 
 pub(super) struct CompositePipeline {
+    extended: std::sync::atomic::AtomicBool,
     layout: wgpu::BindGroupLayout,
     pipeline: wgpu::RenderPipeline,
 }
@@ -131,7 +132,10 @@ impl CompositePipeline {
             multisample: Default::default(),
             multiview_mask: None,
         });
-        Self { layout, pipeline }
+        Self {
+            layout, pipeline,
+            extended: std::sync::atomic::AtomicBool::new(!cfg!(any(target_os = "vita", target_os = "horizon"))),
+        }
     }
 }
 
@@ -147,6 +151,16 @@ impl Compositor {
     }
 }
 impl Renderer {
+    /// Require a native library match for the complete composite module
+    /// before enabling modes absent from older console packages.
+    pub fn prepare_native_transitions(
+        &mut self, resolve: impl FnOnce(&str) -> std::result::Result<(), String>,
+    ) -> std::result::Result<(), String> {
+        resolve(crysirror_shaders::wgsl::COMPOSITE)?;
+        self.draw_pipelines.composite.extended.store(true, std::sync::atomic::Ordering::Release);
+        Ok(())
+    }
+
     /// A capture can sample the parent's already uploaded immutable image or
     /// snapshot with the same device layouts. Lend the handles only during
     /// this draw. Both caches keep their conservative per-texture budgets.
@@ -576,9 +590,8 @@ impl Renderer {
                         }
                         SubtreeTransitionEffect::Scroll { from, stationary } => {
                             use crysirror_scene::layer::{ScrollEdge, ScrollInput};
-                            // The Vita GXP and Switch DKSH packages lack this sampling mode yet.
                             ensure!(
-                                !cfg!(any(target_os = "vita", target_os = "horizon")),
+                                self.draw_pipelines.composite.extended.load(std::sync::atomic::Ordering::Acquire),
                                 "scroll requires an updated native composite shader"
                             );
                             let (edge, extent) = match from {
@@ -600,9 +613,8 @@ impl Renderer {
                             mode = 6.;
                         }
                         SubtreeTransitionEffect::Scanline { .. } => {
-                            // The Vita GXP and Switch DKSH packages lack this composite mode yet.
                             ensure!(
-                                !cfg!(any(target_os = "vita", target_os = "horizon")),
+                                self.draw_pipelines.composite.extended.load(std::sync::atomic::Ordering::Acquire),
                                 "scanline transitions require an updated native composite shader"
                             );
                             let size = [rect[2].max(1.).round() as u32, rect[3].max(1.).round() as u32];
@@ -616,9 +628,8 @@ impl Renderer {
                             progress = 1.;
                         }
                         SubtreeTransitionEffect::ZoomFade { .. } => {
-                            // The Vita GXP and Switch DKSH packages lack this composite mode yet.
                             ensure!(
-                                !cfg!(any(target_os = "vita", target_os = "horizon")),
+                                self.draw_pipelines.composite.extended.load(std::sync::atomic::Ordering::Acquire),
                                 "zoom fade requires an updated native composite shader"
                             );
                             let (step, [before, after]) = effect

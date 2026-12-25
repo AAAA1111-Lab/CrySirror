@@ -683,10 +683,14 @@ fn request(rt: &mut Rt, req: StorageRequest) -> Result<V> {
         img.width, img.height, &img.rgba,
     )))
 }
-pub(crate) fn load_image(rt: &mut Rt, h: H, uri: &str) -> Result<V> {
+pub(crate) fn load_image(rt: &mut Rt, h: H, uri: &str, effect: crate::image_api::LoadKey) -> Result<V> {
     let (src, key) = source(rt, uri)?.ok_or_else(|| err("missing CLIP file"))?;
     submit(rt, h, move |cancel| {
         let img = image(src, &key, &|| cancel.check())?;
+        let img = match effect {
+            Some(effect) => img.apply_effect_cancellable(&effect, &|| cancel.check())?,
+            None => img,
+        };
         Ok(Box::new(move |rt: &mut Rt, h: H| {
             crate::psbfile_plugin::defer_rgba(rt, h, [img.width, img.height], img.rgba)?;
             let layer = rt.host_mut().layer_mut(h)?;

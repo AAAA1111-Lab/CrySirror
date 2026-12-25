@@ -80,6 +80,7 @@ pub mod rich;
 pub mod font_face;
 pub mod sdf;
 pub mod decoration;
+pub mod simple_ink;
 pub mod pair_linebreak;
 pub mod emoji;
 pub mod arabic;
@@ -388,6 +389,26 @@ impl TextSystem {
         }
         out.advance = pen_x;
         Ok(out)
+    }
+    /// Raw glyph metrics for callers supplying glyph IDs and a starting pen.
+    pub fn glyph_advances(&self, alias: &str, size: f32, id: u32) -> Result<[f32; 2]> {
+        use rustybuzz::ttf_parser::{Face, GlyphId};
+        ensure!(
+            size.is_finite() && (0.5..=2048.).contains(&size),
+            "glyph size"
+        );
+        let (bytes, index) = self.font_source(alias)?;
+        let face = Face::parse(&bytes, index).context("glyph metrics face")?;
+        let glyph = GlyphId(u16::try_from(id)?);
+        let unit = face.units_per_em();
+        let scale = size / f32::from(unit);
+        let width = face
+            .glyph_hor_advance(glyph)
+            .context("glyph advance unavailable")?;
+        Ok([
+            f32::from(width) * scale,
+            f32::from(face.glyph_ver_advance(glyph).unwrap_or(unit)) * scale,
+        ])
     }
     /// One glyph outline in pixels (y down, pen origin on the baseline) at
     /// the given variation coordinates, read through skrifa.

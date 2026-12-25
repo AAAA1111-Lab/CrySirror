@@ -3100,7 +3100,8 @@ fn native_easing_exponent(easing: f32) -> f32 {
     }
 }
 
-fn preview_easing(t: f32, easing: f32) -> f32 {
+/// Evaluate a normalized transition using the player API easing parameter.
+pub fn preview_easing(t: f32, easing: f32) -> f32 {
     // The old implementation used a smoothstep preview approximation.  The
     // DLL converts the authored/API easing with sub_1026AD10 and all of these
     // scalar transition paths then evaluate pow(progress, exponent).

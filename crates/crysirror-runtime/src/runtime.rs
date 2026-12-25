@@ -674,6 +674,7 @@ impl HostServices for SharedHost {
         scene.lights.retain(|l| l.key >> 32 == u64::from(client.0));
         self.canvas_images.begin_frame(
             Some(scene),
+            None,
             client,
             photo.size,
             &self.image_tasks,
@@ -689,7 +690,15 @@ impl HostServices for SharedHost {
         }
         let size = self.capture_canvas;
         self.canvas_images
-            .begin_frame(None, client, size, &self.image_tasks, self.image_memory.clone())
+            .begin_frame(None, None, client, size, &self.image_tasks, self.image_memory.clone())
+    }
+    fn begin_frame_without_layer(
+        &mut self, client: ClientId, layer: u32,
+    ) -> crysirror_core::Result<crysirror_core::image_processing::ImageJob> {
+        if !self.clients.contains(&client) { return Err(Error::NotFound); }
+        self.canvas_images.begin_frame(
+            None, Some(layer), client, self.capture_canvas, &self.image_tasks, self.image_memory.clone(),
+        )
     }
     fn begin_layer_target_image(
         &mut self,

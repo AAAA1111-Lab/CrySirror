@@ -235,6 +235,10 @@ fn entry_json(module: &naga::Module, ep: &naga::EntryPoint, stage: &str, program
                 .context("members")?
                 .iter()
                 .map(|m| {
+                    if let Some(shape) = m.get("shape") {
+                        return json!({"name": m["name"], "offset": m["byte_offset"],
+                            "components": shape["lanes"], "vectors": shape["vectors"], "float": shape["float"]});
+                    }
                     let ty = m["type"].as_str().unwrap_or("");
                     let components = if ty.contains("Quad") { 4 } else if ty.contains("Tri") { 3 } else if ty.contains("Bi") { 2 } else { 1 };
                     let kind = if ty.contains("Uint") { "u32" } else if ty.contains("Sint") { "i32" } else { "f32" };

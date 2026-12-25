@@ -7,7 +7,7 @@ use crate::{
     host::KrkrHost,
     natives::{Rt, methods, native_class, need_int, properties, read_only, this_of, unsupported},
 };
-use crysirror_scene::ui::menu::{MenuItemSpec, MenuSpec};
+use crysirror_scene::ui::menu::{MenuBitmap, MenuItemSpec, MenuSpec};
 use crysirror_tjs2::{
     Result, TjsError,
     runtime::{ObjectHandle, Variant},
@@ -26,6 +26,7 @@ pub struct MenuState {
     radio: bool,
     group: u32,
     shortcut: String,
+    bitmaps:[Option<MenuBitmap>;3],
 }
 fn state(rt: &Rt, h: ObjectHandle) -> Result<&MenuState> {
     rt.host()
@@ -65,6 +66,7 @@ fn make(rt: &mut Rt, h: ObjectHandle, window: usize, caption: String) -> Result<
             radio: false,
             group: 0,
             shortcut: String::new(),
+            bitmaps:Default::default(),
         },
     );
     rt.set_object_member(h,"owner",Variant::Object(ObjectHandle(window)));
@@ -182,6 +184,37 @@ fn label(caption: &str) -> String {
     out
 }
 
+pub(crate) fn set_bitmap(rt: &mut Rt, h: ObjectHandle, name: &str, value: &Variant) -> Result<()> {
+    use crysirror_core::image_processing::ImageInput;
+    let image = if let Some(layer) = value.object_handle() {
+        let input = crate::image_api::input(rt, layer)?;
+        let bitmap = match input {
+            ImageInput::Asset { path, .. } => MenuBitmap::Asset(path),
+            ImageInput::Solid { size, color } => MenuBitmap::sample(size, |_| Ok(color))
+                .map_err(|e| TjsError::runtime(e.to_string()))?,
+            ImageInput::Resource(r) => MenuBitmap::sample(r.size(), |point| {
+                r.pixel_at(point)
+                    .map_err(|e| anyhow::anyhow!("{e:?}"))?
+                    .ok_or_else(|| anyhow::anyhow!("missing menu pixel"))
+            })
+            .map_err(|e| TjsError::runtime(e.to_string()))?,
+            _ => return Err(unsupported("menu bitmap", "a resident Layer or asset")),
+        };
+        Some(bitmap)
+    } else {
+        None
+    };
+    if rt.host().menus.contains_key(&h.0) {
+        let slot = match name {
+            "bmpChecked" => 1,
+            "bmpUnchecked" => 2,
+            _ => 0,
+        };
+        state_mut(rt, h)?.bitmaps[slot] = image;
+    }
+    Ok(())
+}
+
 fn item(host: &KrkrHost, h: usize, depth: u8) -> Result<MenuItemSpec> {
     if depth > 16 {
         return Err(TjsError::runtime("menu nesting limit"));
@@ -193,6 +226,7 @@ fn item(host: &KrkrHost, h: usize, depth: u8) -> Result<MenuItemSpec> {
     Ok(MenuItemSpec {
         id: m.id,
         label: label(&m.caption),
+        bitmap:m.bitmaps[if m.checked {1}else{2}].as_ref().or(m.bitmaps[0].as_ref()).cloned(),
         visible: m.visible,
         enabled: m.enabled,
         checked: m.checked,
@@ -214,7 +248,7 @@ fn spec(host: &KrkrHost, root: usize, context: bool) -> Result<MenuSpec> {
         .ok_or_else(|| TjsError::runtime("menu root missing"))?;
     Ok(MenuSpec {
         id: m.id + if context { 32768 } else { 0 },
-        rect: [0., 0., host.canvas[0] as f32, 24.],
+        rect:host.windows.get(&m.window).filter(|w|!w.output).map_or([0.,0.,host.canvas[0] as f32,24.],|w|[w.origin[0] as f32,w.origin[1] as f32,w.inner[0] as f32,24.]),
         font: host.font.clone(),
         text_size: 18,
         cell_width: 100.,
@@ -233,7 +267,7 @@ pub fn sync(host: &mut KrkrHost) -> Result<()> {
     let windows: Vec<(usize, bool)> = host
         .windows
         .iter()
-        .filter(|(_, w)| w.output && w.menu.is_some())
+        .filter(|(_, w)| w.menu.is_some() && (w.output || w.visible))
         .map(|(id, w)| (*id, w.visible))
         .collect();
     let key = (host.menus_revision, windows, host.canvas);
@@ -246,7 +280,7 @@ pub fn sync(host: &mut KrkrHost) -> Result<()> {
         .values()
         // Invisible Window-derived controller objects retain native menu data
         // but do not allocate menu bars on the single presenting host.
-        .filter(|w| w.output)
+        .filter(|w| w.output || w.visible && w.menu.and_then(|h|host.menus.get(&h)).is_some_and(|m|!m.children.is_empty()))
         .filter_map(|w| w.menu)
         .map(|root| spec(host, root, false))
         .collect::<Result<Vec<_>>>();
@@ -614,6 +648,7 @@ fn from_list(
         items.push(MenuItemSpec {
             id,
             label: label(&caption),
+            bitmap:None,
             enabled: enabled("enabled"),
             visible: true,
             checked: get("checked").is_truthy(),

@@ -259,3 +259,60 @@ fn compressed_avi_cancel_and_codec_choices_resume_with_boolean_results() {
         assert!(movie.next_picture(|| false).unwrap().is_none());
     }
 }
+
+#[test]
+fn template_with_multiple_fields_checks_choices_and_custom_ids() {
+    let (_dir,mut r)=fixture(r#"
+        Plugins.link("win32dialog.dll");
+        class Form extends WIN32Dialog {
+            function Form(){
+                super.WIN32Dialog(null);
+                var h=new WIN32Dialog.Header(); h.store(%["title"=>"Form","cx"=>200,"cy"=>140]);
+                var a=new WIN32Dialog.Items(); a.store(%["windowClass"=>129,"id"=>10,"x"=>3,"y"=>1,"cx"=>80,"cy"=>16]);
+                var b=new WIN32Dialog.Items(); b.store(%["windowClass"=>"EDIT","id"=>11,"x"=>3,"y"=>22,"cx"=>80,"cy"=>16,"style"=>32]);
+                var c=new WIN32Dialog.Items(); c.store(%["windowClass"=>128,"id"=>12,"x"=>3,"y"=>46,"cx"=>80,"cy"=>16,"style"=>3]);
+                var d=new WIN32Dialog.Items(); d.store(%["windowClass"=>133,"id"=>13,"x"=>3,"y"=>70,"cx"=>80,"cy"=>16]);
+                makeTemplate(h,a,b,c,d);
+            }
+            function onInit(m,w,l){
+                setItemText(10,"first"); setItemText(11,"second");
+                sendItemMessage(12,0xf1,1,0);
+                sendItemMessage(13,0x143,0,"slot");
+                sendItemMessage(13,0x14e,0,0);
+                if(getItemText(10)!="first" || getItemText(11)!="second" || !sendItemMessage(12,0xf0) || getItemText(13)!="slot") throw "form";
+                close(42);
+            }
+        }
+        var form=new Form();
+        if(form.open()!=42) throw "form result";
+        Debug.message("multi-form-ok");
+    "#);
+    for _ in 0..5 {r.tick(16,InputFrame::default()).unwrap();}
+    assert!(log(&r).contains("multi-form-ok"));
+}
+
+#[test]
+fn modeless_window_geometry_and_close_are_independent_of_main_window() {
+    let (_dir, mut runtime) = fixture(
+        r#"
+        Plugins.link("windowEx.dll");
+        var mainWin = new Window();
+        mainWin.visible = true;
+        var secondary = new Window();
+        secondary.setInnerSize(120, 80);
+        secondary.setPos(30, 45);
+        secondary.borderStyle = 2;
+        secondary.visible = true;
+        if (secondary.left != 30 || secondary.top != 45) throw "position";
+        if (secondary.ncHitTest(35, 50) != 1 || secondary.ncHitTest(40, 38) != 2)
+            throw "client and caption";
+        secondary.sendToBack();
+        secondary.bringToFront();
+        secondary.close();
+        if (secondary.visible || !mainWin.visible) throw "secondary close";
+        Debug.message("modeless-ok");
+        "#,
+    );
+    runtime.tick(0, InputFrame::default()).unwrap();
+    assert!(log(&runtime).contains("modeless-ok"), "{}", log(&runtime));
+}

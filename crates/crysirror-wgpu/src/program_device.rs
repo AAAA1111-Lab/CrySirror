@@ -7,8 +7,8 @@
 //! the final submission, and CPU edits fence, read, edit and write back in
 //! order. Validation failures are returned as errors, never panics.
 //!
-//! Console hosts (GXM, deko3d) do not provide this device yet; their
-//! adapters keep the CPU reference device of `crysirror_image::gpu_raster`.
+//! Native consoles resolve both modules against their offline library before
+//! creating a pipeline. Missing script pairs return an adapter error.
 use super::Gpu;
 use anyhow::{Context, Result, bail, ensure};
 use crysirror_core::service::{
@@ -30,18 +30,33 @@ const COLOR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const STENCIL: wgpu::TextureFormat = wgpu::TextureFormat::Stencil8;
 const MAX_PROGRAMS: usize = 256;
 
+type Prepare = dyn Fn(&str, &str) -> Result<(), String> + Send + Sync;
+
 /// Hands out one device per client over the presenter's GPU.
 pub struct ProgramDevices {
+    prepare: Option<Arc<Prepare>>,
     gpu: Arc<Gpu>,
 }
 impl ProgramDevices {
     pub fn new(gpu: Arc<Gpu>) -> Arc<Self> {
-        Arc::new(Self { gpu })
+        Arc::new(Self { gpu, prepare: None })
+    }
+    /// Only switch a client away from CPU surfaces if its entire built-in
+    /// library is available. Never split a surface history across devices.
+    pub fn precompiled(
+        gpu: Arc<Gpu>,
+        prepare: impl Fn(&str, &str) -> Result<(), String> + Send + Sync + 'static,
+    ) -> Result<Arc<Self>> {
+        for (name, vs, fs) in crysirror_shaders::kzgpu::PROGRAMS {
+            let p = glsl_program::translate_console(vs, fs).with_context(|| format!("Canvas {name}"))?;
+            prepare(&p.vertex_wgsl, &p.fragment_wgsl).map_err(|e| anyhow::anyhow!("Canvas {name}: {e}"))?;
+        }
+        Ok(Arc::new(Self { gpu, prepare: Some(Arc::new(prepare)) }))
     }
 }
 impl ProgramDeviceProvider for ProgramDevices {
     fn client(self: Arc<Self>, _client: ClientId) -> crysirror_core::Result<Arc<dyn ProgramDevice>> {
-        Ok(Arc::new(Device { gpu: self.gpu.clone(), state: Mutex::default() }))
+        Ok(Arc::new(Device { gpu: self.gpu.clone(), prepare: self.prepare.clone(), state: Mutex::default() }))
     }
 }
 
@@ -83,6 +98,7 @@ struct State {
     white: Option<(wgpu::Texture, wgpu::TextureView)>,
 }
 pub struct Device {
+    prepare: Option<Arc<Prepare>>,
     gpu: Arc<Gpu>,
     state: Mutex<State>,
 }
@@ -162,6 +178,7 @@ impl Pending {
 }
 
 struct Run<'a> {
+    prepare: Option<&'a Prepare>,
     gpu: &'a Gpu,
     st: &'a mut State,
     enc: Option<wgpu::CommandEncoder>,
@@ -180,15 +197,29 @@ impl Run<'_> {
     fn surf(&self, id: SurfaceId) -> Result<&Surf> {
         self.st.surf.get(&id).with_context(|| format!("GPU surface {id} is not resident"))
     }
-    fn create(&mut self, id: SurfaceId, levels: Vec<SurfaceLevel>) -> Result<()> {
+    fn create(&mut self, id: SurfaceId, mut levels: Vec<SurfaceLevel>) -> Result<()> {
         ensure!(!levels.is_empty(), "GPU surface without levels");
         let [w, h] = [levels[0].width, levels[0].height];
         let max = self.gpu.device.limits().max_texture_dimension_2d;
         ensure!(w > 0 && h > 0 && w <= max && h <= max, "GPU surface size {w}x{h} outside the device limit {max}");
-        for (n, l) in levels.iter().enumerate() {
-            let want = [(w >> n).max(1), (h >> n).max(1)];
-            ensure!([l.width, l.height] == want, "mip level {n} is {}x{}, the device chain needs {}x{}", l.width, l.height, want[0], want[1]);
-            ensure!(l.rgba.len() == l.width as usize * l.height as usize * 4, "GPU surface level size");
+        // The script's StretchBlt result can be an arbitrary non-increasing
+        // size. Keep its filtering, then fit that image to the physical level.
+        // LOD clamps at the last addressable level (1x1).
+        levels.truncate((w.max(h).ilog2()+1) as usize);
+        for (n, l) in levels.iter_mut().enumerate() {
+            let [width,height]=[(w >> n).max(1), (h >> n).max(1)];
+            ensure!(l.rgba.len()==crysirror_image::rgba_len(l.width,l.height)?, "GPU surface level size");
+            if [l.width,l.height]!=[width,height] {
+                let src=crysirror_image::ImageSurface{width:l.width,height:l.height,rgba:std::mem::take(&mut l.rgba)};
+                let dst=if width<=src.width && height<=src.height{
+                    crysirror_image::area_resample::reduce(&src,width,height)?
+                }else{
+                    src.apply_effect(&crysirror_image::effects::ImageEffect::ResizeRegion{
+                        source:[0.,0.,src.width as f64,src.height as f64],width,height,bilinear:true,filter:None
+                    })?
+                };
+                *l=SurfaceLevel{width,height,rgba:dst.rgba};
+            }
         }
         let texture = self.gpu.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("program surface"),
@@ -418,7 +449,13 @@ impl Run<'_> {
         compiled.map_err(|e| anyhow::anyhow!("{e}"))
     }
     fn compile(&mut self, source: &ProgramSource) -> Result<Arc<Compiled>> {
-        let info = glsl_program::translate_top_left(&source.vertex, &source.fragment)?;
+        let info = if let Some(prepare) = self.prepare {
+            let p = glsl_program::translate_console(&source.vertex, &source.fragment)?;
+            prepare(&p.vertex_wgsl, &p.fragment_wgsl).map_err(anyhow::Error::msg)?;
+            p
+        } else {
+            glsl_program::translate_top_left(&source.vertex, &source.fragment)?
+        };
         for t in &info.textures {
             ensure!(t.kind == TextureKind::D2, "sampler {} is not a sampler2D", t.name);
         }
@@ -661,10 +698,13 @@ impl Run<'_> {
             };
             if u.columns > 0 {
                 let rows = u.components / u.columns;
-                for c in 0..u.columns {
-                    for r in 0..rows {
-                        if let Some(w) = words.get((c * rows + r) as usize) {
-                            put((u.offset + 16 * c + 4 * r) as usize, *w);
+                for element in 0..u.count {
+                    for c in 0..u.columns {
+                        for r in 0..rows {
+                            let word = element * u.components + c * rows + r;
+                            if let Some(w) = words.get(word as usize) {
+                                put((u.offset + element * u.stride + 16 * c + 4 * r) as usize, *w);
+                            }
                         }
                     }
                 }
@@ -787,7 +827,7 @@ impl Device {
     fn run_ops(&self, ops: Vec<DeviceOp>, check: &dyn Fn() -> crysirror_core::Result<()>) -> Result<Vec<Vec<u8>>> {
         let mut st = self.state.lock().map_err(|_| anyhow::anyhow!("GPU program device poisoned"))?;
         let scope = self.gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let mut run = Run { gpu: &self.gpu, st: &mut st, enc: None, reads: Vec::new() };
+        let mut run = Run { gpu: &self.gpu, prepare: self.prepare.as_deref(), st: &mut st, enc: None, reads: Vec::new() };
         let mut result = Ok(());
         for op in ops {
             if let Err(e) = check().map_err(|e| anyhow::anyhow!("{e}")).and_then(|()| run.op(op, check)) {
@@ -805,6 +845,9 @@ impl Device {
     }
 }
 impl ProgramDevice for Device {
+    fn requires_host_thread(&self) -> bool {
+        self.prepare.is_some()
+    }
     fn backend(&self) -> &'static str {
         "wgpu"
     }

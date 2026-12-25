@@ -200,14 +200,18 @@ fn mipmap(gpu: bool) {
         var t=new Texture([2,2, 1,1], "halves.png");
         if(t.width!=4 || t.memoryWidth!=4) throw "size";
         var bad=false;
-        try { new Texture([3,3], "halves.png"); } catch(e) { bad=true; }
-        if(!bad) throw "off-chain level accepted";
+        var irregular=new Texture([3,3, 1,1], "halves.png");
+        try { new Texture([3,3,4,1], "halves.png"); } catch(e) { bad=true; }
+        if(!bad) throw "growing mip level accepted";
         var gc=new GLCompositor(w), c=gc.canvas;
         gc.capture(dest,function(){
             c.blendMode=1;
             c.matrix.setTranslate(1,1); c.matrix.scale(0.25,0.25);
             c.drawTexture(t);
+            c.matrix.setTranslate(2,2); c.matrix.scale(0.25,0.25);
+            c.drawTexture(irregular);
         },void,0xff000000);
+        if(dest.getMainPixel(2,2)!=dest.getMainPixel(1,1)) throw "irregular mip";
         var p=dest.getMainPixel(1,1)&0xffffff, r=(p>>16)&255, b=p&255;
         if(r<120 || r>135 || b<120 || b>135 || (p&0xff00)!=0) throw "mip "+p;
         Debug.message("mipmap-ok");
@@ -316,6 +320,12 @@ fn draw_text(gpu: bool) {
         var full=0;
         for(var y=0;y<32;y++) for(var x=10;x<40;x++) if((dest.getMainPixel(x,y)&0xffffff)==0xffffff) full++;
         if(full<10) throw "coverage "+full;
+        c.matrix.setTranslate(0,0);
+        f.bold=true; f.underline=true; f.strikeout=true;
+        gc.capture(dest,function(){ c.drawText(f,10,4,'HH',0xffffffff); },void,0xff000000);
+        var styled=0;
+        for(var y=0;y<32;y++) for(var x=0;x<64;x++) if(dest.getMainPixel(x,y)&0xffffff) styled++;
+        if(styled<=lit) throw "missing bold or decorations";
         Debug.message("draw-text-ok");
     "#;
     run(&[("runtime.ttf", font), ("startup.tjs", script.to_vec())], gpu, "draw-text-ok");
@@ -329,4 +339,26 @@ fn draw_text_uses_the_engine_font_on_the_gpu() {
 #[ignore = "requires CRYSIRROR_TEST_FONT; no font files enter the repository"]
 fn draw_text_uses_the_engine_font_on_the_cpu_reference_device() {
     draw_text(false);
+}
+
+#[test]
+fn window_draw_device_defers_creation_until_attached_and_paints_in_frame_order() {
+    let script = br#"
+        var w=new Window(), d=new Window.GPUDrawDevice();
+        var ready=false, count=0;
+        d.createCanvas();
+        d.onInit=function(){
+            if(d.window!=w || d.canvas===void || d.texture===void)throw "device initialization";
+            ready=true;
+        };
+        d.onDraw=function(){
+            if(!ready)throw "draw before init";
+            d.canvas.fill(8,8,0xff123456);
+            count++;
+            if(count==2)Debug.message("device-draw-ok");
+        };
+        w.drawDevice=d;
+        w.visible=true;
+    "#;
+    run(&[("startup.tjs", script.to_vec())], false, "device-draw-ok");
 }

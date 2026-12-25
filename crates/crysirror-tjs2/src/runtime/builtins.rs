@@ -1384,6 +1384,17 @@ fn deep_clone_struct_value<H: TjsHost + 'static>(
     }
 }
 
+impl<H: TjsHost + 'static> Runtime<H> {
+    /// TJS expression spelling for a scalar, using the same quoting and
+    /// lossless numeric representation as the built-in saveStruct writer.
+    pub fn scalar_expression(&self, value: &Variant) -> Option<String> {
+        match value {
+            Variant::Object(_) | Variant::Closure(_) | Variant::CodeObject(_) => None,
+            _ => Some(StructTextSerializer::new(self).value(value, 0)),
+        }
+    }
+}
+
 struct StructTextSerializer<'a, H: TjsHost> {
     runtime: &'a Runtime<H>,
     active: BTreeSet<ObjectHandle>,

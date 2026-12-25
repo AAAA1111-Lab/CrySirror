@@ -9,14 +9,22 @@ BUILD := build
 ROMFS ?= romfs
 # Personal program packages must never be carried over to a release build.
 # Use a separate RomFS and output, and re-cook when the input set changes.
-ifneq ($(strip $(SWITCH_PROGRAM_DIR)),)
+override CAPTURE_DIR := $(BUILD)/capture
+ifneq ($(strip $(SWITCH_PROGRAM_DIR) $(SWITCH_CANVAS_DIR)),)
 ifneq ($(CI),)
-$(error SWITCH_PROGRAM_DIR is for local builds only)
+$(error SWITCH_PROGRAM_DIR and SWITCH_CANVAS_DIR are for local builds only)
 endif
 override ROMFS := $(BUILD)/program-romfs
 override TARGET := $(BUILD)/crysirror-local
+override CAPTURE_DIR := $(BUILD)/capture-local
+ifneq ($(strip $(SWITCH_PROGRAM_DIR)),)
 export PROGRAM_INPUT := $(SWITCH_PROGRAM_DIR)
 PROGRAM_ARG := "$$PROGRAM_INPUT"
+endif
+ifneq ($(strip $(SWITCH_CANVAS_DIR)),)
+export CANVAS_INPUT := $(SWITCH_CANVAS_DIR)
+CANVAS_ARG := "$$CANVAS_INPUT"
+endif
 .PHONY: force-local-programs
 PROGRAM_FORCE := force-local-programs
 endif
@@ -135,7 +143,9 @@ ICON_BACKGROUND := \#2d2d2d
 CAPTURE_PROJECTS := examples/desktop/project.json examples/desktop/arena.json examples/desktop/systems.json \
 	examples/desktop/glyph-effects.json examples/materials/project.json examples/shader-effects/project.json \
 	examples/engine/project.json
-CAPTURE_SOURCES := $(wildcard $(WORKSPACE)/crates/crysirror-shaders/wgsl/*.wgsl) \
+CAPTURE_SOURCES := $(wildcard $(WORKSPACE)/crates/crysirror-shaders/src/kzgpu/*) \
+	$(wildcard $(WORKSPACE)/crates/crysirror-shaders/src/*.rs) \
+	$(wildcard $(WORKSPACE)/crates/crysirror-shaders/wgsl/*.wgsl) \
 	$(wildcard $(WORKSPACE)/crates/crysirror-wgpu/src/*.rs) \
 	$(wildcard $(WORKSPACE)/crates/crysirror-shader-tools/src/*.rs) \
 	$(WORKSPACE)/crates/crysirror-wgpu/src/program/depth_copy.wgsl \
@@ -145,12 +155,14 @@ CAPTURE_SOURCES := $(wildcard $(WORKSPACE)/crates/crysirror-shaders/wgsl/*.wgsl)
 	$(WORKSPACE)/crates/crysirror-effekseer/src/shaders.rs \
 	$(addprefix $(WORKSPACE)/,$(CAPTURE_PROJECTS))
 $(ROMFS)/wgsl/index.json: Makefile $(PROGRAM_FORCE) $(CAPTURE_SOURCES) | $(ROMFS)/shaders
-	rm -rf $(BUILD)/capture $(ROMFS)/wgsl
+	rm -rf $(CAPTURE_DIR) $(ROMFS)/wgsl
 	+cd $(WORKSPACE) && for p in $(CAPTURE_PROJECTS); do \
-	  cargo run --release -q -p crysirror-wgpu-deko3d --example capture -- platform/switch/runtime/$(BUILD)/capture $$p || exit 1; done
-	+cd $(WORKSPACE) && cargo run --release -q -p crysirror-wgpu-deko3d --example capture -- platform/switch/runtime/$(BUILD)/capture --effekseer-programs
+	  cargo run --release -q -p crysirror-wgpu-deko3d --example capture -- platform/switch/runtime/$(CAPTURE_DIR) $$p || exit 1; done
+	+cd $(WORKSPACE) && cargo run --release -q -p crysirror-wgpu-deko3d --example capture -- platform/switch/runtime/$(CAPTURE_DIR) --effekseer-programs
+	+cd $(WORKSPACE) && cargo run --release -q -p crysirror-shader-tools -- canvas-glsl \
+	  platform/switch/runtime/$(CAPTURE_DIR) $(CANVAS_ARG)
 	+cd $(WORKSPACE) && UAM=$(UAM) cargo run --release -q -p crysirror-shader-tools -- cook-switch \
-	  platform/switch/runtime/$(BUILD)/capture platform/switch/runtime/$(ROMFS)/wgsl $(PROGRAM_ARG)
+	  platform/switch/runtime/$(CAPTURE_DIR) platform/switch/runtime/$(ROMFS)/wgsl $(PROGRAM_ARG)
 
 $(BUILD)/icon.jpg: ../../../icon/crysirror.svg Makefile | $(BUILD)
 	rsvg-convert -w 256 -h 256 -b '$(ICON_BACKGROUND)' $< -o $(BUILD)/icon.png
