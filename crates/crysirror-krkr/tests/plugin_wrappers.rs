@@ -637,11 +637,55 @@ fn wave_filter_plugins_prepare_filtered_resources() {
 }
 
 #[test]
+fn plugin_loading_prefers_builtins_and_preserves_the_prumai_fallback() {
+    let flash = crysirror_krkr::has_builtin_plugin("plugin/KrFlash.tpm");
+    assert_eq!(
+        flash,
+        cfg!(all(
+            feature = "flash",
+            not(any(
+                target_arch = "wasm32",
+                target_os = "vita",
+                target_os = "horizon"
+            ))
+        ))
+    );
+    let mut shells = vec!["prmi.tpm"];
+    if !flash {
+        shells.push("krflash.dll");
+    }
+    let startup = br#"
+        if (!Plugins.getStatus("shrinkCopy.dll").loaded) throw "TPM autoload";
+        Plugins.link("krflash.dll");
+        var status = Plugins.getStatus("krflash.dll");
+        if (!status.loaded || Plugins.getStatus("prmi.tpm").kind != "registration_only")
+            throw "Prumai plugin selection";
+        Debug.message("krflash-" + status.kind);
+    "#;
+    run(
+        &[
+            ("startup.tjs", startup.to_vec()),
+            ("system/ShrinkCopy.tpm", vec![]),
+        ],
+        json!({"plugin_shells": shells}),
+        if flash {
+            "krflash-engine_facade"
+        } else {
+            "krflash-registration_only"
+        },
+    );
+}
+
+#[test]
 fn layer_ex_btoa_and_shrink_copy_members() {
     run(
         &[(
             "startup.tjs",
             br#"
+            if (!CanLoadPlugin("shrinkCopy.dll")) throw "shrinkCopy not available";
+            Plugins.link("shrinkCopy.dll");
+            var status = Plugins.getStatus("SHRINKCOPY.tpm");
+            if (!status.loaded || status.kind != "engine_facade") throw "shrinkCopy not linked";
             var w = new Window();
             var base = new Layer(w, null);
             var a = new Layer(w, base);

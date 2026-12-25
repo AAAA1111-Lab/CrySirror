@@ -752,10 +752,12 @@ fn krkr(dir: &SourcePath, names: &[String], name: &str, explicit_exe: Option<&st
                         let mut plan = plan(&archives, name, &exe, protection, canvas)?;
                         if prmi {
                             let mut shells = vec!["prmi.tpm"];
-                            // The reviewed Prumai scripts only register krflash.
-                            // Its Flash objects and playback are not implemented.
                             if exe.eq_ignore_ascii_case("プラマイウォーズ.exe") {
-                                if prumai_krflash_revision(dir) {
+                                // This release only registers krflash. A shell is valid
+                                // solely on hosts without the built-in SWF player.
+                                if !crysirror_krkr::has_builtin_plugin("krflash.dll")
+                                    && prumai_krflash_revision(dir)
+                                {
                                     shells.push("krflash.dll");
                                 }
                                 if prumai_chinese_patch(dir, names) {

@@ -1333,7 +1333,7 @@ Native API names use the Rust registration receiver when the native class is sel
 
 | ID / API | Purpose | Status | Gap / condition | Source |
 | --- | --- | --- | --- | --- |
-| `global.CanLoadPlugin` | CanLoadPlugin | Handled | — | [plugins.rs:277](../../crates/crysirror-krkr/src/plugins.rs#L277) |
+| `global.CanLoadPlugin` | CanLoadPlugin | Handled | — | [plugins.rs:279](../../crates/crysirror-krkr/src/plugins.rs#L279) |
 
 ## Registered TJS native APIs / pointer / install
 
@@ -4481,7 +4481,7 @@ fn install(rt: &mut Rt, plugins: crysirror_tjs2::runtime::ObjectHandle) -> ()
 
 | Selector / caller branch | Pattern / condition | Implementation calls | State / restriction | Source |
 | --- | --- | --- | --- | --- |
-| `condition` | `matches!(name.as_str(), "motionplayer.dll" \| "motionplayer_nod3d.dll" \| "emoteplayer.dll")` | crate::motion_plugin::install | Handled | [222](../../crates/crysirror-krkr/src/plugins.rs#L222) |
+| `condition` | `matches!(name.as_str(), "motionplayer.dll" \| "motionplayer_nod3d.dll" \| "emoteplayer.dll")` | crate::motion_plugin::install | Handled | [224](../../crates/crysirror-krkr/src/plugins.rs#L224) |
 
 ### pointer.rs / apply
 

@@ -173,7 +173,7 @@ writes both planes. Oblique RGB replacement still requires a coverage mask.
 | `layerExPerspective.dll` | `perspectiveCopy`. | — |
 | `layerExCairo.dll` | Loads; the plug-in has no script members. | — |
 | `layerExBTOA.dll` | `clipAlphaRect`, `copyRightBlueToLeftAlpha`, `copyBottomBlueToTopAlpha`, `fillAlpha`, `overwrapRect`, `copyAlphaToProvince`, `fillByProvince` and `fillToProvince`. | — |
-| `shrinkCopy.dll` | `shrinkCopy` area-average reduction and `shrinkCopyFast` integer reduction. | — |
+| `shrinkCopy.dll`, `shrinkCopy.tpm` | `Layer.shrinkCopy` area-average reduction and `Layer.shrinkCopyFast` integer reduction. | Supports explicit linking and TPM autoload. |
 | `layerStwCopy.dll` | `stitchWrappedCopy` wrapped row copies. | — |
 | `GlitchEffect.dll` | `glitchCopy` and `doGlitch` block/line displacement with channel splitting. The `glitch` transition (rows switch to the new image as it progresses), `fadeglitch` (one image glitches while fading to or from `color`; `nofade` keeps colours) and `loopglitch` (finishes at its first update without drawing, as natively). | Without `seed`, and in transitions, the pattern differs from run to run, as natively. `fadeglitch` with `fadein` needs a source layer. Transition sources must match the destination size. |
 | `PackinOne.dll` | The bundled members listed for the plug-ins above, data-pack and octet storage functions including flag 1 keyed digests, `Layer.fetchImageSize`, `System.waitForAppLock` and `System.setDpiAwareness`. `SliceLayer` and its loader. `System.commandExecute` runs nothing and reports `status` `"failed"`. | TemporaryFiles releases registered save files and empty directories on invalidation or teardown. Cleanup uses names and provider creation times, without OS handles. |
@@ -284,8 +284,9 @@ Other launchers use their reported startup capabilities.
 The inspected Prumai Wars install uses the shared rotating Adler-XOR XP3
 reader. The launcher registers its verified archive-only `prmi.tpm` and
 recognizes the reviewed Simplified Chinese patch for host font selection.
-The release links its bundled `krflash.dll` during startup; its reviewed registration
-is accepted even on hosts without SWF playback.
+At startup, `Plugins.link("krflash.dll")` uses the built-in SWF player when
+available. On builds without SWF playback, the launcher allows registration
+only if the bundled DLL matches the reviewed revision.
 
 Fonts, save locations, window behaviour and SMB/NFS game paths are described in
 the [desktop guide](DESKTOP_API.md). See [all supported engines](NATIVE_ADAPTERS.md)

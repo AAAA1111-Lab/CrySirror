@@ -55,6 +55,11 @@ pub mod storage;
 
 pub use adapter::{Config, KrkrFactory, KrkrVm, register};
 
+/// Whether this build supplies the named DLL or TPM without a registration-only shell.
+pub fn has_builtin_plugin(name: &str) -> bool {
+    plugins::canonical(name).is_ok_and(|name| plugins::is_facade(&name))
+}
+
 mod image_api;
 
 mod json_plugin;

@@ -76,6 +76,8 @@ const FACADES: &[Facade] = &[
     facade!("alphamovie.dll", "AlphaMovie (AJPM) through the shared media service", |rt, _| { crate::alpha_movie::install(rt); Ok(()) }),
     facade!("layereximage.dll", "shared ImageEffect CxImage colour/noise/blur profile", |rt, _| { crate::image_api::install_ex_image(rt); Ok(()) }),
     facade!("layerexbtoa.dll", "clipAlphaRect via shared AlphaClipRect and Canvas preparation"),
+    // Both Layer methods are installed by the native class itself.
+    facade!("shrinkcopy.dll", "Layer.shrinkCopy and shrinkCopyFast over shared image reduction"),
     facade!("layerexmovie.dll", "RGB and side-by-side alpha layer movies through shared Media metadata/frame/loop services", |rt, _| { crate::layer_movie::install(rt); Ok(()) }),
     // krdstheora registers .ogg/.ogv as a DirectShow codec of VideoOverlay
     // and exports no TJS members; Ogg Theora decodes in crysirror-video.
