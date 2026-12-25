@@ -551,3 +551,29 @@ fn packinone_temporary_files_follow_the_owner() {
     std::fs::write(dir.path().join("assets/asset.bin"), b"abc").unwrap();
     finish(&mut runtime, "temp-complete");
 }
+
+#[test]
+fn typed_expressions_and_files_share_one_writer() {
+    let (_dir, mut runtime) = fixture(r#"
+        var a = [3,"x"];
+        Plugins.link("savestruct.dll");
+        var d = %["z"=>a,"a"=>null];
+        if(a.toStructString()!='[int 3,"x"]') throw "array spelling";
+        if((Dictionary.toStructString incontextof d)(1,ssoSort)!='%["a"=>null,\n"z"=>[int 3,"x"]]') throw "sorted keys";
+        if(Scripts.toStructString(a,0,ssoIndent|ssoConst)!='(const)[\r\n 3,\r\n "x"\r\n]') throw "indent";
+        a.saveStruct2("savedata/array.txt",1,1);
+        (Dictionary.saveStruct2 incontextof d)("savedata/dict.txt",1,1,ssoSort);
+        a.add(a);
+        var failed=false;try{a.saveStruct2("savedata/array.txt");}catch(e){failed=true;}
+        if(!failed) throw "cycle";
+        Debug.message("typed-save-complete");
+    "#);
+    finish(&mut runtime,"typed-save-complete");
+    let storage = runtime.host.storage(ClientId(1)).unwrap();
+    for (name, expected) in [
+        ("array.txt", "[int 3,\"x\"]"),
+        ("dict.txt", "%[\"a\"=>null,\n\"z\"=>[int 3,\"x\"]]"),
+    ] {
+        assert_eq!(storage.read(&VfsPath::new(Mount::Save,name).unwrap()).unwrap(),expected.as_bytes());
+    }
+}

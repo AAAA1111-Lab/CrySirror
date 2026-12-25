@@ -6,6 +6,7 @@
 use crate::natives::{Rt, int, methods, string, this_of, unsupported};
 use crysirror_runtime::text_storage::{self, LineEnding, TextEncoding};
 use crysirror_tjs2::{Result, TjsError, runtime::Variant};
+mod expression;
 fn error(e: impl std::fmt::Display) -> TjsError {
     TjsError::runtime(e.to_string())
 }
@@ -61,6 +62,9 @@ pub fn install_save_struct(rt: &mut Rt) {
             Ok(Variant::Void)
         });
     rt.register_array_extension("save2", Variant::Object(save));
+    for (key, flag) in [("ssoIndent", 1), ("ssoConst", 2), ("ssoSort", 4), ("ssoHidden", 8)] {
+        rt.set_global_member(key, Variant::Integer(flag));
+    }
     for class_name in ["Array", "Dictionary", "Scripts"] {
         let Some(class) = rt.global_member(class_name).object_handle() else {
             continue;
@@ -70,8 +74,8 @@ pub fn install_save_struct(rt: &mut Rt) {
                 continue;
             }
             let h =
-                rt.register_object_native(class, method, move |_: &mut Rt, _, _: Vec<Variant>| {
-                    Err(unsupported(method, "saveStruct2 typed expression writer"))
+                rt.register_object_native(class, method, move |rt: &mut Rt, this, args: Vec<Variant>| {
+                    expression::invoke(rt, this, &args, class_name, method)
                 });
             if class_name == "Array" {
                 rt.register_array_extension(method, Variant::Object(h));
