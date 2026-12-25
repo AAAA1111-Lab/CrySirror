@@ -46,7 +46,7 @@ struct EditedPose<'a> {
 }
 impl PoseVariables for EditedPose<'_> {
     fn sample(&self, name: &str) -> Option<DrawSample> { self.parameters.sample(name) }
-    fn edit(&self, label: &str) -> Option<&EmoteLayerEdit> { self.edits.get(label) }
+    fn edit(&self, index: &str) -> Option<&EmoteLayerEdit> { self.edits.get(index) }
 }
 
 trait PoseVariables {
@@ -730,6 +730,8 @@ fn native_join_target_type(layer_type: i64) -> bool {
 }
 
 impl EmoteStepFrameLayerState {
+    /// Structural preorder identity inside the current motion.
+    pub fn layer_index_path(&self) -> &str { &self.scope_index_path }
     /// Source image and origin actually selected by the evaluated frame.
     pub fn source_and_origin(&self) -> (&str, [f32; 2]) {
         let src = self.specialized_frame.as_ref().and_then(|f| f.src.as_deref());
@@ -5182,7 +5184,11 @@ fn travel_layer_at(
         if let Some(sync) = draw_ctx.inherit_source.mesh_sync {
             apply_mesh_sync_child_state(&mut state, sync, draw_ctx.inherit_mask.unwrap_or(0));
         }
-        if let Some(edit) = label.as_deref().and_then(|name| variables.edit(name)) {
+        // Sibling-index paths are stable for duplicate labels. Nested motions
+        // restart that numbering in a separate scope.
+        if ctx.scope_local_path == ctx.path
+            && let Some(edit) = variables.edit(&ctx.scope_index_path)
+        {
             for (axis, value) in edit.position.iter().enumerate() {
                 if let Some(v) = value { state.coord.get_or_insert([0.; 3])[axis] = *v; }
             }

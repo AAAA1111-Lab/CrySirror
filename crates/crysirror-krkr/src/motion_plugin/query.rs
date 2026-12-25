@@ -13,13 +13,17 @@ fn clip<'a>(r: &'a Resource, object: &str, name: &str) -> Option<&'a PsbValue> {
         .field("motion")?
         .field(name)
 }
-fn flatten<'a>(v: &'a PsbValue, out: &mut Vec<(&'a str, &'a PsbValue)>) -> Result<()> {
+fn flatten<'a>(
+    v: &'a PsbValue,
+    parent: &str,
+    out: &mut Vec<(&'a str, &'a PsbValue, String)>,
+) -> Result<()> {
     if let Some(list) = v
         .field("children")
         .or_else(|| v.field("layer"))
         .and_then(PsbValue::as_list)
     {
-        for layer in list {
+        for (index, layer) in list.iter().enumerate() {
             if out.len() >= 16384 {
                 return Err(err("motion layer query limit"));
             }
@@ -27,8 +31,13 @@ fn flatten<'a>(v: &'a PsbValue, out: &mut Vec<(&'a str, &'a PsbValue)>) -> Resul
                 .field_str("label")
                 .or_else(|| layer.field_str("name"))
                 .unwrap_or_default();
-            out.push((label, layer));
-            flatten(layer, out)?;
+            let path = if parent.is_empty() {
+                index.to_string()
+            } else {
+                format!("{parent}/{index}")
+            };
+            out.push((label, layer, path.clone()));
+            flatten(layer, &path, out)?;
         }
     }
     Ok(())
@@ -49,15 +58,45 @@ fn source(rt: &mut Rt, r: &Resource, name: &str) -> Result<Variant> {
     let Some(image) = r.model.textures().iter().find(|t| t.resource == index) else {
         return Ok(Variant::Void);
     };
+    let mut pixels = crysirror_image::ImageSurface {
+        width: image.width,
+        height: image.height,
+        rgba: image.rgba.to_vec(),
+    };
+    if !icon.is_empty() && s.field("texture").is_some() {
+        let Some(region) = s.field("icon").and_then(|v| v.field(icon)) else {
+            return Ok(Variant::Void);
+        };
+        let left = region.field_u32("left").unwrap_or(0);
+        let top = region.field_u32("top").unwrap_or(0);
+        let width = region.field_u32("width").unwrap_or(image.width);
+        let height = region.field_u32("height").unwrap_or(image.height);
+        if width == 0
+            || height == 0
+            || left.checked_add(width).is_none_or(|x| x > image.width)
+            || top.checked_add(height).is_none_or(|y| y > image.height)
+        {
+            return Err(err("motion icon outside atlas"));
+        }
+        pixels = pixels
+            .apply_effect(&crysirror_image::effects::ImageEffect::ResizeRegion {
+                source: [left, top, width, height].map(f64::from),
+                width,
+                height,
+                bilinear: false,
+                filter: None,
+            })
+            .map_err(err)?;
+    }
     let b = rt.construct(rt.global_member("Bitmap"), vec![])?;
     let h = object_arg(&b).ok_or_else(|| err("Bitmap allocation failed"))?;
-    crate::psbfile_plugin::defer_rgba(rt, h, [image.width, image.height], image.rgba.to_vec())?;
+    crate::psbfile_plugin::defer_rgba(rt, h, [pixels.width, pixels.height], pixels.rgba)?;
     Ok(b)
 }
-fn commands(layers: &[(&str, &PsbValue)]) -> Vec<String> {
+fn commands(layers: &[(&str, &PsbValue, String)]) -> Vec<String> {
     let mut seen = BTreeSet::new();
     let mut out = Vec::new();
-    for (_, l) in layers {
+    for (_, l, _) in layers {
         for frame in l
             .field("frameList")
             .and_then(PsbValue::as_list)
@@ -108,9 +147,19 @@ fn getter(
         )
     });
     let [a, b, c, d, x, y] = state.map(|s| s.transform).unwrap_or_else(|| {
+        let coord = local
+            .and_then(|v| v.field("coord"))
+            .and_then(PsbValue::as_list)
+            .unwrap_or_default();
+        let axis = |i: usize, key: &str| {
+            coord
+                .get(i)
+                .and_then(PsbValue::as_f32)
+                .unwrap_or_else(|| field(key, 0.))
+        };
         let [a, b, c, d, x, y] = crysirror_puppet_eluna::motion::motion_affine(
             [1., 0., 0., 1., 0., 0.],
-            [field("x", 0.), field("y", 0.)],
+            [axis(0, "x"), axis(1, "y")],
             [field("zx", 1.), field("zy", 1.)],
             field("angle", 0.).to_radians(),
             field("sx", 0.),
@@ -196,7 +245,8 @@ fn channel(e: &EmoteLayerEdit, key: &str) -> Option<f32> {
         _ => None,
     }
 }
-fn setter(rt: &mut Rt, owner: ObjectHandle, label: &str, initial: Variant) -> Variant {
+fn setter(rt: &mut Rt, owner: ObjectHandle, label: &str, initial: Variant) -> Result<Variant> {
+    let generation = Arc::downgrade(&player(rt, owner)?.sequence);
     let h = rt.alloc_ordinary_object();
     rt.add_object_class_info(h, "LayerSetter");
     rt.set_object_member(h, "__motionOwner", Variant::Object(owner));
@@ -219,12 +269,17 @@ fn setter(rt: &mut Rt, owner: ObjectHandle, label: &str, initial: Variant) -> Va
         "branchVisible",
         "opacity",
     ] {
+        let read = generation.clone();
+        let write = generation.clone();
         let name = label.to_owned();
         let dest = name.clone();
         rt.register_object_native_property(
             h,
             key,
             move |rt: &mut Rt, _| {
+                if !read.ptr_eq(&Arc::downgrade(&player(rt, owner)?.sequence)) {
+                    return Err(err("expired layer setter"));
+                }
                 let e = player(rt, owner)?.edits.get(&name);
                 Ok(e.and_then(|e| channel(e, key)).map_or_else(
                     || rt.object_member(initial, key),
@@ -232,6 +287,9 @@ fn setter(rt: &mut Rt, owner: ObjectHandle, label: &str, initial: Variant) -> Va
                 ))
             },
             move |rt: &mut Rt, _, v| {
+                if !write.ptr_eq(&Arc::downgrade(&player(rt, owner)?.sequence)) {
+                    return Err(err("expired layer setter"));
+                }
                 let n = need_real(&[v], 0, key)?;
                 edit(
                     player_mut(rt, owner)?
@@ -251,8 +309,12 @@ fn setter(rt: &mut Rt, owner: ObjectHandle, label: &str, initial: Variant) -> Va
         ("setZoom", "zoomX", "zoomY"),
         ("setSlant", "slantX", "slantY"),
     ] {
+        let write = generation.clone();
         let label = label.to_owned();
         rt.register_object_native(h, op, move |rt: &mut Rt, _, a: Vec<Variant>| {
+            if !write.ptr_eq(&Arc::downgrade(&player(rt, owner)?.sequence)) {
+                return Err(err("expired layer setter"));
+            }
             let x = need_real(&a, 0, op)?;
             let y = need_real(&a, 1, op)?;
             let e = player_mut(rt, owner)?
@@ -264,7 +326,7 @@ fn setter(rt: &mut Rt, owner: ObjectHandle, label: &str, initial: Variant) -> Va
             Ok(Variant::Void)
         });
     }
-    Variant::Object(h)
+    Ok(Variant::Object(h))
 }
 pub(super) fn install(rt: &mut Rt, c: ObjectHandle) {
     for key in ["syncWaiting", "syncActive"] {
@@ -366,12 +428,12 @@ pub(super) fn install(rt: &mut Rt, c: ObjectHandle) {
             if let Some(res) = &r
                 && let Some(v) = clip(res, &p.object, &p.animation)
             {
-                flatten(v, &mut layers)?;
+                flatten(v, "", &mut layers)?;
             }
             if op == "getLayerNames" {
                 let names = layers
                     .iter()
-                    .map(|(k, _)| *k)
+                    .map(|(k, _, _)| *k)
                     .filter(|k| !k.is_empty())
                     .collect::<BTreeSet<_>>();
                 return Ok(strings(rt, names.into_iter().map(str::to_owned).collect()));
@@ -379,27 +441,16 @@ pub(super) fn install(rt: &mut Rt, c: ObjectHandle) {
             if op == "getCommandList" {
                 return Ok(strings(rt, commands(&layers)));
             }
-            let mut poses = BTreeMap::<&str, Vec<_>>::new();
+            let mut poses = BTreeMap::new();
             if let Some(scene) = &scene {
                 for s in &scene.layer_states {
-                    if let Some(label) = s.draw_frame_info.layer_label.as_deref() {
-                        poses.entry(label).or_default().push(s)
-                    }
+                    poses.entry(s.layer_index_path()).or_insert(s);
                 }
             }
             if op == "getLayerGetterList" {
                 let mut items = Vec::with_capacity(layers.len());
-                for batch in poses.values_mut() {
-                    batch.reverse()
-                }
-                for (key, l) in layers {
-                    items.push(getter(
-                        rt,
-                        key,
-                        l,
-                        poses.get_mut(key).and_then(Vec::pop),
-                        tick,
-                    ));
+                for (key, l, path) in layers {
+                    items.push(getter(rt, key, l, poses.get(path.as_str()).copied(), tick));
                 }
                 return Ok(Variant::Object(rt.alloc_array_object(items)));
             }
@@ -410,16 +461,16 @@ pub(super) fn install(rt: &mut Rt, c: ObjectHandle) {
                     None => Ok(Variant::Void),
                 };
             }
-            let Some((_, layer)) = layers.iter().rev().find(|(k, _)| *k == key) else {
+            let Some((_, layer, path)) = layers.iter().rev().find(|(k, _, _)| *k == key) else {
                 return Ok(Variant::Void);
             };
             if op == "getLayerMotion" {
                 return Ok(value(rt, layer));
             }
-            let state = poses.get(key.as_str()).and_then(|v| v.last()).copied();
+            let state = poses.get(path.as_str()).copied();
             let initial = getter(rt, &key, layer, state, tick);
             if op == "getLayerSetter" {
-                Ok(setter(rt, h, &key, initial))
+                setter(rt, h, path, initial)
             } else {
                 Ok(initial)
             }
