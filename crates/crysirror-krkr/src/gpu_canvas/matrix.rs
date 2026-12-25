@@ -65,8 +65,8 @@ fn f(a: &[V], i: usize) -> Result<f32> {
 fn other(rt: &Rt, a: &[V]) -> Result<[f32; 6]> {
     matrix32(rt, arg(a, 0)?).ok_or_else(|| err("Matrix32 instance required"))
 }
-fn no_writeback(what: &str) -> TjsError {
-    crate::natives::unsupported(what, "native writes into the caller's argument variables")
+fn vector(m: &M4, v: [f32; 4]) -> [f32; 4] {
+    std::array::from_fn(|r| (0..4).map(|k| m[k][r] * v[k]).sum())
 }
 
 fn install32(rt: &mut Rt) {
@@ -165,11 +165,12 @@ fn install32(rt: &mut Rt) {
         put(rt, t, |m| premultiply(m, &s))
     });
     // transform(x, y) stores the result into its two argument variables.
-    method(rt, c, "transform", |_, _, a| {
-        if a.len() < 2 {
-            return Err(TjsError::bad_param_count());
-        }
-        Err(no_writeback("Matrix32.transform"))
+    method(rt, c, "transform", |rt, t, a| {
+        need(&a, 2)?;
+        let m = mat(rt, this_of(rt, t, "Matrix32.transform")?)?.map(f64::from);
+        let (x, y) = (real(&a, 0)?, real(&a, 1)?);
+        rt.write_native_reals(0, &[m[0]*x + m[2]*y + m[4], m[1]*x + m[3]*y + m[5]]);
+        Ok(V::Void)
     });
     read_only(rt, c, "array", |rt, h| {
         let m = mat(rt, h)?;
@@ -448,13 +449,25 @@ fn install44(rt: &mut Rt) {
     });
     // mulVector(x, y, z, w) and the static project(model, proj, viewport,
     // x, y, z) store their results into the argument variables.
-    method(rt, c, "mulVector", |_, _, a| {
+    method(rt, c, "mulVector", |rt, t, a| {
         need(&a, 4)?;
-        Err(no_writeback("Matrix44.mulVector"))
+        let m = mat4(rt, this_of(rt, t, "Matrix44.mulVector")?)?;
+        let v = [real(&a, 0)? as f32, real(&a, 1)? as f32, real(&a, 2)? as f32, real(&a, 3)? as f32];
+        rt.write_native_reals(0, &vector(&m, v).map(f64::from));
+        Ok(V::Void)
     });
-    method(rt, c, "project", |_, _, a| {
+    method(rt, c, "project", |rt, _, a| {
         need(&a, 6)?;
-        Err(no_writeback("Matrix44.project"))
+        let model = other4(rt, &a[0]).ok_or_else(|| err("Matrix44 model required"))?;
+        let projection = other4(rt, &a[1]).ok_or_else(|| err("Matrix44 projection required"))?;
+        let viewport = obj_of(rt, &a[2]).ok_or_else(|| err("Rect viewport required"))?;
+        let [l, t, r, b] = crate::native_rect::edges_of(rt, viewport)?.map(|x| x as f32);
+        let v = [real(&a, 3)? as f32, real(&a, 4)? as f32, real(&a, 5)? as f32, 1.];
+        let [x, y, z, w] = vector(&projection, vector(&model, v));
+        // glm::projectNO maps clip depth from [-w,w] to window depth [0,1].
+        let unit = |n: f32| (n / w) * 0.5 + 0.5;
+        rt.write_native_reals(3, &[l + unit(x)*(r-l), t + unit(y)*(b-t), unit(z)].map(f64::from));
+        Ok(V::Void)
     });
     read_only(rt, c, "array", |rt, h| {
         let m = mat4(rt, h)?;

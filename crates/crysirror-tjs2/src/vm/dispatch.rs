@@ -1429,6 +1429,7 @@ impl<'bc, 'rt, H: TjsHost + 'static> Vm<'bc, 'rt, H> {
         frame: &Frame,
         object: &CodeObject,
         args: Option<&CallArgs>,
+        direct: &mut Vec<(usize, i16)>,
     ) -> Result<Vec<Variant>> {
         let Some(args) = args else {
             return Err(TjsError::runtime("call instruction has no argspec"));
@@ -1440,7 +1441,10 @@ impl<'bc, 'rt, H: TjsHost + 'static> Vm<'bc, 'rt, H> {
                 let mut values = Vec::new();
                 for arg in args {
                     match arg.arg_type {
-                        0 => values.push(frame.get(arg.reg)?),
+                        0 => {
+                            direct.push((values.len(), arg.reg));
+                            values.push(frame.get(arg.reg)?);
+                        }
                         1 => {
                             let value = frame.get(arg.reg)?;
                             values.extend(self.expand_argument(value)?);
@@ -2473,9 +2477,16 @@ impl<'bc, 'rt, H: TjsHost + 'static> Vm<'bc, 'rt, H> {
                 }
                 let needed = !matches!(continuation, Continuation::CallerRegister { dest: None });
                 let prior = self.runtime.set_native_result_needed(needed);
+                let prior_outputs = self.runtime.native_real_outputs.take();
                 let result = function.call(self.runtime, native_this, args);
+                let outputs = std::mem::replace(&mut self.runtime.native_real_outputs, prior_outputs);
                 self.runtime.set_native_result_needed(prior);
                 let value = result?;
+                let continuation = match (continuation, outputs) {
+                    (Continuation::CallerRegister { dest }, Some((first, values))) =>
+                        Continuation::NativeReals { dest, first, values },
+                    (other, _) => other,
+                };
                 if let Some(instance) = native_class_body {
                     for (name, value) in self.runtime.object_members(handle) {
                         let value = match value {
@@ -5778,5 +5789,34 @@ mod tests {
                 .expect("cleared before the source is converted"),
             Variant::Integer(0)
         );
+    }
+}
+
+impl CallOutcome {
+    /// Native tTJSVariant* arguments refer to registers in the calling frame.
+    /// Array expansion creates temporary values. Keep only the direct register
+    /// positions around an expansion, as measured before invoking the callee.
+    pub(super) fn write_arguments(
+        self, frame: &mut Frame, args: Option<&CallArgs>, direct: &[(usize, i16)],
+    ) -> Result<Self> {
+        let Self::Immediate(result, Continuation::NativeReals { dest, first, values }) = self
+        else { return Ok(self) };
+        for (index, value) in (first..).zip(values) {
+            let value = Variant::Real(value);
+            let reg = match args {
+                Some(CallArgs::Normal(regs)) => regs.get(index).copied(),
+                Some(CallArgs::Expanded(_)) =>
+                    direct.iter().find(|(i, _)| *i == index).map(|&(_, r)| r),
+                Some(CallArgs::OmittedCallerArgs) => {
+                    if let Some(slot) = frame.caller_args.get_mut(index) { *slot = value; }
+                    continue;
+                }
+                None => None,
+            };
+            if let Some(reg) = reg.filter(|r| !matches!(*r, -1 | -2 | 0)) {
+                frame.set(reg, value)?;
+            }
+        }
+        Ok(Self::Immediate(result, Continuation::CallerRegister { dest }))
     }
 }

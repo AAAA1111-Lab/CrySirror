@@ -1856,6 +1856,18 @@ fn gpu_canvas_draws_fills_textures_offscreens_and_stencil_clips() {
         if(m.m11!=2 || m.m31!=4) throw "matrix32 "+m.m11+" "+m.m31;
         var m4=new Matrix44(); m4.setTranslate(1,2,3);
         if(m4.m41!=1 || m4.m43!=3) throw "matrix44";
+        function checkOutputs(a,b) {
+            var x=1,y=2,z=3,w=1;
+            a.transform(x,y);
+            if(x!=6 || y!=4)throw "transform outputs";
+            b["mulVector"](x,y,z,w);
+            if(x!=7 || y!=6 || z!=6 || w!=1)throw "mulVector outputs";
+            x=0; y=0; z=0;
+            var id=new Matrix44();
+            Matrix44.project(id,id,new Rect(10,20,110,60),x,y,z);
+            if(x!=60 || y!=40 || z!=0.5)throw "project outputs";
+        }
+        checkOutputs(m,m4);
         var gc=new GLCompositor(w), c=gc.canvas;
         gc.capture(dest,function(width,height){
             if(width!=8 || height!=8 || c.width!=8) throw "size";
