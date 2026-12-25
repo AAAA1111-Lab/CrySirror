@@ -52,21 +52,31 @@ impl KagParser {
     pub fn is_ext_kag(&self) -> bool {
         self.ext.is_some()
     }
-    /// Exb shares the multiline lexer and parameter handling, without the
-    /// ExtKAGParser local scopes or WHILE control stack.
+    /// wamsoft KAGParserEx (61d5f1e) keeps repeated attributes in writing order.
+    pub fn enable_ex(&mut self) {
+        self.enable_ext_kag();
+        self.pair_dialect = Some(PairDialect::Wamsoft);
+    }
+    pub fn is_ex(&self) -> bool {
+        self.pair_dialect == Some(PairDialect::Wamsoft)
+    }
     pub fn enable_exb(&mut self) {
         self.enable_ext_kag();
-        self.exb = true;
+        self.pair_dialect = Some(PairDialect::Biscrat);
     }
     pub fn is_exb(&self) -> bool {
-        self.exb
+        self.pair_dialect == Some(PairDialect::Biscrat)
+    }
+    /// Ex and Exb use ordered parameter arrays and omit Ext's local/loop stacks.
+    pub fn uses_parameter_pairs(&self) -> bool {
+        self.pair_dialect.is_some()
     }
     /// ExtKAGParser inserts a normal, expandable [np] at paragraph breaks.
     pub fn enable_np(&self) -> bool {
-        self.ext.as_ref().is_some_and(|e| e.enable_np) && !self.exb
+        self.ext.as_ref().is_some_and(|e| e.enable_np) && !self.uses_parameter_pairs()
     }
     pub fn set_enable_np(&mut self, value: bool) -> Result<()> {
-        if self.exb {
+        if self.uses_parameter_pairs() {
             return Err(KagError::host("ExtKAGParser dialect required"));
         }
         self.ext.as_mut().ok_or_else(|| KagError::host("ExtKAGParser dialect required"))?.enable_np = value;
@@ -122,7 +132,7 @@ impl KagParser {
         self.ext.iter().flat_map(|e| e.attribute_aliases.iter().map(|(k,v)| (k.as_str(), v.as_str())))
     }
     pub fn set_attribute_aliases(&mut self, values: Vec<(String, String)>) -> Result<()> {
-        if !self.exb || values.len() > 4096 {
+        if !self.is_exb() || values.len() > 4096 {
             return Err(KagError::host("KAGParserExb attribute alias limit or dialect"));
         }
         self.ext.as_mut().unwrap().attribute_aliases = values.into_iter().collect();
@@ -131,7 +141,7 @@ impl KagParser {
 
     pub fn return_error_storage(&self) -> &str { &self.return_error_storage }
     pub fn set_return_error_storage(&mut self, storage: String) -> Result<()> {
-        if self.exb || !self.is_ext_kag() {
+        if self.uses_parameter_pairs() || !self.is_ext_kag() {
             return Err(KagError::host("ExtKAGParser dialect required"));
         }
         self.return_error_storage = storage;
@@ -209,7 +219,7 @@ impl KagParser {
         Ok(())
     }
     pub(super) fn local_scope_base(&self) -> usize {
-        if self.exb {
+        if self.uses_parameter_pairs() {
             return 1;
         }
         self.call_stack
@@ -230,7 +240,7 @@ impl KagParser {
         }
     }
     pub(super) fn push_ext_locals<H: KagHost>(&mut self, tag: &Tag, host: &mut H) -> Result<()> {
-        if self.exb || self.ext.is_none() {
+        if self.uses_parameter_pairs() || self.ext.is_none() {
             return Ok(());
         }
         if self.local_variables_depth() >= MAX_LOCAL_DEPTH {
@@ -248,7 +258,7 @@ impl KagParser {
         tag: &mut Tag,
         host: &mut H,
     ) -> Result<()> {
-        if self.ext.is_none() {
+        if self.ext.is_none() || self.is_ex() {
             return Ok(());
         }
         host.sync_parser_state(self)?;
@@ -280,12 +290,12 @@ impl KagParser {
             return Ok(());
         };
         let mut attrs: Vec<Attribute> = Vec::new();
-        if self.exb {
+        if self.uses_parameter_pairs() {
             // Biscrat Exb 1.02 EntryParam resolves names before parameter
             // macros, including inside the ordered pairs of another macro.
             let mut remaining = 16384;
             for a in &tag.attributes {
-                exb_entry(ext, a, &mut attrs, &mut remaining, 0)?;
+                expand_pair(ext, a, &mut attrs, &mut remaining, 0, self.is_ex())?;
             }
             tag.attributes = attrs;
             return Ok(());
@@ -349,6 +359,7 @@ impl KagParser {
     }
     pub(super) fn validate_ext_macro_arguments(&self, tag: &Tag) -> Result<()> {
         if self.is_ext_kag()
+            && !self.is_ex()
             && !self.macro_arguments_active()
             && tag.attributes.iter().any(|a| {
                 matches!(
@@ -366,7 +377,7 @@ impl KagParser {
         Ok(())
     }
     pub(super) fn validate_ext_condition(&self, tag: &Tag) -> Result<()> {
-        if !self.exb && self.ext.is_some()
+        if !self.uses_parameter_pairs() && self.ext.is_some()
             && matches!(
                 tag.tagname.as_str(),
                 "elsif" | "else" | "endif" | "endignore"
@@ -384,7 +395,7 @@ impl KagParser {
         Ok(())
     }
     pub(super) fn handle_ext_loop<H: KagHost>(&mut self, tag: &Tag, host: &mut H) -> Result<bool> {
-        if self.exb || self.ext.is_none() {
+        if self.uses_parameter_pairs() || self.ext.is_none() {
             return Ok(false);
         }
         match tag.tagname.as_str() {
@@ -502,7 +513,7 @@ impl KagParser {
             return Ok(false);
         }
         match tag.tagname.as_str() {
-            "localvar" | "pushlocalvar" | "poplocalvar" if self.exb => Ok(false),
+            "localvar" | "pushlocalvar" | "poplocalvar" if self.uses_parameter_pairs() => Ok(false),
             "localvar" => {
                 host.sync_parser_state(self)?;
                 host.local_variables(tag, false, false)?;
@@ -532,6 +543,21 @@ impl KagParser {
                     })?;
                 let mut attrs = tag.attributes.clone();
                 attrs.retain(|a| a.name() != Some("name") && a.name() != Some("tagname"));
+                if self.is_ex() {
+                    // Escaped prefixes survive registration as text and are
+                    // interpreted when the parameter is used, even in this pass.
+                    for attr in &mut attrs {
+                        if let Attribute::Named { value, .. } = attr
+                            && let AttributeValue::Literal(text) = value
+                        {
+                            if let Some(expr) = text.strip_prefix('&') {
+                                *value = AttributeValue::Expression(expr.to_owned());
+                            } else if let Some(arg) = text.strip_prefix('%') {
+                                *value = AttributeValue::MacroArgument(arg.to_owned());
+                            }
+                        }
+                    }
+                }
                 let ext = self.ext.as_mut().unwrap();
                 if ext.parameter_macros.len() >= 4096 && !ext.parameter_macros.contains_key(name) {
                     return Err(KagError::host("ExtKAGParser parameter macro limit"));
@@ -539,14 +565,14 @@ impl KagParser {
                 ext.parameter_macros.insert(name.to_owned(), attrs);
                 Ok(true)
             }
-            "erasepmacro" if self.exb => {
+            "erasepmacro" if self.uses_parameter_pairs() => {
                 let name = self.required_attr_string(tag, "name", host)?;
                 if self.ext.as_mut().unwrap().parameter_macros.remove(&name).is_none() {
                     return Err(self.parse_error(tag.span, format!("unknown parameter macro {name:?}")));
                 }
                 Ok(true)
             }
-            "amacro" if self.exb => {
+            "amacro" if self.is_exb() => {
                 let name = self.required_attr_string(tag, "name", host)?;
                 let target = self.required_attr_string(tag, "target", host)?;
                 let aliases = &mut self.ext.as_mut().unwrap().attribute_aliases;
@@ -556,7 +582,7 @@ impl KagParser {
                 aliases.insert(name, target);
                 Ok(true)
             }
-            "eraseamacro" if self.exb => {
+            "eraseamacro" if self.is_exb() => {
                 let name = self.required_attr_string(tag, "name", host)?;
                 if self.ext.as_mut().unwrap().attribute_aliases.remove(&name).is_none() {
                     return Err(self.parse_error(tag.span, format!("unknown attribute macro {name:?}")));
@@ -567,9 +593,16 @@ impl KagParser {
         }
     }
 }
-fn exb_entry(ext: &ExtState, a: &Attribute, out: &mut Vec<Attribute>, remaining: &mut usize, depth: usize) -> Result<()> {
+fn expand_pair(
+    ext: &ExtState,
+    a: &Attribute,
+    out: &mut Vec<Attribute>,
+    remaining: &mut usize,
+    depth: usize,
+    wamsoft: bool,
+) -> Result<()> {
     let Attribute::Named { name, value } = a else {
-        *remaining = remaining.checked_sub(1).ok_or_else(|| KagError::host("Exb parameter expansion limit"))?;
+        *remaining = remaining.checked_sub(1).ok_or_else(|| KagError::host("parameter macro expansion limit"))?;
         out.push(Attribute::Spread);
         return Ok(());
     };
@@ -577,17 +610,22 @@ fn exb_entry(ext: &ExtState, a: &Attribute, out: &mut Vec<Attribute>, remaining:
     let mut depth = depth;
     loop {
         if depth >= 64 || *remaining == 0 {
-            return Err(KagError::host("recursive or oversized Exb parameter expansion"));
+            return Err(KagError::host("recursive or oversized parameter macro expansion"));
         }
         depth += 1;
         *remaining -= 1;
+        if wamsoft { break; }
         let Some(next) = ext.attribute_aliases.get(name) else { break; };
         name = next;
     }
     if let Some(entries) = ext.parameter_macros.get(name) {
         for item in entries {
-            exb_entry(ext, item, out, remaining, depth)?;
+            expand_pair(ext, item, out, remaining, depth, wamsoft)?;
         }
+    } else if wamsoft {
+        // EntryParam emits every pair. Only the final dictionary collapses
+        // duplicates, after the native taglist has seen all written names.
+        out.push(Attribute::named(name, value.clone()));
     } else {
         replace_attr(out, Attribute::named(name, value.clone()));
     }
@@ -726,6 +764,7 @@ impl KagParser {
             let mut quote = None;
             let mut escaped = false;
             let mut boundary = false;
+            let mut continued = false;
             let end;
             loop {
                 let Some(ch) = char_at_in(source, cursor) else {
@@ -756,11 +795,18 @@ impl KagParser {
                 }
                 if !escaped && quote.is_none() {
                     if bracket && ch == ']' {
-                        end = cursor + 1;
+                        // wamsoft TVP_KAG_STEP_NEXT discards the remainder of
+                        // the final physical line, including its implicit CR.
+                        end = if continued && self.is_ex() {
+                            line_end_with_newline_in(source, cursor)
+                        } else {
+                            cursor + 1
+                        };
                         break;
                     }
                     if ch == '\\' && boundary
-                        && (!self.exb || matches!(source.as_bytes().get(cursor + 1), Some(b'\r' | b'\n')))
+                        && (!self.is_ex() || self.multi_line_tag_enabled())
+                        && (!self.uses_parameter_pairs() || matches!(source.as_bytes().get(cursor + 1), Some(b'\r' | b'\n')))
                     {
                         if !self.multi_line_tag_enabled() {
                             return Err(self.parse_error(
@@ -776,6 +822,16 @@ impl KagParser {
                             ));
                         }
                         cursor = newline_end_in(source, newline);
+                        continued = true;
+                        if self.is_ex() {
+                            if source.as_bytes().get(cursor) != Some(&b';') {
+                                return Err(self.parse_error(
+                                    SourceSpan::new(start, cursor),
+                                    "KAGParserEx continuation must begin with ';'",
+                                ));
+                            }
+                            cursor += 1;
+                        }
                         if cursor >= source.len() {
                             return Err(self.parse_error(
                                 SourceSpan::new(start, cursor),
@@ -804,7 +860,7 @@ impl KagParser {
                 }
                 boundary = quote.is_none() && is_kag_ws(ch);
             }
-            let span = SourceSpan::new(start, if bracket { end } else { cursor });
+            let span = SourceSpan::new(start, if bracket { cursor + 1 } else { cursor });
             let tag = parse_tag_content(
                 self.current_storage.as_deref(),
                 source,
@@ -817,7 +873,7 @@ impl KagParser {
                 } else {
                     TagOrigin::CommandLine
                 },
-                true,
+                !self.is_ex(),
             )?;
             (tag, end)
         };
@@ -1021,6 +1077,29 @@ mod tests {
                 .contains("crosses conditional scope")
         );
     }
+    #[test]
+    fn wamsoft_ex_records_joined_tags_and_bounds_nested_pairs() {
+        let mut p = KagParser::new();
+        p.enable_ex();
+        p.set_ignore_cr(true);
+        p.load_scenario_text("disabled.ks", "[item \\\n; b=ok]").unwrap();
+        assert!(p.next_tag().is_err());
+        p.set_multi_line_tag_enabled(true).unwrap();
+        p.load_scenario_text(
+            "macro.ks",
+            "@macro name=m\n[item a=%v \\\r\n; b=ok][discard]\n@other \\\n; c=yes\n@endmacro\n[m v=left][done]",
+        ).unwrap();
+        let first = p.next_tag().unwrap().unwrap();
+        assert_eq!(first.literal_attr("a"), Some("left"));
+        assert_eq!(first.literal_attr("b"), Some("ok"));
+        assert_eq!(p.next_tag().unwrap().unwrap().literal_attr("c"), Some("yes"));
+        assert_eq!(p.next_tag().unwrap().unwrap().tagname, "done");
+        assert!(!p.macro_arguments_active());
+
+        p.load_scenario_text("recursive.ks", "[pmacro name=loop loop][item loop]").unwrap();
+        assert!(p.next_tag().unwrap_err().to_string().contains("recursive"));
+    }
+
     #[test]
     fn multiline_flags_parameter_macros_emb_and_disabled_errors() {
         let mut p = parser(

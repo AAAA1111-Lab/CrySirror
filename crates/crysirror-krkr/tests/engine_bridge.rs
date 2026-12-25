@@ -145,6 +145,62 @@ fn ext_return_reloads_changed_caller_or_runs_owner_fallback() {
 }
 
 #[test]
+fn wamsoft_ex_parameter_pairs_and_semicolon_continuations() {
+    let (_dir, mut rt) = fixture(r#"
+        var classic = new KAGParser();
+        Plugins.link("KAGParserEx.dll");
+        var p = new KAGParser();
+        if (p.multiLineTagEnabled || p.mp !== null) throw "Ex defaults";
+        var aliasMissing = false, classicMissing = false;
+        try { var aliases = p.attribNameMacros; } catch(e) { aliasMissing = true; }
+        try { var oldTable = classic.paramMacros; } catch(e) { classicMissing = true; }
+        if (!aliasMissing || !classicMissing) throw "parser profiles";
+        p.ignoreCR = true;
+        p.multiLineTagEnabled = true;
+        var table = p.paramMacros;
+        table.tint = ["x", "1", "x", "2", "z", "&6*7"];
+        table.nested = ["tint", "ignored"];
+        p.loadScenario("wamsoft.ks");
+        var row = p.getNextTag();
+        if (row.tagname != "item" || row.x != "3" || row.z != "42" || row.y != "ok")
+            throw "pair values";
+        if (row.taglist.join(",") != "tagname,x,x,z,x,y") throw "pair order";
+        if (table.style[0] != "x" || table.style[1] != "3") throw "pmacro array";
+        var save = p.store();
+        if (save.AttribNameMacros !== void || save.LocalVariables !== void ||
+            save.paramMacros.tint[1] != "1") throw "Ex save shape";
+        var copy = new KAGParser();
+        copy.assign(p);
+        if (copy.multiLineTagEnabled || copy.paramMacros === table ||
+            copy.paramMacros.tint !== table.tint) throw "shallow assign";
+        table.tint[1] = "changed";
+        if (save.paramMacros === table || save.paramMacros.tint[1] != "changed")
+            throw "store must copy only the dictionary";
+        var restored = new KAGParser();
+        restored.ignoreCR = true;
+        restored.multiLineTagEnabled = true;
+        restored.restore(save);
+        if (restored.paramMacros.tint !== table.tint || !restored.multiLineTagEnabled)
+            throw "restore";
+        row = p.getNextTag();
+        if (row.tagname != "panel" || row.a != "left" || row.b != "right") throw "brackets";
+        if (p.getNextTag().tagname != "done" || table.style !== void) throw "trailing text or erase";
+        var bad = new KAGParser();
+        bad.multiLineTagEnabled = true;
+        bad.loadScenario("missing.ks");
+        var rejected = false;
+        try { bad.getNextTag(); } catch(e) { rejected = true; }
+        if (!rejected) throw "missing semicolon accepted";
+        Debug.message("wamsoft-ex-ok");
+    "#, &[
+        ("wamsoft.ks", "*scene\n@pmacro name=style x=3\n@item nested \\\r\n; style \\\r\n; y=ok\n[panel a=left \\\n; b=right][discard]\n@erasepmacro name=style\n@done\n"),
+        ("missing.ks", "@item a=1 \\\n b=2\n"),
+    ]);
+    rt.tick(16, InputFrame::default()).unwrap();
+    assert!(rt.inspect()["sessions"][0]["native"]["log_tail"].to_string().contains("wamsoft-ex-ok"));
+}
+
+#[test]
 fn exb_multiline_and_native_parameter_macro_save_round_trip() {
     let (_dir, mut rt) = fixture(r#"
         Plugins.link("KAGParserExb.dll");

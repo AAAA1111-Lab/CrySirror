@@ -895,6 +895,14 @@ fn hex_value(value: u8) -> Result<u8> {
     }
 }
 
+// Both plugins store ordered [name, value, ...] arrays. Only Biscrat
+// implements attribute aliases; wamsoft has its own continuation grammar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PairDialect {
+    Wamsoft,
+    Biscrat,
+}
+
 #[derive(Clone, Debug)]
 pub struct KagParser {
     options: ParserOptions,
@@ -912,7 +920,7 @@ pub struct KagParser {
     ext: Option<ExtState>,
     fuzzy_return: bool,
     return_error_storage: String,
-    exb: bool,
+    pair_dialect: Option<PairDialect>,
 }
 
 impl Default for KagParser {
@@ -943,7 +951,7 @@ impl KagParser {
             ext: None,
             fuzzy_return: false,
             return_error_storage: String::new(),
-            exb: false,
+            pair_dialect: None,
         }
     }
 
@@ -1382,7 +1390,7 @@ impl KagParser {
             }
             RawItem::Label(label) => {
                 let storage = self.current_storage_name()?.to_owned();
-                if !self.exb && self.ext.is_some()
+                if !self.uses_parameter_pairs() && self.ext.is_some()
                     && (!self.condition_stack.is_empty()
                         || self.local_variables_depth() != self.local_scope_base())
                 {
@@ -1999,7 +2007,7 @@ impl KagParser {
             })?
             .to_lowercase();
         let mut source = String::new();
-        if self.is_ext_kag() {
+        if self.is_ext_kag() && !self.is_ex() {
             for attribute in &tag.attributes {
                 if let Attribute::Named { name, value } = attribute {
                     if name == "name" || name == "tagname" {
@@ -2032,7 +2040,7 @@ impl KagParser {
                     return Err(self.parse_error(label.span, "label cannot be used inside a macro"));
                 }
                 RawItem::ScriptStart { script_start, span } => {
-                    if !self.is_ext_kag() {
+                    if !self.is_ext_kag() || self.is_ex() {
                         return Err(self.parse_error(span, "iscript cannot be used inside a macro"));
                     }
                     let (script, _) = self.collect_script_block_from(script_start, span)?;
@@ -2092,6 +2100,21 @@ impl KagParser {
     }
 
     fn recorded_macro_fragment(&self, tag: &Tag) -> Result<String> {
+        // Ex records the joined logical line. A physical newline left in
+        // the expansion would skip the next tag and the final macropop.
+        if self.is_ex() && self.multi_line_tag_enabled()
+            && matches!(tag.origin, TagOrigin::CommandLine | TagOrigin::Bracket)
+        {
+            let raw = self.active_slice(tag.span)?;
+            if raw.contains(['\r', '\n']) {
+                let joined = raw.replace("\\\r\n;", "").replace("\\\r;", "").replace("\\\n;", "");
+                return Ok(if tag.origin == TagOrigin::CommandLine {
+                    format!("[{}]", &joined[1..])
+                } else {
+                    joined
+                });
+            }
+        }
         match tag.origin {
             TagOrigin::CommandLine => {
                 let raw = self.active_slice(tag.span)?;
@@ -2200,7 +2223,7 @@ impl KagParser {
                 .as_deref()
                 .is_some_and(|value| !value.trim().is_empty());
 
-        if !explicit_target && self.is_ext_kag() && !self.exb && host.reload_caller_on_return() {
+        if !explicit_target && self.is_ext_kag() && !self.uses_parameter_pairs() && host.reload_caller_on_return() {
             if !self.refresh_native_caller(host)? {
                 // The error scenario runs with the call still on the stack.
                 // An explicit return from it can choose a replacement target.
@@ -2252,7 +2275,7 @@ impl KagParser {
             },
         });
         if let Some(ext) = &mut self.ext {
-            if !self.exb {
+            if self.pair_dialect.is_none() {
                 ext.local_depth += 1;
             }
             ext.while_stack.clear();

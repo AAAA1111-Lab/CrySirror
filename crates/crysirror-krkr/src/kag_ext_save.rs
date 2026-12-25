@@ -190,8 +190,8 @@ pub(super) fn augment(
     let mut args = Vec::new();
     for value in values.iter().skip(1).take(control.macro_depth) {
         let source = object(value)?;
-        let saved = if p.is_exb() {
-            extended::exb_array(rt, rt.object_members(source))
+        let saved = if p.uses_parameter_pairs() {
+            extended::pair_array(rt, rt.object_members(source))
         } else {
             extended::copy_struct(rt, source)?
         };
@@ -211,7 +211,7 @@ pub(super) fn augment(
             put(rt, row, name, Variant::Integer(value as i64));
         }
         calls.push(Variant::Object(row));
-        if p.is_exb() {
+        if p.uses_parameter_pairs() {
             continue;
         }
         put(
@@ -235,7 +235,7 @@ pub(super) fn augment(
     }
     let calls = rt.alloc_array_object(calls);
     put(rt, h, "callStack", Variant::Object(calls));
-    if !p.is_exb() {
+    if !p.uses_parameter_pairs() {
         write_loops(rt, h, h, &control.current, &control.loops, &mut whiles)?;
         let whiles = rt.alloc_array_object(whiles);
         put(rt, h, "whileStack", Variant::Object(whiles));
@@ -278,9 +278,9 @@ pub(super) fn augment(
     put(rt, h, "curLine", Variant::Integer(line as i64));
     Ok(())
 }
-fn decode(rt: &Rt, h: ObjectHandle, exb: bool) -> Result<(NativeExtControl, Vec<Vec<Attribute>>)> {
+fn decode(rt: &Rt, h: ObjectHandle, ordered_pairs: bool) -> Result<(NativeExtControl, Vec<Vec<Attribute>>)> {
     let rows = array(rt, h, "callStack", 128)?;
-    let loops = if exb {
+    let loops = if ordered_pairs {
         Vec::new()
     } else {
         array(rt, h, "whileStack", 1024)?
@@ -289,7 +289,7 @@ fn decode(rt: &Rt, h: ObjectHandle, exb: bool) -> Result<(NativeExtControl, Vec<
     let mut calls = Vec::new();
     for (index, row) in rows.iter().enumerate() {
         let row = object(row)?;
-        if exb {
+        if ordered_pairs {
             let p = position(rt, row, crate::kag_save::read_conditions(rt, row)?)?;
             calls.push(NativeCall {
                 position: p,
@@ -337,12 +337,12 @@ fn decode(rt: &Rt, h: ObjectHandle, exb: bool) -> Result<(NativeExtControl, Vec<
             local_count: number(rt, row, "LocalVariablesCount", 1024)?,
         });
     }
-    let local_count = if exb {
+    let local_count = if ordered_pairs {
         1
     } else {
         array(rt, h, "LocalVariables", 1024)?.len()
     };
-    let (current_loops, conditions) = if exb {
+    let (current_loops, conditions) = if ordered_pairs {
         (Vec::new(), crate::kag_save::read_conditions(rt, h)?)
     } else {
         read_loops(rt, h, h, &loops[start..])?
@@ -361,8 +361,8 @@ fn decode(rt: &Rt, h: ObjectHandle, exb: bool) -> Result<(NativeExtControl, Vec<
         .iter()
         .map(|v| {
             let handle = object(v)?;
-            if exb {
-                extended::attributes(extended::exb_pairs(rt, handle)?, false)
+            if ordered_pairs {
+                extended::attributes(extended::read_pairs(rt, handle)?, false)
             } else {
                 extended::attrs(rt, handle)
             }
@@ -390,8 +390,8 @@ pub(super) fn restore(
     data: ObjectHandle,
 ) -> Result<Variant> {
     let owner = this_of(rt, this, "KAGParser.restore")?;
-    let exb = state(rt, owner)?.parser.is_exb();
-    let (control, args) = decode(rt, data, exb)?;
+    let ordered_pairs = state(rt, owner)?.parser.uses_parameter_pairs();
+    let (control, args) = decode(rt, data, ordered_pairs)?;
     operate(rt, this, |p, host| {
         let mut staged = p.clone();
         let multiline = p.multi_line_tag_enabled();
@@ -404,7 +404,7 @@ pub(super) fn restore(
                 .collect::<Vec<_>>()
         } else {
             let dictionary = object(&macro_value).map_err(|e| host.wrap(e))?;
-            read_macro_table(host.rt, dictionary, exb).map_err(|e| host.wrap(e))?
+            read_macro_table(host.rt, dictionary, ordered_pairs).map_err(|e| host.wrap(e))?
         };
         for storage in std::iter::once(&control.current.storage)
             .chain(control.calls.iter().map(|call| &call.position.storage))
@@ -420,7 +420,7 @@ pub(super) fn restore(
         staged.restore_native_ext_control(control.clone(), args.clone(), macros.clone())?;
         extended::restore_values(host.rt, host.owner, data, &mut staged, multiline, numeric)
             .map_err(|e| host.wrap(e))?;
-        extended::restore_saved_arguments(host.rt, host.owner, data, exb, control.macro_base)
+        extended::restore_saved_arguments(host.rt, host.owner, data, ordered_pairs, control.macro_base)
             .map_err(|e| host.wrap(e))?;
         staged.reload_native_scenario_with(
             control.current.storage.clone(),

@@ -82,7 +82,7 @@ const FACADES: &[Facade] = &[
     facade!("krdstheora.dll", "VideoOverlay Ogg Theora codec (crysirror-video theora)"),
     facade!("layerexavi.dll", "DIB, MJPEG and WMV3 AVI recording through crysirror-video and the savedata overlay", |rt, _| { crate::record_plugins::install_layer_ex_avi(rt); Ok(()) }),
     facade!("videoencoder.dll", "videoEncoder with an asynchronous WMV3/ASF writer", |rt, _| { crate::record_plugins::install_video_encoder(rt); Ok(()) }),
-    facade!("kagparserex.dll", "native KAG scenario VM, KAGParserEx taglist profile", |rt, _| { crate::kag::install_ex(rt); Ok(()) }),
+    facade!("kagparserex.dll", "native KAG scenario VM, KAGParserEx taglist, parameter macros and semicolon continuations", |rt, _| { crate::kag::install_ex(rt); Ok(()) }),
     facade!("kagparserexb.dll", "native KAG scenario VM, Exb multiline and parameter macro profile", |rt, _| { crate::kag::install_exb(rt); Ok(()) }),
     facade!("extkagparser.dll", "native ExtKAGParser VM while/local dictionary/multiline/parameter macro profile", |rt, _| { crate::kag::install_ext(rt); Ok(()) }),
     facade!("kropus.dll", "shared worker decoder registry, immutable audio resources, exact seek and common channel mixer", crate::audio_plugin::link),

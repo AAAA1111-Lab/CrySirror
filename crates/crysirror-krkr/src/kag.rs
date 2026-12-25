@@ -8,14 +8,6 @@ use crate::natives::*;
 mod extended;
 #[path = "kag_ext_save.rs"]
 mod extended_save;
-pub(crate) fn install_ext(rt: &mut Rt) {
-    rt.host_mut().kag_exb = false;
-    extended::install(rt);
-}
-pub(crate) fn install_exb(rt: &mut Rt) {
-    rt.host_mut().kag_exb = true;
-    extended::install(rt);
-}
 use crysirror_kag::{
     Attribute, AttributeValue, CallFrame, DebugLevel, KagError, KagHost, KagParser, LabelEvent,
     ScenarioLoadEvent, ScriptEvent, Tag,
@@ -212,6 +204,9 @@ fn get(rt: &mut Rt, t: Option<ObjectHandle>, field: &str) -> Result<Variant> {
         "macroParams" | "mp" => {
             if p.is_ext_kag() {
                 if !p.macro_arguments_active() {
+                    if p.is_ex() {
+                        return Ok(Variant::Null);
+                    }
                     return Err(error("ExtKAGParser macro argument stack empty"));
                 }
                 rt.object_member(h, "__kag_params")
@@ -223,82 +218,67 @@ fn get(rt: &mut Rt, t: Option<ObjectHandle>, field: &str) -> Result<Variant> {
         _ => return Err(error("unknown KAG parser property")),
     })
 }
-/// KAGParserEx (wamsoft 61d5f1e): extended-format parsers plus `taglist`.
-/// The shared parser already keeps attributes written before `*`, which is the
-/// Ex rule. Multi-line tags and parameter macros are not mapped and fail.
-pub fn install_ex(rt: &mut Rt) {
-    if !matches!(rt.global_member("KAGParser"), Variant::Object(_)) {
-        install(rt);
-    }
-    rt.host_mut().kag_ex = true;
-    rt.host_mut().kag_exb = false;
-    let c = rt
-        .global_member("KAGParser")
-        .object_handle()
-        .expect("KAGParser");
-    rt.register_object_native_property(
-        c,
-        "multiLineTagEnabled",
-        |_, _| Ok(Variant::Integer(0)),
-        |_, _, v| {
-            if v.is_truthy() {
-                return Err(unsupported(
-                    "KAGParser.multiLineTagEnabled",
-                    "KAGParserEx multi-line tag parsing",
-                ));
-            }
-            Ok(())
-        },
-    );
-    rt.register_object_native_property(
-        c,
-        "paramMacros",
-        |_, _| {
-            Err(unsupported(
-                "KAGParser.paramMacros",
-                "KAGParserEx parameter macros",
-            ))
-        },
-        |_, _, _| {
-            Err(unsupported(
-                "KAGParser.paramMacros",
-                "KAGParserEx parameter macros",
-            ))
-        },
-    );
+// Each V2Link installs a constructor with its own grammar. Linking another
+// parser must not mutate a live parser or expose extra properties on Ex.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Profile {
+    Classic,
+    Ex,
+    Exb,
+    Ext,
 }
 
 pub fn install(rt: &mut Rt) {
-    let c = native_class(rt, "KAGParser", |rt, t, _| {
-        let h = this_of(rt, t, "KAGParser")?;
-        if rt.host().parsers.len() >= 128 && !rt.host().parsers.contains_key(&h.0) {
+    install_profile(rt, Profile::Classic);
+}
+pub fn install_ex(rt: &mut Rt) {
+    install_profile(rt, Profile::Ex);
+}
+pub(crate) fn install_exb(rt: &mut Rt) {
+    install_profile(rt, Profile::Exb);
+}
+pub(crate) fn install_ext(rt: &mut Rt) {
+    install_profile(rt, Profile::Ext);
+}
+
+fn construct(rt: &mut Rt, t: Option<ObjectHandle>, profile: Profile) -> Result<Variant> {
+    let h = this_of(rt, t, "KAGParser")?;
+    if !rt.host().parsers.contains_key(&h.0) {
+        if rt.host().parsers.len() >= 128 {
             return Err(error("KAG parser limit"));
         }
-        if !rt.host().parsers.contains_key(&h.0) {
-            let m = rt.alloc_dictionary_object();
-            rt.set_object_member(h, "__kag_macros", Variant::Object(m));
-            let exb = rt.host().kag_exb;
-            let extended = rt.host().kag_ex || exb;
-            let mut parser = KagParser::new();
-            if exb || rt.host().ext_kag {
-                if exb {
-                    parser.enable_exb();
-                } else {
-                    parser.enable_ext_kag();
-                }
-                extended::initialize(rt, h);
-            }
-            rt.host_mut().parsers.insert(
-                h.0,
-                ParserState {
-                    parser,
-                    extended,
-                    ..ParserState::default()
-                },
-            );
+        let m = rt.alloc_dictionary_object();
+        rt.set_object_member(h, "__kag_macros", Variant::Object(m));
+        let mut parser = KagParser::new();
+        match profile {
+            Profile::Classic => {}
+            Profile::Ex => parser.enable_ex(),
+            Profile::Exb => parser.enable_exb(),
+            Profile::Ext => parser.enable_ext_kag(),
         }
-        Ok(Variant::Void)
-    });
+        if parser.is_ext_kag() {
+            extended::initialize(rt, h);
+        }
+        rt.host_mut().parsers.insert(h.0, ParserState {
+            extended: parser.uses_parameter_pairs(),
+            parser,
+            ..ParserState::default()
+        });
+    }
+    Ok(Variant::Void)
+}
+
+fn install_profile(rt: &mut Rt, profile: Profile) {
+    let constructor: Native = match profile {
+        Profile::Classic => |rt, t, _| construct(rt, t, Profile::Classic),
+        Profile::Ex => |rt, t, _| construct(rt, t, Profile::Ex),
+        Profile::Exb => |rt, t, _| construct(rt, t, Profile::Exb),
+        Profile::Ext => |rt, t, _| construct(rt, t, Profile::Ext),
+    };
+    let c = native_class(rt, "KAGParser", constructor);
+    if profile != Profile::Classic {
+        extended::install(rt, c, profile);
+    }
     methods(
         rt,
         c,
@@ -405,7 +385,10 @@ pub fn install(rt: &mut Rt) {
                 if src.is_ext_kag() {
                     let destination = this_of(rt, t, "ExtKAGParser.assign")?;
                     let current = state(rt, destination)?;
-                    if !current.parser.is_ext_kag() || current.parser.is_exb() != src.is_exb() {
+                    if !current.parser.is_ext_kag()
+                        || current.parser.is_exb() != src.is_exb()
+                        || current.parser.is_ex() != src.is_ex()
+                    {
                         return Err(error(
                             "ExtKAGParser.assign requires matching native parser classes",
                         ));

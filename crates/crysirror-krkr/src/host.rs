@@ -169,12 +169,8 @@ pub struct KrkrHost {
     /// Configured user locale for getLangName.dll.
     pub locale: Option<String>,
     pub(crate) steam_startup: crate::offline_plugins::SteamStartup,
-    /// KAGParserEx linked: new parsers use the extended format.
-    pub kag_ex: bool,
-    pub(crate) kag_exb: bool,
     /// Decoder capability names validated against this client's shared host.
     pub(crate) audio_codecs: BTreeSet<String>,
-    pub(crate) ext_kag: bool,
     pub(crate) text_render: crate::text_render_plugin::State,
     pub(crate) motion: crate::motion_plugin::State,
     pub(crate) csv: crate::csv_plugin::State,
@@ -370,10 +366,7 @@ impl KrkrHost {
             executable: None,
             locale: None,
             steam_startup: Default::default(),
-            kag_ex: false,
-            kag_exb: false,
             audio_codecs: BTreeSet::new(),
-            ext_kag: false,
             text_render: Default::default(),
             motion: Default::default(),
             transitions: Default::default(),

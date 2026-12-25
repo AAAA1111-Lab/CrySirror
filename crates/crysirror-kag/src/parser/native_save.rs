@@ -331,7 +331,7 @@ impl KagParser {
                 macro_depth: depth,
                 while_depth,
                 loops,
-                local_count: if self.exb {
+                local_count: if self.uses_parameter_pairs() {
                     1
                 } else {
                     frame.resume.local_depth + 1
@@ -554,7 +554,7 @@ impl KagParser {
                 || call.while_depth != while_depth
                 || while_depth > 1024
                 || call.loops.len() > 256
-                || call.local_count < if self.exb { 1 } else { 2 }
+                || call.local_count < if self.uses_parameter_pairs() { 1 } else { 2 }
                 || call.local_count > value.local_count
             {
                 return Err(KagError::host("native Ext call stack bounds"));
@@ -637,7 +637,7 @@ impl KagParser {
                         .map_or_else(Vec::new, |n| args[n].clone()),
                     condition_stack: conditions,
                     while_stack,
-                    local_depth: if self.exb { 1 } else { call.local_count - 1 },
+                    local_depth: if self.uses_parameter_pairs() { 1 } else { call.local_count - 1 },
                 },
             });
             base = call.macro_depth;

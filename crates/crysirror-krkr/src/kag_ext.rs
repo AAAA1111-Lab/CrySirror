@@ -11,17 +11,17 @@ pub(super) fn attrs(rt: &Rt, h: ObjectHandle) -> Result<Vec<Attribute>> {
     attributes(rt.object_members(h), false)
 }
 
-pub(super) fn exb_pairs(rt: &Rt, h: ObjectHandle) -> Result<Vec<(String, Variant)>> {
-    let values = rt.array_elements(h).ok_or_else(|| error("KAGParserExb pair list must be Array"))?;
+pub(super) fn read_pairs(rt: &Rt, h: ObjectHandle) -> Result<Vec<(String, Variant)>> {
+    let values = rt.array_elements(h).ok_or_else(|| error("KAG parameter pair list must be Array"))?;
     if values.len() > 8192 || values.len() % 2 != 0 {
-        return Err(error("KAGParserExb pair list bounds"));
+        return Err(error("KAG parameter pair list bounds"));
     }
     values.chunks_exact(2)
         .map(|pair| Ok((pair[0].to_tjs_string()?, pair[1].clone())))
         .collect()
 }
 
-pub(super) fn exb_array(rt: &mut Rt, pairs: Vec<(String, Variant)>) -> ObjectHandle {
+pub(super) fn pair_array(rt: &mut Rt, pairs: Vec<(String, Variant)>) -> ObjectHandle {
     rt.alloc_array_object(pairs.into_iter()
         .flat_map(|(name, value)| [Variant::String(name), value]).collect())
 }
@@ -46,8 +46,8 @@ pub(super) fn attributes(pairs: Vec<(String, Variant)>, macro_refs: bool) -> Res
         .collect()
 }
 
-fn macro_attributes(rt: &Rt, h: ObjectHandle, exb: bool) -> Result<Vec<Attribute>> {
-    if exb { attributes(exb_pairs(rt, h)?, true) } else { attrs(rt, h) }
+fn macro_attributes(rt: &Rt, h: ObjectHandle, ordered_pairs: bool) -> Result<Vec<Attribute>> {
+    if ordered_pairs { attributes(read_pairs(rt, h)?, true) } else { attrs(rt, h) }
 }
 pub(super) fn copy_struct(rt: &mut Rt, from: ObjectHandle) -> Result<ObjectHandle> {
     let destination = rt.alloc_dictionary_object();
@@ -191,6 +191,8 @@ pub(super) fn prepare_tag_values(
     resolved: &Tag,
 ) -> Result<()> {
     let args = member(rt, h, "__kag_params")?;
+    let ex_literal = state(rt, h)?.parser.is_ex()
+        && rt.object_member(h, "__kag_arg_depth").to_integer()? == 0;
     let mut overrides = std::collections::BTreeMap::new();
     for attribute in &original.attributes {
         match attribute {
@@ -202,7 +204,7 @@ pub(super) fn prepare_tag_values(
             Attribute::Named {
                 name,
                 value: AttributeValue::MacroArgument(spec),
-            } => {
+            } if !ex_literal => {
                 let (source, default) = spec
                     .split_once('|')
                     .map_or((spec.as_str(), None), |(s, d)| (s, Some(d)));
@@ -271,7 +273,7 @@ pub(super) fn read(rt: &Rt, h: ObjectHandle, parser: &mut KagParser) -> Result<(
                 rt,
                 v.object_handle()
                     .ok_or_else(|| error("native parameter macro object missing"))?,
-                parser.is_exb(),
+                parser.uses_parameter_pairs(),
             )?,
         ));
     }
@@ -355,11 +357,11 @@ pub(super) fn publish(rt: &mut Rt, h: ObjectHandle, parser: &KagParser) -> Resul
         // A native shallow assign shares the contained dictionaries. Ordinary
         // parsing must not replace them just to publish an unchanged VM view.
         if let Some(existing) = rt.object_member(macros, n).object_handle() {
-            if macro_attributes(rt, existing, parser.is_exb())?.as_slice() == a {
+            if macro_attributes(rt, existing, parser.uses_parameter_pairs())?.as_slice() == a {
                 continue;
             }
         }
-        let d = if parser.is_exb() {
+        let d = if parser.uses_parameter_pairs() {
             let pairs = a.iter().filter_map(|attribute| {
                 let Attribute::Named { name, value } = attribute else { return None; };
                 let value = match value {
@@ -370,7 +372,7 @@ pub(super) fn publish(rt: &mut Rt, h: ObjectHandle, parser: &KagParser) -> Resul
                 };
                 Some((name.clone(), value))
             }).collect();
-            exb_array(rt, pairs)
+            pair_array(rt, pairs)
         } else {
             dict(rt, a)?
         };
@@ -426,11 +428,7 @@ pub(super) fn update_locals(
     rt.set_object_member(destination, "tagname", Variant::String(tag.tagname.clone()));
     Ok(())
 }
-pub(super) fn install(rt: &mut Rt) {
-    rt.host_mut().ext_kag = true;
-    // V2Link replaces the class; existing classic objects retain their dialect.
-    super::install(rt);
-    let c = rt.global_member("KAGParser").object_handle().unwrap();
+pub(super) fn install(rt: &mut Rt, c: ObjectHandle, profile: Profile) {
     for name in [
         "multiLineTagEnabled",
         "numericMacroArgumentsEnabled",
@@ -448,7 +446,10 @@ pub(super) fn install(rt: &mut Rt) {
         "fuzzyReturn",
         "returnErrorStorage",
     ] {
-        if name == "attribNameMacros" && !rt.host().kag_exb { continue; }
+        if profile == Profile::Ex && !matches!(name, "multiLineTagEnabled" | "paramMacros") {
+            continue;
+        }
+        if name == "attribNameMacros" && profile != Profile::Exb { continue; }
         rt.register_object_native_property(
             c,
             name,
@@ -519,8 +520,12 @@ pub(super) fn install(rt: &mut Rt) {
 pub(super) fn capture(rt: &mut Rt, owner: ObjectHandle, p: &KagParser) -> Result<Variant> {
     let value = crate::kag_save::capture(rt, p)?;
     let h = value.object_handle().unwrap();
-    let d = copy_struct(rt, member(rt, owner, "__kag_pmacros")?)?;
+    let d = copy_parameter_macros(rt, member(rt, owner, "__kag_pmacros")?, p)?;
     rt.set_object_member(h, "paramMacros", Variant::Object(d));
+    if p.is_ex() {
+        super::extended_save::augment(rt, h, owner, p)?;
+        return Ok(value);
+    }
     if p.is_exb() {
         let aliases = copy_dict(rt, member(rt, owner, "__kag_aliases")?);
         rt.set_object_member(h, "AttribNameMacros", Variant::Object(aliases));
@@ -542,6 +547,9 @@ pub(super) fn restore_values(
     multiline: bool,
     numeric: bool,
 ) -> Result<()> {
+    if parser.is_ex() {
+        return restore_parameter_macros(rt, owner, data, parser);
+    }
     if parser.is_exb() {
         // Exb Store capitalizes this key, while Restore also occurs with a lower-case a.
         let aliases = rt.object_member(data, "AttribNameMacros").object_handle()
@@ -586,6 +594,16 @@ pub(super) fn restore_values(
     restore_parameter_macros(rt, owner, data, parser)
 }
 
+// wamsoft Store and Restore call Dictionary.assign. Only the outer
+// dictionary is new, so script-held references to pair arrays stay live.
+fn copy_parameter_macros(rt: &mut Rt, source: ObjectHandle, p: &KagParser) -> Result<ObjectHandle> {
+    if p.is_ex() {
+        Ok(copy_dict(rt, source))
+    } else {
+        copy_struct(rt, source)
+    }
+}
+
 fn restore_parameter_macros(
     rt: &mut Rt,
     owner: ObjectHandle,
@@ -597,7 +615,7 @@ fn restore_parameter_macros(
         .object_handle()
         .ok_or_else(|| error("ExtKAGParser original paramMacros missing"))?;
     let mut entries = Vec::new();
-    let copied = copy_struct(rt, source)?;
+    let copied = copy_parameter_macros(rt, source, parser)?;
     let destination = member(rt, owner, "__kag_pmacros")?;
     for (name, _) in rt.object_members(destination) {
         rt.delete_object_member(destination, &name);
@@ -612,7 +630,7 @@ fn restore_parameter_macros(
                 rt,
                 v.object_handle()
                     .ok_or_else(|| error("native parameter macro object missing"))?,
-                parser.is_exb(),
+                parser.uses_parameter_pairs(),
             )?,
         ));
     }
@@ -622,7 +640,7 @@ pub(super) fn restore_saved_arguments(
     rt: &mut Rt,
     owner: ObjectHandle,
     data: ObjectHandle,
-    exb: bool,
+    ordered_pairs: bool,
     retained: usize,
 ) -> Result<()> {
     let source = member(rt, data, "macroArgs")?;
@@ -637,8 +655,8 @@ pub(super) fn restore_saved_arguments(
     let mut frames = vec![Variant::Object(base)];
     for value in values.into_iter().take(retained) {
         let source = value.object_handle().ok_or_else(|| error("native macroArgs object required"))?;
-        let frame = if exb {
-            let values = exb_pairs(rt, source)?;
+        let frame = if ordered_pairs {
+            let values = read_pairs(rt, source)?;
             let frame = rt.alloc_dictionary_object();
             for (name, value) in values {
                 rt.set_object_member(frame, name, value);
