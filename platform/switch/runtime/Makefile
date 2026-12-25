@@ -83,7 +83,7 @@ rust: $(LIBC_DIR)/.patched $(STD_LIBC_DIR)/.patched $(RUST_SRC)/.patched
 	CC_aarch64_switch=$(DEVKITA64)/bin/aarch64-none-elf-gcc AR_aarch64_switch=$(DEVKITA64)/bin/aarch64-none-elf-ar \
 	CXX_aarch64_switch=$(DEVKITA64)/bin/aarch64-none-elf-g++ \
 	CFLAGS_aarch64_switch="$(CFLAGS) -D__SWITCH__" CXXFLAGS_aarch64_switch="$(CFLAGS) -D__SWITCH__" \
-	LIBSQLITE3_FLAGS="SQLITE_OMIT_WAL SQLITE_MAX_MMAP_SIZE=0 SQLITE_OMIT_LOAD_EXTENSION SQLITE_TEMP_STORE=3" \
+	C_INCLUDE_PATH="$(CURDIR)/../../include" LIBSQLITE3_FLAGS="SQLITE_CUSTOM_INCLUDE=crysirror_sqlite_newlib.h" \
 	__CARGO_TESTS_ONLY_SRC_ROOT=$(CURDIR)/$(RUST_SRC)/library \
 	CARGO_TARGET_DIR=target/switch RUSTFLAGS='--cfg getrandom_backend="custom"' \
 	cargo +$(TOOLCHAIN) build --release -p crysirror-console-player --lib $(CONSOLE_FEATURE_ARGS) \
