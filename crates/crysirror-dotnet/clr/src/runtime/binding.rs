@@ -609,6 +609,15 @@ impl Runtime {
                 let corlib = self.corlib_il.expect("checked");
                 self.resolve_named_type_inner(corlib, name, active, depth)
             }
+            // `netstandard` forwards to the same class-library definitions.
+            AssemblyBinding::Intrinsic { profile: IntrinsicAssemblyProfile::FrameworkFacade, .. }
+                if self.original_compact_corlib.is_none()
+                    && self.corlib_il_allowed(name)
+                    && let Some(corlib) = self.corlib_il
+                    && self.find_type(corlib, name).is_ok() =>
+            {
+                self.resolve_named_type_inner(corlib, name, active, depth)
+            }
             // `netstandard` and `System.Core` references mean the same type.
             AssemblyBinding::Intrinsic { .. } if self.game_host && facade_il(name)
                 && let Some(core) = self.assembly_identities.iter().filter(|(id, _)| id.name == "system.core").map(|(_, &a)| a).min() =>

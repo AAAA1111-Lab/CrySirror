@@ -2662,6 +2662,10 @@ impl Runtime {
             _ => return Err(invalid("value has no runtime type")),
         })
     }
+    /// Whether a location of type `to` can hold `value`, interfaces included.
+    pub fn is_assignable(&mut self, value: &Value, to: &TypeHandle) -> Result<bool> {
+        self.assignable(value, to)
+    }
     pub(crate) fn assignable(&mut self, value: &Value, to: &TypeHandle) -> Result<bool> {
         if matches!(value, Value::Null) {
             return Ok(!self.is_value_type(to)?);

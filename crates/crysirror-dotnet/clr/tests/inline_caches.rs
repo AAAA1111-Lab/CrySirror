@@ -33,7 +33,7 @@ fn run(name: &str, entry: &str, source: &str) {
     let dir: PathBuf = std::env::temp_dir().join(format!("crysirror-{name}-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
     fs::write(dir.join("Program.cs"), source).unwrap();
-    let compiled = Command::new("mcs").current_dir(&dir).args(["-optimize+", "Program.cs"]).output().unwrap();
+    let compiled = Command::new("mcs").current_dir(&dir).args(["-optimize+", "-unsafe", "Program.cs"]).output().unwrap();
     assert!(compiled.status.success(), "{}", String::from_utf8_lossy(&compiled.stderr));
     let reference = Command::new("mono").current_dir(&dir).args(["-O=-float32", "Program.exe"]).output().unwrap();
     assert!(reference.status.success(), "{}", String::from_utf8_lossy(&reference.stderr));
@@ -80,4 +80,37 @@ fn linked_sites_match_mono() {
 #[ignore = "requires mcs and mono"]
 fn indirect_access_matches_mono() {
     run("indirect-access", "Extra", include_str!("harness/IndirectAccess.cs"));
+}
+
+/// A pointer to one struct read and written as another of the same shape.
+#[test]
+#[ignore = "requires mcs and mono"]
+fn struct_pointers_viewed_as_another_struct() {
+    run("struct-views", "Program", r#"
+using System;
+struct Pair { public int A; public float B; }
+struct Mirror { public int X; public float Y; }
+struct Wide { public long Whole; }
+struct Outer { public int Head; public Pair Inner; }
+unsafe static class Program {
+    static float Read(Pair p) { return ((Mirror*)&p)->Y + ((Mirror*)&p)->X; }
+    static void Main() {
+        Pair p; p.A = 7; p.B = 1.5f;
+        Console.WriteLine(Read(p) == 8.5f);
+        ((Mirror*)&p)->X = 40;
+        Console.WriteLine(p.A);
+        Outer o = new Outer(); o.Inner.A = 3; o.Inner.B = 0.25f;
+        Console.WriteLine(((Mirror*)&o.Inner)->X);
+        ((Mirror*)&o.Inner)->Y = 2f;
+        Console.WriteLine(o.Inner.B == 2f);
+        Pair[] many = new Pair[3];
+        for (int i = 0; i < 3; i++) fixed (Pair* at = &many[i]) { ((Mirror*)at)->X = i * 5; }
+        Console.WriteLine(many[0].A + many[1].A + many[2].A);
+        Pair bits; bits.A = 1; bits.B = 0f;
+        Console.WriteLine(((Wide*)&bits)->Whole);
+        long raw = 0x0000000200000009L;
+        Console.WriteLine(((Mirror*)&raw)->X);
+    }
+}
+"#);
 }

@@ -1882,6 +1882,12 @@ impl Runtime {
         self.write_byref(address, value)
     }
     pub(crate) fn read_instance_field_value(&mut self, receiver: &Value, field: &FieldHandle) -> Result<Value> {
+        if let Value::ByRef(address) = receiver
+            && let Some(Value::Struct(s)) = self.byref_slot(address)?
+            && let Some(value) = s.fields.get(field)
+        {
+            return Ok(value.clone());
+        }
         if let Value::NativeInt(address) = receiver {
             if *address == 0 {
                 return Err(managed("System.NullReferenceException", "null native field receiver"));
@@ -1898,7 +1904,34 @@ impl Runtime {
         if let Some(slot) = self.overlaid_list_field(receiver, field)? {
             return self.read_instance_field(receiver, &slot);
         }
+        if let Some(view) = self.retyped_receiver(receiver, field)? {
+            return self.read_instance_field(&view, field);
+        }
         self.read_instance_field(receiver, field)
+    }
+    /// A pointer cast to another reference-free struct type, seen when the
+    /// accessed field does not belong to the struct stored at the address.
+    /// `Command*` views of a record that starts with a `Command` are typical.
+    fn retyped_receiver(&mut self, receiver: &Value, field: &FieldHandle) -> Result<Option<Value>> {
+        let Value::ByRef(address) = receiver else { return Ok(None) };
+        let differs = match address.view_element() {
+            Some(element) => *element != field.owner,
+            None => match self.byref_slot(address)? {
+                Some(Value::Struct(s)) => !s.fields.contains_key(field),
+                Some(Value::I32(_) | Value::I64(_) | Value::F32(_) | Value::F64(_) | Value::NativeInt(_)) => true,
+                Some(_) => false,
+                None => matches!(address, ManagedByRef::ArrayElement { .. } | ManagedByRef::StructField { .. }),
+            },
+        };
+        if !differs || !self.is_value_type(&field.owner)? {
+            return Ok(None);
+        }
+        let element = self.address_element_type(address)?;
+        if element == field.owner {
+            return Ok(None);
+        }
+        let view = self.address_view(address.clone(), &element, &field.owner, 0, false)?;
+        Ok(Some(Value::ByRef(view)))
     }
     pub(crate) fn field_address_value(&mut self, receiver: &Value, field: FieldHandle) -> Result<ManagedByRef> {
         if let Value::NativeInt(base) = *receiver {
@@ -1931,6 +1964,14 @@ impl Runtime {
         }
         if let Some(slot) = self.overlaid_list_field(receiver, &field)? {
             return self.field_address(receiver, slot);
+        }
+        if let Value::ByRef(address) = receiver
+            && matches!(self.byref_slot(address)?, Some(Value::Struct(s)) if s.fields.contains_key(&field))
+        {
+            return Ok(ManagedByRef::StructField { parent: Box::new(address.clone()), field: field.into() });
+        }
+        if let Some(view) = self.retyped_receiver(receiver, &field)? {
+            return self.field_address(&view, field);
         }
         self.field_address(receiver, field)
     }
