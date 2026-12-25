@@ -10,7 +10,7 @@
 //! Profile from the game scripts (psdlayer.tjs `loadPIMG`): `new PSBFile()`,
 //! `load(storage)` returning success, `root`, and Layer.loadImages on
 //! `psb://<lowercased extractStorageName>/<id>.tlg`.
-use crate::natives::{Rt, methods, native_class, read_only, string, this_of, unsupported};
+use crate::natives::{Rt, methods, native_class, read_only, string, this_of};
 use crysirror_core::{service::HostServices, state::ClientId};
 use crysirror_tjs2::{
     Result, TjsError,

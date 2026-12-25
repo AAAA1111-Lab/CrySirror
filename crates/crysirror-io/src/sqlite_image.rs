@@ -111,7 +111,7 @@ pub fn paged(
     configure(c, limits)
 }
 
-fn configure(c: Connection, limits: Limits) -> rusqlite::Result<Connection> {
+fn configure(mut c: Connection, limits: Limits) -> rusqlite::Result<Connection> {
     // Keep malformed files open so the first statement reports SQLITE_NOTADB.
     match c.execute_batch(&format!(
         "PRAGMA cache_size=-2048; PRAGMA max_page_count={};",

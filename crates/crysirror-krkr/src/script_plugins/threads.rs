@@ -7,7 +7,7 @@ use crate::natives::this_of;
 pub(super) struct Job {
     pub owner: usize,
     id: u32,
-    ticket: i64,
+    pub(super) ticket: i64,
     dependencies: Vec<i64>,
     targets: Vec<i64>,
     objects: Vec<i64>,

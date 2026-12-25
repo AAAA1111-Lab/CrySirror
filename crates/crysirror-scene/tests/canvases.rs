@@ -364,6 +364,7 @@ fn transform_copy_rotates_and_scales_onto_exact_bounds() {
     c.apply_batch(
         ClientId(1),
         &[C::TransformCopy {
+            atop: None,
             source: 1,
             destination: 2,
             rect: [0., 0., 4., 2.],
@@ -389,6 +390,7 @@ fn transform_copy_rotates_and_scales_onto_exact_bounds() {
         .apply_batch(
             ClientId(1),
             &[C::TransformCopy {
+                atop: None,
                 source: 1,
                 destination: 2,
                 rect: [0., 0., 4., 2.],
@@ -403,6 +405,7 @@ fn transform_copy_rotates_and_scales_onto_exact_bounds() {
     c.apply_batch(
         ClientId(1),
         &[C::TransformCopy {
+            atop: None,
             source: 1,
             destination: 2,
             rect: [0., 0., 2., 2.],
@@ -419,6 +422,7 @@ fn transform_copy_rotates_and_scales_onto_exact_bounds() {
 fn transform_copy_opacity_blends_the_group_over_the_destination() {
     let (mut c, mut l) = setup();
     let blend = |opacity, replace| C::TransformCopy {
+        atop: None,
         source: 1,
         destination: 2,
         rect: [0., 0., 2., 2.],

@@ -1409,7 +1409,7 @@ Native API names use the Rust registration receiver when the native class is sel
 
 | ID / API | Purpose | Status | Gap / condition | Source |
 | --- | --- | --- | --- | --- |
-| `layer.getRecordImage` | getRecordImage | Handled | — | [record.rs:65](../../crates/crysirror-krkr/src/draw_plugin/record.rs#L65) |
+| `layer.getRecordImage` | getRecordImage | Handled | — | [record.rs:64](../../crates/crysirror-krkr/src/draw_plugin/record.rs#L64) |
 
 ## Registered TJS native APIs / record_plugins / members
 

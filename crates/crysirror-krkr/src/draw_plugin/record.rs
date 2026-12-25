@@ -2,7 +2,6 @@
 //! LayerExDraw.cpp @ dec49af9: drawing and view transforms are independent.
 //! EmfTypeEmfPlusOnly streams are read and written by the shared image crate.
 use super::*;
-use crysirror_core::image_processing::ImageInput;
 use crysirror_image::vector_record::Recording;
 
 pub(super) fn stage(
