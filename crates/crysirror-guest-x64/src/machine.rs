@@ -354,6 +354,19 @@ impl Machine {
     pub fn set(&mut self, i: usize, v: u64) {
         self.vm.cpu.write_reg(self.gpr[i], v)
     }
+    /// The raw bits of a floating-point argument.
+    pub fn float_arg(&mut self, i: usize) -> Res<u64> {
+        if i < 4 {
+            Ok(self.vm.cpu.read_reg(self.xmm[i].slice(0, 8)))
+        } else {
+            self.arg(i)
+        }
+    }
+    /// Sets the floating-point result of the current import.
+    pub fn return_float(&mut self, bits: u64) {
+        let low = self.xmm[0].slice(0, 8);
+        self.vm.cpu.write_reg(low, bits);
+    }
     pub fn arg(&mut self, i: usize) -> Res<u64> {
         match i {
             0 => Ok(self.reg(10)),

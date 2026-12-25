@@ -60,6 +60,8 @@ mod player_prefs;
 mod player_paths;
 #[cfg(feature = "player")]
 pub mod burst;
+#[cfg(feature = "il2cpp-guest")]
+mod player_il2cpp;
 #[cfg(feature = "player")]
 mod player_init;
 #[cfg(feature = "player")]

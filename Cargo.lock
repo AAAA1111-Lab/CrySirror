@@ -4213,6 +4213,7 @@ dependencies = [
  "crysirror-dotnet",
  "crysirror-dxbc",
  "crysirror-flex",
+ "crysirror-guest-x64",
  "crysirror-il2cpp",
  "crysirror-image",
  "crysirror-network",

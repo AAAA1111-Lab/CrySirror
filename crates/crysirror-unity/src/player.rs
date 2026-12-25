@@ -149,6 +149,11 @@ fn prepare(config: Config, storage: Arc<dyn ClientStorage>, cancel: Cancellation
         None => crate::player_settings::screen_size(&managers)?.unwrap_or([1280, 720]),
     };
     if matches!(config.backend, Backend::Il2cpp) {
+        #[cfg(feature = "il2cpp-guest")]
+        if crate::player_il2cpp::selected() {
+            let image = read(&VfsPath::new(Mount::Asset, "GameAssembly.dll")?, 512 << 20)?;
+            crate::player_il2cpp::start(storage.clone(), &config.data_dir, &identity.unity_version, &image, &callbacks)?;
+        }
         let metadata = read(
             &data_path("il2cpp_data/Metadata/global-metadata.dat")?,
             256 << 20,
