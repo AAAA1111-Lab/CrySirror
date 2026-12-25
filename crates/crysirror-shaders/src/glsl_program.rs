@@ -558,6 +558,24 @@ fn naga_module(g: &str, vertex: bool) -> Result<naga::Module> {
     // ES syntax has already been lowered. Naga accepts Vulkan GLSL 450,
     // not the ES profile directive understood by glslang.
     let normalized = g.replacen("#version 310 es\n", "#version 450\n", 1);
+    // Vulkan GLSL has no ES precision classes. In particular Naga rejects
+    // qualifiers on members of the generated std140 block. Strip tokens,
+    // leaving identifiers containing "highp" and preprocessor lines intact.
+    let mut tokens = lex(&normalized)?;
+    let mut declaration = false;
+    for token in &mut tokens {
+        if matches!(token, Tok::Ident(name) if name == "precision") {
+            declaration = true;
+        }
+        if declaration {
+            declaration = !matches!(token, Tok::Punct(p) if p == ";");
+            *token = Tok::Space;
+        } else if matches!(token, Tok::Ident(name) if PRECISION.contains(&name.as_str())) {
+            *token = Tok::Space;
+        }
+    }
+    ensure!(!declaration, "unterminated precision declaration");
+    let normalized = render(&tokens);
     let g = normalized.as_str();
     let stage = if vertex { naga::ShaderStage::Vertex } else { naga::ShaderStage::Fragment };
     naga::front::glsl::Frontend::default()

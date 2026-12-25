@@ -54,6 +54,15 @@ mod tests {
     }
 
     #[test]
+    fn every_builtin_program_translates_with_console_frontend() {
+        for (name, vs, fs) in PROGRAMS {
+            let p = crate::glsl_program::translate_console(vs, fs)
+                .unwrap_or_else(|e| panic!("{name}: {e:#}"));
+            assert!(p.vertex_wgsl.contains("@vertex") && p.fragment_wgsl.contains("@fragment"), "{name}");
+        }
+    }
+
+    #[test]
     fn mesh2d_interface_matches_the_renderer() {
         // GpuMesh2D.cpp binds a_pos, a_texCoord and a_color and writes these
         // uniforms by name.

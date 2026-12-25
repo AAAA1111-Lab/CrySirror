@@ -10,7 +10,9 @@
 | [AMBITIOUS MISSION After Episode 1 Kaguya & Atena](https://vndb.org/v42712) | Story | The first story click rendered a scene on Windows with Vulkan. |
 | [AMBITIOUS MISSION After Episode 2 Yae & Nijimu & Charl](https://vndb.org/v46789) | Story | The second episode also passed the first story click on Windows. |
 
-Known gaps: full libwebp tuning controls; SWF playback on hosts without the Flash feature; gameswf `drawSWF` scales the
+The browser WebP encoder supports a subset of libwebp controls.
+
+Known gaps include SWF playback on hosts without the Flash feature. The gameswf `drawSWF` scales the
 stage-sized frame instead of rendering vectors at the layer size; scroll, scanline and zoom-fade subtree
 transitions on console packages lacking the current composite shader; cross-model Join, outline rendering, queued fades,
 independently timed child-clip actions and physics state in the script save dictionary of motionplayer.dll (no

@@ -16,6 +16,9 @@ pub mod probes;
 mod nd_title_glow;
 mod nd_title_transfer;
 mod program;
+// The synchronous program service requires Send + Sync. Browser WebGPU
+// handles stay on their owning JS thread and the web host uses CPU Canvas.
+#[cfg(not(target_arch = "wasm32"))]
 pub mod program_device;
 mod profile;
 mod projected_mesh;
@@ -1134,6 +1137,7 @@ impl Renderer {
     }
     /// Install before VM boot: client-scoped GPU program devices (script
     /// GLSL Canvas programs) on this renderer's device.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn program_device_provider(&self) -> Arc<dyn crysirror_core::service::ProgramDeviceProvider> {
         program_device::ProgramDevices::new(self.gpu.clone())
     }

@@ -73,7 +73,6 @@ impl Default for Options {
 }
 
 pub fn encode(surface: &ImageSurface, options: Options) -> Result<Vec<u8>> {
-    use libwebp_sys::WebPImageHint::*;
     let (w, h) = (surface.width, surface.height);
     ensure!(
         (1..=16383).contains(&w)
@@ -86,6 +85,13 @@ pub fn encode(surface: &ImageSurface, options: Options) -> Result<Vec<u8>> {
         options.quality.is_finite() && options.target_psnr.is_finite(),
         "nonfinite WebP control"
     );
+    encode_checked(surface, options)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn encode_checked(surface: &ImageSurface, options: Options) -> Result<Vec<u8>> {
+    use libwebp_sys::WebPImageHint::*;
+    let (w, h) = (surface.width, surface.height);
     let config = webp::WebPConfig {
         image_hint: match options.image_hint {
             0 => WEBP_HINT_DEFAULT,
@@ -129,6 +135,66 @@ pub fn encode(surface: &ImageSurface, options: Options) -> Result<Vec<u8>> {
     Ok(bytes.to_vec())
 }
 
+// wasm32-unknown-unknown has no C library. Keep the browser encoder on
+// the shared Rust codecs and reject overrides they cannot represent.
+#[cfg(any(target_arch = "wasm32", test))]
+fn encode_portable(surface: &ImageSurface, o: Options) -> Result<Vec<u8>> {
+    let byte = |v: i32, max: i32| -> Result<u8> {
+        ensure!((0..=max).contains(&v), "invalid WebP parameter {v}");
+        Ok(v as u8)
+    };
+    ensure!(
+        (0.0..=100.0).contains(&o.quality)
+            && o.target_psnr >= 0.0
+            && o.target_size >= 0
+            && o.segments >= 1,
+        "invalid WebP encoding parameters"
+    );
+    let mut config = crate::WebpLossyOptions::new(o.quality);
+    config.method = byte(o.method, 6)?;
+    config.target_size = (o.target_size > 0).then_some(o.target_size as usize);
+    config.target_psnr = (o.target_psnr > 0.).then_some(o.target_psnr);
+    config.alpha_quality = byte(o.alpha_quality, 100)?;
+    config.segments = byte(o.segments, 4)?;
+    config.sns_strength = byte(o.sns_strength, 100)?;
+    let level = (u16::from(byte(o.filter_strength, 100)?) * 63 + 50) / 100;
+    config.filter_level = (byte(o.autofilter, 1)? == 0).then_some(level as u8);
+    config.filter_sharpness = byte(o.filter_sharpness, 7)?;
+    config.simple_filter = byte(o.filter_type, 1)? == 0;
+    config.exact = byte(o.exact, 1)? != 0;
+    let defaults = Options::default();
+    macro_rules! require_defaults {
+        ($($field:ident),*) => {
+            $(ensure!(o.$field == defaults.$field, "WebP control {} requires libwebp", stringify!($field));)*
+        };
+    }
+    require_defaults!(
+        image_hint,
+        alpha_compression,
+        alpha_filtering,
+        pass,
+        show_compressed,
+        preprocessing,
+        partitions,
+        partition_limit,
+        emulate_jpeg_size,
+        thread_level,
+        low_memory,
+        near_lossless,
+        use_delta_palette,
+        use_sharp_yuv,
+        qmin,
+        qmax
+    );
+    if byte(o.lossless, 1)? != 0 {
+        return crate::encode_webp_lossless(surface);
+    }
+    crate::encode_webp_lossy(surface.width, surface.height, &surface.rgba, config)
+}
+
+#[cfg(target_arch = "wasm32")]
+use encode_portable as encode_checked;
+
 #[test]
 fn lossless_exact_keeps_hidden_rgb() -> Result<()> {
     let input = ImageSurface {
@@ -159,5 +225,44 @@ fn lossless_exact_keeps_hidden_rgb() -> Result<()> {
         )
         .is_err()
     );
+    Ok(())
+}
+
+#[test]
+fn browser_webp_modes_and_unsupported_controls() -> Result<()> {
+    let surface = ImageSurface {
+        width: 2,
+        height: 1,
+        rgba: vec![21, 32, 43, 0, 6, 7, 8, 255],
+    };
+    for lossless in [0, 1] {
+        let data = encode_portable(
+            &surface,
+            Options {
+                lossless,
+                quality: 82.0,
+                exact: 1,
+                ..Options::default()
+            },
+        )?;
+        let pixels = image::load_from_memory(&data)?.to_rgba8();
+        assert_eq!(pixels.dimensions(), (2, 1));
+        assert_eq!((pixels.as_raw()[3], pixels.as_raw()[7]), (0, 255));
+        if lossless != 0 {
+            assert_eq!(pixels.as_raw(), &surface.rgba);
+        }
+    }
+    for options in [
+        Options {
+            segments: 0,
+            ..Options::default()
+        },
+        Options {
+            near_lossless: 70,
+            ..Options::default()
+        },
+    ] {
+        assert!(encode_portable(&surface, options).is_err());
+    }
     Ok(())
 }

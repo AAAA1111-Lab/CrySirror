@@ -6,8 +6,6 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-libwebp-sys = "=0.9.6"
-webp = { version = "=0.3.1", default-features = false }
 png = "0.18"
 webp-lossy = { version = "=0.2.0", default-features = false }
 fax = "=0.2.7"
@@ -32,4 +30,6 @@ flate2 = { version = "1", default-features = false, features = ["rust_backend"] 
 texture2ddecoder = "0.1.2"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+libwebp-sys = "=0.9.6"
+webp = { version = "=0.3.1", default-features = false }
 rusqlite = { version = "=0.41.1", features = ["bundled", "hooks", "limits", "serialize"], optional = true }
