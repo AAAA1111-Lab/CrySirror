@@ -152,6 +152,8 @@ pub(super) fn unserialize(
     p.control = control;
     p.clock = clock;
     p.object = object;
+    p.clip_label.clear();
+    p.bindings.clear();
     p.animation = animation;
     p.outline = outline;
     p.speed_ratio = speed_ratio;

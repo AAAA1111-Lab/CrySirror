@@ -37,7 +37,12 @@ p.setVariable('test',3);if(p.getVariable('test')!=3||p.variableKeys[0]!='test')t
 if(p.varibleKeys.count!=1||p.varibleKeys[0]!='test')throw new Exception('legacy parameter keys');
 p.setVariable('alpha',2);if(p.varibleKeys.count!=2||p.variableKeys.count!=2)throw new Exception('live parameter keys');
 var bad=false;try{p.play('missing',Motion.PlayFlagJoin);}catch(e){bad=true;}if(!bad)throw new Exception('unsupported join accepted');
-bad=false;try{p.setVariable('test',4,60);}catch(e){bad=true;}if(!bad)throw new Exception('unsupported write mode accepted');
+p.setVariable('test',4,60);if(p.getVariable('test')!=4)throw new Exception('mode treated as tween');
+p.colorWeight=0xff008080;if(p.colorWeight!=0xff008080)throw new Exception('color weight');
+p.setColor(0xff808080,60,0);p.frameProgress(15);
+if(p.colorWeight!=0xff408080)throw new Exception('timed modulation');
+var e=new Motion.EmotePlayer(rm);e.motion='next';
+if(e.motion!='next'||e.playing)throw new Exception('clip assignment must not start playback');
 var w=new Window();var base=new Layer(w,null);var child=new Layer(w,base);child.setSize(320,200);child.visible=true;
 var a=new Motion.SeparateLayerAdaptor(child incontextof global.Layer);
 if(!(a instanceof 'Layer')||a.getSubImageLayers()!==void)throw new Exception('adaptor owner closure');
@@ -289,8 +294,11 @@ var w=new Window();var base=new Layer(w,null);var target=new Layer(w,base);
 target.setImageSize(1920,1080);target.setSizeToImageSize();target.visible=true;
 var a=new Motion.SeparateLayerAdaptor(target incontextof global.Layer);target.type=ltBinder;
 var rm=new Motion.ResourceManager();rm.load('motion.mtn');
+var basic=new Motion.Player(rm);basic.motion='rest';basic.frameTickCount=5;
+basic.motion='rest';if(basic.frameTickCount!=5)throw new Exception('same motion restarted');
+basic.motion='';if(basic.playing)throw new Exception('empty motion still playing');
 var p=new Motion.EmotePlayer(rm);
-p.play('rest',Motion.PlayFlagForce);
+p.motion='rest';p.play();
 function check(c,m){if(!c)throw new Exception(m);}
 check(p.getMainTimelineLabelList().count==1&&p.getMainTimelineLabelList()[0]=='handmade-motion','main labels');
 check(p.getDiffTimelineLabelList().count==1&&p.getDiffTimelineLabelList()[0]=='handmade-overlay','diff labels');

@@ -159,6 +159,21 @@ impl MotionModel {
         opacity: f32,
         previous: Option<&EmoteStaticScene>,
     ) -> Result<(PuppetFrame, EmoteStaticScene)> {
+        self.step_colored(object, animation, tick, variables, affine, size, opacity, previous, [128; 3])
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn step_colored(
+        &self,
+        object: &str,
+        animation: &str,
+        tick: f64,
+        variables: &BTreeMap<String, f32>,
+        affine: [f32; 6],
+        size: [f32; 2],
+        opacity: f32,
+        previous: Option<&EmoteStaticScene>,
+        rgb: [u8; 3],
+    ) -> Result<(PuppetFrame, EmoteStaticScene)> {
         self.timing(object, animation)?;
         ensure!(
             tick.is_finite()
@@ -254,6 +269,9 @@ impl MotionModel {
                     xs.clone().fold(f32::INFINITY, f32::min), ys.clone().fold(f32::INFINITY, f32::min),
                     xs.fold(f32::NEG_INFINITY, f32::max), ys.fold(f32::NEG_INFINITY, f32::max),
                 );
+            }
+            if part.visible && rgb != [128; 3] && matches!(sprite.blend_mode, 0x10 | 0x118) {
+                super::modulate_player_rgb(&mut part.colors, rgb);
             }
             for color in &mut part.colors {
                 color[3] *= opacity.clamp(0., 1.);
@@ -803,6 +821,7 @@ pub struct MotionSample {
     pub affine: [f32; 6],
     pub size: [f32; 2],
     pub opacity: f32,
+    pub rgb: [u8; 3],
     /// The player's previous step (same model, object and animation).
     pub previous: Option<Arc<EmoteStaticScene>>,
     /// Native alpha mask mode: clipping meshes apply their continuous alpha
@@ -829,7 +848,7 @@ impl MotionWorkers {
     pub fn sample(&self, sample: MotionSample) -> Result<MotionJob<MotionStep>> {
         self.0.spawn(move |cancel| {
             cancel.check()?;
-            let (frame, scene) = sample.model.step(
+            let (frame, scene) = sample.model.step_colored(
                 &sample.object,
                 &sample.animation,
                 sample.tick,
@@ -838,6 +857,7 @@ impl MotionWorkers {
                 sample.size,
                 sample.opacity,
                 sample.previous.as_deref(),
+                sample.rgb,
             )?;
             let mut frame = frame;
             if frame.layers.is_empty(){frame.coverage_masks=sample.coverage_masks;}
@@ -955,4 +975,53 @@ impl MotionControl {
         self.player.replace_scene(scene.clone());
         self.player.evaluate_physics_for_current_scene(ticks);
     }
+}
+
+/// AARRGGBB player modulation. Retargeting starts from the current sample.
+#[derive(Clone, Copy)]
+pub struct MotionColor {
+    from: [f32; 4],
+    target: [u8; 4],
+    elapsed: f32,
+    duration: f32,
+    easing: f32,
+}
+impl Default for MotionColor {
+    fn default() -> Self {
+        Self { from: [255., 128., 128., 128.], target: [255, 128, 128, 128], elapsed: 0., duration: 0., easing: 0. }
+    }
+}
+impl MotionColor {
+    pub fn set(&mut self, argb: u32, ticks: f32, easing: f32) {
+        self.from = self.channels();
+        self.target = argb.to_be_bytes();
+        self.elapsed = 0.;
+        self.duration = ticks.max(0.);
+        self.easing = easing;
+    }
+    pub fn progress(&mut self, ticks: f32) {
+        self.elapsed = (self.elapsed + ticks).min(self.duration);
+    }
+    fn channels(&self) -> [f32; 4] {
+        if self.elapsed >= self.duration {
+            return self.target.map(f32::from);
+        }
+        let t = eluna::runtime::preview_easing(self.elapsed / self.duration, self.easing);
+        std::array::from_fn(|i| self.from[i] + (f32::from(self.target[i]) - self.from[i]) * t)
+    }
+    pub fn argb(&self) -> u32 {
+        u32::from_be_bytes(self.channels().map(|v| v.round() as u8))
+    }
+}
+
+#[test]
+fn color_retargets_at_the_sampled_channels() {
+    let mut c = MotionColor::default();
+    c.set(0x7f0080ff, 10., 0.);
+    c.progress(5.);
+    assert_eq!(c.argb(), 0xbf4080c0);
+    c.set(0xff808080, 2., 1.);
+    assert_eq!(c.argb(), 0xbf4080c0);
+    c.progress(2.);
+    assert_eq!(c.argb(), 0xff808080);
 }
