@@ -9218,6 +9218,18 @@
         },
         {
           "default": null,
+          "doc": "Strength of the difference from a smoothed copy. Alpha is preserved.",
+          "name": "unsharp_mask",
+          "rust_type": "radius: f32, amount: f32"
+        },
+        {
+          "default": null,
+          "doc": "Exclusive right and bottom edges in source pixel coordinates.",
+          "name": "red_eye_correction",
+          "rust_type": "areas: Vec<[i32; 4]>"
+        },
+        {
+          "default": null,
           "doc": "Deterministic signed uniform RGB noise. Alpha is unchanged.",
           "name": "noise",
           "rust_type": "seed: u32, amplitude: u8, monochrome: bool"

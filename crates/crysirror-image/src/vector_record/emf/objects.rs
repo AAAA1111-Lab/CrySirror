@@ -7,6 +7,7 @@ pub(super) enum Object {
     Stroke(Pen, Option<Bitmap>),
     Path(Vec<Cmd>, bool),
     Image(Bitmap),
+    Region(Region),
     Font(String, f32, u32, u32),
     Format(u32, [u32; 2]),
     Attributes,
@@ -17,6 +18,7 @@ pub(super) fn parse(
     data: &[u8],
     depth: usize,
     layout: &MetafileLayout<'_>,
+    dpi: u32,
 ) -> Result<Object> {
     let mut r = Input(data);
     Ok(match kind {
@@ -24,11 +26,12 @@ pub(super) fn parse(
             let (brush, source) = brush(&mut r, depth, layout)?;
             Object::Fill(brush, source)
         }
-        2 => pen(&mut r, depth, layout)?,
+        2 => pen(&mut r, depth, layout, dpi)?,
         3 => {
             let (cmds, odd) = path(&mut r)?;
             Object::Path(cmds, odd)
         }
+        4 => Object::Region(Region::read(&mut r)?),
         5 => Object::Image(image(&mut r, depth, layout)?),
         6 => {
             r.version()?;
@@ -53,7 +56,7 @@ pub(super) fn parse(
         _ => Object::Other,
     })
 }
-fn path(r: &mut Input) -> Result<(Vec<Cmd>, bool)> {
+pub(super) fn path(r: &mut Input) -> Result<(Vec<Cmd>, bool)> {
     r.version()?;
     let n = r.count(MAX_COMMANDS)?;
     let flags = r.dword()?;
@@ -240,15 +243,17 @@ fn brush(
             let points = if flags & 1 != 0 {
                 let n = r.count(MAX_BYTES)?;
                 let (commands, _) = path(&mut Input(r.take(n)?))?;
-                let mut points = vec![];
-                for cmd in commands {
-                    match cmd {
-                        Cmd::Move { to } | Cmd::Line { to } => points.push(to),
-                        Cmd::Close => {}
-                        _ => bail!("curved gradient boundary"),
-                    }
-                }
-                points
+                ensure!(commands.len() <= 8192, "gradient boundary limit");
+                let path = geo::build_path(&commands)?;
+                let contours = crate::path_mesh::flatten(&path, 0.25)?;
+                ensure!(
+                    contours.len() == 1 && contours[0].len() <= 4096,
+                    "gradient contour limit"
+                );
+                contours[0]
+                    .iter()
+                    .map(|p| [p[0] as f32, p[1] as f32])
+                    .collect()
             } else {
                 let n = r.count(4096)?;
                 r.points(n, 0)?
@@ -335,17 +340,26 @@ fn arrow(r: &mut Input, width: f32) -> Result<End> {
         filled: data.dword()? != 0,
     })
 }
-fn pen(r: &mut Input, depth: usize, layout: &MetafileLayout<'_>) -> Result<Object> {
+fn pen(r: &mut Input, depth: usize, layout: &MetafileLayout<'_>, dpi: u32) -> Result<Object> {
     r.version()?;
     ensure!(r.dword()? == 0, "bad EMF+ pen type");
     let flags = r.dword()?;
-    ensure!(r.dword()? <= 2, "physical pen units unsupported");
-    let width = r.float()?.abs();
-    let unit = width.max(1e-3);
+    let scale = unit_scale(r.dword()?, dpi)?;
+    let mut width = r.float()?.abs() * scale;
     let field = |bit: u32| flags & bit != 0;
     if field(1) {
-        ensure!(r.matrix()? == IDENTITY, "pen-local transform unsupported");
+        let [a, b, c, d, x, y] = r.matrix()?;
+        let scale = a.hypot(b);
+        ensure!(
+            x == 0.
+                && y == 0.
+                && (scale - c.hypot(d)).abs() <= scale * 1e-5
+                && (a * c + b * d).abs() <= scale * scale * 1e-5,
+            "anisotropic or translated pen"
+        );
+        width *= scale;
     }
+    let unit = width.max(1e-3);
     let mut start_cap = if field(2) {
         Some(cap(r.dword()?)?)
     } else {

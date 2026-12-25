@@ -39,6 +39,46 @@ impl Bytes {
             self.color(s.color);
         }
     }
+    fn region(&mut self, area: &Region, parent: Affine2) -> Result<()> {
+        use region::Node;
+        let m = geo::append_affine(area.transform, parent)?;
+        match area.node.as_ref() {
+            Node::Empty => self.u(0x10000002),
+            Node::Infinite => self.u(0x10000003),
+            Node::Binary(op, a, b) => {
+                self.u(*op);
+                self.region(a, m)?;
+                self.region(b, m)?;
+            }
+            Node::Path(commands, odd) => {
+                let mut cmds = commands.clone();
+                let map = |p: &mut Point| *p = geo::transform_point(m, *p);
+                for cmd in &mut cmds {
+                    match cmd {
+                        Cmd::Move { to } | Cmd::Line { to } => map(to),
+                        Cmd::Quad { control, to } => {
+                            map(control);
+                            map(to);
+                        }
+                        Cmd::Cubic {
+                            control1,
+                            control2,
+                            to,
+                        } => {
+                            map(control1);
+                            map(control2);
+                            map(to);
+                        }
+                        Cmd::Close => {}
+                    }
+                }
+                let bytes = path(&cmds, *odd)?;
+                self.words([0x10000001, bytes.0.len() as u32]);
+                self.0.extend(bytes.0);
+            }
+        }
+        Ok(())
+    }
     fn bitmap(&mut self, texture: &dyn ImageResource, crop: Option<[f32; 4]>) -> Result<()> {
         let [w, h] = texture.size();
         let rgba = texture.rgba();
@@ -578,8 +618,20 @@ pub(super) fn encode(
         } else {
             None
         };
-        for node in &pass.nodes {
+        for (index, node) in pass.nodes.iter().enumerate() {
+            let clip = pass.clips.get(&index);
+            if let Some(area) = clip {
+                let mut data = Bytes::default();
+                data.words([VERSION, area.children()]);
+                data.region(area, IDENTITY)?;
+                out.object(4, 4, data)?;
+                out.matrix(IDENTITY)?;
+                out.emit(0x4034, 4, &[])?;
+            }
             out.node(node, image, IDENTITY)?;
+            if clip.is_some() {
+                out.emit(0x4031, 0, &[])?;
+            }
         }
     }
     out.emit(0x4002, 0, &[])?;

@@ -231,6 +231,8 @@ pub enum VectorBlend {
     Erase,
     Overlay,
     HardLight,
+    /// Porter-Duff exclusive union.
+    Xor,
 }
 /// Straight, normalized RGBA. Additions are normalized units, not byte values.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]

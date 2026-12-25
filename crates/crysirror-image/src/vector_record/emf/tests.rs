@@ -251,7 +251,7 @@ fn relative_points_and_type_runs_are_independent() {
         data.extend(coords);
         data.extend(types);
         let objects::Object::Path(commands, _) =
-            objects::parse(3, &data, 0, &|_| unreachable!()).unwrap()
+            objects::parse(3, &data, 0, &|_| unreachable!(), 96).unwrap()
         else {
             panic!()
         };
@@ -299,4 +299,237 @@ fn draw_string_requires_the_owners_layout_service() {
     assert!(
         matches!(&rec.passes[0].nodes[0], VectorNode::Path {transform, ..} if transform[4..] == [3.,5.])
     );
+}
+
+fn clipped_pixels(rec: &Recording) -> Vec<u8> {
+    let ImageInput::Process { effects, .. } = rec.replay([12, 6], IDENTITY).unwrap() else {
+        panic!()
+    };
+    let mut ops: Vec<ImageEffect> = serde_json::from_slice(&effects).unwrap();
+    let ImageEffect::VectorScene { nodes } = ops.pop().unwrap() else {
+        panic!()
+    };
+    let spec = crysirror_core::vector_scene::VectorSceneSpec {
+        size: [12, 6],
+        clear: [0; 4],
+        nodes,
+        bitmaps: BTreeMap::new(),
+    };
+    crate::vector_scene::render(&spec, &|| Ok(())).unwrap().rgba
+}
+
+#[test]
+fn region_boolean_operations_survive_resaving() {
+    // Left and right rectangles cover [0,6) and [4,10) respectively.
+    for (op, expected) in [
+        (0, [false, true, true]),
+        (1, [false, true, false]),
+        (2, [true, true, true]),
+        (3, [true, false, true]),
+        (4, [true, false, false]),
+        (5, [false, false, true]),
+    ] {
+        let six = 6f32.to_bits();
+        let bytes = fixture(&[
+            0x4032,
+            28,
+            16,
+            0,
+            0,
+            six,
+            six,
+            0x4032 | (op << 24),
+            28,
+            16,
+            4f32.to_bits(),
+            0,
+            six,
+            six,
+            0xc000400a,
+            28,
+            16,
+            0xffffffff,
+            1,
+            0,
+            0x0006000c,
+        ]);
+        let rec = Recording::load(bytes).unwrap();
+        let rgba = clipped_pixels(&rec);
+        assert_eq!(
+            [1, 5, 8].map(|x: usize| rgba[(2 * 12 + x) * 4 + 3] > 127),
+            expected
+        );
+        let again = Recording::load(rec.encode_emf_plus([12, 6], &[]).unwrap()).unwrap();
+        assert_eq!(clipped_pixels(&again), rgba);
+    }
+}
+
+#[test]
+fn region_object_fill_and_offset_are_clipped_in_device_space() {
+    let bytes = fixture(&[
+        0x04004008,
+        40,
+        28,
+        VERSION,
+        0,
+        0x10000000,
+        0,
+        0,
+        4f32.to_bits(),
+        4f32.to_bits(),
+        0x4034,
+        12,
+        0,
+        0x4035,
+        20,
+        8,
+        2f32.to_bits(),
+        0,
+        0x80004013,
+        16,
+        4,
+        0xffff0000,
+    ]);
+    let rgba = clipped_pixels(&Recording::load(bytes).unwrap());
+    assert_eq!(
+        [1, 2, 3, 4].map(|x: usize| rgba[(12 + x) * 4 + 3]),
+        [0, 255, 255, 0]
+    );
+    let invalid = fixture(&[0x04004008, 24, 12, VERSION, 1, 0x10000003]);
+    assert!(Recording::load(invalid).is_err());
+}
+
+#[test]
+fn driver_string_preserves_raw_indices_and_explicit_positions() {
+    let bytes = fixture(&[
+        0x06004008,
+        40,
+        28,
+        VERSION,
+        12f32.to_bits(),
+        2,
+        0,
+        0,
+        1,
+        65,
+        0x80004036,
+        48,
+        36,
+        0xffffffff,
+        2,
+        0,
+        2,
+        0x0004d801,
+        2f32.to_bits(),
+        3f32.to_bits(),
+        2f32.to_bits(),
+        15f32.to_bits(),
+    ]);
+    let called = std::cell::Cell::new(false);
+    Recording::load_with_layout(bytes, &|request| {
+        let run = request.driver.unwrap();
+        assert!(request.vertical && !run.cmap && !run.realized);
+        assert_eq!(run.values, [0xd801, 4]);
+        assert_eq!(run.positions, [[2., 3.], [2., 15.]]);
+        called.set(true);
+        Ok(MetafileOutlines {
+            commands: vec![],
+            origin: [0.; 2],
+            embolden: 0.,
+        })
+    })
+    .unwrap();
+    assert!(called.get());
+}
+
+#[test]
+fn serialized_matrix_precedes_draw_image_points_and_keeps_alpha() {
+    let mut ops = vec![
+        0x05004008, 44, 32, VERSION, 1, 1, 1, 4, 0x26200a, 0, 0x80102030, 0x4038, 132, 120,
+        0x718f2615, 0x40e37933, 0x685f11a5, 0x74dd14fe, 100,
+    ];
+    let mut m = [0f32; 25];
+    for i in [2, 6, 10, 18, 24] {
+        m[i] = 1.;
+    }
+    ops.extend(m.map(f32::to_bits));
+    let one = 1f32.to_bits();
+    ops.extend([
+        0x2000401b,
+        64,
+        52,
+        u32::MAX,
+        2,
+        0,
+        0,
+        one,
+        one,
+        3,
+        0,
+        0,
+        one,
+        0,
+        0,
+        one,
+    ]);
+    let rec = Recording::load(fixture(&ops)).unwrap();
+    let Some(ImageInput::Process { input, effects }) = rec.texture_inputs().next() else {
+        panic!()
+    };
+    let ImageInput::Encoded { bytes, .. } = input.as_ref() else {
+        panic!()
+    };
+    let op: Vec<ImageEffect> = serde_json::from_slice(effects).unwrap();
+    let pixels = crate::decode_standard(bytes)
+        .unwrap()
+        .apply_effect(&op[0])
+        .unwrap();
+    assert_eq!(pixels.rgba, [0x30, 0x20, 0x10, 0x80]);
+    ops[14] ^= 1;
+    assert!(Recording::load(fixture(&ops)).is_err());
+}
+
+#[test]
+fn photo_adjustments_preserve_transparency_and_rectangles() {
+    let s = crate::ImageSurface {
+        width: 3,
+        height: 1,
+        rgba: vec![230, 30, 20, 255, 235, 20, 10, 255, 250, 0, 0, 0],
+    };
+    let r = s
+        .apply_effect(&ImageEffect::RedEyeCorrection {
+            areas: vec![[-5, 0, 1, 1], [2, 0, 3, 1]],
+        })
+        .unwrap();
+    assert_eq!(r.rgba[0], 25);
+    assert_eq!(r.rgba[4..], s.rgba[4..]);
+    let sharpen = s
+        .apply_effect(&ImageEffect::UnsharpMask {
+            radius: 1.,
+            amount: 1.,
+        })
+        .unwrap();
+    assert_eq!(sharpen.rgba[11], 0);
+    assert!(
+        ImageEffect::UnsharpMask {
+            radius: f32::NAN,
+            amount: 1.
+        }
+        .validate()
+        .is_err()
+    );
+}
+
+#[test]
+fn physical_pen_uses_recording_dpi() {
+    let data: Vec<_> = [VERSION, 0, 0, 3, 9f32.to_bits(), VERSION, 0, 0xff010203]
+        .into_iter()
+        .flat_map(u32::to_le_bytes)
+        .collect();
+    let objects::Object::Stroke(pen, _) =
+        objects::parse(2, &data, 0, &|_| unreachable!(), 144).unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(pen.width, 18.);
 }

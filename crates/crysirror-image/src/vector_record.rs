@@ -14,6 +14,18 @@ pub struct MetafileText {
     pub bounds: [f32; 4],
     pub alignment: [u32; 2],
     pub no_wrap: bool,
+    pub rtl: bool,
+    pub vertical: bool,
+    pub driver: Option<DriverGlyphs>,
+}
+/// DrawDriverString may carry raw font glyph indices, including values
+/// that would not be valid UTF-16. Only the cmap variant uses characters.
+pub struct DriverGlyphs {
+    pub values: Vec<u16>,
+    pub positions: Vec<[f32; 2]>,
+    pub cmap: bool,
+    pub realized: bool,
+    pub matrix: Affine2,
 }
 pub struct MetafileOutlines {
     pub commands: Vec<crysirror_core::vector_scene::PathCommand>,
@@ -40,6 +52,7 @@ const CHUNK: &[u8; 4] = b"cvRC";
 
 #[derive(Clone)]
 struct Pass {
+    clips: BTreeMap<usize, emf::Region>,
     nodes: Vec<VectorNode>,
     source: Option<ImageInput>,
 }
@@ -120,6 +133,7 @@ impl Recording {
                 "recording texture pass limit"
             );
             self.passes.push(Pass {
+                clips: BTreeMap::new(),
                 nodes,
                 source: source.map(|(i, _)| i),
             });
@@ -135,7 +149,15 @@ impl Recording {
             color: self.color,
         };
         for pass in &self.passes {
-            let mut nodes = pass.nodes.clone();
+            let mut nodes = pass
+                .nodes
+                .iter()
+                .enumerate()
+                .map(|(index, node)| match pass.clips.get(&index) {
+                    Some(region) => region.apply(node.clone()),
+                    None => Ok(node.clone()),
+                })
+                .collect::<Result<Vec<_>>>()?;
             remap(&mut nodes, view)?;
             let effect = if let Some(texture) = &pass.source {
                 result = ImageInput::Raster {
@@ -161,7 +183,11 @@ impl Recording {
             png.starts_with(b"\x89PNG\r\n\x1a\n") && png.len() >= 45,
             "expected PNG preview"
         );
-        if self.passes.iter().any(|p| p.source.is_some()) {
+        if self
+            .passes
+            .iter()
+            .any(|p| p.source.is_some() || !p.clips.is_empty())
+        {
             return Ok(png);
         }
         let nodes = self.passes.first().map_or(&[][..], |p| p.nodes.as_slice());

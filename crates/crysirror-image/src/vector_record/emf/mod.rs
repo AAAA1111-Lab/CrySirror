@@ -14,8 +14,11 @@ use crysirror_core::{
     },
 };
 
+mod effects;
 mod objects;
 mod read;
+mod region;
+pub(super) use region::Region;
 mod write;
 
 const VERSION: u32 = 0xdbc01002;
@@ -26,6 +29,18 @@ const MAX_DEPTH: usize = 8;
 type Color = [u8; 4];
 type Point = [f32; 2];
 type Bitmap = (ImageInput, [u32; 2]);
+
+fn unit_scale(unit: u32, dpi: u32) -> Result<f32> {
+    let dpi = dpi as f32;
+    Ok(match unit {
+        0..=2 => 1.,
+        3 => dpi / 72.,
+        4 => dpi,
+        5 => dpi / 300.,
+        6 => dpi / 25.4,
+        _ => bail!("invalid metafile unit"),
+    })
+}
 
 #[derive(Clone, Copy)]
 struct Input<'a>(&'a [u8]);

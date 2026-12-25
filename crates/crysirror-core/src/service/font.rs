@@ -232,6 +232,10 @@ pub trait FontLibrary: Send + Sync {
     fn glyph_id(&self, _alias: &str, _character: char) -> Result<u32> {
         Err(crate::Error::Unsupported("scoped glyph identifier"))
     }
+    /// Unshaped horizontal and vertical advances in pixels for an explicit glyph index.
+    fn glyph_advances(&self, _alias: &str, _size: f32, _id: u32) -> Result<[f32; 2]> {
+        Err(crate::Error::Unsupported("scoped glyph advances"))
+    }
     /// Rasterize one glyph at the origin in an authorized face.
     fn glyph_cell(&self, _alias: &str, _size: f32, _id: u32) -> Result<GlyphCell> {
         Err(crate::Error::Unsupported("scoped glyph rasterization"))

@@ -444,6 +444,9 @@ impl FontLibrary for ClientFonts {
         let request=crysirror_text::glyph::GlyphRaster { glyph_id, size, baseline:[0.;2] };
         self.text.decorate_glyph_cell(alias,request,1.,cell,underline,strikeout).map_err(err)
     }
+    fn glyph_advances(&self, alias: &str, size: f32, id: u32) -> crysirror_core::Result<[f32; 2]> {
+        self.text.glyph_advances(alias, size, id).map_err(err)
+    }
     fn glyph_id(&self,alias:&str,character:char)->crysirror_core::Result<u32> {self.text.glyph_id(alias,character).map_err(err)}
     fn face_style(&self,alias:&str)->crysirror_core::Result<Option<crysirror_core::service::FontFaceStyle>> {self.text.font_style(alias).map_err(err)}
     fn metrics(&self,alias:&str,size:f32,character:char)->crysirror_core::Result<FontMetrics> {

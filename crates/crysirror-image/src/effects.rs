@@ -399,6 +399,10 @@ pub enum ImageEffect {
     GaussianBlur {
         sigma: f32,
     },
+    /// Strength of the difference from a smoothed copy. Alpha is preserved.
+    UnsharpMask { radius: f32, amount: f32 },
+    /// Exclusive right and bottom edges in source pixel coordinates.
+    RedEyeCorrection { areas: Vec<[i32; 4]> },
     /// Deterministic signed uniform RGB noise. Alpha is unchanged.
     Noise {
         seed: u32,
@@ -640,6 +644,14 @@ impl ImageEffect {
                 "rotation must be a quarter turn"
             ),
             Self::PixelScatter { radius, .. } => ensure!(*radius <= 1024, "pixel scatter radius"),
+            Self::UnsharpMask { radius, amount } => ensure!(
+                (0.0..=255.).contains(radius) && (0.0..=1.).contains(amount),
+                "unsharp mask parameters"
+            ),
+            Self::RedEyeCorrection { areas } => ensure!(
+                areas.len() <= 1024 && areas.iter().all(|[x, y, r, b]| r >= x && b >= y),
+                "red-eye areas"
+            ),
             Self::GaussianBlur { sigma } => ensure!(
                 sigma.is_finite() && (0.0..=16.).contains(sigma),
                 "blur sigma must be 0..16"
@@ -956,6 +968,52 @@ impl ImageSurface {
         }
         if let ImageEffect::TriangularBlur { spec } = effect {
             return spec.apply(self, check);
+        }
+        if let ImageEffect::UnsharpMask { radius, amount } = effect {
+            if *radius == 0. || *amount == 0. {
+                return Ok(self.clone());
+            }
+            let mut out = crate::box_blur_clamped::BoxBlurClamped {
+                radii: [radius.ceil() as u16; 2],
+                passes: 1,
+            }
+            .apply(self, check)?;
+            for (src, dst) in self.rgba.chunks(65536).zip(out.rgba.chunks_mut(65536)) {
+                check()?;
+                for (p, q) in src.chunks_exact(4).zip(dst.chunks_exact_mut(4)) {
+                    for c in 0..3 {
+                        let v = f32::from(p[c]);
+                        q[c] = (v + *amount * (v - f32::from(q[c])))
+                            .round()
+                            .clamp(0., 255.) as u8;
+                    }
+                    q[3] = p[3];
+                }
+            }
+            return Ok(out);
+        }
+        if let ImageEffect::RedEyeCorrection { areas } = effect {
+            let mut out = self.clone();
+            let mut work = 0u64;
+            for &[x, y, r, b] in areas {
+                let x = x.clamp(0, self.width as i32) as usize;
+                let y = y.clamp(0, self.height as i32) as usize;
+                let r = r.clamp(0, self.width as i32) as usize;
+                let b = b.clamp(0, self.height as i32) as usize;
+                work += ((r - x) * (b - y)) as u64;
+                ensure!(work <= MAX_EFFECT_PIXELS * 4, "red-eye work limit");
+                for row in y..b {
+                    check()?;
+                    let base = row * self.width as usize;
+                    for p in out.rgba[(base + x) * 4..(base + r) * 4].chunks_exact_mut(4) {
+                        let green_blue = u16::from(p[1]) + u16::from(p[2]);
+                        if p[3] > 0 && 4 * u16::from(p[0]) > 3 * green_blue + 80 {
+                            p[0] = (green_blue / 2) as u8;
+                        }
+                    }
+                }
+            }
+            return Ok(out);
         }
         if let ImageEffect::GaussianBlur { sigma } = effect {
             return self.gaussian(*sigma, check);

@@ -2,15 +2,14 @@
 //! Framing, object lifetime, graphics state stack and drawing instructions.
 use super::objects::Object;
 use super::*;
-use crysirror_core::vector_scene::VectorBlend;
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct State {
     world: Affine2,
     page: Affine2,
     aa: bool,
     smooth: bool,
-    clip: Option<[f32; 4]>,
+    clip: Option<Region>,
 }
 impl State {
     fn matrix(&self) -> Result<Affine2> {
@@ -34,6 +33,7 @@ struct Reader<'a> {
     continued: Option<(u16, usize, Vec<u8>)>,
     recording: Recording,
     dpi: Option<[u32; 2]>,
+    effect: Option<effects::Effect>,
     done: bool,
     records: usize,
     expanded: std::cell::Cell<usize>,
@@ -102,6 +102,7 @@ pub(super) fn decode(bytes: &[u8], depth: usize, layout: &MetafileLayout<'_>) ->
         continued: None,
         recording: Recording::default(),
         dpi: None,
+        effect: None,
         done: false,
         records: 0,
         expanded: Default::default(),
@@ -191,7 +192,13 @@ impl Reader<'_> {
         } else {
             r.0
         };
-        let item = objects::parse(kind, data, self.depth, self.layout)?;
+        let item = objects::parse(
+            kind,
+            data,
+            self.depth,
+            self.layout,
+            self.dpi.context("missing DPI")?[1],
+        )?;
         self.objects.insert(id, (item, data.len()));
         Ok(())
     }
@@ -207,7 +214,7 @@ impl Reader<'_> {
         if cmds.is_empty() {
             return Ok(());
         }
-        let mut node = VectorNode::Path {
+        let node = VectorNode::Path {
             commands: cmds,
             transform: matrix,
             fill,
@@ -215,23 +222,50 @@ impl Reader<'_> {
             even_odd: odd,
             anti_alias: self.state.aa,
         };
-        if let Some(clip) = self.state.clip {
-            node = VectorNode::Group {
-                nodes: vec![node],
-                transform: IDENTITY,
-                opacity: 1.,
-                blend: VectorBlend::SourceOver,
-                color_transform: None,
-                filters: vec![],
-                clip: Some(clip),
-                mask: None,
-            };
+        self.recording.append(vec![node], source, IDENTITY)?;
+        if let Some(clip) = &self.state.clip {
+            let rec = &mut self.recording;
+            let (n, c) = clip.cost();
+            rec.nodes += n;
+            rec.commands += c;
+            ensure!(
+                rec.nodes <= MAX_NODES && rec.commands <= MAX_COMMANDS,
+                "recording clip budget"
+            );
+            let pass = rec.passes.last_mut().context("missing recording pass")?;
+            pass.clips.insert(pass.nodes.len() - 1, clip.clone());
         }
-        self.recording.append(vec![node], source, IDENTITY)
+        Ok(())
+    }
+    fn clip(&mut self, tag: u16, flags: u16, mut r: Input) -> Result<()> {
+        let id = u32::from(flags & 255);
+        let region = match tag {
+            0x4032 => Region::path(geo::gdi_rectangle(r.floats()?), false)?,
+            0x4033 => {
+                let Object::Path(cmds, odd) = self.get(id)? else {
+                    bail!("clip path expected")
+                };
+                Region::path(cmds.clone(), *odd)?
+            }
+            0x4034 => {
+                let Object::Region(region) = self.get(id)? else {
+                    bail!("clip region expected")
+                };
+                region.clone()
+            }
+            _ => unreachable!(),
+        }
+        .mapped(self.state.matrix()?)?;
+        let a = self.state.clip.take().unwrap_or_else(Region::infinite);
+        self.state.clip = Some(a.combine(u32::from(flags >> 8 & 15), region)?);
+        Ok(())
     }
     fn shape(&mut self, tag: u16, flags: u16, mut r: Input) -> Result<()> {
         let id = u32::from(flags & 255);
-        let is_fill = matches!(tag, 0x400a | 0x400c | 0x400e | 0x4010 | 0x4014 | 0x4016);
+        let is_fill = matches!(
+            tag,
+            0x400a | 0x400c | 0x400e | 0x4010 | 0x4013 | 0x4014 | 0x4016
+        );
         let (fill, stroke, source) = if is_fill {
             if flags & 0x8000 != 0 {
                 (Some(Brush::Solid { color: r.color()? }), None, None)
@@ -268,6 +302,21 @@ impl Reader<'_> {
                     geo::gdi_pie(rect, start, sweep)
                 }
             }
+            0x4013 => {
+                let Object::Region(region) = self.get(id)? else {
+                    bail!("fill region expected")
+                };
+                let m = self.state.matrix()?;
+                let area = region.clone().mapped(m)?;
+                let old = self.state.clip.take();
+                self.state.clip = Some(match &old {
+                    Some(clip) => clip.clone().combine(1, area)?,
+                    None => area,
+                });
+                let result = self.path(region::plane(), false, fill, None, source, m);
+                self.state.clip = old;
+                return result;
+            }
             0x4014 | 0x4015 => {
                 let Object::Path(path, even_odd) = self.get(id)? else {
                     bail!("path expected")
@@ -301,7 +350,7 @@ impl Reader<'_> {
         };
         self.path(commands, odd, fill, stroke, source, self.state.matrix()?)
     }
-    fn text(&mut self, flags: u16, mut r: Input) -> Result<()> {
+    fn text(&mut self, driver: bool, flags: u16, mut r: Input) -> Result<()> {
         let Object::Font(family, em, unit, style) = self.get(u32::from(flags & 255))? else {
             bail!("font expected")
         };
@@ -313,28 +362,45 @@ impl Reader<'_> {
             };
             (brush.clone(), bitmap.clone())
         };
-        let format_id = r.dword()?;
-        let (format, alignment) = if format_id == u32::MAX {
-            (0, [0, 0])
+        let (format, alignment, bounds, text, glyphs) = if driver {
+            let options = r.dword()?;
+            let matrix = r.count(1)?;
+            let count = r.count(65536)?;
+            ensure!(options & !15 == 0 && count > 0, "invalid driver string");
+            let values = (0..count).map(|_| r.word()).collect::<Result<Vec<_>>>()?;
+            let realized = options & 4 != 0;
+            let positions = r.points(if realized { 1 } else { count }, 0)?;
+            let matrix = if matrix == 1 { r.matrix()? } else { IDENTITY };
+            (
+                options & 2,
+                [0, 0],
+                [0.; 4],
+                String::new(),
+                Some(DriverGlyphs {
+                    values,
+                    positions,
+                    cmap: options & 1 != 0,
+                    realized,
+                    matrix,
+                }),
+            )
         } else {
-            let Object::Format(f, a) = self.get(format_id)? else {
-                bail!("string format expected")
+            let format_id = r.dword()?;
+            let (format, alignment) = if format_id == u32::MAX {
+                (0, [0, 0])
+            } else {
+                let Object::Format(f, a) = self.get(format_id)? else {
+                    bail!("string format expected")
+                };
+                (*f, *a)
             };
-            (*f, *a)
+
+            let n = r.count(1 << 18)?;
+            let bounds = r.floats()?;
+            let text = r.string(n)?;
+            (format, alignment, bounds, text, None)
         };
-        ensure!(format & 3 == 0, "vertical or RTL metafile text");
-        let n = r.count(1 << 18)?;
-        let bounds = r.floats()?;
-        let text = r.string(n)?;
-        let dpi = self.dpi.context("missing DPI")?[1] as f32;
-        let scale = match *unit {
-            0..=2 => 1.,
-            3 => dpi / 72.,
-            4 => dpi,
-            5 => dpi / 300.,
-            6 => dpi / 25.4,
-            _ => bail!("invalid font units"),
-        };
+        let scale = unit_scale(*unit, self.dpi.context("missing DPI")?[1])?;
         let run = (self.layout)(MetafileText {
             family: family.clone(),
             em: *em * scale,
@@ -343,6 +409,9 @@ impl Reader<'_> {
             bounds,
             alignment,
             no_wrap: format & 0x1000 != 0,
+            rtl: format & 1 != 0,
+            vertical: format & 2 != 0,
+            driver: glyphs,
         })?;
         let m = geo::append_affine(
             geo::translation(run.origin[0], run.origin[1])?,
@@ -363,14 +432,24 @@ impl Reader<'_> {
             compound: vec![],
             min_device_width: 0.,
         });
-        self.path(run.commands, false, Some(brush), stroke, bitmap, m)
+        let old = self.state.clip.clone();
+        if !driver && format & 0x4000 == 0 && bounds[2] > 0. && bounds[3] > 0. {
+            let area =
+                Region::path(geo::gdi_rectangle(bounds), false)?.mapped(self.state.matrix()?)?;
+            self.state.clip = Some(match &old {
+                Some(clip) => clip.clone().combine(1, area)?,
+                None => area,
+            });
+        }
+        let result = self.path(run.commands, false, Some(brush), stroke, bitmap, m);
+        self.state.clip = old;
+        result
     }
     fn draw_image(&mut self, tag: u16, flags: u16, mut r: Input) -> Result<()> {
-        ensure!(flags & 0x2000 == 0, "image effects unsupported");
         let Object::Image(bitmap) = self.get(u32::from(flags & 255))? else {
             bail!("image expected")
         };
-        let bitmap = bitmap.clone();
+        let mut bitmap = bitmap.clone();
         let attrs = r.dword()?;
         if attrs != u32::MAX {
             ensure!(
@@ -397,9 +476,30 @@ impl Reader<'_> {
             a[0],
             a[1],
         ];
+        let pad = if tag == 0x401b && flags & 0x2000 != 0 {
+            let fx = self
+                .effect
+                .as_ref()
+                .context("missing serialized image effect")?;
+            let size = bitmap.1.map(|v| v + fx.padding * 2);
+            crate::rgba_len(size[0], size[1])?;
+            bitmap = (
+                ImageInput::Process {
+                    input: Box::new(bitmap.0),
+                    effects: fx.data.clone(),
+                },
+                size,
+            );
+            fx.padding as f32
+        } else {
+            0.
+        };
         let [bw, bh] = bitmap.1;
         let (x, y) = (sx.max(0.), sy.max(0.));
-        let (cw, ch) = ((sx + w).min(bw as f32) - x, (sy + h).min(bh as f32) - y);
+        let (cw, ch) = (
+            (sx + w + 2. * pad).min(bw as f32) - x,
+            (sy + h + 2. * pad).min(bh as f32) - y,
+        );
         if cw <= 0. || ch <= 0. {
             return Ok(());
         }
@@ -410,7 +510,7 @@ impl Reader<'_> {
             transform: IDENTITY,
             smoothing: self.state.smooth,
         };
-        let m = geo::append_affine(geo::translation(x - sx, y - sy)?, m)?;
+        let m = geo::append_affine(geo::translation(x - sx - pad, y - sy - pad)?, m)?;
         self.path(
             geo::gdi_rectangle([0., 0., cw, ch]),
             true,
@@ -441,15 +541,15 @@ impl Reader<'_> {
             0x4003 | 0x401f | 0x4020 | 0x4022 | 0x4024 => {}
             0x4008 => self.object(flags, r)?,
             0x4009 => self.recording.clear(r.color()?),
-            0x400a..=0x4012 | 0x4014..=0x4019 => self.shape(tag, flags, r)?,
+            0x400a..=0x4019 => self.shape(tag, flags, r)?,
             0x401a | 0x401b => self.draw_image(tag, flags, r)?,
-            0x401c => self.text(flags, r)?,
+            0x401c | 0x4036 => self.text(tag == 0x4036, flags, r)?,
             0x401e => self.state.aa = flags & 1 != 0,
             0x4021 => self.state.smooth = flags & 255 != 5,
             0x4023 => ensure!(flags & 255 == 0, "source-copy compositing unsupported"),
             0x4025 | 0x4027 | 0x4028 => {
                 ensure!(self.stack.len() < 256, "EMF+ graphics stack limit");
-                let old = self.state;
+                let old = self.state.clone();
                 if tag == 0x4027 {
                     let [x, y, w, h] = r.floats()?;
                     let [sx, sy, sw, sh] = r.floats()?;
@@ -467,7 +567,7 @@ impl Reader<'_> {
                     .iter()
                     .rposition(|(key, _)| *key == id)
                     .context("missing graphics state")?;
-                self.state = self.stack[i].1;
+                self.state = self.stack[i].1.clone();
                 self.stack.truncate(i);
             }
             0x402a => self.state.world = r.matrix()?,
@@ -502,14 +602,16 @@ impl Reader<'_> {
                 self.state.page = geo::scaling(sx, sy)?;
             }
             0x4031 => self.state.clip = None,
-            0x4032 => {
-                let m = self.state.matrix()?;
-                ensure!(
-                    m[1] == 0. && m[2] == 0. && flags & 0xf00 == 0,
-                    "complex clip"
-                );
-                self.state.clip = Some(geo::transform_rect(m, r.floats()?));
+            0x4032..=0x4034 => self.clip(tag, flags, r)?,
+            0x4035 => {
+                let [dx, dy] = r.floats()?;
+                let [a, b, c, d, _, _] = self.state.matrix()?;
+                if let Some(clip) = self.state.clip.take() {
+                    self.state.clip =
+                        Some(clip.mapped(geo::translation(dx * a + dy * c, dx * b + dy * d)?)?);
+                }
             }
+            0x4038 => self.effect = Some(effects::read(r)?),
             _ => bail!("unsupported EMF+ record {tag:#06x}"),
         }
         Ok(())
