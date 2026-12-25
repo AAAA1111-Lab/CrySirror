@@ -219,10 +219,10 @@ impl Storage {
 
     pub fn new(files: Arc<dyn ClientStorage>, root: &str) -> Result<Self> {
         let mut this = Self {
-            files: files.clone(),
+            file_info: file_info::load(files.as_ref()),
+            files,
             root: root.trim_matches('/').to_owned(),
             current_uri: "file://./".into(),
-            file_info: file_info::load(files.as_ref()),
             media: None,
             index: BTreeMap::new(),
             auto: Vec::new(),

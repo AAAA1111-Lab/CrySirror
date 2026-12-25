@@ -87,7 +87,13 @@ impl Storage {
         let bytes = serde_json::to_vec(&next)?;
         ensure!(bytes.len() <= LIMIT, "file metadata budget");
         let path = VfsPath::new(Mount::Cache, FILE).map_err(err)?;
-        self.files.write_atomic(&path, &bytes).map_err(err)?;
+        // A ROM-only host can also lack a writable cache. Keep the logical
+        // update for this VM only. Other failures (quota, I/O) stay visible.
+        match self.files.write_atomic(&path, &bytes) {
+            Ok(())
+            | Err(crysirror_core::Error::ReadOnly | crysirror_core::Error::Unsupported(_)) => {}
+            Err(e) => return Err(err(e)),
+        }
         self.file_info = next;
         Ok(())
     }
@@ -151,5 +157,58 @@ impl Storage {
             self.publish_info(next)?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crysirror_core::{state::ClientId, vfs::MemoryProvider};
+    use crysirror_runtime::vfs::DiskVfs;
+
+    #[test]
+    fn rom_metadata_is_virtual_persistent_and_client_scoped() {
+        let assets = tempfile::tempdir().unwrap();
+        let writable = tempfile::tempdir().unwrap();
+        let mut fs = DiskVfs::new(assets.path(), writable.path()).unwrap();
+        let mut rom = MemoryProvider::new();
+        rom.insert("rom.bin", b"immutable".to_vec()).unwrap();
+        let rom = Arc::new(rom);
+        for id in [1, 2] {
+            fs.register(ClientId(id), "krkr", &format!("client{id}"))
+                .unwrap();
+            fs.mount_provider(ClientId(id), "", rom.clone()).unwrap();
+        }
+        let first = fs.storage(ClientId(1)).unwrap();
+        let mut view = Storage::new(first.clone(), "").unwrap();
+        assert!(
+            view.update_info("rom.bin", [Some(100), Some(200), Some(300)], Some(2))
+                .unwrap()
+        );
+        assert!(!view.update_info("missing.bin", [None; 3], Some(2)).unwrap());
+        drop(view);
+        let reopened = Storage::new(first.clone(), "").unwrap();
+        let m = reopened.metadata("file://./rom.bin").unwrap().unwrap();
+        assert_eq!(
+            (m.created_ms, m.modified_ms, m.accessed_ms),
+            (Some(100), Some(200), Some(300))
+        );
+        assert_eq!(reopened.attributes("rom.bin").unwrap(), 2);
+        assert_eq!(reopened.read_named("rom.bin").unwrap(), b"immutable");
+        assert!(!reopened.save_exists("rom.bin"));
+        assert_eq!(
+            first
+                .metadata(Mount::Asset, "rom.bin")
+                .unwrap()
+                .unwrap()
+                .modified_ms,
+            None
+        );
+        let other = Storage::new(fs.storage(ClientId(2)).unwrap(), "").unwrap();
+        assert_eq!(
+            other.metadata("rom.bin").unwrap().unwrap().modified_ms,
+            None
+        );
+        assert_eq!(other.attributes("rom.bin").unwrap(), 1);
     }
 }
