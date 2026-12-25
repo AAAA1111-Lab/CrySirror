@@ -7,6 +7,8 @@ use crate::natives::{Rt, int, methods, string, this_of, unsupported};
 use crysirror_runtime::text_storage::{self, LineEnding, TextEncoding};
 use crysirror_tjs2::{Result, TjsError, runtime::Variant};
 mod expression;
+mod fstat;
+pub(crate) mod picker;
 fn error(e: impl std::fmt::Display) -> TjsError {
     TjsError::runtime(e.to_string())
 }
@@ -117,38 +119,7 @@ pub fn install_fstat(rt: &mut Rt) {
             Ok(Variant::Integer(info.is_some_and(|m| m.is_directory) as i64))
         },
     );
-    rt.register_object_native(storages, "fstat", |rt: &mut Rt, _, args: Vec<Variant>| {
-        let name = string(&args, 0, "Storages.fstat")?;
-        let info = rt
-            .host()
-            .storage()?
-            .metadata(&name)
-            .map_err(error)?
-            .ok_or_else(|| error(format!("cannot open : {name}")))?;
-        let dict = rt.alloc_dictionary_object();
-        if let Some(size) = info.size {
-            rt.set_object_member(
-                dict,
-                "size",
-                Variant::Integer(i64::try_from(size).map_err(error)?),
-            );
-        }
-        for (key, millis) in [
-            ("ctime", info.created_ms),
-            ("mtime", info.modified_ms),
-            ("atime", info.accessed_ms),
-        ] {
-            if let Some(millis) = millis {
-                // Date(one-number) means a calendar year in TJS2; the native
-                // file time is an epoch stamp, so build the object and set it.
-                let date = rt.call_function(rt.global_member("Date"), Vec::new())?;
-                let handle = date.object_handle().ok_or_else(|| error("date object"))?;
-                rt.call_object_method(handle, "setTime", vec![Variant::Integer(millis)])?;
-                rt.set_object_member(dict, key, date);
-            }
-        }
-        Ok(Variant::Object(dict))
-    });
+    fstat::install(rt, storages);
     // Save-mount file operations (safeSaveStruct backup rotation).
     methods(
         rt,
@@ -156,26 +127,26 @@ pub fn install_fstat(rt: &mut Rt) {
         &[
             ("deleteFile", |rt, _, a| {
                 let name = string(&a, 0, "Storages.deleteFile")?;
-                let storage = rt.host().storage()?;
-                Ok(Variant::Integer(
-                    storage.delete_save(&name).map_err(error)? as i64
-                ))
+                let storage = rt.host_mut().storage_mut()?;
+                let ok = storage.delete_save(&name).map_err(error)?;
+                if ok { storage.finish_file_change(Some(&name), None).map_err(error)?; }
+                Ok(Variant::Integer(ok as i64))
             }),
             ("moveFile", |rt, _, a| {
                 let from = string(&a, 0, "Storages.moveFile")?;
                 let to = string(&a, 1, "Storages.moveFile")?;
-                let storage = rt.host().storage()?;
-                Ok(Variant::Integer(
-                    storage.move_save(&from, &to).map_err(error)? as i64,
-                ))
+                let storage = rt.host_mut().storage_mut()?;
+                let ok = storage.move_save(&from, &to).map_err(error)?;
+                if ok { storage.finish_file_change(Some(&from), Some(&to)).map_err(error)?; }
+                Ok(Variant::Integer(ok as i64))
             }),
             ("copyFile", |rt, _, a| {
                 let from = string(&a, 0, "Storages.copyFile")?;
                 let to = string(&a, 1, "Storages.copyFile")?;
-                let storage = rt.host().storage()?;
-                Ok(Variant::Integer(
-                    storage.copy_to_save(&from, &to).map_err(error)? as i64,
-                ))
+                let storage = rt.host_mut().storage_mut()?;
+                let ok = storage.copy_to_save(&from, &to).map_err(error)?;
+                if ok { storage.finish_file_change(None, Some(&to)).map_err(error)?; }
+                Ok(Variant::Integer(ok as i64))
             }),
         ],
     );
@@ -184,29 +155,7 @@ pub fn install_fstat(rt: &mut Rt) {
         Ok(Variant::Void)
     });
     install_temporaries(rt, storages);
-    for method in [
-        "getTime",
-        "setTime",
-        "getLastModifiedFileTime",
-        "setLastModifiedFileTime",
-        "dirlistEx",
-        "changeDirectory",
-        "setFileAttributes",
-        "resetFileAttributes",
-        "getFileAttributes",
-        "selectDirectory",
-        "copyFileNoNormalize",
-        "getDisplayName",
-        "getMD5HashString",
-        "searchPath",
-    ] {
-        rt.register_object_native(storages, method, move |_: &mut Rt, _, _: Vec<Variant>| {
-            Err(unsupported(
-                method,
-                "scoped fstat operation with native completion semantics",
-            ))
-        });
-    }
+
 }
 
 /// dirlist.dll's global getDirList. Reference: complete krkrz/krkr2 Main.cpp

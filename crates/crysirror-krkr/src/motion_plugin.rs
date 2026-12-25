@@ -52,7 +52,7 @@ const PLAY_STEALTH: i64 = 16;
 const MASK_ALPHA: i64 = 1;
 const MASK_STENCIL: i64 = 2;
 
-/// Player methods of the reference registration that need the puppet mapping.
+/// Model and texture leases owned by a motion resource.
 struct Resource {
     model: Arc<MotionModel>,
     /// This model's share of the client texture budget, returned when the

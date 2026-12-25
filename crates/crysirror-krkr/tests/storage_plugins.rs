@@ -83,7 +83,7 @@ fn save2_old_and_new_arrays_encode_exactly_and_publish_before_resume() {
     );
 }
 #[test]
-fn fstat_metadata_listing_and_explicit_unsupported_operations() {
+fn fstat_metadata_listing_and_virtual_attributes() {
     let (dir, mut runtime) = fixture(
         r#"
         Plugins.link("savestruct.dll");Plugins.link("fstat.dll");
@@ -96,14 +96,28 @@ fn fstat_metadata_listing_and_explicit_unsupported_operations() {
         if(Storages.dirlist("savedata/")[0]!="check.cfu")throw new Exception("save root");
         var fail=false;try{Storages.dirlist("missing/");}catch(e){fail=true;}if(!fail)throw new Exception("missing directory");
         fail=false;try{Storages.fstat("../outside");}catch(e){fail=true;}if(!fail)throw new Exception("metadata escaped");
-        fail=false;try{Storages.copyFileNoNormalize("folder/tiny.bin","savedata/copy.bin");}catch(e){fail=true;}if(!fail)throw new Exception("unsupported copy succeeded");
+        var file="folder/tiny.bin", copy="savedata/copy.bin";
+        if(!Storages.copyFileNoNormalize(file,copy,1)||Storages.copyFileNoNormalize(file,copy,1))throw "exclusive copy";
+        if(Storages.getMD5HashString(file)!="900150983cd24fb0d6963f7d28e17f72")throw "digest";
+        if(!Storages.setLastModifiedFileTime(file,1700000000)||Storages.getTime(file).mtime.getTime()!=1700000000000)throw "ROM time";
+        if(!Storages.setTime(copy,Storages.getTime(file))||Storages.getLastModifiedFileTime(copy)!=1700000000)throw "copy time";
+        if(!Storages.setFileAttributes(file,FILE_ATTRIBUTE_HIDDEN))throw "flags";
+        var detail=Storages.dirlistEx("folder/");
+        if(detail[0].name!="child"||!(detail[0].attrib&FILE_ATTRIBUTE_DIRECTORY)||!(detail[1].attrib&FILE_ATTRIBUTE_HIDDEN))throw "detail";
+        if(!Storages.resetFileAttributes(file,FILE_ATTRIBUTE_HIDDEN)||(Storages.getFileAttributes(file)&FILE_ATTRIBUTE_HIDDEN))throw "reset";
+        if(Storages.getDisplayName(file)!="tiny.bin"||Storages.searchPath("tiny.bin","empty;folder")!="file://./folder/tiny.bin")throw "search";
+        if(!Storages.changeDirectory("folder/")||Storages.currentPath!="file://./folder/")throw "cwd";
         Debug.message("storage-stat-complete");
     "#,
     );
     std::fs::create_dir_all(dir.path().join("assets/folder/child")).unwrap();
     std::fs::create_dir_all(dir.path().join("assets/empty")).unwrap();
     std::fs::write(dir.path().join("assets/folder/tiny.bin"), b"abc").unwrap();
+    let source = dir.path().join("assets/folder/tiny.bin");
+    let original = source.metadata().unwrap().modified().unwrap();
     finish(&mut runtime, "storage-stat-complete");
+    assert_eq!(source.metadata().unwrap().modified().unwrap(), original);
+    assert_eq!(std::fs::read(&source).unwrap(), b"abc");
 }
 
 #[test]

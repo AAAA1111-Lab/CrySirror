@@ -277,6 +277,7 @@ pub struct KrkrHost {
     pub menus_revision: u64,
     /// WIN32Dialog.messageBox waiting on an engine dialog: (dialog id).
     pub dialog_pending: Option<u32>,
+    pub(crate) directory_picker: Option<crate::storage_plugins::picker::Picker>,
     pub(crate) input_prompt: Option<crate::edit_dialog::Prompt>,
     pub(crate) prompt_release_mask: u64,
     pub dialog_serial: u32,
@@ -459,6 +460,7 @@ impl KrkrHost {
             popup: None,
             menus_revision: 0,
             dialog_pending: None,
+            directory_picker: None,
             input_prompt: None,
             prompt_release_mask: 0,
             dialog_serial: 0,
@@ -1178,6 +1180,7 @@ impl TjsHost for KrkrHost {
         // Keep the cached macro table alive until the parser observes a replacement;
         // the VM may reuse a reclaimed object's numeric handle.
         out.extend(self.parsers.values().filter_map(|parser| parser.macro_table_root()));
+        out.extend(self.directory_picker.as_ref().map(|p| p.params));
         self.extra.roots(out);
         self.wave_data.roots(out);
         self.pads.roots(out);

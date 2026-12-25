@@ -75,10 +75,13 @@ struct AutoPath {
     probe_loose: bool,
 }
 
+mod file_info;
+
 pub struct Storage {
     files: Arc<dyn ClientStorage>,
     root: String,
     current_uri: String,
+    file_info: BTreeMap<String, file_info::Overrides>,
     pub(crate) media: Option<crysirror_core::service::MountedMediaCatalog>,
     /// Lowercased path relative to `root` → provider spelling relative to the
     /// asset mount.
@@ -184,11 +187,11 @@ impl Storage {
                 return Ok((Mount::Save, shadow.relative().to_owned()));
             }
         }
-        Ok((Mount::Asset, self.asset_location(name)?))
-    }
-    pub fn metadata(&self, name: &str) -> Result<Option<crysirror_core::service::StorageMetadata>> {
-        let (mount, relative) = self.scoped_location(name)?;
-        self.files.metadata(mount, &relative).map_err(err)
+        let direct = self.asset_location(name)?;
+        if !direct.is_empty() && !name.ends_with('/') && let Some(found) = self.resolve(name) {
+            return Ok((Mount::Asset, found));
+        }
+        Ok((Mount::Asset, direct))
     }
     pub fn directory_entries(&self, name: &str) -> Result<Vec<String>> {
         let (mount, relative) = self.scoped_location(name)?;
@@ -216,9 +219,10 @@ impl Storage {
 
     pub fn new(files: Arc<dyn ClientStorage>, root: &str) -> Result<Self> {
         let mut this = Self {
-            files,
+            files: files.clone(),
             root: root.trim_matches('/').to_owned(),
             current_uri: "file://./".into(),
+            file_info: file_info::load(files.as_ref()),
             media: None,
             index: BTreeMap::new(),
             auto: Vec::new(),
