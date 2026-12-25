@@ -36,7 +36,7 @@ callback cannot read a Layer whose image is still being prepared. The Kirikiri Z
 GPU-mode `Canvas` classes draw on the host's GPU program device, script GLSL programs included.
 Vita and Switch require [offline compilation](../../CONSOLE_SHADERS.md#canvas-glsl-es) of script pairs.
 Incomplete native built-in packages retain CPU built-ins only. GPU uploads fit irregular mipmaps to the hardware halving chain.
-`VertexBuffer.lock` and native device pointers are unavailable. The output window’s GPU draw-device texture uses the host layer snapshot. Persistent targets, active transitions and puppet layers require a broader capture path. Puppet secondary motion (Live2D, E-mote, LivLiv) runs on the shared
+`VertexBuffer.lock` and native device pointers are unavailable. The output window’s GPU draw-device texture uses the host layer snapshot. Persistent targets, active transitions and puppet layers require a presenter with isolated frame capture. Puppet secondary motion (Live2D, E-mote, LivLiv) runs on the shared
 [puppet physics crate](../../../crates/crysirror-puppet-physics/README.md). `krkrlive2d` lacks proprietary driver packages. `krkrlivliv` runs the full LivLiv character; its text watermark is drawn
 through `Window.mainWindow` and a Layer, so a game without a main window cannot load such a package. `krkreffekseer` lacks custom materials, distortion,
 lighting, scene depth sampling and sound. `krkrthreepp` has primitive meshes

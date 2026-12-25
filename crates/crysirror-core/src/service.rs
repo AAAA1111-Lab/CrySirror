@@ -1890,6 +1890,13 @@ pub trait HostServices: FileSystem {
     ) -> Result<crate::image_processing::ImageJob> {
         Err(crate::Error::Unsupported("frame capture presenter"))
     }
+    /// Capture a composed frame without the caller's own output layer.
+    /// Presenters that cannot isolate it must never return an unfiltered frame.
+    fn begin_frame_without_layer(
+        &mut self, _client: ClientId, _layer: u32,
+    ) -> Result<crate::image_processing::ImageJob> {
+        Err(crate::Error::Unsupported("isolated frame capture"))
+    }
     /// Freeze an owned persistent Layer target at the next presenter fence.
     /// The job owns bounded staging/output admission; deletion or replacement
     /// cancels its generation. Returned RGBA contains bitmap pixels before the

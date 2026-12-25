@@ -219,7 +219,22 @@ pub(crate) fn start(
         return Ok(false);
     }
     if populated {
-        let input = host.begin_layer_prefix_image(client, size, [OUTPUT, 0])?;
+        let input = match host.begin_layer_prefix_image(client, size, [OUTPUT, 0]) {
+            Ok(job) => job,
+            Err(crysirror_core::Error::Io(_) | crysirror_core::Error::Unsupported(_)) => {
+                // Persistent targets, live transitions and puppet meshes cannot
+                // be frozen into a static layer prefix. Use a presenter fence.
+                let screen = linked(rt, d, SCREEN)
+                    .ok_or_else(|| anyhow::anyhow!("missing draw device output"))?;
+                let layer = rt
+                    .host()
+                    .layer(screen)
+                    .map_err(|e| anyhow::anyhow!("{e}"))?
+                    .presentation();
+                host.begin_frame_without_layer(client, layer)?
+            }
+            Err(e) => return Err(e.into()),
+        };
         st(rt).screen_job = Some(Capture {
             owner: d,
             window: w,
@@ -249,15 +264,33 @@ pub(crate) fn render(rt: &mut Rt) -> anyhow::Result<bool> {
                     .and_then(|h| rt.host().gpu.textures.get(&h.0))
                     .ok_or_else(|| anyhow::anyhow!("draw device lost its texture"))?;
                 let id = tex.id;
-                let size = image.size();
-                anyhow::ensure!(tex.mem == size, "draw device capture size changed");
+                let size = tex.mem;
+                let [width, height] = image.size();
+                let rgba = image.rgba().to_vec();
+                let rgba = if size == [width, height] {
+                    rgba
+                } else {
+                    let src = crysirror_image::ImageSurface {
+                        width,
+                        height,
+                        rgba,
+                    };
+                    src.apply_effect(&crysirror_image::effects::ImageEffect::ResizeRegion {
+                        source: [0., 0., width as f64, height as f64],
+                        width: size[0],
+                        height: size[1],
+                        bilinear: true,
+                        filter: None,
+                    })?
+                    .rgba
+                };
                 push(
                     rt,
                     Op::Upload {
                         id,
                         at: [0, 0],
                         size,
-                        rgba: image.rgba().to_vec(),
+                        rgba,
                     },
                 )
                 .map_err(|e| anyhow::anyhow!("{e}"))?;
