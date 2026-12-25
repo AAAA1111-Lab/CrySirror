@@ -157,6 +157,7 @@ struct Entry {
 }
 
 /// TextureAtlas over an owned ARGB buffer the size of the target texture.
+#[derive(Default)]
 pub struct Atlas {
     pub width: usize,
     pub height: usize,

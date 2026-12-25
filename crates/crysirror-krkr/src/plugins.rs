@@ -109,6 +109,7 @@ const FACADES: &[Facade] = &[
     facade!("krkreffekseer.dll", "Effekseer devices, assets and particle players", |rt, _| {crate::visual_plugins::efk::install(rt); Ok(())}),
     #[cfg(not(target_arch="wasm32"))]
     facade!("clipfile.dll", "CLIP Studio documents and metadata edits", |rt, _| crate::visual_plugins::clip::install(rt)),
+    facade!("krkr_richtext.dll", "RichText layout/atlas classes, Layer rich text drawing and RichTextRender through shared rich text", |rt, _| { crate::richtext_plugin::install(rt); Ok(()) }),
     facade!("krkrlivliv.dll", "LivLiv layered puppets and capture", |rt, _| {crate::visual_plugins::livliv::install(rt); Ok(())}),
     facade!("krkrthreepp.dll", "Primitive scene graph and depth-tested offscreen rendering", |rt, _| {crate::visual_plugins::three::install(rt); Ok(())}),
     facade!("krkrgles.dll", "Offscreen layer and texture capture through shared image workers", |rt, _| {crate::gles::install(rt); Ok(())}),

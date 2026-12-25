@@ -2801,6 +2801,7 @@ dependencies = [
  "crysirror-puppet-eluna",
  "crysirror-puppet-live2d",
  "crysirror-resource",
+ "crysirror-richtext",
  "crysirror-runtime",
  "crysirror-scene",
  "crysirror-shaders",

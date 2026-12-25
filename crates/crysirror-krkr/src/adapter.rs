@@ -728,6 +728,7 @@ impl KrkrVm {
                 return Ok(false);
             }
             if !crate::font_resources::poll(self.rt.as_mut().unwrap())? {return Ok(false);}
+            if !crate::richtext_plugin::poll(self.rt.as_mut().unwrap())? {return Ok(false);}
             if !crate::province::poll(self.rt.as_mut().unwrap())? {return Ok(false);}
             if !crate::fftgraph::poll(self.rt.as_mut().unwrap(),h,self.client)? {return Ok(false);}
             natives::native_extra::poll(self.rt.as_mut().unwrap(),h,self.client)?;

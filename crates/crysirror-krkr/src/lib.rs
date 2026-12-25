@@ -90,6 +90,7 @@ mod expat_plugin;
 mod wv_decoder;
 mod multitrack;
 mod msdf_plugin;
+mod richtext_plugin;
 
 mod plugin_ports;
 

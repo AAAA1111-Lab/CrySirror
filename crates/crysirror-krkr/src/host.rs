@@ -213,6 +213,7 @@ pub struct KrkrHost {
     pub(crate) ole_streams: std::collections::BTreeMap<usize, crate::ole::Stream>,
     pub(crate) progress: crate::progress::State,
     pub(crate) visuals: crate::visual_plugins::State,
+    pub(crate) richtext: crate::richtext_plugin::State,
     pub(crate) gles: crate::gles::State,
     pub(crate) gpu: crate::gpu_canvas::State,
     pub(crate) temporary_files: BTreeMap<usize, crate::storage_plugins::TemporaryFiles>,
@@ -401,6 +402,7 @@ impl KrkrHost {
             ole_streams: Default::default(),
             progress: Default::default(),
             visuals: Default::default(),
+            richtext: Default::default(),
             gles: Default::default(),
             gpu: Default::default(),
             temporary_files: Default::default(),
@@ -1232,6 +1234,7 @@ impl TjsHost for KrkrHost {
     fn object_collected(&mut self, handle: ObjectHandle) {
         if let Some(widget)=self.pads.remove(handle){self.ui_op(json!({"op":"remove","id":widget}));}
         self.visuals.invalidate(handle);
+        self.richtext.invalidate(handle);
         self.gles.invalidate(handle);
         self.gpu.invalidate(handle);
         self.temporary_files.remove(&handle.0);
