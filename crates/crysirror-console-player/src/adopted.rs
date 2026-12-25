@@ -165,7 +165,10 @@ impl Adopted {
         let gpu = Arc::new(gpu);
         let shared = Arc::new(crysirror_wgpu::Gpu { adapter: gpu.adapter.clone(), device: gpu.device.clone(), queue: gpu.queue.clone() });
         crate::log("adopted: renderer: create");
-        let renderer = Renderer::new(shared.clone(), wgpu::TextureFormat::Rgba8UnormSrgb);
+        let mut renderer = Renderer::new(shared.clone(), wgpu::TextureFormat::Rgba8UnormSrgb);
+        if let Err(e) = renderer.prepare_native_transitions(|src| gpu.prepare_canvas(src, src)) {
+            crate::log(&format!("extended composite transitions unavailable: {e}"));
+        }
         core.rt().host.mesh_frame_history = Some(renderer.mesh_frame_history_provider());
         if core.rt().project.clients.iter().any(|c| c.adapter == "krkr") {
             let native = gpu.clone();

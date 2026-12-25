@@ -698,10 +698,13 @@ impl Run<'_> {
             };
             if u.columns > 0 {
                 let rows = u.components / u.columns;
-                for c in 0..u.columns {
-                    for r in 0..rows {
-                        if let Some(w) = words.get((c * rows + r) as usize) {
-                            put((u.offset + 16 * c + 4 * r) as usize, *w);
+                for element in 0..u.count {
+                    for c in 0..u.columns {
+                        for r in 0..rows {
+                            let word = element * u.components + c * rows + r;
+                            if let Some(w) = words.get(word as usize) {
+                                put((u.offset + element * u.stride + 16 * c + 4 * r) as usize, *w);
+                            }
                         }
                     }
                 }

@@ -276,6 +276,8 @@ fn is_srgb(format: u32) -> bool {
 #[derive(Clone)]
 struct Member {
     name: String,
+    vectors: usize,
+    floating: bool,
     offset: usize,
     bytes: usize,
 }
@@ -329,9 +331,14 @@ fn parse_shader(code: &[u8]) -> Result<Shader, String> {
                 name: m["name"].as_str().unwrap_or("").to_string(),
                 offset: m["offset"].as_u64().unwrap_or(0) as usize,
                 bytes: 4 * m["components"].as_u64().unwrap_or(4) as usize,
+                vectors: m["vectors"].as_u64().unwrap_or(1) as usize,
+                floating: m["float"] == true,
             })
             .collect();
-        let record = members.iter().map(|m| m.offset + 16).max().unwrap_or(16).div_ceil(16) * 16;
+        if members.iter().any(|m| !(1..=4096).contains(&m.vectors) || !(4..=16).contains(&m.bytes) || m.offset > 1 << 20) {
+            return Err(format!("{name}: invalid uniform layout"));
+        }
+        let record = members.iter().map(|m| m.offset + m.vectors * 16).max().unwrap_or(16).div_ceil(16) * 16;
         blocks.push(BlockMeta { name: b["name"].as_str().unwrap_or("").to_string(), storage: b["storage"] == true, members, record });
     }
     let mut variants = Vec::new();
@@ -1020,8 +1027,42 @@ impl Inner {
         for m in &block.members {
             // Hand-written programs declare bare uniforms (empty block name).
             let name = if block.name.is_empty() { m.name.clone() } else { format!("{}.{}", block.name, m.name) };
-            let param = self.parameter(program, &name);
-            if param.is_null() || m.offset + m.bytes > available {
+            let mut param = self.parameter(program, &name);
+            if param.is_null() && m.vectors > 1 {
+                param = self.parameter(program, &format!("{name}[0]"));
+            }
+            if param.is_null() || m.offset + (m.vectors - 1) * 16 + m.bytes > available {
+                continue;
+            }
+            if m.vectors > 1 {
+                // The patcher may trim unused trailing elements. Limit writes
+                // to its reflected parameter and skip std140 column padding.
+                let lanes = m.bytes / 4;
+                let capacity = unsafe {
+                    sceGxmProgramParameterGetComponentCount(param)
+                        .saturating_mul(sceGxmProgramParameterGetArraySize(param))
+                } as usize;
+                let count = (m.vectors * lanes).min(capacity);
+                if m.floating {
+                    for first in (0..count).step_by(lanes) {
+                        let n = (count - first).min(lanes);
+                        let mut values = [0f32; 4];
+                        // The source extent above covers every 16-byte column
+                        // and the initialized destination holds at least n lanes.
+                        let status = unsafe {
+                            std::ptr::copy_nonoverlapping(source.add(m.offset + first / lanes * 16), values.as_mut_ptr().cast::<u8>(), n * 4);
+                            sceGxmSetUniformDataF(buffer.cast(), param, first as u32, n as u32, values.as_ptr())
+                        };
+                        if status < 0 {
+                            log_once(&format!("GXM Canvas uniform {name}: {status:#x}"));
+                            break;
+                        }
+                    }
+                } else if lanes == 4 && count > 0 {
+                    // Integer arrays are widened to ivec4; both strides are 16.
+                    let index = unsafe { sceGxmProgramParameterGetResourceIndex(param) } as usize;
+                    unsafe { std::ptr::copy_nonoverlapping(source.add(m.offset), buffer.add(index * 4), count * 4) };
+                }
                 continue;
             }
             let index = unsafe { sceGxmProgramParameterGetResourceIndex(param) } as usize;

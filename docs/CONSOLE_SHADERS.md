@@ -278,6 +278,9 @@ target Naga frontend. The host looks up each resulting WGSL module by its exact
 bytes. Keep script-derived captures, compiler input and outputs private.
 
 * Switch uses `cook-switch CAPTURE OUT` and the normal UAM/DKSH package.
+  The Switch Makefile includes built-ins automatically. Pass an absolute
+  `SWITCH_CANVAS_DIR` for local pairs. This uses a separate capture, RomFS
+  and NRO, with the same CI exclusion as `SWITCH_PROGRAM_DIR`.
 * Vita uses `psv OUT --canvas [GLSL_DIR ...]` with the same inputs. Compile the
   exported Cg through the existing GXP workflow, import with `import-psv`,
   rebuild the tools with that local catalog and run `cook-vita` on the
