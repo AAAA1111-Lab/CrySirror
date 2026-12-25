@@ -195,6 +195,8 @@ impl DeviceOp {
 /// A device instance owning one client's surfaces. Runs block the calling
 /// worker until the operations completed; readbacks return in read order.
 pub trait ProgramDevice: Send + Sync {
+    /// Submit inline at the host batch boundary for native graphics contexts.
+    fn requires_host_thread(&self) -> bool { false }
     /// Short backend name for diagnostics.
     fn backend(&self) -> &'static str;
     fn run(&self, ops: Vec<DeviceOp>, check: &dyn Fn() -> Result<()>) -> Result<Vec<Vec<u8>>>;

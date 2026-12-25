@@ -76,6 +76,14 @@ impl Library {
 }
 
 impl ShaderLibrary for Library {
+    fn prepare_canvas(&self, driver: &dyn Driver, source: &str, stage: Stage) -> Result<(), String> {
+        let hash = crysirror_wgpu_deko3d::library::hash(source);
+        let (code, _) = self.code(&hash, None, stage)?;
+        if code.starts_with(b"unavailable ") {
+            return Err(format!("missing Canvas GXP {hash} {stage:?}"));
+        }
+        self.program(driver, source, &hash, None, stage, &[]).map(|_| ())
+    }
     fn program(&self, driver: &dyn Driver, _source: &str, hash: &str, entry: Option<&str>, stage: Stage, _constants: &[(&str, f64)]) -> Result<Arc<Program>, String> {
         let key = (hash.to_string(), entry.unwrap_or("-").to_string(), stage);
         if let Some(p) = self.loaded.lock().unwrap().get(&key) {

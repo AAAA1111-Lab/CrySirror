@@ -551,14 +551,22 @@ pub(crate) fn module(g: &str, vertex: bool) -> Result<naga::Module> {
 }
 #[cfg(any(target_arch = "wasm32", target_os = "vita", target_os = "horizon", target_os = "uefi"))]
 pub(crate) fn module(g: &str, vertex: bool) -> Result<naga::Module> {
+    naga_module(g, vertex)
+}
+
+fn naga_module(g: &str, vertex: bool) -> Result<naga::Module> {
+    // ES syntax has already been lowered. Naga accepts Vulkan GLSL 450,
+    // not the ES profile directive understood by glslang.
+    let normalized = g.replacen("#version 310 es\n", "#version 450\n", 1);
+    let g = normalized.as_str();
     let stage = if vertex { naga::ShaderStage::Vertex } else { naga::ShaderStage::Fragment };
     naga::front::glsl::Frontend::default()
         .parse(&naga::front::glsl::Options::from(stage), g)
         .map_err(|e| anyhow::anyhow!("GLSL: {}", e.emit_to_string(g)))
 }
 
-fn wgsl(g: &str, vertex: bool) -> Result<String> {
-    let module = module(g, vertex)?;
+fn wgsl(g: &str, vertex: bool, console: bool) -> Result<String> {
+    let module = if console { naga_module(g, vertex)? } else { module(g, vertex)? };
     let validate = |m: &naga::Module| {
         naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty())
             .validate(m)
@@ -575,14 +583,20 @@ fn wgsl(g: &str, vertex: bool) -> Result<String> {
 
 /// Translate a vertex and fragment stage pair.
 pub fn translate(vertex: &str, fragment: &str) -> Result<Program> {
-    translate_with(vertex, fragment, false)
+    translate_with(vertex, fragment, false, false)
 }
 /// Translate a pair written for a framebuffer whose `gl_FragCoord` origin is
 /// the top-left corner; no [`FRAMEBUFFER_HEIGHT`] uniform is added.
 pub fn translate_top_left(vertex: &str, fragment: &str) -> Result<Program> {
-    translate_with(vertex, fragment, true)
+    translate_with(vertex, fragment, true, false)
 }
-fn translate_with(vertex: &str, fragment: &str, top_left: bool) -> Result<Program> {
+
+/// Exact Canvas modules for offline DKSH/GXP compilation. Use the target
+/// frontend even on a workstation: the library keys include the WGSL bytes.
+pub fn translate_console(vertex: &str, fragment: &str) -> Result<Program> {
+    translate_with(vertex, fragment, true, true)
+}
+fn translate_with(vertex: &str, fragment: &str, top_left: bool, console: bool) -> Result<Program> {
     let mut shared = Shared { top_left, ..Shared::default() };
     let (vp, vbody, _) = rewrite(vertex, true, &mut shared)?;
     let (fp, fbody, frag_out) = rewrite(fragment, false, &mut shared)?;
@@ -596,8 +610,8 @@ fn translate_with(vertex: &str, fragment: &str, top_left: bool) -> Result<Progra
     let fbody = widen(fbody, &shared)?;
     let vg = source(&vp, true, &vbody, &shared, false);
     let fg = source(&fp, false, &fbody, &shared, frag_out);
-    let vertex_wgsl = wgsl(&vg, true).context("vertex stage")?;
-    let fragment_wgsl = wgsl(&fg, false).context("fragment stage")?;
+    let vertex_wgsl = wgsl(&vg, true, console).context("vertex stage")?;
+    let fragment_wgsl = wgsl(&fg, false, console).context("fragment stage")?;
     let (uniforms, block_size) = layout(&shared);
     Ok(Program {
         vertex_wgsl,

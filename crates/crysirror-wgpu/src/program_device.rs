@@ -7,8 +7,8 @@
 //! the final submission, and CPU edits fence, read, edit and write back in
 //! order. Validation failures are returned as errors, never panics.
 //!
-//! Console hosts (GXM, deko3d) do not provide this device yet; their
-//! adapters keep the CPU reference device of `crysirror_image::gpu_raster`.
+//! Native consoles resolve both modules against their offline library before
+//! creating a pipeline. Missing script pairs return an adapter error.
 use super::Gpu;
 use anyhow::{Context, Result, bail, ensure};
 use crysirror_core::service::{
@@ -30,18 +30,33 @@ const COLOR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const STENCIL: wgpu::TextureFormat = wgpu::TextureFormat::Stencil8;
 const MAX_PROGRAMS: usize = 256;
 
+type Prepare = dyn Fn(&str, &str) -> Result<(), String> + Send + Sync;
+
 /// Hands out one device per client over the presenter's GPU.
 pub struct ProgramDevices {
+    prepare: Option<Arc<Prepare>>,
     gpu: Arc<Gpu>,
 }
 impl ProgramDevices {
     pub fn new(gpu: Arc<Gpu>) -> Arc<Self> {
-        Arc::new(Self { gpu })
+        Arc::new(Self { gpu, prepare: None })
+    }
+    /// Only switch a client away from CPU surfaces if its entire built-in
+    /// library is available. Never split a surface history across devices.
+    pub fn precompiled(
+        gpu: Arc<Gpu>,
+        prepare: impl Fn(&str, &str) -> Result<(), String> + Send + Sync + 'static,
+    ) -> Result<Arc<Self>> {
+        for (name, vs, fs) in crysirror_shaders::kzgpu::PROGRAMS {
+            let p = glsl_program::translate_console(vs, fs).with_context(|| format!("Canvas {name}"))?;
+            prepare(&p.vertex_wgsl, &p.fragment_wgsl).map_err(|e| anyhow::anyhow!("Canvas {name}: {e}"))?;
+        }
+        Ok(Arc::new(Self { gpu, prepare: Some(Arc::new(prepare)) }))
     }
 }
 impl ProgramDeviceProvider for ProgramDevices {
     fn client(self: Arc<Self>, _client: ClientId) -> crysirror_core::Result<Arc<dyn ProgramDevice>> {
-        Ok(Arc::new(Device { gpu: self.gpu.clone(), state: Mutex::default() }))
+        Ok(Arc::new(Device { gpu: self.gpu.clone(), prepare: self.prepare.clone(), state: Mutex::default() }))
     }
 }
 
@@ -83,6 +98,7 @@ struct State {
     white: Option<(wgpu::Texture, wgpu::TextureView)>,
 }
 pub struct Device {
+    prepare: Option<Arc<Prepare>>,
     gpu: Arc<Gpu>,
     state: Mutex<State>,
 }
@@ -162,6 +178,7 @@ impl Pending {
 }
 
 struct Run<'a> {
+    prepare: Option<&'a Prepare>,
     gpu: &'a Gpu,
     st: &'a mut State,
     enc: Option<wgpu::CommandEncoder>,
@@ -432,7 +449,13 @@ impl Run<'_> {
         compiled.map_err(|e| anyhow::anyhow!("{e}"))
     }
     fn compile(&mut self, source: &ProgramSource) -> Result<Arc<Compiled>> {
-        let info = glsl_program::translate_top_left(&source.vertex, &source.fragment)?;
+        let info = if let Some(prepare) = self.prepare {
+            let p = glsl_program::translate_console(&source.vertex, &source.fragment)?;
+            prepare(&p.vertex_wgsl, &p.fragment_wgsl).map_err(anyhow::Error::msg)?;
+            p
+        } else {
+            glsl_program::translate_top_left(&source.vertex, &source.fragment)?
+        };
         for t in &info.textures {
             ensure!(t.kind == TextureKind::D2, "sampler {} is not a sampler2D", t.name);
         }
@@ -801,7 +824,7 @@ impl Device {
     fn run_ops(&self, ops: Vec<DeviceOp>, check: &dyn Fn() -> crysirror_core::Result<()>) -> Result<Vec<Vec<u8>>> {
         let mut st = self.state.lock().map_err(|_| anyhow::anyhow!("GPU program device poisoned"))?;
         let scope = self.gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let mut run = Run { gpu: &self.gpu, st: &mut st, enc: None, reads: Vec::new() };
+        let mut run = Run { gpu: &self.gpu, prepare: self.prepare.as_deref(), st: &mut st, enc: None, reads: Vec::new() };
         let mut result = Ok(());
         for op in ops {
             if let Err(e) = check().map_err(|e| anyhow::anyhow!("{e}")).and_then(|()| run.op(op, check)) {
@@ -819,6 +842,9 @@ impl Device {
     }
 }
 impl ProgramDevice for Device {
+    fn requires_host_thread(&self) -> bool {
+        self.prepare.is_some()
+    }
     fn backend(&self) -> &'static str {
         "wgpu"
     }

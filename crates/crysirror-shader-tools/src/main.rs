@@ -3,6 +3,7 @@ use anyhow::{Context,Result,ensure};
 use naga::back::glsl;
 use serde_json::{json,Value};
 use std::{path::{Path,PathBuf},collections::{BTreeMap,BTreeSet}};
+mod canvas;
 mod combined;
 mod programs;
 mod cook;
@@ -10,6 +11,7 @@ mod cook_vita;
 mod psv;
 
 fn main()->Result<()> {
+ if std::env::args().nth(1).as_deref()==Some("canvas-glsl") {return canvas::capture(std::env::args().skip(2).collect());}
  if std::env::args().nth(1).as_deref()==Some("cook-switch") {return cook::run(std::env::args().skip(2).collect());}
  if std::env::args().nth(1).as_deref()==Some("cook-vita") {return cook_vita::run(std::env::args().skip(2).collect());}
  if std::env::args().nth(1).as_deref()==Some("import-psv") {return psv::import(std::env::args().skip(2).collect());}
@@ -17,6 +19,10 @@ fn main()->Result<()> {
  let out=PathBuf::from(args.next().context("output directory")?);std::fs::create_dir_all(&out)?;
  ensure!(target=="switch"||target=="psv","unknown target");
  let mut entries=Vec::new();let mut errors=Vec::new();let mut covered=BTreeSet::new();
+ if let Some(option)=args.next() {
+  ensure!(target=="psv" && option=="--canvas","expected psv OUTPUT --canvas [GLSL_DIR ...]");
+  entries.extend(canvas::vita(&out,&args.collect::<Vec<_>>())?);
+ }
  if target=="psv" {
   for source in crysirror_shaders::native::psv_lite_sources().map_err(|e|anyhow::anyhow!(e))? {
    std::fs::write(out.join(source.file),source.source)?;

@@ -265,3 +265,25 @@ For a local Switch build, pass an absolute `SWITCH_PROGRAM_DIR` to make.
 This selects a separate `build/program-romfs` and `build/crysirror-local.nro`
 and forces a fresh cook. CI rejects that option. Keep generated game-specific
 sources and packages private. See the offline verification procedure.
+
+## Canvas GLSL ES
+
+Use a private copy of the renderer capture. Run
+`crysirror-shader-tools canvas-glsl CAPTURE [GLSL_DIR ...]` to add all kzgpu
+built-ins, the composite transition module and any script pairs. Each directory
+contains matching `NAME.vert` and `NAME.frag` files (optional `.glsl` suffix).
+Use the actual strings passed to ShaderProgram after script substitutions.
+The tool lowers the pair together, with Canvas top-left coordinates and the
+target Naga frontend. The host looks up each resulting WGSL module by its exact
+bytes. Keep script-derived captures, compiler input and outputs private.
+
+* Switch uses `cook-switch CAPTURE OUT` and the normal UAM/DKSH package.
+* Vita uses `psv OUT --canvas [GLSL_DIR ...]` with the same inputs. Compile the
+  exported Cg through the existing GXP workflow, import with `import-psv`,
+  rebuild the tools with that local catalog and run `cook-vita` on the
+  augmented capture. The player embeds the resulting GXP catalog and index.
+
+The adopted player selects native Canvas surfaces only when every built-in
+stage resolves. Otherwise the CPU device still runs built-ins. Additional
+scripts must have a matching native pair before pipeline creation. A missing
+pair is a draw error. Neither console loads GL entry points.

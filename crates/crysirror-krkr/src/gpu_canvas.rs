@@ -224,7 +224,7 @@ fn push(rt: &mut Rt, op: Op) -> Result<()> {
     }
     Ok(())
 }
-/// Hands the queue to the worker after the previous batch completed.
+/// Waits for the previous batch, then submits inline or to the device worker.
 fn submit(rt: &mut Rt) -> Result<()> {
     let s = st(rt);
     if s.queue.is_empty() {
@@ -233,13 +233,25 @@ fn submit(rt: &mut Rt) -> Result<()> {
     if let Some(job) = s.running.take() {
         job.wait().map_err(err)?;
     }
-    if s.pool.is_none() {
-        s.pool = Some(TaskPool::new("krkr.gpu", 1, 1).map_err(err)?);
-    }
     let ops = std::mem::take(&mut s.queue);
     let reads = std::mem::take(&mut s.reads);
     s.queued = 0;
     let device = s.device();
+    let inline = device.requires_host_thread();
+    let batch = move |check: &dyn Fn() -> crysirror_core::Result<()>| -> anyhow::Result<()> {
+        let out = device.run(ops, check).map_err(|e| anyhow::anyhow!("Canvas {} device: {e}", device.backend()))?;
+        anyhow::ensure!(out.len() == reads.len(), "GPU readback count");
+        for (slot, px) in reads.iter().zip(out) {
+            *slot.lock().map_err(|_| anyhow::anyhow!("readback lock"))? = Some(px);
+        }
+        Ok(())
+    };
+    if inline {
+        return batch(&|| Ok(())).map_err(err);
+    }
+    if s.pool.is_none() {
+        s.pool = Some(TaskPool::new("krkr.gpu", 1, 1).map_err(err)?);
+    }
     let task = s
         .pool
         .as_ref()
@@ -248,12 +260,7 @@ fn submit(rt: &mut Rt) -> Result<()> {
         .map_err(err)?
         .spawn(move |cancel| {
             let check = || cancel.check().map_err(|e| crysirror_core::Error::Io(e.to_string()));
-            let out = device.run(ops, &check).map_err(|e| anyhow::anyhow!("Canvas {} device: {e}", device.backend()))?;
-            anyhow::ensure!(out.len() == reads.len(), "GPU readback count");
-            for (slot, px) in reads.iter().zip(out) {
-                *slot.lock().map_err(|_| anyhow::anyhow!("readback lock"))? = Some(px);
-            }
-            Ok(())
+            batch(&check)
         })
         .map_err(err)?;
     s.running = Some(task);
