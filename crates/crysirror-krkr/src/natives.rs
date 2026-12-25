@@ -2957,27 +2957,29 @@ fn layer_load_images(rt: &mut Rt, t: Option<ObjectHandle>, a: Vec<Variant>) -> R
     rt.host_mut().before_image_work()?;
     let h = this_of(rt, t, "Layer.loadImages")?;
     let name = string(&a, 0, "Layer.loadImages")?;
+    let key = crate::image_api::load_key(int(&a, 1, 0x1fff_ffff)? as u32)?;
     if crate::media::decodes_images(&name) {
-        if int(&a,1,0x1fffffff)?!=0x1fffffff { return Err(unsupported("Layer.loadImages colour key","colour-keyed image decoding")); }
-        return crate::varfile_plugin::load_image(rt,h,&name);
-    }
-
-    if int(&a, 1, 0x1fffffff)? != 0x1fffffff {
-        return Err(unsupported("Layer.loadImages colour key", "colour-keyed image decoding"));
+        if key.is_none() { return crate::varfile_plugin::load_image(rt,h,&name); }
+        let bytes = rt.read_storage_binary(&name, "")?;
+        return crate::image_api::keyed_bytes(rt, h, &name, bytes, key);
     }
     if rt.host().storage()?.save_exists(&name) {
-        let mut bytes = rt.host().storage()?.read_limited(&name, 64 * 1024 * 1024)
+        let bytes = rt.host().storage()?.read_limited(&name, 64 * 1024 * 1024)
             .map_err(|e| TjsError::runtime(format!("read save image `{name}`: {e}")))?;
-        return crate::image_api::load_save_thumbnail(rt, h, &name, bytes);
+        return crate::image_api::load_save_thumbnail(rt, h, &name, bytes, key);
     }
     #[cfg(not(target_arch = "wasm32"))]
     if crate::media::is_clip(rt, &name) {
-        return crate::visual_plugins::clip::load_image(rt, h, &name);
+        return crate::visual_plugins::clip::load_image(rt, h, &name, key);
     }
     if crate::psbfile_plugin::is_uri(&name) {
-        return crate::psbfile_plugin::load_image(rt, h, &name);
+        return crate::psbfile_plugin::load_image(rt, h, &name, key);
     }
     if crate::psd_plugin::psd_uri(&name).is_some() && rt.host().storage()?.wrappers.psd.is_some() {
+        if key.is_some() {
+            let bytes = rt.host().storage()?.read_named(&name).map_err(|e| TjsError::runtime(e.to_string()))?;
+            return crate::image_api::keyed_bytes(rt, h, &name, bytes, key);
+        }
         return crate::psd_plugin::load_image(rt, h, &name);
     }
     let mut extensions = vec![".tlg", ".png", ".jpg", ".jpeg", ".bmp", ".webp"];
@@ -3014,6 +3016,14 @@ fn layer_load_images(rt: &mut Rt, t: Option<ObjectHandle>, a: Vec<Variant>) -> R
     let [w, ht] = images
         .size(&path)
         .map_err(|e| TjsError::runtime(format!("decode `{path}`: {e}")))?;
+    if let Some(effect) = key {
+        let fingerprint = images.fingerprint(&path).map_err(|e| TjsError::runtime(e.to_string()))?;
+        let size = [w, ht];
+        let source = crysirror_core::image_processing::ImageInput::Asset {
+            path, size, fingerprint: Some(fingerprint),
+        };
+        return crate::image_api::keyed_image(rt, h, source, size, effect);
+    }
     let (w, ht) = (i64::from(w), i64::from(ht));
     rt.host_mut().reset_surface(h, w, ht, [255, 255, 255, 0])?;
     let host = rt.host_mut();

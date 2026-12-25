@@ -327,14 +327,54 @@ pub(crate) fn save_layer_image(rt:&mut Rt,t:Option<ObjectHandle>,args:Vec<Varian
 /// Legacy bookmarks append the saved variables after a BMP. PackinOne
 /// bookmarks use their own JPEG or PNG boundary. TLG files written into
 /// savedata (layerExSave) carry nothing after the image.
+pub(crate) type LoadKey = Option<crysirror_image::effects::ImageEffect>;
+
+pub(crate) fn load_key(value: u32) -> Result<LoadKey> {
+    use crysirror_image::effects::ImageEffect::*;
+    let [tag, r, g, b] = value.to_be_bytes();
+    Ok(match (value, tag) {
+        (0x1fff_ffff, _) => None,
+        (0x01ff_ffff, _) => Some(ColorKey { rgb: None }),
+        (_, 0) => Some(ColorKey { rgb: Some([r, g, b]) }),
+        (_, 3) => Some(PaletteKey { index: b }),
+        (_, 4) => Some(AlphaMatte { rgb: [r, g, b] }),
+        _ => return Err(unsupported("Layer.loadImages key", "known color key selector")),
+    })
+}
+
+/// A keyed load produces a separate client resource. Never modify a cached
+/// image or publish the source before the key has been applied.
+pub(crate) fn keyed_image(rt: &mut Rt, layer: ObjectHandle, input: ImageInput, [w,h]: [u32;2],
+    effect: crysirror_image::effects::ImageEffect) -> Result<Variant> {
+    let effect = serde_json::to_value(effect).map_err(|e| TjsError::runtime(e.to_string()))?;
+    crysirror_image::rgba_len(w,h).map_err(|e| TjsError::runtime(e.to_string()))?;
+    queue_chain(rt, layer, input, vec![effect])?;
+    let (w,h) = (i64::from(w),i64::from(h));
+    rt.host_mut().reset_surface(layer, w, h, [255,255,255,0])?;
+    let target = rt.host_mut().layer_mut(layer)?;
+    (target.width,target.height) = (w,h);
+    Ok(Variant::Null)
+}
+
+pub(crate) fn keyed_bytes(rt: &mut Rt, layer: ObjectHandle, name: &str, bytes: Vec<u8>, key: LoadKey) -> Result<Variant> {
+    let Some(effect) = key else {
+        return crate::psbfile_plugin::load_encoded_image(rt, layer, name, bytes);
+    };
+    let size = crysirror_image::encoded_dimensions_hint(&bytes)
+        .ok_or_else(|| TjsError::runtime("keyed image dimensions unavailable"))?;
+    let name = name.rsplit('/').next().unwrap_or(name).to_owned();
+    keyed_image(rt, layer, ImageInput::Encoded { name, bytes: bytes.into(), size }, size, effect)
+}
+
 pub(crate) fn load_save_thumbnail(
     rt: &mut Rt,
     layer: ObjectHandle,
     name: &str,
     mut bytes: Vec<u8>,
+    key: LoadKey,
 ) -> Result<Variant> {
     if crysirror_image::tlg_size(&bytes).is_some() || (bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP")) {
-        return crate::psbfile_plugin::load_encoded_image(rt, layer, name, bytes);
+        return keyed_bytes(rt, layer, name, bytes, key);
     }
     let end = if bytes.starts_with(b"BM") {
         let field = |at: usize| {
@@ -349,7 +389,7 @@ pub(crate) fn load_save_thumbnail(
     };
     let end = end.ok_or_else(|| TjsError::runtime(format!("no valid BMP, JPEG or PNG thumbnail in `{name}`")))?;
     bytes.truncate(end);
-    crate::psbfile_plugin::load_encoded_image(rt, layer, name, bytes)
+    keyed_bytes(rt, layer, name, bytes, key)
 }
 
 pub(crate) fn capture_bookmark_thumbnail(rt: &mut Rt, layer: ObjectHandle, jpeg: bool, quality: u8) -> Result<Variant> {

@@ -152,6 +152,11 @@ before startup scripts, in filename order.
 
 ### Graphics and text
 
+`Layer.loadImages` applies RGB keys, first-row adaptive keys (`clAdapt`)
+and opaque alpha mattes (`clAlphaMat`) in the shared image pipeline.
+`clPalIdx` requires original indexed PNG or BMP samples. A keyed load
+publishes an independent image, leaving the unkeyed asset cache intact.
+
 | Plug-in | Available features | Restrictions |
 | --- | --- | --- |
 | `layerExImage.dll` | Brightness/contrast, colorization, HSL adjustment, noise, white noise and Gaussian blur. | Only these image operations are available. |

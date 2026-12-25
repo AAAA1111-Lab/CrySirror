@@ -15,6 +15,12 @@ pub const MAX_EFFECT_PIXELS: u64 = 12 * 1024 * 1024;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ImageEffect {
+    /// Replace alpha by RGB inequality. An omitted key uses the first row.
+    ColorKey { rgb: Option<[u8; 3]> },
+    /// Select a transparent source index before palette information is lost.
+    PaletteKey { index: u8 },
+    /// Composite straight alpha on a constant opaque color in byte space.
+    AlphaMatte { rgb: [u8; 3] },
     /// Remove alpha-marked border and resize nine retained image cells.
     NinePatch {width:u32,height:u32},
     /// Import bounded monochrome coverage or packed BGRA glyph bytes.
@@ -447,7 +453,7 @@ impl ImageEffect {
     /// gamma are pointwise and can operate on a full decoded backing surface.
     pub fn max_pixel_count(&self) -> u64 {
         match self {
-            Self::Gamma { .. } | Self::Grayscale => (crate::MAX_DECODED_BYTES / 4) as u64,
+            Self::Gamma { .. } | Self::Grayscale | Self::ColorKey { .. } | Self::AlphaMatte { .. } => (crate::MAX_DECODED_BYTES / 4) as u64,
             _ => MAX_EFFECT_PIXELS,
         }
     }
@@ -671,6 +677,23 @@ impl ImageSurface {
             "image effect pixel budget"
         );
         check()?;
+        if let ImageEffect::ColorKey { rgb } = effect {
+            let key = match rgb {
+                Some(key) => *key,
+                None => adaptive_color(&self.rgba[..self.width as usize * 4]),
+            };
+            let mut image = self.clone();
+            for row in image.rgba.chunks_exact_mut(self.width as usize * 4) {
+                check()?;
+                for p in row.chunks_exact_mut(4) {
+                    p[3] = if p[..3] == key { 0 } else { 255 };
+                }
+            }
+            return Ok(image);
+        }
+        if matches!(effect, ImageEffect::PaletteKey { .. }) {
+            anyhow::bail!("palette key needs the original indexed bytes");
+        }
         if let ImageEffect::GradientOverlay { spec } = effect {
             return spec.apply(self, check);
         }
@@ -1050,6 +1073,14 @@ impl ImageSurface {
                             ((u32::from(p[0]) * 54 + u32::from(p[1]) * 183 + u32::from(p[2]) * 19)
                                 >> 8) as u8;
                         out.rgba[at..at + 3].fill(v);
+                    }
+                    ImageEffect::AlphaMatte { rgb } => {
+                        for c in 0..3 {
+                            let base = i32::from(rgb[c]);
+                            let delta = i32::from(p[c]) - base;
+                            out.rgba[at+c] = (base + ((delta * i32::from(p[3])) >> 8)) as u8;
+                        }
+                        out.rgba[at+3] = 255;
                     }
                     ImageEffect::Invert => {
                         for c in 0..3 {
@@ -1507,4 +1538,34 @@ mod nearest_resize_tests {
         assert_eq!(result.rgba,[row.clone(),row].concat());
         assert!(source.apply_effect(&ImageEffect::ResizeNearest{width:0,height:2}).is_err());
     }
+}
+
+// GraphicsLoaderIntf.cpp (wamsoft/krkrz d54e9bb1): sorted RGB words,
+// black fallback for all-unique rows. The duplicate counter resets only
+// when the reference records a new longest run.
+fn adaptive_color(row: &[u8]) -> [u8; 3] {
+    let mut colors: Vec<_> = row.chunks_exact(4).map(|p| [p[0],p[1],p[2]]).collect();
+    colors.sort_unstable();
+    let (mut best, mut repeats, mut key) = (0, 0, [0;3]);
+    let mut previous = None;
+    for color in colors.into_iter().map(Some).chain([None]) {
+        if color == previous {
+            repeats += 1;
+        } else if repeats > best {
+            key = previous.unwrap_or_default();
+            best = repeats;
+            repeats = 0;
+        }
+        previous = color;
+    }
+    key
+}
+
+#[test]
+fn keyed_alpha_replaces_old_coverage_and_matte_uses_byte_weights() {
+    let src = ImageSurface { width: 3, height: 1, rgba: vec![8,9,10,7, 1,2,3,128, 8,9,10,255] };
+    let keyed = src.apply_effect(&ImageEffect::ColorKey { rgb: None }).unwrap();
+    assert_eq!(keyed.rgba, [8,9,10,0, 1,2,3,255, 8,9,10,0]);
+    let matte = src.apply_effect(&ImageEffect::AlphaMatte { rgb: [255,0,1] }).unwrap();
+    assert_eq!(&matte.rgba[4..8], &[128,1,2,255]);
 }

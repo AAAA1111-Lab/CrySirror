@@ -1705,6 +1705,21 @@ fn image_only_native_transition_reuses_source_canvas_without_extra_surface(){
 }
 
 #[test]
+fn image_color_keys_do_not_reuse_modified_asset_pixels() {
+    let (_dir, mut rt) = fixture(r#"
+        Storages.addAutoPath("image/");
+        var w = new Window(); var l = new Layer(w, null);
+        if (l.loadImages("chara", 0xc81e1e) !== null || l.getMaskPixel(0,0) !== 0) throw "RGB key";
+        l.loadImages("chara", clAdapt);
+        if (l.getMaskPixel(1,1) !== 0) throw "adaptive key";
+        l.loadImages("chara", 0);
+        if (l.getMaskPixel(0,0) !== 255) throw "keyed cache leaked";
+        Debug.message("keyed-image-ready");
+    "#, &[]);
+    wait_for_startup_log(&mut rt, InputFrame::default(), "keyed-image-ready");
+}
+
+#[test]
 fn load_images_without_metainfo_returns_the_null_object() {
     let (_dir, mut runtime) = fixture(r#"
         Storages.addAutoPath("image/");

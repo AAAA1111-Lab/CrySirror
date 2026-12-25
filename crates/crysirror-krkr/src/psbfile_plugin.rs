@@ -238,12 +238,12 @@ pub(crate) fn exists(rt: &mut Rt, uri: &str) -> Result<bool> {
 
 /// Layer.loadImages on a `psb://` name: suspend until the engine decodes the
 /// resource, then attach it as the layer's image.
-pub fn load_image(rt: &mut Rt, layer: ObjectHandle, uri: &str) -> Result<Variant> {
+pub fn load_image(rt: &mut Rt, layer: ObjectHandle, uri: &str, key: crate::image_api::LoadKey) -> Result<Variant> {
     if let Some(path) = rt.host().storage()?.launcher_override(uri) {
         let bytes = rt.host().storage()?.read_limited(&path, 64 * 1024 * 1024)
             .map_err(|e| err(format!("KiriKiri launcher override `{path}`: {e}")))?;
         let offset = png_offset(&bytes);
-        queue_encoded_image(rt, layer, &path, bytes, None)?;
+        crate::image_api::keyed_bytes(rt, layer, &path, bytes, key)?;
         return Ok(offset_metadata(rt, offset));
     }
     let (loaded, index) = find_resource(rt, uri)?
@@ -251,6 +251,10 @@ pub fn load_image(rt: &mut Rt, layer: ObjectHandle, uri: &str) -> Result<Variant
     let bytes = loaded.psb.resource_bytes(&loaded.plain, index)
         .ok_or_else(|| err(format!("{uri}: invalid resource range")))?;
     let offset = png_offset(bytes);
+    if key.is_some() {
+        crate::image_api::keyed_bytes(rt, layer, uri, bytes.to_vec(), key)?;
+        return Ok(offset_metadata(rt, offset));
+    }
     let can_suspend = rt.host().can_suspend;
     let cached = rt.host_mut().psbfile.cached_member(&loaded, index, can_suspend);
     if let Some((Some(path), image)) = cached {
