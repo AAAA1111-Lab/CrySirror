@@ -234,7 +234,8 @@ pub(super) fn open(rt: &mut Rt, path: String, create: bool, a: &[V]) -> Result<V
         });
     }
     for name in ["Line", "Column", "AtEndOfLine", "AtEndOfStream"] {
-        rt.register_object_native_property(
+        instance_property(
+            rt,
             h,
             name,
             move |rt, t| {

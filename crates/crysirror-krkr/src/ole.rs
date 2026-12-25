@@ -13,6 +13,19 @@ use crysirror_tjs2::{
 };
 pub(crate) use text::TextFile;
 
+/// Registers an instance property whose accessors receive the instance.
+/// An unbound property member is read with the caller frame's `this`
+/// (`TJS_SELECT_OBJTHIS`), so the member is stored bound to `h`, as the
+/// reference's native instances bind theirs (`tjsNative.cpp:343-360`).
+fn instance_property<G, S>(rt: &mut Rt, h: H, name: &'static str, get: G, set: S)
+where
+    G: Fn(&mut Rt, Option<H>) -> Result<V> + Send + Sync + 'static,
+    S: Fn(&mut Rt, Option<H>, V) -> Result<()> + Send + Sync + 'static,
+{
+    let property = rt.register_object_native_property(h, name, get, set);
+    rt.set_object_member(h, name, V::Closure(crysirror_tjs2::runtime::Closure::new(property, Some(h))));
+}
+
 #[derive(Clone, Copy)]
 enum Kind {
     FileSystem,
@@ -183,7 +196,8 @@ pub(crate) fn bind(rt: &mut Rt, h: H, prog: &str) -> Result<bool> {
             });
         }
         for &name in props {
-            rt.register_object_native_property(
+            instance_property(
+                rt,
                 h,
                 name,
                 move |rt, t| {

@@ -1014,7 +1014,7 @@ fn javascript_context_returns_values_functions_and_scoped_storage() {
         Scripts.execJS("o.newKey=42");
         if(obj.newKey!=42||obj.inner.count!=1)throw "live read";
         var copied=%[];
-        copied.assign(obj);
+        (Dictionary.assign incontextof copied)(obj);
         if(copied.newKey!=42 || copied.self!==obj)throw "JS enumeration";
         delete obj.newKey;
         obj.extra=2;

@@ -398,7 +398,8 @@ fn node(rt: &mut Rt, tree: Arc<Tree>, id: Option<usize>) -> Result<V> {
         "nextSibling",
         "previousSibling",
     ] {
-        rt.register_object_native_property(
+        instance_property(
+            rt,
             h,
             prop,
             move |rt, t| {
