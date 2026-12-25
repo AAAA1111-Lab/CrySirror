@@ -32,13 +32,12 @@ fn encode(
 ) -> Result<Vec<u8>> {
     let p = plane(attr, None)?;
     let [w, h] = p.size;
+    let [bw, bh] = p.block;
+    let area = tile_area(p.block)?;
     let count = u32::try_from(u64::from(p.cols) * u64::from(p.rows))?;
     ensure!(
-        p.channels == 4
-            && p.block == [256, 256]
-            && p.cols == w.div_ceil(256)
-            && p.rows == h.div_ceil(256),
-        "CLIP requires RGBA 256px tiles"
+        p.channels == 4 && p.cols == w.div_ceil(bw) && p.rows == h.div_ceil(bh),
+        "CLIP requires a consistent RGBA tile grid"
     );
     let len = rgba_len(w, h)?;
     if let Some((size, rgba)) = pixels {
@@ -54,29 +53,30 @@ fn encode(
     );
     slice(attr, at + 34, count as usize * 4)?;
     let mut payload = Vec::new();
-    let mut raw = vec![0u8; 320 * 256 * 4];
+    let mut raw = vec![0u8; 5 * area];
     for index in 0..count {
         check()?;
         let start = payload.len();
         let mut any = false;
         if let Some((_, rgba)) = pixels {
             raw.fill(0);
-            let left = index % p.cols * 256;
-            let top = index / p.cols * 256;
-            for y in 0..(h - top).min(256) {
+            let left = index % p.cols * bw;
+            let top = index / p.cols * bh;
+            for y in 0..(h - top).min(bh) {
                 let row = ((top + y) as usize * w as usize + left as usize) * 4;
-                for x in 0..(w - left).min(256) as usize {
+                for x in 0..(w - left).min(bw) as usize {
                     let src = &rgba[row + x * 4..row + x * 4 + 4];
-                    let color = ((y as usize + 64) * 256 + x) * 4;
+                    let offset = y as usize * bw as usize + x;
+                    let color = area + offset * 4;
                     raw[color..color + 4].copy_from_slice(&[src[2], src[1], src[0], src[3]]);
-                    raw[y as usize * 256 + x] = src[3];
+                    raw[offset] = src[3];
                     any |= src[3] != 0;
                 }
             }
         }
         payload.extend([0; 4]);
         marker(&mut payload, "BlockDataBeginChunk");
-        for n in [index, raw.len() as u32, 256, 256, u32::from(any)] {
+        for n in [index, raw.len() as u32, bw, bh, u32::from(any)] {
             payload.extend(n.to_be_bytes());
         }
         if any {
@@ -540,14 +540,6 @@ impl Writer<'_> {
             self.db
                 .execute("UPDATE Canvas SET CanvasResolution=?", [dpi])?;
         }
-        let mut levels = vec![size];
-        loop {
-            let [x, y] = *levels.last().unwrap();
-            levels.push([(x / 2).max(1), (y / 2).max(1)]);
-            if x <= 256 && y <= 256 {
-                break;
-            }
-        }
         let mips = self
             .db
             .prepare("SELECT MainId FROM Mipmap LIMIT 16385")?
@@ -557,6 +549,22 @@ impl Writer<'_> {
         for mip in mips {
             (self.check)()?;
             let mut rows = chain(&self.db, mip)?;
+            let off = rows.first().context("missing CLIP mip")?.1;
+            let attr: Vec<u8> = self.db.query_row(
+                "SELECT Attribute FROM Offscreen WHERE MainId=?",
+                [off],
+                |r| r.get(0),
+            )?;
+            let [bw, bh] = plane(&attr, None)?.block;
+            tile_area([bw, bh])?;
+            let mut levels = vec![size];
+            loop {
+                let [x, y] = *levels.last().unwrap();
+                levels.push([(x / 2).max(1), (y / 2).max(1)]);
+                if x <= bw && y <= bh {
+                    break;
+                }
+            }
             let layer = id(&self.db, "SELECT LayerId FROM Mipmap WHERE MainId=?", mip)?;
             while rows.len() > levels.len() {
                 let (node, off) = rows.pop().unwrap();
@@ -613,10 +621,11 @@ impl Writer<'_> {
             [off],
             |r| r.get(0),
         )?;
-        plane(&attr, None)?;
+        let [bw, bh] = plane(&attr, None)?.block;
+        tile_area([bw, bh])?;
         let at = 160 + word(&attr, 152)? as usize * 4;
-        let cols = w.div_ceil(256);
-        let rows = h.div_ceil(256);
+        let cols = w.div_ceil(bw);
+        let rows = h.div_ceil(bh);
         let count = cols.checked_mul(rows).context("CLIP grid overflow")?;
         ensure!((1..=65536).contains(&count), "CLIP grid size");
         slice(&attr, at, 34)?;
@@ -914,8 +923,8 @@ mod tests {
             (50, 1),
             (62, 4),
             (66, 8),
-            (94, 256),
-            (98, 256),
+            (94, 5),
+            (98, 7),
             (182, 12),
             (186, 1),
             (190, 4),
@@ -942,6 +951,38 @@ mod tests {
         bytes.extend(b"CHNKFoot");
         bytes.extend(0u64.to_be_bytes());
         Document::parse(bytes.into())
+    }
+
+    #[test]
+    fn pass_through_clips_to_child_alpha_not_the_parent() -> Result<()> {
+        let mut doc = fixture()?;
+        let color = |rgba: [u8; 4]| {
+            let mut layer = doc.layers[0].clone();
+            let mut p = layer.image.as_ref().unwrap().as_ref().clone();
+            p.fill = rgba;
+            p.blocks.clear();
+            layer.image = Some(Arc::new(p));
+            layer
+        };
+        let background = color([20, 50, 70, 255]);
+        let group = Layer {
+            visible: true,
+            opacity: 256,
+            folder: 1,
+            composite: 30,
+            children: vec![1],
+            ..Default::default()
+        };
+        let mut clipped = color([200, 120, 33, 255]);
+        clipped.clipping = true;
+        let empty = color([255, 0, 0, 0]);
+        let filled = color([0, 128, 0, 255]);
+        doc.roots = vec![0, 2, 3];
+        doc.layers = vec![background, empty, group, clipped];
+        assert_eq!(&doc.merged(&|| Ok(()))?.rgba[..4], &[20, 50, 70, 255]);
+        doc.layers[1] = filled;
+        assert_eq!(&doc.merged(&|| Ok(()))?.rgba[..4], &[200, 120, 33, 255]);
+        Ok(())
     }
 
     #[test]

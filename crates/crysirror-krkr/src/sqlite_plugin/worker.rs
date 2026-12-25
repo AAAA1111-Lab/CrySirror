@@ -326,7 +326,7 @@ pub(crate) fn poll(rt: &mut Rt) -> anyhow::Result<()> {
         {
             let image = d.conn.serialize(MAIN_DB)?;
             anyhow::ensure!(
-                image.len() <= LIMIT && rt.host().writes.len() < 64,
+                image.len() <= SAVE_LIMIT && rt.host().writes.len() < 64,
                 "SqliteThread write budget"
             );
             let write = rt.host().storage()?.begin_write(path, Arc::from(&*image))?;

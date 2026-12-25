@@ -2,7 +2,7 @@
 // This Source Code Form is subject to the terms of the Mozilla Public
 // License, v. 2.0. A copy is available at https://mozilla.org/MPL/2.0/.
 //! KiriKiri win32dialog.dll facade (wtnbgo/win32dialog). Message boxes and
-//! modal text-edit templates use shared engine widgets. The script owns
+//! modal dialog templates use shared engine widgets. The script owns
 //! initialization, command callbacks, close decisions and its result object.
 //! An open without a template retains the no-window result. Other native
 //! window facilities retain their individually documented restrictions.
@@ -136,9 +136,33 @@ fn install_dialog_members(runtime: &mut Runtime<KrkrHost>, handle: ObjectHandle)
     // `void SetItemFocus(int id)` (`:464`), `void setMessageResult(LONG)`
     // (`:845`), and the `setScrollInfo(id, pos?, min?, max?, page?)` raw
     // callback, whose handler checks `num < 1` (`:1001-1002`).
+    for (name, count) in [
+        ("setItemFocus", 1),
+        ("getItem", 1),
+        ("getItemID", 1),
+        ("getItemInt", 1),
+        ("getItemEnabled", 1),
+        ("getItemLeft", 1),
+        ("getItemTop", 1),
+        ("getItemWidth", 1),
+        ("getItemHeight", 1),
+        ("isExistentItem", 1),
+        ("setItemInt", 2),
+        ("setItemEnabled", 2),
+        ("setItemPos", 3),
+        ("setItemSize", 3),
+    ] {
+        runtime.register_object_native_with_arg_count(
+            handle,
+            name,
+            NativeArgCount::AtLeast(count),
+            move |rt: &mut Runtime<KrkrHost>, this, args| {
+                crate::edit_dialog::item(rt, this, args, name)
+            },
+        );
+    }
     for name in [
         "show",
-        "setItemFocus",
         "setMessageResult",
         "setScrollInfo",
     ] {
@@ -160,15 +184,6 @@ fn install_dialog_members(runtime: &mut Runtime<KrkrHost>, handle: ObjectHandle)
     // (`:949`) and the `openProgress(id, window?, dsapp?, breathe?)` raw
     // callback, whose handler checks `num < 1` (`:1566`).
     for name in [
-        "getItem",
-        "getItemID",
-        "getItemInt",
-        "getItemEnabled",
-        "getItemLeft",
-        "getItemTop",
-        "getItemWidth",
-        "getItemHeight",
-        "isExistentItem",
         "lockItemUpdate",
         "invalidateAll",
         "deleteAllTab",
@@ -200,8 +215,6 @@ fn install_dialog_members(runtime: &mut Runtime<KrkrHost>, handle: ObjectHandle)
     // `void SetPos(int x, int y)` (`:492`), and the `onNotify(long wp,
     // NotifyAccessor *acc)` default stub (`:635`).
     for name in [
-        "setItemInt",
-        "setItemEnabled",
         "setSize",
         "setPos",
         "onNotify",
@@ -240,8 +253,6 @@ fn install_dialog_members(runtime: &mut Runtime<KrkrHost>, handle: ObjectHandle)
     // propSheetMessage(int msg, VarT wp, VarT lp)` (`:811`) and the
     // `(msg, wp, lp)` event default stubs (`:633-638`).
     for name in [
-        "setItemPos",
-        "setItemSize",
         "onInit",
         "onCommand",
         "onHScroll",

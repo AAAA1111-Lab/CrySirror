@@ -1166,7 +1166,7 @@ fn install_window(rt: &mut Rt) {
         }
         // Games also derive invisible controller classes from Window. Those
         // objects retain native state without requiring another OS output.
-        // Presentation of a second Window remains an explicit host boundary.
+        // Modeless windows share the host canvas.
         if rt.host().windows.len()>=1024 {return Err(TjsError::runtime("native Window object limit exceeded"));}
         let output=!rt.host().windows.values().any(|window|window.output);
         let [w, height] = rt.host().canvas;
@@ -1174,6 +1174,7 @@ fn install_window(rt: &mut Rt) {
             h.0,
             WindowState {
                 output,
+                origin:[0,0],decorated:false,resizable:false,close_pending:false,caption:String::new(),chrome:None,
                 primary: None,
                 views: Vec::new(),
                 device_zoom: None,
@@ -1183,6 +1184,7 @@ fn install_window(rt: &mut Rt) {
                 menu: None,
             },
         );
+        rt.host_mut().stack.order.push(h.0);
         let root = crate::menus::root(rt, h)?;
         rt.host_mut().windows.get_mut(&h.0).unwrap().menu = Some(root.0);
         rt.host_mut().menus_revision += 1;
@@ -1382,15 +1384,18 @@ fn install_window(rt: &mut Rt) {
             },
         );
     }
-    // Desktop placement belongs to the engine host window (as with setPos):
-    // the client canvas is at the origin and writes do not move the window.
     for name in ["left", "top"] {
+        let axis = usize::from(name == "top");
         rt.register_object_native_property(
             class,
             name,
-            |_, _| Ok(Variant::Integer(0)),
-            |_, _, v| {
-                v.to_integer()?;
+            move |rt, t| Ok(Variant::Integer(window_of(rt, t)?.origin[axis])),
+            move |rt, t, v| {
+                let h = this_of(rt, t, "Window")?;
+                let w = window_of(rt, Some(h))?;
+                let mut pos = w.origin;
+                pos[axis] = v.to_integer()?;
+                rt.host_mut().place(h.0, pos, w.inner);
                 Ok(())
             },
         );
@@ -1406,6 +1411,7 @@ fn install_window(rt: &mut Rt) {
             let h = this_of(rt, t, "Window.caption")?;
             let text = v.to_tjs_string()?;
             if is_output_window(rt,h) {rt.host_mut().ui_op(json!({"op":"set_title","text":text}));}
+            window_mut(rt,h)?.caption=text.clone();
             rt.set_object_member(h, "__caption", Variant::String(text));
             Ok(())
         },
@@ -1452,6 +1458,8 @@ fn install_window(rt: &mut Rt) {
                 2 | 4 | 5 => (true, true),
                 _ => return Err(TjsError::runtime("unknown Window.borderStyle")),
             };
+            window_mut(rt,h)?.decorated=decorated;
+            window_mut(rt,h)?.resizable=resizable;
             rt.set_object_member(h, "__borderStyle", Variant::Integer(n));
             rt.host_mut().push_log(format!("Window.borderStyle = {n}"));
             if is_output_window(rt,h) {rt.host_mut().ui_op(
@@ -1467,7 +1475,8 @@ fn install_window(rt: &mut Rt) {
             need_int(&a, 1, "Window.setInnerSize")?,
         );
         check_window_size(rt, w, height)?;
-        window_mut(rt, h)?.inner = [w, height];
+        let pos=window_mut(rt,h)?.origin;
+        rt.host_mut().place(h.0,pos,[w,height]);
         Ok(Variant::Void)
     };
     methods(
@@ -1546,8 +1555,17 @@ fn install_window(rt: &mut Rt) {
             ("setSize", set_inner),
             // The desktop frontend owns the OS window; its position and
             // z-order are not script state.
-            ("setPos", |_, _, _| Ok(Variant::Void)),
-            ("bringToFront", |_, _, _| Ok(Variant::Void)),
+            ("setPos", |rt,t,a|{
+                let h=this_of(rt,t,"Window.setPos")?;
+                let size=window_of(rt,Some(h))?.inner;
+                rt.host_mut().place(h.0,[need_int(&a,0,"Window.setPos")?,need_int(&a,1,"Window.setPos")?],size);
+                Ok(Variant::Void)
+            }),
+            ("bringToFront", |rt, t, _| {
+                let h = this_of(rt, t, "Window.bringToFront")?;
+                rt.host_mut().arrange(h.0, true);
+                Ok(Variant::Void)
+            }),
             ("update", |_, _, _| Ok(Variant::Void)),
             ("add", |_, _, _| Ok(Variant::Void)),
             ("remove", |_, _, _| Ok(Variant::Void)),
@@ -1561,7 +1579,13 @@ fn install_window(rt: &mut Rt) {
                     return Ok(Variant::Void);
                 }
                 if !is_output_window(rt,h) {
-                    return Err(unsupported("secondary Window.close","per-window close-query ownership"));
+                    if !window_mut(rt,h)?.close_pending {
+                        window_mut(rt,h)?.close_pending=true;
+                        rt.set_object_member(h,"__closeDecision",Variant::Integer(1));
+                        rt.call_object_method(h,"onCloseQuery",vec![Variant::Integer(1)])?;
+                        if !rt.is_suspended(){finish_secondary(rt,h)?;}
+                    }
+                    return Ok(Variant::Void);
                 }
                 // A program close supersedes an unanswered user close.
                 rt.host_mut().closing_by_user = false;
@@ -1615,7 +1639,8 @@ fn install_window(rt: &mut Rt) {
         let height = window_mut(rt, h)?.inner[1];
         let w = v.to_integer()?;
         check_window_size(rt, w, height)?;
-        window_mut(rt, h)?.inner[0] = w;
+        let pos=window_mut(rt,h)?.origin;
+        rt.host_mut().place(h.0,pos,[w,height]);
         Ok(())
     };
     let set_h: Setter = |rt, t, v| {
@@ -1623,7 +1648,8 @@ fn install_window(rt: &mut Rt) {
         let w = window_mut(rt, h)?.inner[0];
         let height = v.to_integer()?;
         check_window_size(rt, w, height)?;
-        window_mut(rt, h)?.inner[1] = height;
+        let pos=window_mut(rt,h)?.origin;
+        rt.host_mut().place(h.0,pos,[w,height]);
         Ok(())
     };
     properties(
@@ -1649,9 +1675,6 @@ fn install_window(rt: &mut Rt) {
                 |rt, t| Ok(Variant::Integer(window_of(rt, t)?.visible as i64)),
                 |rt, t, v| {
                     let h = this_of(rt, t, "Window")?;
-                    if boolean(&v) && !is_output_window(rt,h) && !crate::adapter::modal_window::contains(rt.host(),h.0) {
-                        return Err(unsupported("secondary Window.visible=true","multiple engine output windows"));
-                    }
                     let visible = boolean(&v);
                     set_window_visible(rt, h, visible)?;
                     if !visible {
@@ -1678,11 +1701,21 @@ fn is_output_window(rt:&Rt,h:ObjectHandle)->bool {
     rt.host().windows.get(&h.0).is_some_and(|window|window.output)
 }
 
+pub(crate) fn finish_secondary(rt:&mut Rt,h:ObjectHandle)->Result<()> {
+    if let Some(w)=rt.host_mut().windows.get_mut(&h.0) {
+        w.close_pending=false;
+        if rt.object_member(h,"__closeDecision").is_truthy(){set_window_visible(rt,h,false)?;}
+    }
+    Ok(())
+}
+
 fn set_window_visible(rt: &mut Rt, h: ObjectHandle, visible: bool) -> Result<()> {
     let window = window_mut(rt, h)?;
+    let raised=visible && !window.visible;
     window.visible = visible;
     let mut roots = Vec::new();
     window.append_roots(&mut roots);
+    if raised {rt.host_mut().arrange(h.0,true);}
     for root in roots {
         if let Some(layer) = rt.host_mut().layers.get_mut(&root) {
             layer.dirty = true;

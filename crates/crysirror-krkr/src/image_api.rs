@@ -249,7 +249,7 @@ pub(crate) struct LayerImageSave{
     job:Option<crysirror_core::image_processing::ImageJob>,
 }
 #[derive(Clone,Copy,Debug,PartialEq)]
-enum SaveFormat{Bmp(crysirror_image::bmp_encode::BmpDepth),Png,Jpeg(u8),Gif,Tiff,WebP(Option<crysirror_image::WebpLossyOptions>),Draw(crysirror_image::raster_save::Format,crysirror_image::raster_save::Transform)}
+enum SaveFormat{Bmp(crysirror_image::bmp_encode::BmpDepth),Png,Jpeg(u8),Gif,Tiff,WebP(crysirror_image::webp_encode::Options),Draw(crysirror_image::raster_save::Format,crysirror_image::raster_save::Transform)}
 enum LayerImageDestination {
     File(String), Bookmark, ColorRegions(u32),
     Record(Box<recording::Transfer>),
@@ -476,8 +476,7 @@ fn poll_save(rt:&mut Rt,host:&mut dyn HostServices,client:ClientId)->anyhow::Res
                 let bytes=match format{
                     SaveFormat::Bmp(depth)=>crysirror_image::bmp_encode::encode_bmp(width,height,&image.rgba(),depth)?,
                     SaveFormat::Draw(format,transform)=>crysirror_image::raster_save::encode(surface(),format,transform)?,
-                    SaveFormat::WebP(Some(options))=>crysirror_image::encode_webp_lossy(width,height,&image.rgba(),options)?,
-                    SaveFormat::WebP(None)=>crysirror_image::encode_webp_lossless(&surface())?,
+                    SaveFormat::WebP(options)=>crysirror_image::webp_encode::encode(&surface(),options)?,
                     SaveFormat::Gif=>crysirror_image::encode_gif(&surface())?,
                     SaveFormat::Tiff=>crysirror_image::encode_tiff(&surface())?,
                     SaveFormat::Png=>crysirror_image::encode_png(&surface())?,

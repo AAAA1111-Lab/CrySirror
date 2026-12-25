@@ -23,6 +23,33 @@ fn popup() -> f32 {
 fn size() -> u16 {
     18
 }
+/// Client asset or a small immutable preview of a runtime bitmap.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MenuBitmap {
+    Asset(String),
+    Pixels(Vec<[u8; 4]>),
+}
+impl MenuBitmap {
+    pub const SIDE: usize = 14;
+    pub fn sample(
+        size: [u32; 2],
+        mut pixel: impl FnMut([u32; 2]) -> Result<[u8; 4]>,
+    ) -> Result<Self> {
+        ensure!(size.iter().all(|&n| n > 0), "empty menu bitmap");
+        let mut data = Vec::with_capacity(Self::SIDE * Self::SIDE);
+        for y in 0..Self::SIDE {
+            for x in 0..Self::SIDE {
+                let scaled = |v: usize, n: u32| {
+                    ((2 * v + 1) as u64 * u64::from(n) / (2 * Self::SIDE) as u64) as u32
+                };
+                data.push(pixel([scaled(x, size[0]), scaled(y, size[1])])?);
+            }
+        }
+        Ok(Self::Pixels(data))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 /// One logical menu item; children and radio groups are engine-owned.
@@ -31,6 +58,9 @@ pub struct MenuItemSpec {
     pub id: u32,
     /// Display text without native platform mnemonics.
     pub label: String,
+    /// Optional client asset or 14 by 14 RGBA menu preview.
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub bitmap: Option<MenuBitmap>,
     /// Whether this item participates in layout.
     #[serde(default = "yes")]
     pub visible: bool,
@@ -58,6 +88,9 @@ pub struct MenuItemSpec {
     pub children: Vec<MenuItemSpec>,
 }
 impl MenuItemSpec {
+    fn bitmap_menu(items:&[Self])->bool{
+        items.iter().any(|i|i.bitmap.is_some() || Self::bitmap_menu(&i.children))
+    }
     /// Same sibling radio-group rule for data users and native property adapters.
     pub fn set_checked(items: &mut [Self], id: u32, checked: bool) -> bool {
         if let Some(index) = items.iter().position(|item| item.id == id) {
@@ -142,6 +175,9 @@ pub struct MenuSpec {
     pub items: Vec<MenuItemSpec>,
 }
 impl MenuSpec {
+    fn in_scene(&self)->bool {
+        self.rect[0]!=0. || self.rect[1]!=0. || MenuItemSpec::bitmap_menu(&self.items)
+    }
     pub fn validate(&self) -> Result<()> {
         ensure!(
             self.id > 0
@@ -170,6 +206,11 @@ impl MenuSpec {
                         && item.label.len() <= 4096,
                     "menu item id/count/label limit"
                 );
+                match &item.bitmap {
+                    Some(MenuBitmap::Pixels(p))=>ensure!(p.len()==MenuBitmap::SIDE.pow(2),"invalid menu bitmap"),
+                    Some(MenuBitmap::Asset(name))=>ensure!(!name.is_empty() && name.len()<=4096,"invalid menu asset"),
+                    None=>{}
+                }
                 if item.radio && item.checked {
                     ensure!(
                         checked.insert(item.group),
@@ -413,7 +454,7 @@ impl MenuSystem {
             for (bar, menu) in bars {
                 if !menu.spec.visible
                     || menu.spec.context && menu.position.is_none()
-                    || !menu.spec.context && self.native_bars
+                    || !menu.spec.context && self.native_bars && !menu.spec.in_scene()
                 {
                     continue;
                 }
@@ -508,7 +549,7 @@ impl MenuSystem {
     pub fn bars(&self) -> impl Iterator<Item = (u32, &MenuSpec)> + '_ {
         self.clients.iter().flat_map(|(owner, bars)| {
             bars.values()
-                .filter(|m| m.spec.visible && !m.spec.context)
+                .filter(|m| m.spec.visible && !m.spec.context && !m.spec.in_scene())
                 .map(move |m| (*owner, &m.spec))
         })
     }
@@ -736,9 +777,36 @@ impl MenuSystem {
             rect[1] += 2.;
             rect[2] = (rect[2] - 20.).max(1.);
             rect[3] = (rect[3] - 4.).max(1.);
+            let bitmap=MenuItemSpec::find(&spec.items,c.item).and_then(|i|i.bitmap.as_ref());
+            if let Some(icon)=bitmap {
+                let side=rect[3].min(rect[2]);
+                match icon {
+                    MenuBitmap::Asset(asset)=>out.push(rectangle(c.owner,id,199,[rect[0],rect[1],side,side],
+                        Paint::Image{asset:asset.clone(),tint:[255;4]},Some(c.rect),order)),
+                    MenuBitmap::Pixels(data)=>{
+                        let unit=side/MenuBitmap::SIDE as f32;
+                        for (y,row) in data.chunks_exact(MenuBitmap::SIDE).enumerate(){
+                            let mut x=0;
+                            while x<row.len(){
+                                let color=row[x];
+                                let n=row[x..].iter().take_while(|&&c|c==color).count();
+                                if color[3]!=0 {
+                                    let sub=(y*MenuBitmap::SIDE+x) as u8;
+                                    out.push(rectangle(c.owner,id,sub,
+                                        [rect[0]+x as f32*unit,rect[1]+y as f32*unit,n as f32*unit,unit],
+                                        Paint::Solid{color},Some(c.rect),order));
+                                }
+                                x+=n;
+                            }
+                        }
+                    }
+                }
+                rect[0]+=side+4.;
+                rect[2]=(rect[2]-side-4.).max(1.);
+            }
             let label = format!(
                 "{}{}{}",
-                if c.checked { "✓ " } else { "" },
+                if c.checked && bitmap.is_none() { "✓ " } else { "" },
                 c.label,
                 if c.children && c.path.len() > 1 {
                     "  ›"

@@ -36,6 +36,7 @@ mod exe_options;
 mod kag;
 mod kag_save;
 pub mod host;
+mod window_stack;
 mod menus;
 pub mod natives;
 mod native_members;

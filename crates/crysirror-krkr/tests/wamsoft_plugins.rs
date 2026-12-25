@@ -200,8 +200,7 @@ fn minizip_writes_lists_extracts_and_mounts_archives() {
         check(z.add("data.txt", "plain.txt", 0, void, Zip.CompressionMethodDeflate, 1), "add stored");
         var bad = false; try { z.add("missing.txt", "x"); } catch(e) { bad = true; }
         check(bad, "missing source");
-        bad = false; try { z.add("data.txt", "x", 6, "secret"); } catch(e) { bad = true; }
-        check(bad, "encryption fails visibly");
+        check(z.add("data.txt", "x", 2, "secret", Zip.CompressionMethodBzip2), "encrypted BZIP2");
         z.close();
         bad = false; try { z.open("savedata/out.zip"); } catch(e) { bad = (e.message.indexOf("exists.") >= 0); }
         check(bad, "existing archive needs overwrite");
@@ -212,10 +211,12 @@ fn minizip_writes_lists_extracts_and_mounts_archives() {
         var u = new Unzip();
         u.open("savedata/out.zip");
         var list = u.list();
-        check(list.count == 3, "three members");
+        check(list.count == 4 && list[2].crypted, "four members");
         check(list[0].filename == "docs/data.txt" && list[0].deflated == 1 && list[0].uncompressed_size == 550, "deflated member");
         check(list[1].deflated == 0 && list[1].compressed_size == 550 && list[1].date === void, "stored member without date");
-        check(list[2].deflateLevel == 1 && list[2].date instanceof "Date", "level bits and date");
+        check(list[3].deflateLevel == 1 && list[3].date instanceof "Date", "level bits and date");
+        check(!u.extract("x", "savedata/fail.txt", "wrong") && !Storages.isExistentStorage("savedata/fail.txt"), "wrong password");
+        check(u.extract("x", "savedata/plain.txt", "secret"), "correct password");
         check(u.extract("DOCS\\DATA.TXT", "savedata/copy.txt"), "case-insensitive extract");
         check(!u.extract("absent.txt", "savedata/none.txt"), "absent member");
         u.close();
@@ -227,7 +228,7 @@ fn minizip_writes_lists_extracts_and_mounts_archives() {
         var lines = [].load("zip://arc/plain.txt");
         check(lines[0].substr(0, 10) == "zip member", "media text read");
         var root = Storages.dirlist("zip://arc/");
-        check(root.count == 2 && root[0] == "plain.txt", "root listing");
+        check(root.count == 3 && root[0] == "plain.txt", "root listing");
         check(Storages.dirlist("zip://arc/docs/")[0] == "data.txt", "sub listing");
         bad = false; try { ["x"].save("zip://arc/new.txt"); } catch(e) { bad = true; }
         check(bad, "read-only media");
@@ -239,10 +240,10 @@ fn minizip_writes_lists_extracts_and_mounts_archives() {
     finish(&mut runtime, "minizip-complete");
     let storage = runtime.host.storage(ClientId(1)).unwrap();
     let saved = storage.read(&VfsPath::new(Mount::Save, "out.zip").unwrap()).unwrap();
-    // Readable by an independent reader: the end record names three members.
+    // Readable by an independent reader: the end record names four members.
     let end = saved.len() - 22;
     assert_eq!(&saved[end..end + 4], b"PK\x05\x06");
-    assert_eq!(u16::from_le_bytes([saved[end + 10], saved[end + 11]]), 3);
+    assert_eq!(u16::from_le_bytes([saved[end + 10], saved[end + 11]]), 4);
     if let Some(path) = std::env::var_os("CRYSIRROR_MINIZIP_OUT") {
         std::fs::write(path, &saved).unwrap();
     }

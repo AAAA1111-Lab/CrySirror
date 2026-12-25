@@ -241,10 +241,8 @@ pub(super) fn release_touch(
 pub(super) fn begin_move(rt: &mut Rt, t: Option<ObjectHandle>, _: Vec<Variant>) -> Result<Variant> {
     let h = this_of(rt, t, "Window.beginMove")?;
     if !is_output_window(rt, h) {
-        return Err(unsupported(
-            "secondary Window.beginMove",
-            "a native presenting window",
-        ));
+        rt.host_mut().begin_drag(h.0,2);
+        return Ok(Variant::Void);
     }
     rt.host_mut().ui_op(json!({"op":"begin_window_drag"}));
     Ok(Variant::Void)

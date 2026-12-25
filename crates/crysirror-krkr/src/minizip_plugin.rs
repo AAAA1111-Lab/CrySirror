@@ -8,8 +8,7 @@
 //! licence; no minizip code is used here).
 //!
 //! An archive being written is held in memory and committed through the
-//! storage service when it is closed. Encryption and the BZIP2/LZMA
-//! methods fail visibly. Zip times are UTC; the native converts through
+//! storage service when it is closed. Zip times are UTC; the native converts through
 //! the host's local time zone.
 use crate::natives::{Rt, methods, this_of};
 use crysirror_resource::zip::{self, Entry, Method};
@@ -23,9 +22,9 @@ use std::sync::Arc;
 const MAX_ARCHIVE: usize = 512 * 1024 * 1024;
 const MAX_MEMBER: usize = 256 * 1024 * 1024;
 const METHOD_STORE: i64 = 0;
-const METHOD_DEFLATE: i64 = 1;
-const METHOD_BZIP2: i64 = 2;
-const METHOD_LZMA: i64 = 3;
+const METHOD_DEFLATE: i64 = 8;
+const METHOD_BZIP2: i64 = 12;
+const METHOD_LZMA: i64 = 14;
 
 #[derive(Default)]
 pub(crate) struct State {
@@ -203,6 +202,12 @@ fn zip_close(rt: &mut Rt, h: ObjectHandle) -> Result<()> {
 }
 
 /// `Zip.add` (`main.cpp:172-258`).
+fn password(value: Option<&Variant>) -> Option<std::borrow::Cow<'_,[u8]>> {
+    let Variant::String(text)=value? else {return None};
+    let (encoded,_,errors)=encoding_rs::SHIFT_JIS.encode(text);
+    Some(if errors {std::borrow::Cow::Borrowed(text.as_bytes())} else {encoded})
+}
+
 fn zip_add(rt: &mut Rt, t: Option<ObjectHandle>, a: Vec<Variant>) -> Result<Variant> {
     let h = this_of(rt, t, "Zip.add")?;
     if a.len() < 2 {
@@ -218,9 +223,8 @@ fn zip_add(rt: &mut Rt, t: Option<ObjectHandle>, a: Vec<Variant>) -> Result<Vari
         Some(Variant::Integer(n)) => Some(*n),
         _ => None,
     };
-    if matches!(a.get(3), Some(Variant::String(_))) {
-        return Err(crate::natives::unsupported("Zip.add password", "ZIP member encryption"));
-    }
+    let password=password(a.get(3));
+    let strength=level.and_then(|n| u32::try_from(n).ok()).unwrap_or(6);
     let method = match a.get(4) {
         Some(Variant::Integer(n)) => *n,
         _ => METHOD_DEFLATE,
@@ -236,10 +240,9 @@ fn zip_add(rt: &mut Rt, t: Option<ObjectHandle>, a: Vec<Variant>) -> Result<Vari
     } else {
         match method {
             METHOD_STORE => Method::Store,
-            METHOD_DEFLATE => Method::Deflate(level.and_then(|l| u32::try_from(l).ok())),
-            METHOD_BZIP2 | METHOD_LZMA => {
-                return Err(crate::natives::unsupported("Zip.add BZIP2/LZMA method", "a shared BZIP2/LZMA encoder"));
-            }
+            METHOD_DEFLATE | 1 => Method::Deflate(Some(strength)),
+            METHOD_BZIP2 | 2 => Method::Bzip2(strength),
+            METHOD_LZMA | 3 => Method::Lzma(strength),
             // minizip-ng rejects an unknown method and add answers false.
             _ => return Ok(Variant::Integer(0)),
         }
@@ -255,7 +258,7 @@ fn zip_add(rt: &mut Rt, t: Option<ObjectHandle>, a: Vec<Variant>) -> Result<Vari
         zip::dos_time(modified.map_or_else(now_unix, |ms| ms.div_euclid(1000)))
     };
     let writer = rt.host_mut().minizip.writers.get_mut(&h.0).ok_or_else(|| err("don't open zipfile"))?;
-    let ok = writer.zip.add(dest.as_bytes(), &data, method, dos, true).is_ok();
+    let ok = writer.zip.add_with_password(dest.as_bytes(), &data, method, dos, true,password.as_deref()).is_ok();
     Ok(Variant::Integer(ok as i64))
 }
 
@@ -303,15 +306,12 @@ fn unzip_extract(rt: &mut Rt, t: Option<ObjectHandle>, a: Vec<Variant>) -> Resul
     }
     let src = a[0].to_tjs_string()?;
     let dest = a[1].to_tjs_string()?;
-    let password = matches!(a.get(2), Some(Variant::String(_)));
+    let password = password(a.get(2));
     let member = {
         let r = reader(rt, h)?;
         match locate(&r.entries, r.utf8, &src) {
             None => None,
-            Some(e) if e.flags & 1 != 0 || password => {
-                return Err(crate::natives::unsupported("Unzip.extract of an encrypted member", "ZIP member decryption"));
-            }
-            Some(e) => Some(read_member(&r.data, e)),
+            Some(e) => Some(zip::read_entry_with_password(&r.data,e,MAX_MEMBER,password.as_deref())),
         }
     };
     let Some(member) = member else {

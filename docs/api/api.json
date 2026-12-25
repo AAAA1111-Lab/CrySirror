@@ -29314,6 +29314,12 @@
         },
         {
           "default": false,
+          "doc": "Paint one bullet per grapheme and keep the original edit buffer.",
+          "name": "password",
+          "rust_type": "bool"
+        },
+        {
+          "default": false,
           "doc": "Disable automatic line wrapping while retaining explicit newlines.",
           "name": "no_wrap",
           "rust_type": "bool"
@@ -31136,6 +31142,12 @@
           "rust_type": "String"
         },
         {
+          "default": null,
+          "doc": "Optional client asset or 14 by 14 RGBA menu preview.",
+          "name": "bitmap",
+          "rust_type": "Option<MenuBitmap>"
+        },
+        {
           "default": true,
           "doc": "Whether this item participates in layout.",
           "name": "visible",
@@ -31978,7 +31990,7 @@
       "used_by": "UiEvent.widget client/local identity"
     }
   ],
-  "fingerprint": "32b175564969b808",
+  "fingerprint": "453270268dfaa046",
   "generated_by": "crysirror-engine api_doc (tests/api_docs.rs)",
   "globals": [
     {

@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Sqlite and SqliteStatement, krkr2_extra_plugin a2b1f666/sqlite3/Main.cpp.
-//! One connection per native owner. SQLite only sees RAM. Files enter through
+//! One connection per native owner. Files page in through
 //! TJS storage and committed images leave through the engine write queue.
 use crate::natives::{Rt, object_arg, this_of};
+use crysirror_io::sqlite_image::{Limits, MISUSE, Unopened};
 use crysirror_tjs2::{
     Result, TjsError,
     runtime::{ObjectHandle as H, Variant as V},
 };
-use crysirror_io::sqlite_image::{Limits, MISUSE, Unopened};
 use rusqlite::{Connection, MAIN_DB, types::Value};
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -16,7 +16,13 @@ use std::{
 
 pub(crate) mod worker;
 const LIMIT: usize = 16 << 20;
-const LIMITS: Limits = Limits { max_bytes: LIMIT, max_pages: 4096 };
+// Query batches are independent of file size. Only writable files must
+// fit the host's contiguous atomic-write payload.
+const SAVE_LIMIT: usize = 256 << 20;
+const LIMITS: Limits = Limits {
+    max_bytes: SAVE_LIMIT,
+    max_pages: (SAVE_LIMIT / 4096) as u32,
+};
 #[derive(Default)]
 pub(crate) struct State {
     db: BTreeMap<usize, Db>,
@@ -59,8 +65,27 @@ fn code(e: &rusqlite::Error) -> i64 {
     e.sqlite_error()
         .map_or(1, |e| i64::from(e.extended_code & 255))
 }
-fn connection(bytes: Option<Vec<u8>>, ro: bool) -> rusqlite::Result<Connection> {
-    crysirror_io::sqlite_image::connection(bytes.as_deref(), ro, LIMITS)
+fn connection(rt: &mut Rt, name: &str, ro: bool) -> Result<Connection> {
+    let reader = if crate::media::exists(rt, name).is_some() {
+        None
+    } else {
+        rt.host().storage()?.database_reader(name).map_err(err)?
+    };
+    let reader = match reader {
+        Some(reader) => reader,
+        None => Arc::new(crysirror_core::service::MemoryAssetReader(
+            rt.read_storage_binary(name, "")?.into(),
+        )),
+    };
+    let limits = Limits {
+        max_pages: if ro {
+            u32::MAX - 1
+        } else {
+            (SAVE_LIMIT / 512) as u32
+        },
+        ..LIMITS
+    };
+    crysirror_io::sqlite_image::paged(reader, ro, limits).map_err(err)
 }
 fn val(v: &V) -> Value {
     match v {
@@ -229,7 +254,7 @@ fn run(
     d.message = "not an error".into();
     if let Some(path) = d.path.clone().filter(|_| d.dirty && d.conn.is_autocommit()) {
         let bytes: Arc<[u8]> = Arc::from(&*d.conn.serialize(MAIN_DB).map_err(err)?);
-        if bytes.len() > LIMIT {
+        if bytes.len() > SAVE_LIMIT {
             return Err(err("Sqlite database size limit"));
         }
         let job = rt
@@ -312,26 +337,27 @@ fn construct(rt: &mut Rt, t: Option<H>, a: Vec<V>) -> Result<V> {
     // storage layer (sqlite3_xp3_vfs, TVPCreateIStream with a placed-path
     // search, so archives and patches apply). A failed open does not throw.
     let mut unopened = None;
-    let bytes = if memory {
-        None
+    let blank = || crysirror_io::sqlite_image::connection(None, ro, LIMITS).map_err(err);
+    let conn = if memory {
+        blank()?
     } else if ro {
-        match read_only_image(rt, &name)? {
-            Ok(b) => Some(b),
-            Err(u) => {
-                unopened = Some(u);
-                None
+        let found = crate::natives::storage_exists(rt, &name)?;
+        match found.then(|| connection(rt, &name, true)) {
+            Some(Ok(conn)) => conn,
+            failure => {
+                if let Some(Err(e)) = failure {
+                    rt.host_mut()
+                        .push_log(format!("Sqlite: cannot open {name}: {e}"));
+                }
+                unopened = Some(Unopened::default());
+                blank()?
             }
         }
     } else if rt.host().storage()?.save_exists(&name) {
-        let b = rt.read_storage_binary(&name, "")?;
-        if b.len() > LIMIT {
-            return Err(err("Sqlite database size limit"));
-        }
-        Some(b)
+        connection(rt, &name, false)?
     } else {
-        None
+        blank()?
     };
-    let conn = connection(bytes, ro).map_err(err)?;
     let h = owner(rt, t, "Sqlite");
     rt.host_mut().sql.db.insert(
         h.0,
@@ -339,7 +365,9 @@ fn construct(rt: &mut Rt, t: Option<H>, a: Vec<V>) -> Result<V> {
             conn,
             path,
             code: unopened.as_ref().map_or(0, |u| u.code),
-            message: unopened.as_ref().map_or_else(|| "not an error".into(), |u| u.message.clone()),
+            message: unopened
+                .as_ref()
+                .map_or_else(|| "not an error".into(), |u| u.message.clone()),
             dirty: false,
             unopened: unopened.is_some(),
         },
@@ -394,22 +422,6 @@ fn construct(rt: &mut Rt, t: Option<H>, a: Vec<V>) -> Result<V> {
         });
     }
     Ok(V::Object(h))
-}
-/// The database image a read-only open sees, or the open error a script
-/// observes. Every storage failure maps to `SQLITE_CANTOPEN` as
-/// `TVPCreateIStream` returning NULL does; the cause goes to the log.
-fn read_only_image(rt: &mut Rt, name: &str) -> Result<std::result::Result<Vec<u8>, Unopened>> {
-    if !crate::natives::storage_exists(rt, name)? {
-        return Ok(Err(Unopened::default()));
-    }
-    match rt.read_storage_binary(name, "") {
-        Ok(b) if b.len() > LIMIT => Err(err("Sqlite database size limit")),
-        Ok(b) => Ok(Ok(b)),
-        Err(e) => {
-            rt.host_mut().push_log(format!("Sqlite: cannot open {name}: {e}"));
-            Ok(Err(Unopened::default()))
-        }
-    }
 }
 pub(crate) fn install(rt: &mut Rt) {
     let class = rt.alloc_native_constructor(construct);

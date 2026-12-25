@@ -781,6 +781,10 @@ impl KrkrVm {
                 {
                     rt.host_mut().exit_requested = true;
                 }
+                if rt.host().modal_windows.is_empty() {
+                    let pending:Vec<_>=rt.host().windows.iter().filter_map(|(&id,w)|w.close_pending.then_some(ObjectHandle(id))).collect();
+                    for h in pending {crate::natives::finish_secondary(rt,h)?;}
+                }
                 // Paints in this pass can redraw the cut-in frame and its
                 // clipped portrait separately. Keep the hold across their
                 // resource waits, through the end of the paint pass.

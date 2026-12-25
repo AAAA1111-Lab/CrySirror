@@ -676,3 +676,5 @@ pub fn encode_png_level(surface: &ImageSurface, level: u8) -> Result<Vec<u8>> {
     PngEncoder::new_with_quality(&mut out, compression, FilterType::Adaptive).write_image(&surface.rgba, surface.width, surface.height, image::ColorType::Rgba8)?;
     Ok(out)
 }
+
+pub mod webp_encode;

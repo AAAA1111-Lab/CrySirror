@@ -30,8 +30,9 @@ WMV3 codecs. WMV3 motion search uses exact even-pixel matches. Subpixel estimati
 videoEncoder exposes video samples only and layerExAVI queues a single WAV buffer. Other limitations include
 late publication of live DSP ramps, PSD smart objects, bevels, pattern effects, non-CUBE lookup tables and version 3 photo filters,
 JS debugger, Squirrel foreign bytecode loading, full XPath and XML edits that would merge adjacent text nodes, additional OLE classes,
-Steam and DMM online services, non-client window hooks, arbitrary dialog templates,
-and system menu bitmaps. ResourceWriter silently discards the entire edit on close
+Steam and DMM online services, OS-level secondary windows, system menu handles,
+custom Win32 control classes and binary dialog resources. Modeless windows share the game canvas.
+List and combo controls cycle through choices. ResourceWriter silently discards the entire edit on close
 when it would require growing the PE resource directory.
 
 Wamsoft graphics plug-ins use offscreen captures. `krkrgles` evaluates its
@@ -46,11 +47,12 @@ Incomplete native built-in packages retain CPU built-ins only. GPU uploads fit i
 through `Window.mainWindow` and a Layer, so a game without a main window cannot load such a package. `krkreffekseer` lacks custom materials, distortion,
 lighting, scene depth sampling and sound. `krkrthreepp` has primitive meshes
 and direct lighting without VRM, skinning or environment maps.
-Read-only `Sqlite` databases load whole through storage, up to 16 MiB, instead of being paged by a VFS.
+SQLite pages stream from storage where possible. Encoded wrappers and non-streaming providers
+can require a full read. Atomic saves require a contiguous image of at most 256 MiB.
 `krkr_richtext` draws no colour (bitmap/COLR) glyphs and has no locale-specific
 fallback or line breaking.
-`clipfile` requires SQLite and supports 256×256 RGBA tile writes and leaf deletion.
-Filters are limited to brightness, tone curves, hue, invert and threshold.
+`clipfile` uses the source RGBA tile grid and supports clipping to pass-through groups.
+Additional tonal adjustments approximate CSP. Gradient mapping requires an RGB table or integer stops.
 
 <!-- vndb:begin -->
 

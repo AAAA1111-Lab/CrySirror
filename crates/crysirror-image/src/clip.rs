@@ -4,11 +4,11 @@
 //! Layer indices are bottom-up postorder and the synthetic root is excluded.
 mod adjust;
 mod write;
-pub use write::{Change, Pixels};
 use crate::{ImageSurface, rgba_len};
 use anyhow::{Context, Result, bail, ensure};
 use rusqlite::{Connection, MAIN_DB, OptionalExtension, limits::Limit};
 use std::{collections::BTreeMap, io::Read, ops::Range, sync::Arc};
+pub use write::{Change, Pixels};
 
 #[derive(Clone, Debug)]
 pub struct Plane {
@@ -74,6 +74,9 @@ fn tag(b: &[u8], p: usize, s: &str) -> Result<()> {
         "invalid CLIP {s} tag"
     );
     Ok(())
+}
+fn tile_area([w, h]: [u32; 2]) -> Result<usize> {
+    Ok(rgba_len(w, h)? / 4)
 }
 fn plane(a: &[u8], data: Option<&Range<usize>>) -> Result<Plane> {
     tag(a, 16, "Parameter")?;
@@ -250,11 +253,17 @@ impl Document {
             let kind = n(2)?;
             let filter = if kind & 4096 != 0 {
                 let bytes: Vec<u8> = c.query_row(
-                    "SELECT FilterLayerInfo FROM Layer WHERE MainId=?1", [n(0)?], |r| r.get(0)
+                    "SELECT FilterLayerInfo FROM Layer WHERE MainId=?1",
+                    [n(0)?],
+                    |r| r.get(0),
                 )?;
-                budget = budget.checked_sub(bytes.len()).context("CLIP filter budget")?;
+                budget = budget
+                    .checked_sub(bytes.len())
+                    .context("CLIP filter budget")?;
                 bytes
-            } else { Vec::new() };
+            } else {
+                Vec::new()
+            };
             let l = Layer {
                 id: n(0)?,
                 name,
@@ -319,10 +328,7 @@ impl Document {
         let (width, height) = (u32::try_from(w)?, u32::try_from(h)?);
         let mut rgba = p.fill.repeat(rgba_len(width, height)? / 4);
         let [bw, bh] = p.block;
-        ensure!(
-            (1..=1024).contains(&bw) && (1..=1024).contains(&bh),
-            "CLIP block size"
-        );
+        let area = tile_area(p.block)?;
         for (i, range) in p.blocks.iter().enumerate() {
             check()?;
             let left = i as i64 % i64::from(p.cols) * i64::from(bw);
@@ -348,7 +354,7 @@ impl Document {
             }
             let n = word(b, 50)? as usize;
             ensure!(
-                n <= 8 << 20 && word(b, 54)? == bw && word(b, 58)? == bh,
+                n <= (8 << 20).max(area * 5) && word(b, 54)? == bw && word(b, 58)? == bh,
                 "CLIP decoded block size"
             );
             let clen = u32::from_le_bytes(slice(b, 70, 4)?.try_into()?) as usize;
@@ -379,9 +385,8 @@ impl Document {
                     let at = r * stride + c;
                     let pixel = match p.channels {
                         4 => {
-                            let color = (64 * stride + at) * 4;
-                            let a = (r / 4 * stride + 64 * (r % 4) + c / 4) * 4 + c % 4;
-                            [byte(color + 2)?, byte(color + 1)?, byte(color)?, byte(a)?]
+                            let color = area + at * 4;
+                            [byte(color + 2)?, byte(color + 1)?, byte(color)?, byte(at)?]
                         }
                         0 => [255, 255, 255, byte(at)?],
                         1 => {
@@ -448,7 +453,7 @@ impl Document {
         let [width, height] = self.size;
         let mut rgba = vec![0; rgba_len(width, height)?];
         let mut budget = 1usize << 30;
-        self.merge_children(&self.roots, &mut rgba, check, &mut budget)?;
+        self.merge_children(&self.roots, &mut rgba, None, check, &mut budget)?;
         Ok(ImageSurface {
             width,
             height,
@@ -459,6 +464,7 @@ impl Document {
         &self,
         indices: &[usize],
         out: &mut [u8],
+        mut coverage: Option<&mut [u8]>,
         check: &dyn Fn() -> Result<()>,
         budget: &mut usize,
     ) -> Result<()> {
@@ -469,17 +475,43 @@ impl Document {
         for (j, &i) in indices.iter().enumerate() {
             check()?;
             let l = &self.layers[i];
-            if l.kind & 4096 != 0 {
-                if l.visible {
-                    *budget = budget.checked_sub(out.len().max(65536)).context("CLIP filter budget")?;
-                    adjust::apply(&l.filter, out, check)?;
-                }
-                continue;
-            }
             if !l.clipping {
                 base.clear();
             }
             if !l.visible || l.opacity == 0 || (l.clipping && base.is_empty()) {
+                continue;
+            }
+            let capture =
+                !l.clipping && indices.get(j + 1).is_some_and(|&k| self.layers[k].clipping);
+            if l.kind & 4096 != 0 {
+                *budget = budget
+                    .checked_sub(out.len().max(65536))
+                    .context("CLIP filter budget")?;
+                let mut filtered = out.to_vec();
+                adjust::apply(&l.filter, &mut filtered, check)?;
+                let mask = (l.kind & 2 != 0 && l.mask.is_some())
+                    .then(|| self.region(i, rect, 1, check))
+                    .transpose()?;
+                for (n, (d, s)) in out
+                    .chunks_exact_mut(4)
+                    .zip(filtered.chunks_exact(4))
+                    .enumerate()
+                {
+                    let mut a = u32::from(l.opacity) * 255 / 256;
+                    if let Some(m) = &mask {
+                        a = (a * u32::from(m.rgba[n * 4]) + 127) / 255;
+                    }
+                    if capture {
+                        base.push((a * u32::from(d[3]) / 255) as u8);
+                    }
+                    if l.clipping {
+                        a = (a * u32::from(base[n]) + 127) / 255;
+                    }
+                    for c in 0..3 {
+                        d[c] =
+                            ((u32::from(d[c]) * (255 - a) + u32::from(s[c]) * a + 127) / 255) as u8;
+                    }
+                }
                 continue;
             }
             let mode = match l.composite {
@@ -512,16 +544,23 @@ impl Document {
                 36 => B::Divide,
                 _ => bail!("unsupported CLIP blend {}", l.composite),
             };
-            let capture =
-                !l.clipping && indices.get(j + 1).is_some_and(|&k| self.layers[k].clipping);
             let pass = mode == B::PassThrough;
             let folder = l.folder & 1 != 0;
             let masked = folder && l.kind & 2 != 0 && l.mask.is_some();
             if pass && l.opacity == 256 && !masked && !l.clipping && !capture {
-                self.merge_children(&l.children, out, check, budget)?;
+                self.merge_children(&l.children, out, coverage.as_deref_mut(), check, budget)?;
                 continue;
             }
-            ensure!(!pass || !capture, "CLIP pass-through clipping base");
+            // A pass-through group blends against its parent, but its clipping
+            // matte must exclude the backdrop. Accumulate it in the same traversal.
+            let mut matte = if pass && (capture || coverage.is_some()) {
+                *budget = budget
+                    .checked_sub(out.len() / 4)
+                    .context("CLIP matte budget")?;
+                Some(vec![0u8; out.len() / 4])
+            } else {
+                None
+            };
             *budget = budget
                 .checked_sub(out.len())
                 .context("CLIP composite budget")?;
@@ -531,7 +570,7 @@ impl Document {
                 } else {
                     vec![0; out.len()]
                 };
-                self.merge_children(&l.children, &mut layer, check, budget)?;
+                self.merge_children(&l.children, &mut layer, matte.as_deref_mut(), check, budget)?;
                 layer
             } else {
                 self.region(i, rect, 2, check)?.rgba
@@ -545,8 +584,16 @@ impl Document {
                 if let Some(m) = &mask {
                     a = (a * u32::from(m.rgba[index * 4]) + 127) / 255;
                 }
+                let ink = matte
+                    .as_ref()
+                    .map_or(a, |m| (a * u32::from(m[index]) + 127) / 255);
                 if capture {
-                    base.push(a as u8)
+                    base.push(ink as u8)
+                }
+                if !l.clipping
+                    && let Some(m) = coverage.as_deref_mut()
+                {
+                    m[index] = (ink + (u32::from(m[index]) * (255 - ink) + 127) / 255) as u8;
                 }
                 if l.clipping {
                     a = (a * u32::from(base[index]) + 127) / 255;
@@ -596,7 +643,9 @@ impl Document {
                 rusqlite::types::Value::Text(v.clone())
             } else {
                 let n = v.parse::<i64>()?;
-                if n < 0 { continue; }
+                if n < 0 {
+                    continue;
+                }
                 rusqlite::types::Value::Integer(n)
             };
             ensure!(
@@ -608,7 +657,11 @@ impl Document {
             );
         }
         if let Some((png, w, h)) = preview {
-            if c.execute("UPDATE CanvasPreview SET ImageType=1,ImageWidth=?1,ImageHeight=?2,ImageData=?3",rusqlite::params![w,h,png])? == 0 {
+            if c.execute(
+                "UPDATE CanvasPreview SET ImageType=1,ImageWidth=?1,ImageHeight=?2,ImageData=?3",
+                rusqlite::params![w, h, png],
+            )? == 0
+            {
                 ensure!(c.execute("INSERT INTO CanvasPreview(MainId,CanvasId,ImageType,ImageWidth,ImageHeight,ImageData) SELECT 1,MainId,1,?1,?2,?3 FROM Canvas",rusqlite::params![w,h,png])?==1,"missing canvas preview");
             }
         }

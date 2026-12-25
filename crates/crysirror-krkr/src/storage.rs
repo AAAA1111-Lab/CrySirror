@@ -1067,6 +1067,21 @@ impl Storage {
         VfsPath::new(Mount::Asset, &path).map_err(err)?;
         Ok((self.files.clone(), path))
     }
+    /// Resolve save overlays before archive/auto paths, just like read_named.
+    /// Encoded wrappers and providers without streams use their normal decoder.
+    #[cfg(not(target_arch="wasm32"))]
+    pub(crate) fn database_reader(&self,name:&str)->Result<Option<Arc<dyn crysirror_core::service::AssetReader>>>{
+        if let Some(path)=overlay_path(name)?.filter(|p|self.files.exists(p)) {
+            return Ok(self.files.open_read(&path).ok());
+        }
+        let Some(path)=self.resolve(name) else {return Ok(None);};
+        if path.contains("://") || self.wrappers.lz4.lock().is_ok_and(|set|set.contains(&path)) {
+            return Ok(None);
+        }
+        let path=VfsPath::new(Mount::Asset,&path).map_err(err)?;
+        Ok(self.files.open_read(&path).or_else(|_|self.files.open_asset(&path)).ok())
+    }
+
     pub fn read_named(&self, name: &str) -> Result<Vec<u8>> {
         if let Some(path) = save_path(name)? {
             return self.files.read(&path).map_err(err);
