@@ -64,6 +64,7 @@ pub(crate) struct State {
     textures: BTreeMap<usize, resources::Tex>,
     shaders: BTreeMap<usize, resources::Shader>,
     buffers: BTreeMap<usize, resources::VBuf>,
+    next_mapping: i64,
     binders: BTreeMap<usize, resources::Binder>,
     matrices: BTreeMap<usize, [f32; 6]>,
     matrices44: BTreeMap<usize, [[f32; 4]; 4]>,

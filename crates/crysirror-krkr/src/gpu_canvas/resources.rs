@@ -686,6 +686,9 @@ pub(super) struct VBuf {
     pub index: bool,
     /// Elements in the stored format (`StoredElementSize`).
     pub shadow: Vec<u8>,
+    // Writes from native adapters publish on unlock. Draws read the last
+    // published shadow. Dropping the buffer also drops any outstanding lease.
+    mapped: Option<(i64, Vec<u8>)>,
 }
 pub(super) fn stored_size(t: i64, index: bool) -> usize {
     match t {
@@ -712,6 +715,33 @@ fn store_element(dst: &mut [u8], t: i64, index: bool, v: &V) -> Result<()> {
 }
 pub(super) fn vbuf(rt: &Rt, h: H) -> Result<&VBuf> {
     rt.host().gpu.buffers.get(&h.0).ok_or_else(|| err("VertexBuffer instance required"))
+}
+impl State {
+    fn lock_vertex_buffer(&mut self, h: H) -> Result<i64> {
+        let buffer = self.buffers.get_mut(&h.0).ok_or_else(|| err("VertexBuffer instance required"))?;
+        if let Some((token, _)) = &buffer.mapped { return Ok(*token); }
+        self.next_mapping = self.next_mapping.checked_add(1).ok_or_else(|| err("vertex mapping limit"))?;
+        let mut bytes = Vec::new();
+        bytes.try_reserve_exact(buffer.shadow.len()).map_err(err)?;
+        bytes.extend_from_slice(&buffer.shadow);
+        buffer.mapped = Some((self.next_mapping, bytes));
+        Ok(self.next_mapping)
+    }
+
+    /// Native writers resolve a token only inside the owning client. The
+    /// borrow cannot survive unlock and the VM never sees a memory address.
+    pub(crate) fn mapped_vertex_bytes(&mut self, token: i64) -> Result<&mut [u8]> {
+        self.buffers.values_mut().filter_map(|b| b.mapped.as_mut())
+            .find(|(id, _)| *id == token)
+            .map(|(_, bytes)| bytes.as_mut_slice())
+            .ok_or_else(|| err("expired vertex mapping"))
+    }
+
+    fn unlock_vertex_buffer(&mut self, h: H) -> Result<()> {
+        let buffer = self.buffers.get_mut(&h.0).ok_or_else(|| err("VertexBuffer instance required"))?;
+        if let Some((_, bytes)) = buffer.mapped.take() { buffer.shadow = bytes; }
+        Ok(())
+    }
 }
 fn install_vertex_buffer(rt: &mut Rt) {
     let c = class(rt, "VertexBuffer", |rt, t, a| {
@@ -750,7 +780,7 @@ fn install_vertex_buffer(rt: &mut Rt) {
             }
             vec![0u8; bytes / gl * es]
         };
-        st(rt).buffers.insert(h.0, VBuf { data_type, update_type, index, shadow });
+        st(rt).buffers.insert(h.0, VBuf { data_type, update_type, index, shadow, mapped: None });
         Ok(V::Void)
     });
     method(rt, c, "setVertex", |rt, t, a| {
@@ -768,19 +798,29 @@ fn install_vertex_buffer(rt: &mut Rt) {
             return Ok(V::Void);
         }
         let es = stored_size(t, index);
-        if offset < 0 || (offset as usize + list.len()) * es > len {
-            return Err(err("range error"));
+        let start = usize::try_from(offset).ok().and_then(|n| n.checked_mul(es)).ok_or_else(|| err("range error"))?;
+        let end = list.len().checked_mul(es).and_then(|n| n.checked_add(start))
+            .filter(|&n| n <= len).ok_or_else(|| err("range error"))?;
+        let mut update = vec![0; end - start];
+        for (dst, value) in update.chunks_exact_mut(es).zip(&list) {
+            store_element(dst, t, index, value)?;
         }
-        let b = st(rt).buffers.get_mut(&h.0).unwrap();
-        for (i, v) in list.iter().enumerate() {
-            store_element(&mut b.shadow[(offset as usize + i) * es..], t, index, v)?;
+        let gpu = st(rt);
+        let b = gpu.buffers.get_mut(&h.0).unwrap();
+        b.shadow[start..end].copy_from_slice(&update);
+        if let Some((token, _)) = &b.mapped {
+            let token = *token;
+            gpu.mapped_vertex_bytes(token)?[start..end].copy_from_slice(&update);
         }
         Ok(V::Void)
     });
-    // lock() returns a pointer into the shadow copy for native writers.
-    method(rt, c, "lock", |_, _, _| Err(crate::natives::unsupported("VertexBuffer.lock", "native pointers into vertex memory")));
+    method(rt, c, "lock", |rt, t, _| {
+        let h = this_of(rt, t, "VertexBuffer.lock")?;
+        Ok(V::Integer(st(rt).lock_vertex_buffer(h)?))
+    });
     method(rt, c, "unlock", |rt, t, _| {
-        vbuf(rt, this_of(rt, t, "VertexBuffer.unlock")?)?;
+        let h = this_of(rt, t, "VertexBuffer.unlock")?;
+        st(rt).unlock_vertex_buffer(h)?;
         Ok(V::Void)
     });
     read_only(rt, c, "size", |rt, h| Ok(V::Integer(vbuf(rt, h)?.shadow.len() as i64)));
@@ -953,5 +993,31 @@ mod tests {
         let (s, m) = read_9patch([5, 5], &px);
         assert_eq!(s, [2, 2, 3, 3]);
         assert_eq!(m, [1, 1, 1, 1]);
+    }
+}
+
+#[cfg(test)]
+mod vertex_mapping_tests {
+    use super::*;
+
+    #[test]
+    fn native_writes_publish_on_unlock_and_expire_on_invalidation() {
+        let mut gpu = State::default();
+        let h = H(7);
+        gpu.buffers.insert(h.0, VBuf {
+            data_type: GL_UNSIGNED_BYTE, update_type: GL_DYNAMIC_DRAW,
+            index: false, shadow: vec![0; 4], mapped: None,
+        });
+        let first = gpu.lock_vertex_buffer(h).unwrap();
+        assert_eq!(gpu.lock_vertex_buffer(h).unwrap(), first);
+        gpu.mapped_vertex_bytes(first).unwrap()[1] = 42;
+        assert_eq!(gpu.buffers[&h.0].shadow[1], 0);
+        gpu.unlock_vertex_buffer(h).unwrap();
+        assert_eq!(gpu.buffers[&h.0].shadow[1], 42);
+        assert!(gpu.mapped_vertex_bytes(first).is_err());
+        let next = gpu.lock_vertex_buffer(h).unwrap();
+        assert_ne!(first, next);
+        gpu.invalidate(h);
+        assert!(gpu.mapped_vertex_bytes(next).is_err());
     }
 }
