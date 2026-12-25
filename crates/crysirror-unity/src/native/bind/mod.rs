@@ -45,6 +45,7 @@ pub(crate) mod collections;
 pub(crate) mod instrument;
 mod managed_utf16;
 pub(crate) mod json;
+mod defaults;
 pub(crate) mod material;
 pub(crate) mod substance;
 pub(crate) mod mesh;

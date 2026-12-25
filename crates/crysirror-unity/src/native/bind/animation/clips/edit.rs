@@ -11,7 +11,8 @@ use crate::native::{
 };
 use std::collections::BTreeMap;
 
-fn binding(ty: &str, property: &str) -> R<(i64, String)> {
+fn binding(e: &Engine, vm: &mut Runtime, handle: &crysirror_dotnet::clr::TypeHandle, property: &str) -> R<(i64, String)> {
+    let ty = &*vm.type_name(handle)?;
     let (base, axis) = property.rsplit_once('.').unwrap_or((property, ""));
     let group = match (ty, base, axis) {
         (
@@ -35,9 +36,19 @@ fn binding(ty: &str, property: &str) -> R<(i64, String)> {
         ("UnityEngine.RectTransform", "sizeDelta" | "m_SizeDelta", "x" | "y") => {
             return Ok((224, format!("m_SizeDelta.{axis}")));
         }
+        ("UnityEngine.RectTransform", _, "x" | "y" | "z") if base.starts_with("m_") && base != "m_LocalEulerAnglesHint" => return Ok((224, property.to_owned())),
         ("UnityEngine.CanvasGroup", "alpha" | "m_Alpha", "") => return Ok((225, "m_Alpha".into())),
         ("UnityEngine.GameObject", "m_IsActive", "") => return Ok((1, "m_IsActive".into())),
+        // Every other property goes by its serialized name.
         _ => {
+            if e.derives(vm, handle, "UnityEngine.MonoBehaviour")? {
+                return Ok((114, property.to_owned()));
+            }
+            use crate::native::classes;
+            let class = (1..2000).find(|&id| classes::managed(id).as_deref() == Some(ty));
+            if let Some(class) = class.filter(|&id| id != 4 && id != 224 && (classes::is_component(id) || id == 21)) {
+                return Ok((i64::from(class), property.to_owned()));
+            }
             return Err(host(format!(
                 "unsupported runtime AnimationClip binding {ty}.{property}"
             )));
@@ -68,7 +79,8 @@ fn set_curve(e: &Engine, vm: &mut Runtime, a: &[Value]) -> R<Option<Value>> {
     let ty = vm
         .type_of_object(&a[2])?
         .ok_or_else(|| host("SetCurve expects System.Type"))?;
-    let (class, attribute) = binding(&vm.type_name(&ty)?, &text(vm, &a[3])?)?;
+    let property = text(vm, &a[3])?;
+    let (class, attribute) = binding(e, vm, &ty, &property)?;
     let mut tracks = f.array("m_FloatCurves").unwrap_or_default().to_vec();
     tracks.retain(|track| {
         !matches!(track, Field::Struct(t) if t.string("path")==Some(&path) &&
@@ -200,7 +212,8 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
         let id = e.world()?.id(&a[0])?;
         let path = text(vm, &a[1])?;
         let ty = vm.type_of_object(&a[2])?.ok_or_else(|| host("GetCurve expects System.Type"))?;
-        let (class, property) = binding(&vm.type_name(&ty)?, &text(vm, &a[3])?)?;
+        let property = text(vm, &a[3])?;
+        let (class, property) = binding(e, vm, &ty, &property)?;
         let (f, _) = props::component_fields(e, id)?;
         for track in f.array("m_FloatCurves").unwrap_or_default() {
             if let Field::Struct(t) = track

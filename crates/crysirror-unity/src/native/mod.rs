@@ -133,6 +133,9 @@ pub(crate) struct Engine {
     pub(crate) tasks: Mutex<bind::tasks::Tasks>,
     pub command_buffers: Mutex<bind::commandbuffer::Buffers>,
     pub animators: Mutex<bind::animation::Animators>,
+    pub animated: Mutex<bind::animation::BoundRoots>,
+    /// Serialized paths and defaults of the bound properties by class.
+    pub property_defaults: Mutex<std::collections::BTreeMap<&'static str, Vec<(&'static str, bind::props::P)>>>,
     pub particles: Mutex<bind::particles::Particles>,
     pub attachments: Mutex<bind::instrument::Attachments>,
     pub temp: Mutex<(usize, Vec<crysirror_dotnet::clr::heap::RootedObject>)>,

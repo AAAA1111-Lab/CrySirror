@@ -157,6 +157,17 @@ pub(crate) fn material(e: &Engine, vm: &mut Runtime, id: i32) -> R<std::sync::Ar
 }
 
 /// Default values and property existence come from the assigned shader.
+/// Every property the material stores or its shader declares, and the
+/// `_ST` vectors of its textures.
+pub(super) fn property_names(e: &Engine, material: &MaterialData) -> R<Vec<String>> {
+    let mut out: Vec<String> = material.floats.keys().chain(material.colors.keys()).cloned().collect();
+    out.extend(material.textures.keys().map(|t| format!("{t}_ST")));
+    if let Some(shader) = material.shader {
+        out.extend(introspection::info(e, shader)?.properties.iter().map(|p| p.name.clone()));
+    }
+    Ok(out)
+}
+
 pub(super) fn declared_property(e: &Engine, material: &MaterialData, name: &str) -> R<Option<(i64, [f32; 4])>> {
     let Some(shader) = material.shader else { return Ok(None) };
     let info = introspection::info(e, shader)?;

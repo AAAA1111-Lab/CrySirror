@@ -364,7 +364,7 @@ mod tests {
             path_id: name,
             full_path_id: name,
             clip: Some(0),
-            speed: 1.,
+            write_defaults: true, speed: 1.,
             transitions: ts,
         };
         let controller = Controller {

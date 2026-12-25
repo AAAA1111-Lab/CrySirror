@@ -84,6 +84,28 @@ fn alias(ty: &str, prop: &str) -> Option<&'static str> {
         ("UnityEngine.Light", "shadowNearPlane") => "m_Shadows.m_NearPlane",
         ("UnityEngine.Light", "shadowResolution") => "m_Shadows.m_Resolution",
         ("UnityEngine.Light", "bakingOutput") => "m_BakingOutput",
+        ("UnityEngine.Light", "shadowCustomResolution") => "m_Shadows.m_CustomResolution",
+        ("UnityEngine.ReflectionProbe", "nearClipPlane") => "m_NearClip",
+        ("UnityEngine.ReflectionProbe", "farClipPlane") => "m_FarClip",
+        ("UnityEngine.ReflectionProbe", "backgroundColor") => "m_BackGroundColor",
+        ("UnityEngine.ReflectionProbe", "hdr") => "m_HDR",
+        ("UnityEngine.Renderer", "allowOcclusionWhenDynamic") => "m_DynamicOccludee",
+        ("UnityEngine.Renderer", "motionVectorGenerationMode") => "m_MotionVectors",
+        ("UnityEngine.SpriteRenderer", "tileMode") => "m_SpriteTileMode",
+        ("UnityEngine.LineRenderer" | "UnityEngine.TrailRenderer", prop) => match prop {
+            "widthMultiplier" => "m_Parameters.widthMultiplier",
+            "numCornerVertices" => "m_Parameters.numCornerVertices",
+            "numCapVertices" => "m_Parameters.numCapVertices",
+            "alignment" => "m_Parameters.alignment",
+            "textureMode" => "m_Parameters.textureMode",
+            "textureScale" => "m_Parameters.textureScale",
+            "shadowBias" => "m_Parameters.shadowBias",
+            "generateLightingData" => "m_Parameters.generateLightingData",
+            _ => return None,
+        },
+        ("UnityEngine.Rigidbody", "automaticCenterOfMass") => "m_ImplicitCom",
+        ("UnityEngine.Rigidbody", "automaticInertiaTensor") => "m_ImplicitTensor",
+        ("UnityEngine.Rigidbody2D", "sleepMode") => "m_SleepingMode",
         (_, "shadowCastingMode") => "m_CastShadows",
         (_, "interpolation") => "m_Interpolate",
         (_, "collisionDetectionMode") => "m_CollisionDetection",
@@ -324,10 +346,30 @@ pub(super) fn path_for(ty: &str, prop: &str, f: &Fields) -> String {
     format!("m_{pascal}")
 }
 
+/// Properties that are views of another field: the bits of the constraints
+/// that `freezeRotation` covers.
+fn frozen(ty: &str, prop: &str) -> Option<i64> {
+    match (ty, prop) {
+        ("UnityEngine.Rigidbody", "freezeRotation") => Some(0x70),
+        ("UnityEngine.Rigidbody2D", "freezeRotation") => Some(4),
+        _ => None,
+    }
+}
+
 fn get(e: &Engine, vm: &mut Runtime, ty: &'static str, prop: &str, kind: Kind, this: Option<&Value>) -> R<Value> {
-    let (f, file, _) = fields_of(e, vm, ty, this)?;
+    let (f, file, id) = fields_of(e, vm, ty, this)?;
+    if let Some(bits) = frozen(ty, prop) {
+        return Ok(Value::I32(i32::from(f.int("m_Constraints").unwrap_or(0) & bits == bits)));
+    }
+    if (ty, prop) == ("UnityEngine.Rigidbody2D", "isKinematic") && let Some(body) = f.int("m_BodyType") {
+        return Ok(Value::I32(i32::from(body == 1)));
+    }
     let path = path_for(ty, prop, &f);
-    let raw = props::field(&f, &path).cloned();
+    let mut raw = props::field(&f, &path).cloned();
+    if raw.is_none() && let Some(id) = id {
+        let class = e.world()?.obj(id)?.class;
+        raw = super::defaults::value(class, &path).map(props::P::initial);
+    }
     let num = |d: f64| match &raw {
         Some(managed::Value::Struct(s)) => s.int("m_Bits").map(|b| b as f64).unwrap_or(d),
         other => props::num(other.as_ref()).unwrap_or(d),
@@ -371,6 +413,14 @@ fn set(e: &Engine, vm: &mut Runtime, ty: &'static str, prop: &str, kind: Kind, t
     let (f, _, id) = fields_of(e, vm, ty, this)?;
     let path = path_for(ty, prop, &f);
     let value = crate::native::math::deref(vm, value)?;
+    if let Some(bits) = frozen(ty, prop) {
+        let old = f.int("m_Constraints").unwrap_or(0);
+        let new = if bool_arg(&value)? { old | bits } else { old & !bits };
+        return store(e, ty, id, "m_Constraints", managed::Value::Int(new));
+    }
+    if (ty, prop) == ("UnityEngine.Rigidbody2D", "isKinematic") && f.int("m_BodyType").is_some() {
+        return store(e, ty, id, "m_BodyType", managed::Value::Int(i64::from(bool_arg(&value)?)));
+    }
     let v = match kind {
         Kind::Bool => managed::Value::Bool(bool_arg(&value)?),
         Kind::Int => managed::Value::Int(i64::from(value.as_i32()?)),

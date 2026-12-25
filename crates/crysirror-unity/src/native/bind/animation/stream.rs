@@ -51,6 +51,11 @@ pub(crate) struct Trs {
 /// A float property: GameObject, class id (114 for scripts, -1 for custom
 /// stream properties) and attribute hash.
 type PropKey = (i32, i32, u32);
+impl Stream {
+    fn is_reference(&self, k: &PropKey) -> bool {
+        self.clip_bindings.get(k).is_some_and(|(b, _)| b.pptr)
+    }
+}
 
 #[derive(Clone, Debug)]
 struct PropBind {
@@ -354,7 +359,11 @@ fn sample_clip(e: &Engine, id: isize, clip: i32, time: f32) -> R<()> {
     let mut types = Vec::new();
     let decoded = match src {
         Some(src) => super::read_clip(&mut *e.files()?, src, &mut HashMap::new(), &mut types)?,
-        None => props::with_fields(e, clip, |f, _| crate::animator::Clip::decode(f))?.map_err(crate::native::anyhow_err)?,
+        None => {
+            let mut decoded = props::with_fields(e, clip, |f, _| crate::animator::Clip::decode(f))?.map_err(crate::native::anyhow_err)?;
+            super::slots::intern(&mut *e.files()?, None, &mut decoded);
+            decoded
+        }
     };
     let root = stream(e, id, |s| s.root)?;
     let paths = pose::targets(&*e.world()?, root)?;
@@ -387,7 +396,7 @@ fn sample_clip(e: &Engine, id: isize, clip: i32, time: f32) -> R<()> {
                 }
             }
             trs.insert(t, x);
-        } else if b.pptr || b.class_id == 95 {
+        } else if b.class_id == 95 {
             continue;
         } else {
             floats.push(((go, b.class_id, b.attribute), b, v));
@@ -437,6 +446,17 @@ fn blend_into(e: &Engine, out: &mut Stream, inputs: &[(Stream, f32)], normalize:
     pkeys.sort_unstable();
     pkeys.dedup();
     for k in pkeys {
+        if inputs.iter().any(|(s, _)| s.is_reference(&k)) {
+            // References do not blend: the heaviest input shows.
+            let best = inputs.iter().filter(|(s, w)| *w > 0.0 && s.props.contains_key(&k)).max_by(|a, b| a.1.total_cmp(&b.1));
+            if let Some((s, _)) = best {
+                out.props.insert(k, s.props[&k]);
+                if let Some(b) = s.clip_bindings.get(&k) {
+                    out.clip_bindings.insert(k, b.clone());
+                }
+            }
+            continue;
+        }
         let base = out.props.get(&k).copied().unwrap_or_else(|| inputs.iter().find_map(|(s, _)| s.props.get(&k).copied()).unwrap_or(0.0));
         let mut v = base * rest;
         for (s, w) in inputs {
@@ -470,7 +490,11 @@ fn layer_into(e: &Engine, out: &mut Stream, layers: &[(Stream, f32, bool)]) -> R
         }
         for (&k, &v) in &layer.props {
             let cur = out.props.get(&k).copied().unwrap_or(v);
-            out.props.insert(k, if *additive && i > 0 { cur + v * w } else { cur + (v - cur) * w });
+            if layer.is_reference(&k) {
+                out.props.insert(k, if w >= 0.5 && !(*additive && i > 0) { v } else { cur });
+            } else {
+                out.props.insert(k, if *additive && i > 0 { cur + v * w } else { cur + (v - cur) * w });
+            }
             if let Some(b) = layer.clip_bindings.get(&k) {
                 out.clip_bindings.insert(k, b.clone());
             }

@@ -192,6 +192,8 @@ impl Managers {
             wrappers: Default::default(),
             command_buffers: Default::default(),
             animators: Default::default(),
+            animated: Default::default(),
+            property_defaults: Default::default(),
             nav_settings: Mutex::new(nav_settings),
             vfx: Mutex::new(vfx),
             captures: Mutex::default(),

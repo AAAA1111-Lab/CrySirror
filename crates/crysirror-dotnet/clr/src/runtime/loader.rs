@@ -1926,7 +1926,7 @@ impl Runtime {
         params.sort_by_key(|p| p.number);
         Ok(params.into_iter().map(|p| TypeHandle::new(ty.assembly, p.token)).collect())
     }
-    pub(crate) fn is_value_type(&mut self, ty: &TypeHandle) -> Result<bool> {
+    pub fn is_value_type(&mut self, ty: &TypeHandle) -> Result<bool> {
         if let Some(&known) = self.value_type_kinds.get(ty) {
             return Ok(known);
         }

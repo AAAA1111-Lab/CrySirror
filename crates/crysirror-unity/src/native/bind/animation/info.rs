@@ -246,6 +246,8 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
         on(vm, e, ANIMATOR, &["Rebind"], arity, false, |e, _, a| {
             let id = e.world()?.id(&a[0])?;
             e.animators()?.instances.remove(&id);
+            let root = e.world()?.owner(id)?;
+            super::super::super::lock(&e.animated, "animated")?.remove(&root);
             Ok(None)
         });
     }

@@ -114,6 +114,11 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     bake::install(vm,e);
     modern_mono::install(vm, e);
     ribbon_mono::install(vm, e);
+    if e.since(5, 5) {
+        for owner in [LR, TR] {
+            ribbon_mono::fields::install_calls(vm, e, owner);
+        }
+    }
     fn me(e: &Engine, a: &[Value]) -> R<i32> { e.world()?.id(&a[0]) }
     // ---- LineUtility ----
     const LU: &str = "UnityEngine.LineUtility";

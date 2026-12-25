@@ -219,6 +219,7 @@ pub(crate) struct World {
     /// Bumped when objects are added/removed or a script changes owner;
     /// invalidates general object membership queries.
     pub membership: u64,
+    reparented: u64,
     /// Script-only generation. A new texture or mesh cannot affect callback order.
     pub script_generation: u64,
     pub(super) callback_order: std::cell::RefCell<(u64, Vec<i32>)>,
@@ -299,6 +300,7 @@ impl World {
             screen: Vec2::new(1280.0, 720.0),
             revision: 1,
             membership: 1,
+            reparented: 0,
             script_generation: 1,
             callback_order: Default::default(),
             derived: Default::default(),
@@ -773,6 +775,11 @@ impl World {
     }
 
     /// Reparent, keeping world placement when requested.
+    /// Changes when objects are created, destroyed or moved to a parent.
+    pub fn hierarchy_revision(&self) -> (u64, u64) {
+        (self.membership, self.reparented)
+    }
+
     pub fn set_parent(&mut self, tr: i32, parent: Option<i32>, world_stays: bool) -> R<()> {
         if parent == self.tr(tr)?.parent {
             return Ok(());
@@ -795,6 +802,7 @@ impl World {
         } else {
             (None, None, None)
         };
+        self.reparented += 1;
         let go = self.tr(tr)?.go;
         match self.tr(tr)?.parent {
             Some(old) => self.tr_mut(old)?.children.retain(|&c| c != tr),

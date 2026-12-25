@@ -31,7 +31,9 @@ pub(super) fn sample_clip(e:&Engine, vm:&mut Runtime, go:i32, cl:i32, time:f32, 
                 let mut clip = if let Some(src)=src {
                     read_clip(&mut *e.files()?,src,&mut HashMap::new(),&mut types)?
                 } else {
-                    props::with_fields(e,cl,|f,_| Clip::decode(f))?.map_err(anyhow_err)?
+                    let mut clip = props::with_fields(e,cl,|f,_| Clip::decode(f))?.map_err(anyhow_err)?;
+                    slots::intern(&mut *e.files()?, None, &mut clip);
+                    clip
                 };
                 let t = wrapped(
                     time - clip.start,
@@ -689,6 +691,9 @@ fn add_delta(base: &mut Pose, sample: &Pose, reference: &Pose, weight: f32) -> R
         let Some(&r) = reference.get(&(b, *k)) else {
             continue;
         };
+        if b.pptr {
+            continue;
+        }
         if b.class_id == 4 && b.attribute == 2 {
             let (a, c, refq) = rotations.entry(b.clone()).or_default();
             a[*k] = base[i].2;

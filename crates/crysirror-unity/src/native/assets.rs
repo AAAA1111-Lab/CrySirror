@@ -107,6 +107,8 @@ pub(crate) struct Files {
     scene_instances: HashMap<usize, Vec<usize>>,
     type_trees: TypeTrees,
     shader_catalog: Option<(usize, HashMap<String, crate::PPtr>)>,
+    /// Objects that animation clips assign to properties.
+    pub animated: super::bind::animation::ObjectTable,
 }
 
 pub(crate) fn key(name: &str) -> String {
@@ -145,6 +147,7 @@ impl Files {
             scene_instances: HashMap::new(),
             type_trees: TypeTrees::default(),
             shader_catalog: None,
+            animated: Default::default(),
             registry,
         }
     }

@@ -22,6 +22,10 @@ mod pose;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 pub(crate) use pose::verify_raycast_target;
 mod runtime_state;
+mod slots;
+pub(crate) use slots::ObjectTable;
+/// Resolved bindings by animated root GameObject.
+pub(crate) type BoundRoots = HashMap<i32, slots::Bound>;
 pub(crate) mod stream;
 
 use super::{on, props};
@@ -59,6 +63,9 @@ struct Motion {
     clip_assets: Vec<Option<overrides::Asset>>,
     /// MonoScript identities belong to the clip's serialized file.
     script_types: Vec<String>,
+    /// Per state of the base layer: the channels other states animate and
+    /// this one returns to their defaults.
+    defaulted: Vec<Vec<layers::Channel>>,
 }
 struct Instance {
     source: Source,
@@ -96,6 +103,7 @@ fn read_clip(
 ) -> R<Clip> {
     let f = files.decode(src).map_err(anyhow_err)?;
     let mut clip = Clip::decode(&f).map_err(anyhow_err)?;
+    slots::intern(files, Some(src.file), &mut clip);
     for b in &mut clip.bindings {
         if b.script.is_null() {
             continue;
@@ -156,7 +164,8 @@ fn read_motion(
             }
             overrides::Asset::Live(id) => {
                 let (f, _) = props::component_fields(e, id)?;
-                let clip = Clip::decode(&f).map_err(anyhow_err)?;
+                let mut clip = Clip::decode(&f).map_err(anyhow_err)?;
+                slots::intern(&mut files, None, &mut clip);
                 if clip.bindings.iter().any(|b| !b.script.is_null()) {
                     return Err(host("runtime clip requires live script bindings"));
                 }
@@ -169,7 +178,8 @@ fn read_motion(
     let (defaults, trees) = blend::decode(&fields, &mut controller)?;
     let parameters = parameters::Table::decode(&fields, &controller, &defaults)?;
     let layers = info::layers(&fields, &controller)?;
-    Ok(Motion {
+    let mut motion = Motion {
+        defaulted: Vec::new(),
         controller,
         defaults,
         parameters,
@@ -178,7 +188,9 @@ fn read_motion(
         clips,
         clip_assets,
         script_types,
-    })
+    };
+    motion.defaulted = motion.defaulted_channels();
+    Ok(motion)
 }
 
 /// AnimatorControllerPlayable instances: playable handle -> (subject id,
@@ -361,6 +373,7 @@ fn update(e: &Engine, vm: &mut Runtime, id: i32, delta: f32) -> R<()> {
             .ok_or_else(|| host("Animator component released"))?;
         let commanded = commands_mono::consume(e, instance)?;
         let motion = &instance.motion;
+        instance.mixer.capture(e, vm, go, motion)?;
         instance.playback.advance_without_conditions_on(
             &motion.controller,
             &|i| motion.length(i, &instance.params),
@@ -383,8 +396,12 @@ fn update(e: &Engine, vm: &mut Runtime, id: i32, delta: f32) -> R<()> {
                     i,
                     instance
                         .playback
-                        .sample_layer(&motion.controller, i, &|s, t| {
-                            motion.pose(s, t, &instance.params)
+                        .sample_layer(&motion.controller, i, &|state, slot, t| {
+                            let mut pose = slot.map(|s| motion.pose(s, t, &instance.params)).unwrap_or_default();
+                            if i == 0 {
+                                instance.mixer.write_defaults(motion, state, &mut pose);
+                            }
+                            pose
                         }),
                 )
             })
