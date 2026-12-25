@@ -36,7 +36,13 @@ p.speed=2;p.tickCount=500;if(p.frameTickCount!=30)throw new Exception('clock uni
 p.setVariable('test',3);if(p.getVariable('test')!=3||p.variableKeys[0]!='test')throw new Exception('parameter mapping');
 if(p.varibleKeys.count!=1||p.varibleKeys[0]!='test')throw new Exception('legacy parameter keys');
 p.setVariable('alpha',2);if(p.varibleKeys.count!=2||p.variableKeys.count!=2)throw new Exception('live parameter keys');
-var bad=false;try{p.play('missing',Motion.PlayFlagJoin);}catch(e){bad=true;}if(!bad)throw new Exception('unsupported join accepted');
+p.setCoord(4,6);p.setCoord(8,10,60,0);p.frameProgress(15);
+if(p.x!=6||p.y!=8)throw new Exception('position tween');
+p.setRotate(Math.PI/2);p.setZoom(2);
+if(Math.abs(p.angleDeg-90)>0.001||p.zoomY!=2)throw new Exception('view transform');
+p.syncWaiting=true;p.syncActive=true;p.releaseSyncWait();
+if(p.syncWaiting||p.syncActive)throw new Exception('sync wait');
+var bad=false;try{p.play('missing',Motion.PlayFlagJoin);}catch(e){bad=true;}if(!bad)throw new Exception('joined an absent motion');
 p.setVariable('test',4,60);if(p.getVariable('test')!=4)throw new Exception('mode treated as tween');
 p.colorWeight=0xff008080;if(p.colorWeight!=0xff008080)throw new Exception('color weight');
 p.setColor(0xff808080,60,0);p.frameProgress(15);
@@ -296,6 +302,11 @@ var a=new Motion.SeparateLayerAdaptor(target incontextof global.Layer);target.ty
 var rm=new Motion.ResourceManager();rm.load('motion.mtn');
 var basic=new Motion.Player(rm);basic.motion='rest';basic.frameTickCount=5;
 basic.motion='rest';if(basic.frameTickCount!=5)throw new Exception('same motion restarted');
+if(!basic.isExistMotion('rest')||basic.isExistMotion('absent'))throw new Exception('lookup');
+if(basic.getLayerNames()[0]!='tile'||basic.getLayerMotion('tile').type!=0)throw new Exception('layers');
+var edit=basic.getLayerSetter('tile');edit.setCoord(12,34);edit.angleDeg=90;
+if(edit.left!=12||edit.top!=34||Math.abs(edit.angleRad-Math.PI/2)>0.001)throw new Exception('layer edit');
+if(basic.getLayerGetterList()[0].label!='tile'||basic.getLayerGetter('absent')!==void)throw new Exception('getter');
 basic.motion='';if(basic.playing)throw new Exception('empty motion still playing');
 var p=new Motion.EmotePlayer(rm);
 p.motion='rest';p.play();

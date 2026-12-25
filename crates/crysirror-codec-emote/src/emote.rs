@@ -26,7 +26,31 @@ pub struct EmoteDrawVariables {
 #[derive(Clone, Copy)]
 enum DrawSample { Value(f32), Restart }
 
+/// Persistent caller overrides to the evaluated local pose, in model units.
+/// Do not bake these into the decoder's type-0 HOLD history.
+#[derive(Debug, Clone, Default)]
+pub struct EmoteLayerEdit {
+    pub position: [Option<f32>; 2],
+    pub zoom: [Option<f32>; 2],
+    pub flip: [Option<bool>; 2],
+    pub shear: [Option<f32>; 2],
+    pub angle_degrees: Option<f32>,
+    pub opacity: Option<f32>,
+    pub visible: Option<bool>,
+    pub branch_visible: Option<bool>,
+}
+
+struct EditedPose<'a> {
+    parameters: &'a BTreeMap<String, f32>,
+    edits: &'a BTreeMap<String, EmoteLayerEdit>,
+}
+impl PoseVariables for EditedPose<'_> {
+    fn sample(&self, name: &str) -> Option<DrawSample> { self.parameters.sample(name) }
+    fn edit(&self, label: &str) -> Option<&EmoteLayerEdit> { self.edits.get(label) }
+}
+
 trait PoseVariables {
+    fn edit(&self, _label: &str) -> Option<&EmoteLayerEdit> { None }
     fn sample(&self, name: &str) -> Option<DrawSample>;
 }
 impl PoseVariables for BTreeMap<String, f32> {
@@ -705,6 +729,14 @@ fn native_join_target_type(layer_type: i64) -> bool {
     matches!(layer_type, 0 | 2 | 3 | 4 | 7 | 8 | 11 | 12)
 }
 
+impl EmoteStepFrameLayerState {
+    /// Source image and origin actually selected by the evaluated frame.
+    pub fn source_and_origin(&self) -> (&str, [f32; 2]) {
+        let src = self.specialized_frame.as_ref().and_then(|f| f.src.as_deref());
+        (src.unwrap_or_default(), self.frame_offset)
+    }
+}
+
 impl JoinReusePool {
     fn from_previous(scene: Option<&EmoteStaticScene>) -> Self {
         let mut pool = Self::default();
@@ -1101,6 +1133,19 @@ impl EmoteModelSchema {
         variables: &BTreeMap<String, f32>,
     ) -> Result<EmoteStaticScene, EmoteSchemaError> {
         self.build_motion_scene_internal(psb, None, motion_name, time_ticks, variables, None, None, None, None)
+    }
+
+    /// Evaluate user-supplied layer channels before accumulating child transforms.
+    pub fn build_edited_pose(
+        &self, psb: &PsbFile, data: &[u8], motion: &str, tick: f32,
+        parameters: &BTreeMap<String, f32>, edits: &BTreeMap<String, EmoteLayerEdit>,
+        previous: Option<&EmoteStaticScene>,
+    ) -> Result<EmoteStaticScene, EmoteSchemaError> {
+        let pose = EditedPose { parameters, edits };
+        match previous {
+            Some(scene) => self.build_previous_pose(psb, data, motion, tick, &pose, scene, None),
+            None => self.build_motion_scene_internal(psb, Some(data), motion, tick, &pose, None, None, None, None),
+        }
     }
 
     pub fn build_motion_scene_at_with_resources_and_variables(
@@ -5136,6 +5181,21 @@ fn travel_layer_at(
         frame_runtime_states.insert(frame_runtime_key, state.clone());
         if let Some(sync) = draw_ctx.inherit_source.mesh_sync {
             apply_mesh_sync_child_state(&mut state, sync, draw_ctx.inherit_mask.unwrap_or(0));
+        }
+        if let Some(edit) = label.as_deref().and_then(|name| variables.edit(name)) {
+            for (axis, value) in edit.position.iter().enumerate() {
+                if let Some(v) = value { state.coord.get_or_insert([0.; 3])[axis] = *v; }
+            }
+            state.flip_x = edit.flip[0].unwrap_or(state.flip_x);
+            state.flip_y = edit.flip[1].unwrap_or(state.flip_y);
+            state.scale_x = edit.zoom[0].unwrap_or(state.scale_x);
+            state.scale_y = edit.zoom[1].unwrap_or(state.scale_y);
+            state.shear_x = edit.shear[0].unwrap_or(state.shear_x);
+            state.shear_y = edit.shear[1].unwrap_or(state.shear_y);
+            state.rotation_degrees = edit.angle_degrees.unwrap_or(state.rotation_degrees);
+            state.opa = edit.opacity.unwrap_or(state.opa);
+            if let Some(v) = edit.visible { draw_ctx.base_visible = v; }
+            if let Some(v) = edit.branch_visible { child_ctx.base_visible = v; }
         }
         // Specialized passes consume the same composite decoded frame that
         // StepFrame leaves on the layer. Keep it attached until those passes

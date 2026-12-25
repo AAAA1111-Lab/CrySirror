@@ -158,6 +158,8 @@ pub(super) fn unserialize(
     p.outline = outline;
     p.speed_ratio = speed_ratio;
     p.step = None;
+    p.sequence = Arc::new(());
+    p.edits.clear();
     if let Some(entries) = saved.field("variables").and_then(PsbValue::as_object) {
         p.written = entries.iter().map(|(k, _)| k.clone()).collect();
     }

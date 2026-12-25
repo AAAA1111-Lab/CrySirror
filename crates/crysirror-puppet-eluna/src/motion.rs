@@ -159,7 +159,7 @@ impl MotionModel {
         opacity: f32,
         previous: Option<&EmoteStaticScene>,
     ) -> Result<(PuppetFrame, EmoteStaticScene)> {
-        self.step_colored(object, animation, tick, variables, affine, size, opacity, previous, [128; 3])
+        self.step_colored(object, animation, tick, variables, affine, size, opacity, previous, [128; 3], &BTreeMap::new())
     }
     #[allow(clippy::too_many_arguments)]
     fn step_colored(
@@ -173,6 +173,7 @@ impl MotionModel {
         opacity: f32,
         previous: Option<&EmoteStaticScene>,
         rgb: [u8; 3],
+        edits: &BTreeMap<String, eluna::emote::EmoteLayerEdit>,
     ) -> Result<(PuppetFrame, EmoteStaticScene)> {
         self.timing(object, animation)?;
         ensure!(
@@ -185,23 +186,9 @@ impl MotionModel {
         );
         let mut schema = self.schema.clone();
         schema.base_object = object.to_owned();
-        let scene = match previous {
-            Some(previous) => schema.build_motion_scene_at_with_resources_variables_and_previous_scene(
-                &self.psb,
-                &self.bytes,
-                animation,
-                tick as f32,
-                variables,
-                previous,
-            )?,
-            None => schema.build_motion_scene_at_with_resources_and_variables(
-                &self.psb,
-                &self.bytes,
-                animation,
-                tick as f32,
-                variables,
-            )?,
-        };
+        let scene = schema.build_edited_pose(
+            &self.psb, &self.bytes, animation, tick as f32, variables, edits, previous,
+        )?;
         ensure!(
             scene.sprites.len() <= MAX_PARTS,
             "motion part limit exceeded"
@@ -813,6 +800,7 @@ pub struct MotionWorkers(crysirror_tasks::TaskPool);
 pub type MotionJob<T> = crysirror_tasks::Task<T>;
 #[derive(Clone)]
 pub struct MotionSample {
+    pub edits: BTreeMap<String, eluna::emote::EmoteLayerEdit>,
     pub model: Arc<MotionModel>,
     pub object: String,
     pub animation: String,
@@ -858,6 +846,7 @@ impl MotionWorkers {
                 sample.opacity,
                 sample.previous.as_deref(),
                 sample.rgb,
+                &sample.edits,
             )?;
             let mut frame = frame;
             if frame.layers.is_empty(){frame.coverage_masks=sample.coverage_masks;}
@@ -1024,4 +1013,33 @@ fn color_retargets_at_the_sampled_channels() {
     assert_eq!(c.argb(), 0xbf4080c0);
     c.progress(2.);
     assert_eq!(c.argb(), 0xff808080);
+}
+
+/// One numeric motion channel. Retargeting samples the running curve first.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MotionChannel {
+    start:f32, end:f32, elapsed:f32, duration:f32, ease:f32,
+}
+impl MotionChannel {
+    pub fn constant(value:f32)->Self{Self{start:value,end:value,..Default::default()}}
+    pub fn set(&mut self,value:f32,ticks:f32,ease:f32){
+        *self=Self{start:self.value(),end:value,elapsed:0.,duration:ticks.max(0.),ease};
+    }
+    pub fn progress(&mut self,ticks:f32){self.elapsed=(self.elapsed+ticks).min(self.duration);}
+    pub fn active(&self)->bool{self.elapsed<self.duration}
+    pub fn value(&self)->f32{
+        if !self.active(){return self.end}
+        let t=eluna::runtime::preview_easing(self.elapsed/self.duration,self.ease);
+        self.start+(self.end-self.start)*t
+    }
+}
+
+/// Local pose followed by the caller's canvas mapping, with a final camera offset.
+pub fn motion_affine(canvas:[f32;6], position:[f32;2], scale:[f32;2], radians:f32, shear:f32, camera:[f32;2])->[f32;6]{
+    let [a,b,c,d,x,y]=canvas;
+    let (sin,cos)=radians.sin_cos();
+    let u=a*cos+c*sin;
+    let v=b*cos+d*sin;
+    [u*scale[0],v*scale[0],(u*shear-a*sin+c*cos)*scale[1],(v*shear-b*sin+d*cos)*scale[1],
+     x+a*position[0]+c*position[1]+camera[0],y+b*position[0]+d*position[1]+camera[1]]
 }

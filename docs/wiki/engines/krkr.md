@@ -12,9 +12,9 @@
 
 Known gaps: full libwebp tuning controls; SWF playback on hosts without the Flash feature; gameswf `drawSWF` scales the
 stage-sized frame instead of rendering vectors at the layer size; scroll, scanline and zoom-fade subtree
-transitions on console packages lacking the current composite shader; cross-motion Join, outline rendering, queued fades,
+transitions on console packages lacking the current composite shader; cross-model Join, outline rendering, queued fades,
 independently timed child-clip actions and physics state in the script save dictionary of motionplayer.dll (no
-original source or SDK documents them; physics integrators snapshot for host saves only); layerExDraw metafile recording. Intersecting asymmetric pen bands
+original source or SDK documents them; physics integrators snapshot for host saves only); layerExDraw metafile recording. Motion layer edits apply to matching labels, including duplicates. Layer getters before the first draw lack accumulated transforms. Atlas lookup returns the whole texture. Intersecting asymmetric pen bands
 and custom caps can differ at cusps. Decorative hatch tiles, synthetic font
 styles and line breaks can differ from the native rasterizer.
 
