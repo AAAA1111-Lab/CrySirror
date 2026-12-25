@@ -7,11 +7,11 @@ use scoped_tls_hkt::scoped_thread_local;
 
 scoped_thread_local!(static mut OWNER: Rt);
 
-pub(super) fn dispatch(ticket: u32, args_in: Vec<Value>) -> anyhow::Result<Value> {
+pub(super) fn dispatch(ticket: u32, args_in: Vec<Value>) -> anyhow::Result<Argument<'static>> {
     anyhow::ensure!(OWNER.is_set(), "Squirrel callback outside a TJS call");
     OWNER.with(|rt| {
         let old = std::mem::replace(&mut rt.host_mut().can_suspend, false);
-        let result = (|| -> Result<Value> {
+        let result = (|| -> Result<Argument<'static>> {
             let f = rt
                 .host()
                 .scripts
@@ -24,7 +24,7 @@ pub(super) fn dispatch(ticket: u32, args_in: Vec<Value>) -> anyhow::Result<Value
                 .map(|x| sq_value(rt, x))
                 .collect::<Result<Vec<_>>>()?;
             let v = rt.call_function(f, params)?;
-            Ok(args(rt, &[v])?.remove(0))
+            argument(rt, &v, 0, &mut 16384)
         })();
         rt.host_mut().can_suspend = old;
         result.map_err(|e| anyhow::anyhow!("{e}"))
@@ -51,28 +51,22 @@ pub(super) fn enter<T>(
     result
 }
 
-pub(super) enum Slot {
-    Guest(u32),
-    Host(u32),
-}
-pub(super) fn split(rt: &mut Rt, a: &[V]) -> Result<(Vec<V>, BTreeMap<usize, Slot>)> {
-    if rt.host().scripts.sq_busy {
-        return Err(err("recursive Squirrel call"));
+fn argument(rt: &mut Rt, v: &V, depth: u32, left: &mut usize) -> Result<Argument<'static>> {
+    if depth >= 16 || *left == 0 {
+        return Err(err("Squirrel argument size or nesting limit"));
     }
-    if a.len() > 64 {
-        return Err(err("Squirrel argument limit"));
-    }
-    let mut data = a.to_vec();
-    let mut slots = BTreeMap::new();
-    for (i, v) in data.iter_mut().enumerate() {
-        let Some(h) = v.object_handle().filter(|h| rt.object_is_callable(*h)) else {
-            continue;
-        };
+    *left -= 1;
+    let Some(h) = v.object_handle() else {
+        return Ok(Argument::Owned(
+            args(rt, std::slice::from_ref(v))?.remove(0),
+        ));
+    };
+    if rt.object_is_callable(h) {
         let state = &mut rt.host_mut().scripts;
         let slot = if let Some(id) = state.sq_functions.get(&h.0) {
-            Slot::Guest(*id)
+            Argument::Closure(*id)
         } else if let Some((&id, _)) = state.sq_exports.iter().find(|(_, f)| f.discern_eq(v)) {
-            Slot::Host(id)
+            Argument::Host(id)
         } else {
             if state.sq_exports.len() >= 4096 {
                 return Err(err("Squirrel host callback limit"));
@@ -83,23 +77,69 @@ pub(super) fn split(rt: &mut Rt, a: &[V]) -> Result<(Vec<V>, BTreeMap<usize, Slo
                 .filter(|n| *n <= i32::MAX as u32)
                 .ok_or_else(|| err("Squirrel callback serial exhausted"))?;
             state.sq_exports.insert(state.next_export, v.clone());
-            Slot::Host(state.next_export)
+            Argument::Host(state.next_export)
         };
-        slots.insert(i, slot);
-        *v = V::Null;
+        return Ok(slot);
     }
-    Ok((data, slots))
+    if let Some(items) = rt.array_elements(h) {
+        if items.len() > 4096 {
+            return Err(err("Squirrel array limit"));
+        }
+        let items = items.to_vec();
+        return Ok(Argument::List(
+            items
+                .iter()
+                .map(|v| argument(rt, v, depth + 1, left))
+                .collect::<Result<_>>()?,
+        ));
+    }
+    let items = rt.object_members(h);
+    if items.len() > 4096 {
+        return Err(err("Squirrel table limit"));
+    }
+    let mut fields = Vec::with_capacity(items.len());
+    for (key, value) in items {
+        let bound = match value {
+            V::Object(f) if rt.object_is_callable(f) => {
+                V::Closure(crysirror_tjs2::runtime::Closure::new(f, Some(h)))
+            }
+            V::Closure(c) if c.this_obj.is_none() => {
+                V::Closure(crysirror_tjs2::runtime::Closure::new(c.object, Some(h)))
+            }
+            other => other,
+        };
+        fields.push((key, argument(rt, &bound, depth + 1, left)?));
+    }
+    Ok(Argument::Table(fields))
 }
-
-pub(super) fn arguments<'a>(data: &'a [Value], slots: &BTreeMap<usize, Slot>) -> Vec<Argument<'a>> {
-    data.iter()
-        .enumerate()
-        .map(|(i, v)| match slots.get(&i) {
-            Some(Slot::Guest(id)) => Argument::Closure(*id),
-            Some(Slot::Host(id)) => Argument::Host(*id),
-            None => Argument::Data(v),
-        })
-        .collect()
+pub(super) fn arguments(
+    rt: &mut Rt,
+    a: &[V],
+    fork: bool,
+) -> Result<(Vec<Argument<'static>>, Vec<i64>)> {
+    if rt.host().scripts.sq_busy {
+        return Err(err("recursive Squirrel call"));
+    }
+    if a.len() > 64 {
+        return Err(err("Squirrel argument limit"));
+    }
+    let mut left = 16384;
+    let mut values = Vec::with_capacity(a.len());
+    let mut deps = Vec::new();
+    for v in a {
+        if fork
+            && let Some(h) = v.object_handle()
+            && let Some(job) = rt.host().scripts.jobs.iter().find(|j| j.owner == h.0)
+        {
+            deps.push(job.ticket);
+            values.push(Argument::Owned(
+                serde_json::json!({"__krkr_thread":job.ticket}),
+            ));
+        } else {
+            values.push(argument(rt, v, 0, &mut left)?);
+        }
+    }
+    Ok((values, deps))
 }
 
 pub(super) fn install(rt: &mut Rt, scripts: H) {

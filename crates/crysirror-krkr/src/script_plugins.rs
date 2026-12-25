@@ -147,9 +147,7 @@ fn sq_value(rt: &mut Rt, v: Value) -> Result<V> {
     })
 }
 fn sq_invoke(rt: &mut Rt, target: Callable<'_>, a: &[V]) -> Result<V> {
-    let (data, slots) = bindings::split(rt, a)?;
-    let values = args(rt, &data)?;
-    let params = bindings::arguments(&values, &slots);
+    let (params, _) = bindings::arguments(rt, a, false)?;
     let value = bindings::enter(rt, |vm| vm.invoke_bound(target, &params, 1_000_000));
     rt.host_mut().scripts.drain_notifications(None)?;
     sq_value(rt, value.map_err(err)?)

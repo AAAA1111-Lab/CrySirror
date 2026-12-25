@@ -54,7 +54,7 @@ unsafe extern "C" {
     fn csq_push(p: *mut c_void, kind: c_int, n: f64, text: *const c_char, size: usize) -> c_int;
     fn csq_slot(p: *mut c_void, array: c_int) -> c_int;
 }
-type Host = Box<dyn FnMut(c_int, Vec<Value>) -> Result<Value>>;
+type Host = Box<dyn FnMut(c_int, Vec<Value>) -> Result<crate::Argument<'static>>>;
 struct ContextState {
     host: Host,
 }
@@ -69,14 +69,14 @@ impl Interpreter {
             true,
             Box::new(move |ticket, args| {
                 ensure!(ticket == -1, "unexpected host binding");
-                host(args)
+                host(args).map(crate::Argument::Owned)
             }),
         )
     }
     /// Open without a global host syscall. A callback is reachable only by
     /// passing an explicit Host argument to a guest closure.
     pub fn with_bindings(
-        mut host: impl FnMut(u32, Vec<Value>) -> Result<Value> + 'static,
+        mut host: impl FnMut(u32, Vec<Value>) -> Result<crate::Argument<'static>> + 'static,
     ) -> Result<Self> {
         Self::open(
             false,
@@ -346,7 +346,7 @@ extern "C" fn callback(context: *mut c_void, raw: *mut c_void, ticket: c_int) ->
         }
         let context = unsafe { &mut *context.cast::<ContextState>() };
         let value = (context.host)(ticket, args)?;
-        push(raw, &value, 0)
+        push_argument(raw, &value, 0)
     }));
     match result {
         Ok(Ok(())) => 1,
@@ -487,17 +487,40 @@ fn push(raw: *mut c_void, value: &Value, depth: u32) -> Result<()> {
 }
 
 fn push_args(raw: *mut c_void, args: &[crate::Argument<'_>]) -> Result<()> {
-    use crate::Argument::*;
     for a in args {
-        match a {
-            Data(v) => push(raw, v, 0)?,
-            Host(id) | Closure(id) => {
-                let host = matches!(a, Host(_)) as c_int;
-                ensure!(
-                    unsafe { csq_binding(raw, host, (*id).try_into()?) } >= 0,
-                    "invalid Squirrel binding"
-                );
+        push_argument(raw, a, 0)?;
+    }
+    Ok(())
+}
+fn push_argument(raw: *mut c_void, a: &crate::Argument<'_>, depth: u32) -> Result<()> {
+    use crate::Argument::*;
+    ensure!(depth < 16, "Squirrel argument nesting");
+    match a {
+        Data(v) => push(raw, v, depth)?,
+        Owned(v) => push(raw, v, depth)?,
+        List(items) => {
+            ensure!(items.len() <= 4096, "Squirrel argument array budget");
+            push(raw, &Value::Array(Vec::new()), depth)?;
+            for item in items {
+                push_argument(raw, item, depth + 1)?;
+                ensure!(unsafe { csq_slot(raw, 1) } >= 0, "Squirrel argument item");
             }
+        }
+        Table(items) => {
+            ensure!(items.len() <= 4096, "Squirrel argument table budget");
+            push(raw, &Value::Object(Default::default()), depth)?;
+            for (k, item) in items {
+                push(raw, &Value::String(k.clone()), depth + 1)?;
+                push_argument(raw, item, depth + 1)?;
+                ensure!(unsafe { csq_slot(raw, 0) } >= 0, "Squirrel argument slot");
+            }
+        }
+        Host(id) | Closure(id) => {
+            let host = matches!(a, Host(_)) as c_int;
+            ensure!(
+                unsafe { csq_binding(raw, host, (*id).try_into()?) } >= 0,
+                "invalid Squirrel binding"
+            );
         }
     }
     Ok(())

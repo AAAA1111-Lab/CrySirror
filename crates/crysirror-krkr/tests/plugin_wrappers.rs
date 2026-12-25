@@ -1058,6 +1058,9 @@ fn squirrel_context_compiles_calls_and_returns_arrays() {
         Scripts.unregisterSQ("entry");
         Scripts.registerSQ("twice",function(x){return x*2;});
         if(Scripts.execSQ("return twice(21);")!=42)throw "host callback";
+        var nest=%[base:20, add:function(n){return this.base+n;}];
+        if(Scripts.execSQ("return vargv[0].add(22);",nest)!=42)throw "bound member";
+        if(Scripts.execSQ("local f=vargv[0]();return f(21);",function(){return function(x){return x*2;};})!=42)throw "returned callback";
         var stored=new SQFunction("twice");
         Scripts.unregisterSQ("twice");
         if(stored.call(20)!=40)throw "captured callback";

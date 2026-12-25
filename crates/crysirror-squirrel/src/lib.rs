@@ -3,6 +3,9 @@
 /// Explicit call arguments. Ordinary dictionaries never create host bindings.
 pub enum Argument<'a> {
     Data(&'a serde_json::Value),
+    Owned(serde_json::Value),
+    List(Vec<Argument<'a>>),
+    Table(Vec<(String, Argument<'a>)>),
     Closure(u32),
     Host(u32),
 }
@@ -28,7 +31,7 @@ pub struct Interpreter;
 #[cfg(target_arch = "wasm32")]
 impl Interpreter {
     pub fn with_bindings(
-        _: impl FnMut(u32, Vec<serde_json::Value>) -> anyhow::Result<serde_json::Value> + 'static,
+        _: impl FnMut(u32, Vec<serde_json::Value>) -> anyhow::Result<Argument<'static>> + 'static,
     ) -> anyhow::Result<Self> {
         anyhow::bail!("Squirrel browser backend is not connected")
     }
@@ -98,7 +101,7 @@ mod tests {
     fn bindings_and_binary_endianness() {
         let mut vm = Interpreter::with_bindings(|ticket, args| {
             assert_eq!(ticket, 9);
-            Ok(json!(args[0].as_i64().unwrap() * 2))
+            Ok(Argument::Owned(json!(args[0].as_i64().unwrap() * 2)))
         })
         .unwrap();
         let args = [Argument::Host(9)];

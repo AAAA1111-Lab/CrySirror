@@ -164,8 +164,7 @@ fn wait_args(rt: &Rt, a: &[V]) -> Result<(Vec<Value>, Vec<i64>)> {
     Ok((args, deps))
 }
 fn fork(rt: &mut Rt, source: &str, a: &[V]) -> Result<V> {
-    let (data, slots) = bindings::split(rt, a)?;
-    let (values, dependencies) = wait_args(rt, &data)?;
+    let (values, dependencies) = bindings::arguments(rt, a, true)?;
     let state = &mut rt.host_mut().scripts;
     let ticket = state
         .next_thread
@@ -176,7 +175,7 @@ fn fork(rt: &mut Rt, source: &str, a: &[V]) -> Result<V> {
         .sq
         .as_mut()
         .unwrap()
-        .fork_bound(source, &bindings::arguments(&values, &slots))
+        .fork_bound(source, &values)
         .map_err(err)?;
     let h = rt.alloc_ordinary_object();
     rt.add_object_class_info(h, "Thread");
