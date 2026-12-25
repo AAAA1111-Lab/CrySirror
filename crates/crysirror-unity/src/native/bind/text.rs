@@ -89,6 +89,24 @@ pub(crate) struct Fonts {
     /// The face used for fonts without data (`Arial` and OS names).
     fallback: Option<String>,
     builtin_font: Option<i32>,
+    /// The host's own face, for characters of `Arial` and OS fonts which no
+    /// font of the game can draw. The original reads the installed fonts.
+    host: Option<HostFont>,
+}
+
+pub(crate) type HostFont = (std::sync::Arc<dyn crysirror_core::service::FontLibrary>, String);
+
+/// The default face the host prepared for this client, if any.
+pub(crate) fn host_font(host: &mut dyn crysirror_core::service::HostServices, client: crysirror_core::state::ClientId) -> Option<HostFont> {
+    let library = host.font_library(client).ok()?;
+    let alias = library.resolve_alias("default").ok()??;
+    Some((library, alias))
+}
+
+impl Fonts {
+    pub(crate) fn set_host(&mut self, font: Option<HostFont>) {
+        self.host = font;
+    }
 }
 
 impl Engine {
@@ -318,20 +336,32 @@ fn glyph(e: &Engine, id: i32, ch: char, size: u16, style: u8) -> R<Option<Glyph>
         return Ok(Some(*g));
     }
     let faces: Vec<String> = state.faces.iter().cloned().chain(fonts.fallback.clone()).collect();
-    let Some((alias, gid)) = faces.iter().find_map(|a| fonts.system.glyph_id(a, ch).ok().filter(|&g| g != 0 || ch.is_whitespace()).map(|g| (a.clone(), g))) else {
+    let drawable = |g: &u32| *g != 0 || ch.is_whitespace();
+    let em = f32::from(size.max(1));
+    let (exact_advance, cell) = if let Some((alias, gid)) = faces.iter().find_map(|a| fonts.system.glyph_id(a, ch).ok().filter(drawable).map(|g| (a, g))) {
+        let px = fonts.system.line_height_for_em(alias, em).map_err(anyhow_err)?;
+        let advance = fonts.system.glyph_metrics(alias, gid, px).map_err(anyhow_err)?.advance;
+        let cell = (!ch.is_whitespace())
+            .then(|| fonts.system.rasterize_glyph_cell(alias, GlyphRaster { glyph_id: gid, size: px, baseline: [0.0, 0.0] }))
+            .transpose().map_err(anyhow_err)?;
+        (advance, cell)
+    } else if let Some((library, alias, gid)) = fonts.host.as_ref().and_then(|(l, a)| l.glyph_id(a, ch).ok().filter(drawable).map(|g| (l, a, g))) {
+        let failed = |err: crysirror_core::Error| host(format!("host font: {err}"));
+        let px = library.line_height_for_em(alias, em).map_err(failed)?;
+        let advance = library.metrics(alias, px, ch).map_err(failed)?.advance;
+        let cell = (!ch.is_whitespace()).then(|| library.glyph_cell(alias, px, gid)).transpose().map_err(failed)?;
+        (advance, cell)
+    } else {
         return Ok(None);
     };
-    let em = f32::from(size.max(1));
-    let px = fonts.system.line_height_for_em(&alias, em).map_err(anyhow_err)?;
-    let metrics = fonts.system.glyph_metrics(&alias, gid, px).map_err(anyhow_err)?;
     let bold = style & 1 != 0;
-    let mut advance = metrics.advance.round();
-    let (mut cell_w, cell_h, mut coverage, origin) = if ch.is_whitespace() {
-        (0, 0, Vec::new(), [0, 0])
-    } else {
-        let cell = fonts.system.rasterize_glyph_cell(&alias, GlyphRaster { glyph_id: gid, size: px, baseline: [0.0, 0.0] }).map_err(anyhow_err)?;
-        let cov: Vec<u8> = cell.coverage.iter().map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8).collect();
-        (cell.width, cell.height, cov, cell.origin)
+    let mut advance = exact_advance.round();
+    let (mut cell_w, cell_h, mut coverage, origin) = match cell {
+        None => (0, 0, Vec::new(), [0, 0]),
+        Some(cell) => {
+            let cov: Vec<u8> = cell.coverage.iter().map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8).collect();
+            (cell.width, cell.height, cov, cell.origin)
+        }
     };
     if bold && cell_w > 0 {
         // Synthetic emboldening: one extra pixel of horizontal coverage.
@@ -767,12 +797,26 @@ pub(crate) fn make_struct(e: &Engine, vm: &mut Runtime, name: &str, values: &[(&
 fn vertex_values(e: &Engine, vm: &mut Runtime, g: &Generated) -> R<Vec<Value>> {
     let normal = e.layouts.new_vec3(vm, Vec3::new(0.0, 0.0, -1.0))?;
     let tangent = e.layouts.make(vm, "UnityEngine.Vector4", &[1.0, 0.0, 0.0, -1.0])?;
-    let zero = e.layouts.new_vec2(vm, Vec2::ZERO)?;
+    // Texture coordinates have four components since Unity 2020.2.
+    let layout = e.layouts.get(vm, "UnityEngine.UIVertex")?;
+    let mut wide = false;
+    for f in &layout.fields {
+        if vm.assembly(f.assembly)?.field(f.token)?.name == "uv0" {
+            let ty = vm.field_type(f)?;
+            wide = vm.type_name(&ty)? == "UnityEngine.Vector4";
+        }
+    }
+    let coordinates = |vm: &mut Runtime, uv: Vec2| if wide {
+        e.layouts.make(vm, "UnityEngine.Vector4", &[uv.x, uv.y, 0.0, 0.0])
+    } else {
+        e.layouts.new_vec2(vm, uv)
+    };
+    let zero = coordinates(vm, Vec2::ZERO)?;
     let mut out = Vec::with_capacity(g.verts.len());
     for (p, c, uv) in &g.verts {
         let pos = e.layouts.new_vec3(vm, *p)?;
         let col = e.layouts.make(vm, "UnityEngine.Color32", &c.map(f32::from))?;
-        let uv0 = e.layouts.new_vec2(vm, *uv)?;
+        let uv0 = coordinates(vm, *uv)?;
         out.push(make_struct(e, vm, "UnityEngine.UIVertex", &[
             ("position", pos),
             ("normal", normal.clone()),
@@ -1112,7 +1156,7 @@ pub(super) fn builtin_font(e: &Engine, vm: &mut Runtime) -> R<Value> {
         .filter(|obj| obj.class_id == CLASS_FONT).map(|obj| obj.path_id).collect();
     for path_id in ids {
         let fields = e.files()?.decode(crate::native::assets::Source { file, path_id }).map_err(anyhow_err)?;
-        if matches!(fields.string("m_Name"), Some("Arial" | "Arial.ttf")) {
+        if matches!(fields.string("m_Name"), Some("Arial" | "Arial.ttf" | "LegacyRuntime" | "LegacyRuntime.ttf")) {
             let value = loader::load_pptr(e, vm, file, crate::PPtr { file_id: 0, path_id })?;
             e.fonts()?.builtin_font = e.world()?.try_id(&value);
             return Ok(value);

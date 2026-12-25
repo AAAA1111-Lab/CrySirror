@@ -639,13 +639,13 @@ impl Files {
             )
         })?;
         let bytes = f.file.bytes(&info)?;
-        let mut result = tree.decode_with(&bytes, &f.file.ref_types);
+        let mut result = tree.decode_with(&bytes, self.registry.reference_types(&f.file));
         if result.is_err()
             && f.file.tree(&info).is_none()
             && let Some(script) = self.script_id(src)
         {
             for alt in self.registry.alternates(script) {
-                if let Ok(fields) = alt.decode_with(&bytes, &f.file.ref_types) {
+                if let Ok(fields) = alt.decode_with(&bytes, self.registry.reference_types(&f.file)) {
                     result = Ok(fields);
                     break;
                 }

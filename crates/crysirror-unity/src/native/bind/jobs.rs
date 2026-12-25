@@ -180,6 +180,15 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         })?;
         Ok(None)
     });
+    on(vm, e, TY, &["AddTransformHandle"], 2, true, |e, vm, a| {
+        let id = super::transform_handle::target(e, vm, &a[1])?;
+        access(e, &a[0], |array| {
+            array.ensure_capacity(array.ids.len() + 1)?;
+            array.ids.push(id);
+            Ok(())
+        })?;
+        Ok(None)
+    });
     on(vm, e, TY, &["AddInstanceId"], 2, true, |e, _, a| {
         let id = {
             let w = e.world()?;

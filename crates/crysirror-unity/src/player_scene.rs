@@ -93,7 +93,7 @@ impl StartupScene {
         mut open_external: impl FnMut(&str) -> Result<SerializedFile>,
     ) -> Result<Self> {
         ensure!(
-            matches!(level.format, 15 | 17 | 19..=22),
+            matches!(level.format, 15 | 17 | 19..=28),
             "unsupported player scene format {}",
             level.format
         );
@@ -170,7 +170,13 @@ impl StartupScene {
                     );
                 }
                 _ => {
-                    let game_object = local_id(r.pptr64()?)?;
+                    let game_object = r.pptr64()?;
+                    if game_object.is_null() {
+                        // A scriptable object stored in the scene file is an
+                        // asset, not a component.
+                        continue;
+                    }
+                    let game_object = local_id(game_object)?;
                     let enabled = r.bool()?;
                     r.align()?;
                     let script = r.pptr64()?;

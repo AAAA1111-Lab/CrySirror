@@ -265,7 +265,8 @@ pub(super) fn contains(e: &Engine, vm: &mut Runtime, rect: &Value, point: &Value
         let w = e.world()?;
         (w.world_matrix(tr)?, w.rect(tr))
     };
-    let local = if let Some(c) = e.world()?.try_id(cam) {
+    let camera = e.world()?.try_id(cam);
+    let local = if let Some(c) = camera {
         let v = super::camera::view(e, c)?;
         // Intersect the screen ray with the rect's plane.
         let near = v.screen_to_world(Vec3::new(p.x, p.y, 0.0));
@@ -471,6 +472,41 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         Ok(None)
     });
     on(vm, e, CR, &["SetAlphaTexture"], 1, false, |_, _, _| Ok(None));
+    on(vm, e, CR, &["SetSecondaryTextureCount"], 1, false, |e, _, a| {
+        let id = e.world()?.id(&a[0])?;
+        let n = a[1].as_i32()?.max(0) as usize;
+        update(e, id, |r| r.secondary.resize(n, Default::default()))?;
+        Ok(None)
+    });
+    on(vm, e, CR, &["GetSecondaryTextureCount"], 0, false, |e, _, a| {
+        let id = e.world()?.id(&a[0])?;
+        Ok(Some(Value::I32(renderer(e, id)?.secondary.len() as i32)))
+    });
+    on(vm, e, CR, &["SetSecondaryTexture"], 3, false, |e, vm, a| {
+        let id = e.world()?.id(&a[0])?;
+        let index = usize::try_from(a[1].as_i32()?).ok();
+        let name = if a[2].is_null() { String::new() } else { crate::native::text(vm, &a[2])? };
+        let texture = e.world()?.try_id(&a[3]);
+        update(e, id, |r| {
+            if let Some(slot) = index.and_then(|i| r.secondary.get_mut(i)) {
+                *slot = (name, texture);
+            }
+        })?;
+        Ok(None)
+    });
+    on(vm, e, CR, &["GetSecondaryTextureName"], 1, false, |e, vm, a| {
+        let id = e.world()?.id(&a[0])?;
+        let slot = usize::try_from(a[1].as_i32()?).ok().and_then(|i| renderer(e, id).ok()?.secondary.get(i).cloned());
+        e.string(vm, &slot.unwrap_or_default().0)
+    });
+    on(vm, e, CR, &["GetSecondaryTexture"], 1, false, |e, _, a| {
+        let id = e.world()?.id(&a[0])?;
+        let slot = usize::try_from(a[1].as_i32()?).ok().and_then(|i| renderer(e, id).ok()?.secondary.get(i).cloned());
+        Ok(Some(e.world()?.wrapper_opt(slot.and_then(|s| s.1))))
+    });
+    // Usage analytics of the UI package; never enabled in a player here.
+    on(vm, e, "UnityEngine.UI.Insights", &["Internal_Enabled"], 0, true, |_, _, _| Ok(Some(Value::I32(0))));
+    on(vm, e, "UnityEngine.UI.Insights", &["LogEventWithComponent"], 2, true, |_, _, _| Ok(None));
     let set_color = |e: &Engine, vm: &mut Runtime, this: &Value, c: &Value| -> R<Option<Value>> {
         let id = e.world()?.id(this)?;
         let c = e.layouts.color(vm, c)?;
@@ -581,68 +617,73 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         vm.list_assign(a[1].as_object()?, (0..count).map(Value::I32).collect())?;
         Ok(None)
     });
-    on(vm, e, CR, &["SplitUIVertexStreamsInternal"], 9, true, |e, vm, a| {
-        let verts = super::renamed6000::elements(vm, &a[0])?;
-        let mut lists: [Vec<Value>; 8] = Default::default();
-        for v in &verts {
-            for (name, val) in uivertex(e, vm, v)? {
-                let slot = match name.as_str() {
-                    "position" => 0,
-                    "color" => 1,
-                    "uv0" => 2,
-                    "uv1" => 3,
-                    "uv2" => 4,
-                    "uv3" => 5,
-                    "normal" => 6,
-                    "tangent" => 7,
-                    _ => continue,
-                };
-                lists[slot].push(val);
-            }
-        }
-        for (i, values) in lists.into_iter().enumerate() {
-            if let Value::Object(l) = &a[i + 1] {
-                vm.list_assign(*l, values)?;
-            }
-        }
-        Ok(None)
-    });
-    on(vm, e, CR, &["CreateUIVertexStreamInternal"], 10, true, |e, vm, a| {
-        let mut lists: [Vec<Value>; 8] = Default::default();
-        for (i, list) in lists.iter_mut().enumerate() {
-            *list = super::renamed6000::elements(vm, &a[i + 1])?;
-        }
-        let indices: Vec<usize> = super::renamed6000::elements(vm, &a[9])?.iter().map(|v| v.as_i32().unwrap_or(0).max(0) as usize).collect();
-        let layout = e.layouts.get(vm, "UnityEngine.UIVertex")?;
-        let template = vm.default_value(&layout.ty)?;
-        let names: Vec<String> = layout.fields.iter().map(|f| vm.assembly(f.assembly).and_then(|a| a.field(f.token)).map(|d| d.name.clone()).unwrap_or_default()).collect();
-        let mut out = Vec::with_capacity(indices.len());
-        for i in indices {
-            let mut s = match &template {
-                Value::Struct(s) => s.clone(),
-                _ => Box::new(StructValue::new(layout.ty.clone())),
-            };
-            for (f, name) in layout.fields.iter().zip(&names) {
-                let slot = match name.as_str() {
-                    "position" => 0,
-                    "color" => 1,
-                    "uv0" => 2,
-                    "uv1" => 3,
-                    "uv2" => 4,
-                    "uv3" => 5,
-                    "normal" => 6,
-                    "tangent" => 7,
-                    _ => continue,
-                };
-                if let Some(v) = lists[slot].get(i) {
-                    s.fields.insert(f.clone(), v.clone());
+    // Unity 6000.6 adds the previous positions of motion vectors.
+    for motion in [0, 1] {
+        on(vm, e, CR, &["SplitUIVertexStreamsInternal"], 9 + motion, true, move |e, vm, a| {
+            let verts = super::renamed6000::elements(vm, &a[0])?;
+            let mut lists: [Vec<Value>; 9] = Default::default();
+            for v in &verts {
+                for (name, val) in uivertex(e, vm, v)? {
+                    let slot = match name.as_str() {
+                        "position" => 0,
+                        "color" => 1,
+                        "uv0" => 2,
+                        "uv1" => 3,
+                        "uv2" => 4,
+                        "uv3" => 5,
+                        "normal" => 6,
+                        "tangent" => 7,
+                        "prevPosition" => 8,
+                        _ => continue,
+                    };
+                    lists[slot].push(val);
                 }
             }
-            out.push(Value::Struct(s));
-        }
-        vm.list_assign(a[0].as_object()?, out)?;
-        Ok(None)
-    });
+            for (i, values) in lists.into_iter().take(8 + motion).enumerate() {
+                if let Value::Object(l) = &a[i + 1] {
+                    vm.list_assign(*l, values)?;
+                }
+            }
+            Ok(None)
+        });
+        on(vm, e, CR, &["CreateUIVertexStreamInternal"], 10 + motion, true, move |e, vm, a| {
+            let mut lists: [Vec<Value>; 9] = Default::default();
+            for (i, list) in lists.iter_mut().take(8 + motion).enumerate() {
+                *list = super::renamed6000::elements(vm, &a[i + 1])?;
+            }
+            let indices: Vec<usize> = super::renamed6000::elements(vm, &a[9 + motion])?.iter().map(|v| v.as_i32().unwrap_or(0).max(0) as usize).collect();
+            let layout = e.layouts.get(vm, "UnityEngine.UIVertex")?;
+            let template = vm.default_value(&layout.ty)?;
+            let names: Vec<String> = layout.fields.iter().map(|f| vm.assembly(f.assembly).and_then(|a| a.field(f.token)).map(|d| d.name.clone()).unwrap_or_default()).collect();
+            let mut out = Vec::with_capacity(indices.len());
+            for i in indices {
+                let mut s = match &template {
+                    Value::Struct(s) => s.clone(),
+                    _ => Box::new(StructValue::new(layout.ty.clone())),
+                };
+                for (f, name) in layout.fields.iter().zip(&names) {
+                    let slot = match name.as_str() {
+                        "position" => 0,
+                        "color" => 1,
+                        "uv0" => 2,
+                        "uv1" => 3,
+                        "uv2" => 4,
+                        "uv3" => 5,
+                        "normal" => 6,
+                        "tangent" => 7,
+                        "prevPosition" => 8,
+                        _ => continue,
+                    };
+                    if let Some(v) = lists[slot].get(i) {
+                        s.fields.insert(f.clone(), v.clone());
+                    }
+                }
+                out.push(Value::Struct(s));
+            }
+            vm.list_assign(a[0].as_object()?, out)?;
+            Ok(None)
+        });
+    }
 
     const CG: &str = "UnityEngine.CanvasGroup";
     table(vm, e, CG, &[

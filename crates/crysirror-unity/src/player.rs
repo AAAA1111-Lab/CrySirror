@@ -209,6 +209,12 @@ fn prepare(config: Config, storage: Arc<dyn ClientStorage>, cancel: Cancellation
     if shipped.contains(UI_MODULE) {
         roots.insert(UI_MODULE.to_owned());
     }
+    // Projects whose scripts all sit in assembly definitions ship no
+    // Assembly-CSharp; any script assembly can start the domain.
+    let script = ["Assembly-CSharp.dll", "UnityEngine.CoreModule.dll"]
+        .into_iter()
+        .find(|name| shipped.contains(*name))
+        .unwrap_or("UnityEngine.dll");
     let mut limits = ResourceLimits::default();
     limits.max_loaded_assemblies = Some(1024);
     limits.max_metadata_bytes = Some(512 << 20);
@@ -226,7 +232,7 @@ fn prepare(config: Config, storage: Arc<dyn ClientStorage>, cancel: Cancellation
     limits.heap.max_array_elements = Some(16 << 20);
     let (mut vm, _) = load_player_domain(
         &data_path("Managed")?,
-        "Assembly-CSharp.dll",
+        script,
         &roots.into_iter().collect::<Vec<_>>(),
         RuntimeConfig {
             // Cumulative over the session: finite (guest threads require it), not a frame budget.
@@ -254,6 +260,7 @@ fn prepare(config: Config, storage: Arc<dyn ClientStorage>, cancel: Cancellation
     drop(resources);
     let application = crate::player_settings::ApplicationInfo::read(&managers, &registry, &identity.product_name, &identity.company_name);
     let native = crate::native::session::Setup {
+        host_font: None,
         script_aliases: Default::default(),
         catalog,
         storage,
@@ -287,7 +294,7 @@ fn full_type(c: &Callback) -> String {
 
 fn initialize(vm: &mut Runtime, c: &Callback) -> Result<()> {
     let name = c.assembly.strip_suffix(".dll").unwrap_or(&c.assembly);
-    let ty_name = full_type(c);
+    let ty_name = full_type(c).replace('/', "+");
     let id = vm
         .assemblies()
         .find(|(_, a)| a.name == name)
@@ -556,10 +563,15 @@ impl Player {
             State::Prepared(_) | State::Live(_) => {
                 let now = host.now_ms();
                 if matches!(self.state, State::Prepared(_)) {
-                    let State::Prepared(p) = std::mem::replace(&mut self.state, State::Failed)
+                    let State::Prepared(mut p) = std::mem::replace(&mut self.state, State::Failed)
                     else {
                         unreachable!()
                     };
+                    if let Boot::Mono(prepared) = &mut p
+                        && let Some(setup) = &mut prepared.native
+                    {
+                        setup.host_font = crate::native::bind::text::host_font(host, self.client);
+                    }
                     self.state = State::Live(Live::start_with_services(p, now, self.services.clone())?);
                 }
                 if let State::Live(live) = &mut self.state {

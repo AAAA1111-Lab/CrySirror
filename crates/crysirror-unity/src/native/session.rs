@@ -28,6 +28,7 @@ pub(crate) struct Setup {
     pub identity: crate::player_settings::ApplicationInfo,
     pub canvas: [u32; 2],
     pub log: Vec<String>,
+    pub host_font: Option<bind::text::HostFont>,
 }
 
 /// `TagManager` (class 78): the custom tag names, the layer names and the
@@ -95,7 +96,9 @@ pub(crate) struct Session {
 
 fn initialize(vm: &mut Runtime, c: &Callback) -> Result<()> {
     let name = c.assembly.strip_suffix(".dll").unwrap_or(&c.assembly);
-    let ty_name = if c.namespace.is_empty() { c.class.clone() } else { format!("{}.{}", c.namespace, c.class) };
+    // The manifest separates nested classes with a slash.
+    let class = c.class.replace('/', "+");
+    let ty_name = if c.namespace.is_empty() { class } else { format!("{}.{class}", c.namespace) };
     let id = vm
         .assemblies()
         .find(|(_, a)| a.name == name)
@@ -239,6 +242,7 @@ pub(crate) fn empty_engine_for_target(version: &str, canvas: [u32; 2], build_tar
         }
     }
     let setup = Setup {
+        host_font: None,
         script_aliases: Default::default(),
         catalog: Default::default(),
         storage: Arc::new(Empty), data_dir: String::new(), registry: TreeRegistry::default(),
@@ -320,10 +324,13 @@ impl Session {
         } else {
             managers.platform
         };
+        let host_font = setup.host_font.take();
         let engine = Managers {
             tags, layers, sorting_layers, rendering_layers, resources, resource_file: Some(managers_index),
             build_target: Some(target), clock, quality, nav_settings, input, vfx,
         }.into_engine(setup, files);
+        // Texts are laid out once while the first scene starts.
+        engine.fonts()?.set_host(host_font);
         if matches!(engine.unity_version.split('.').next(), Some("1" | "2" | "3" | "4" | "5")) {
             engine.settings()?.publisher = services;
         }

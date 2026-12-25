@@ -36,7 +36,7 @@ pub(super) fn encode(vm: &mut Runtime, ty: &TypeHandle, id: i32) -> R<Value> {
 }
 
 /// `value` as the declared type of a field: an id becomes its id struct.
-pub(super) fn typed(vm: &mut Runtime, assembly: usize, sig: &TypeSig, value: Value) -> R<Value> {
+pub(crate) fn typed(vm: &mut Runtime, assembly: usize, sig: &TypeSig, value: Value) -> R<Value> {
     if let (TypeSig::ValueType(_), Value::I32(id)) = (sig, &value) {
         let ty = vm.signature_type(assembly, sig, &[], &[])?;
         if is_id_type(&vm.type_name(&ty)?) {

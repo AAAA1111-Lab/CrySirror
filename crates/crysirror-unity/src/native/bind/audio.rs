@@ -545,6 +545,10 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     };
     on(vm, e, AS, &["PlayOneShotHelper"], 3, true, shot);
     on(vm, e, AS, &["PlayOneShotHelper"], 2, false, shot);
+    on(vm, e, AS, &["HasOneShots"], 1, true, |e, _, a| {
+        let id = e.world()?.id(&a[0])?;
+        Ok(Some(Value::I32(i32::from(e.audio()?.voices.get(&id).is_some_and(|v| v.outstanding_shots > 0)))))
+    });
     if legacy3::source_icall(vm, e, "PlayOneShot", false, |assembly| {
         use crysirror_dotnet::clr::metadata::TypeSig;
         Some(vec![TypeSig::Class(assembly.type_def_by_name("UnityEngine.AudioClip")?), TypeSig::R4])

@@ -69,7 +69,12 @@ pub(super) fn detect(
                 .is_file()
         {
             "il2cpp"
-        } else if root.join("Managed/Assembly-CSharp.dll").is_file() {
+        } else if ["Assembly-CSharp.dll", "UnityEngine.CoreModule.dll", "UnityEngine.dll"]
+            .iter()
+            .any(|name| root.join(&format!("Managed/{name}")).is_file())
+        {
+            // Projects whose scripts all sit in assembly definitions ship no
+            // Assembly-CSharp.
             "mono"
         } else {
             continue;

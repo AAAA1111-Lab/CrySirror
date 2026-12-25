@@ -61,9 +61,22 @@ fn transforms(vm: &mut Runtime, e: &Shared) {
     if let Some(find) = super::generated_wrappers::shared(vm, e, T, "FindRelativeTransformWithPath", 3, STATIC) {
         on(vm, e, T, &["FindRelativeTransformWithPath"], 2, INSTANCE, move |_, vm, a| find(vm, a));
     }
-    table(vm, e, "UnityEngine.RectTransform", &[
-        ("sendChildDimensionsChange", "m_SendChildDimensionsChange", P::Bool(true)),
-    ]);
+    // The 2D renderer announces that it can draw `RenderAs2D` components.
+    on(vm, e, "UnityEngine.RenderAs2DUtil", &["InitializeCanRenderAs2D", "DisposeCanRenderAs2D"], 0, STATIC, |_, _, _| Ok(None));
+    // Transforms keep no serialized fields; only the switched-off ones are listed.
+    const RT: &str = "UnityEngine.RectTransform";
+    let silent = std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashSet::<i32>::new()));
+    let set = silent.clone();
+    on(vm, e, RT, &["set_sendChildDimensionsChange"], 1, INSTANCE, move |e, _, a| {
+        let id = e.world()?.id(&a[0])?;
+        let mut silent = crate::native::lock(&set, "silent rect transforms")?;
+        if bool_arg(&a[1])? { silent.remove(&id) } else { silent.insert(id) };
+        Ok(None)
+    });
+    on(vm, e, RT, &["get_sendChildDimensionsChange"], 0, INSTANCE, move |e, _, a| {
+        let id = e.world()?.id(&a[0])?;
+        Ok(boolean(!crate::native::lock(&silent, "silent rect transforms")?.contains(&id)))
+    });
 }
 
 /// `CopyPixels`: (source[, element, mip[, x, y, width, height]][, element],
@@ -248,11 +261,14 @@ fn objects(vm: &mut Runtime, e: &Shared) {
     const AS: &str = "UnityEngine.AudioSource";
     // The clip property is the resource property restricted to clips.
     if let (Some(get), Some(set)) = (super::generated_wrappers::shared(vm, e, AS, "get_clip", 0, INSTANCE), super::generated_wrappers::shared(vm, e, AS, "set_clip", 1, INSTANCE)) {
-        on(vm, e, AS, &["get_resource"], 0, INSTANCE, move |_, vm, a| get(vm, a));
-        on(vm, e, AS, &["set_resource"], 1, INSTANCE, move |e, vm, a| {
-            if let Some(id) = e.world()?.try_id(&a[1])
-                && e.world()?.obj(id)?.class != 83
-            {
+        // From 6000.3 both properties go through the generator object.
+        on(vm, e, AS, &["get_resource", "get_generatorObject"], 0, INSTANCE, move |_, vm, a| get(vm, a));
+        on(vm, e, AS, &["set_resource", "set_generatorObject"], 1, INSTANCE, move |e, vm, a| {
+            let playable = {
+                let w = e.world()?;
+                w.try_id(&a[1]).map(|id| w.obj(id).map(|o| o.class == 83)).transpose()?
+            };
+            if playable == Some(false) {
                 return Err(crate::native::host("AudioSource.resource: only clips can be played"));
             }
             set(vm, a)
@@ -392,8 +408,37 @@ fn system(vm: &mut Runtime, e: &Shared) {
         let [x, y] = e.input()?.mouse_motion();
         e.layouts.new_vec3(vm, Vec3::new(x, y, 0.)).map(Some)
     });
-    on(vm, e, "UnityEngine.Physics", &["GetCurrentIntegrationInfo"], 1, STATIC, |_, vm, a| {
-        put(vm, &a[0], Value::NativeInt(0))?;
+    // The single integration, kept for the life of the domain. It is neither
+    // the invalid id 0 nor Unity's fallback without dynamics.
+    let current = std::sync::Mutex::new(None::<usize>);
+    let integration = std::sync::Arc::new(move |e: &Engine, vm: &mut Runtime| -> R<isize> {
+        let mut current = crate::native::lock(&current, "physics integration")?;
+        if let Some(address) = *current {
+            return Ok(address as isize);
+        }
+        let ty = e.managed_type(vm, "UnityEngine.IntegrationInfo")?;
+        let size = vm.unmanaged_size(&ty)?.filter(|n| *n >= 256).ok_or_else(|| crate::native::host("IntegrationInfo layout"))?;
+        let mut image = vec![0; size];
+        image[..4].copy_from_slice(&1u32.to_le_bytes());
+        image[4..6].copy_from_slice(&1u16.to_le_bytes());
+        // Dynamics and character controllers.
+        image[16..20].copy_from_slice(&0x42u32.to_le_bytes());
+        image[20..29].copy_from_slice(b"CrySirror");
+        let address = vm.allocate_domain_storage(size, 16)?;
+        vm.write_native(address, &image)?;
+        *current = Some(address);
+        Ok(address as isize)
+    });
+    let all = integration.clone();
+    on(vm, e, "UnityEngine.Physics", &["GetCurrentIntegrationInfo"], 1, STATIC, move |e, vm, a| {
+        let address = integration(e, vm)?;
+        put(vm, &a[0], Value::NativeInt(address as _))?;
+        Ok(None)
+    });
+    on(vm, e, "UnityEngine.Physics", &["GetIntegrationInfos"], 2, STATIC, move |e, vm, a| {
+        let address = all(e, vm)?;
+        put(vm, &a[0], Value::NativeInt(address as _))?;
+        put(vm, &a[1], Value::I64(1))?;
         Ok(None)
     });
     on(vm, e, "UnityEngine.Physics", &["ConnectPhysicsSDKVisualDebugger"], 0, STATIC, |_, _, _| Ok(boolean(false)));

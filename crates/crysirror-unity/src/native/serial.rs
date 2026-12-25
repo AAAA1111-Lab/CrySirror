@@ -54,6 +54,54 @@ pub(super) fn owned_inline(
     Ok(Some(*child))
 }
 
+thread_local! {
+    /// The `[SerializeReference]` instances of the objects being restored,
+    /// innermost last.
+    static REFERENCES: std::cell::RefCell<Vec<HashMap<i64, ObjectRef>>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Keeps one object's reference table current until it is restored.
+struct References;
+
+impl Drop for References {
+    fn drop(&mut self) {
+        REFERENCES.with_borrow_mut(|stack| stack.pop());
+    }
+}
+
+impl References {
+    /// Create every instance of the object's `references` registry, then
+    /// fill them: references may be shared and form cycles.
+    fn restore(engine: &Engine, vm: &mut Runtime, fields: &managed::Fields, cx: Context, depth: usize) -> R<Option<Self>> {
+        let Some(entries) = fields.fields("references").and_then(|r| r.array("RefIds")) else { return Ok(None) };
+        let mut table = HashMap::new();
+        let mut filled = Vec::new();
+        for entry in entries {
+            let managed::Value::Struct(entry) = entry else { continue };
+            let (Some(rid), Some(class), Some(assembly)) = (entry.int("rid"), entry.string("class"), entry.string("assembly")) else { continue };
+            if class.is_empty() {
+                continue; // the null reference
+            }
+            let class = class.replace('/', "+");
+            let module = vm.assemblies().find(|(_, a)| a.name == assembly).map(|(id, _)| id)
+                .ok_or_else(|| host(format!("SerializeReference assembly {assembly}")))?;
+            let ty = vm.find_type(module, &class)?;
+            let object = construct(engine, vm, &ty)?;
+            table.insert(rid, object);
+            if let Some(data) = entry.fields("data") {
+                filled.push((object, ty, data));
+            }
+        }
+        REFERENCES.with_borrow_mut(|stack| stack.push(table));
+        let guard = Self;
+        for (object, ty, data) in filled {
+            restore(engine, vm, object, &ty, data, cx, depth + 1)?;
+            after_deserialize(engine, vm, object, &ty)?;
+        }
+        Ok(Some(guard))
+    }
+}
+
 /// Restore `fields` onto instance `obj` of `ty`. Names with no managed
 /// field (engine header fields, removed members) are ignored, as Unity does.
 pub(crate) fn restore(
@@ -68,6 +116,7 @@ pub(crate) fn restore(
     if depth > MAX_DEPTH {
         return Ok(());
     }
+    let _references = References::restore(engine, vm, fields, cx, depth)?;
     let map = field_map(vm, ty)?;
     for (name, value) in &fields.0 {
         let Some(field) = map.get(name) else { continue };
@@ -210,6 +259,16 @@ fn convert_inner(
     cx: Context,
     depth: usize,
 ) -> R<Option<Value>> {
+    if let managed::Value::Struct(s) = v
+        && let [(marker, managed::Value::Int(rid))] = &s.0[..]
+        && marker == crate::typetree::MANAGED_REFERENCE
+    {
+        let object = REFERENCES.with_borrow(|stack| stack.last().and_then(|t| t.get(rid).copied()));
+        let object = object.map_or(Value::Null, Value::Object);
+        // A field whose declared type changed no longer accepts the data.
+        let fits = object.is_null() || vm.is_assignable(&object, ty)?;
+        return Ok(Some(if fits { object } else { Value::Null }));
+    }
     let name = vm.type_name(ty)?;
     if ty.is_builtin() {
         let base = name.split('`').next().unwrap_or(&name).to_owned();
@@ -289,6 +348,29 @@ fn convert_inner(
                     other => int(other)?,
                 };
                 engine.layouts.make(vm, &name, &[bits as f32])?
+            }
+            // The serialized names (`x`, `bytes[0]`) are not the private
+            // managed ones; components map by position.
+            "UnityEngine.Vector2Int" | "UnityEngine.Vector3Int" | "UnityEngine.Hash128" => {
+                let managed::Value::Struct(s) = v else { return Err(host(name)) };
+                let mut parts = s.0.iter().map(|(_, v)| int(v)).collect::<R<Vec<_>>>()?;
+                let layout = engine.layouts.get(vm, &name)?;
+                if name == "UnityEngine.Hash128" {
+                    let width = 16 / layout.fields.len().max(1);
+                    parts = parts
+                        .chunks(width)
+                        .map(|c| c.iter().rev().fold(0i64, |n, b| n << 8 | (b & 0xff)))
+                        .collect();
+                }
+                if parts.len() != layout.fields.len() {
+                    return Err(host(format!("{name} components")));
+                }
+                let long = name == "UnityEngine.Hash128" && parts.len() == 2;
+                let mut out = StructValue::new(layout.ty.clone());
+                for (f, part) in layout.fields.iter().zip(parts) {
+                    out.fields.insert(f.clone(), if long { Value::I64(part) } else { Value::I32(part as i32) });
+                }
+                Value::Struct(Box::new(out))
             }
             "UnityEngine.Bounds" => {
                 let managed::Value::Struct(s) = v else { return Err(host("Bounds")) };

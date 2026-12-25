@@ -287,10 +287,15 @@ fn pipelines(vm: &mut Runtime, e: &Shared) {
     });
 }
 
-/// `m_SRPDefaultSettings` of the project's GraphicsSettings.
+/// The pipeline's global settings in the project's GraphicsSettings.
 pub(super) fn serialized_pipeline_settings(e: &Engine, vm: &mut Runtime, name: &str) -> R<Option<i32>> {
     let (fields, file) = super::auto::static_fields(e, "UnityEngine.Rendering.GraphicsSettings")?;
-    let Some(Field::Array(rows)) = props::field(&fields, "m_SRPDefaultSettings") else { return Ok(None) };
+    let Some(Field::Array(rows)) = props::field(&fields, "m_SRPDefaultSettings") else {
+        // Unity 6 players keep only the settings of the active pipeline.
+        let Some(Field::PPtr(pointer)) = props::field(&fields, "m_CurrentRenderPipelineGlobalSettings") else { return Ok(None) };
+        let settings = props::resolve_pointer(e, vm, file, Some(*pointer))?;
+        return Ok(e.world()?.try_id(&settings));
+    };
     for row in rows {
         let Field::Struct(row) = row else { continue };
         if row.string("first") == Some(name)

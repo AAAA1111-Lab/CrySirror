@@ -23,7 +23,7 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
 }
 
 /// The Transform behind a handle, `None` once destroyed.
-fn target(e: &Engine, vm: &mut Runtime, handle: &Value) -> R<Option<i32>> {
+pub(super) fn target(e: &Engine, vm: &mut Runtime, handle: &Value) -> R<Option<i32>> {
     let handle = deref(vm, handle)?;
     let id = member(vm, &handle, "id")?;
     let id = entity_ids::decode(vm, &id)?;

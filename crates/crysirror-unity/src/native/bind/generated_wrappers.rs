@@ -273,7 +273,13 @@ pub(super) fn plan(
     };
     let mut plans = super::super::lock(&e.wrappers, "generated wrappers")?;
     if let Some(plans) = &mut plans.0 {
-        plans.insert((owner.into(), name.into(), arity, is_static), pending);
+        let key = (owner.into(), name.into(), arity, is_static);
+        // Older by-ref forms can have as many operands as this wrapper has
+        // without its result; the form that returns the result wins.
+        let returns = |p: &Pending| p.out.is_some();
+        if !(byref_form && !returns(&pending) && plans.get(&key).is_some_and(returns)) {
+            plans.insert(key, pending);
+        }
         return Ok(true);
     }
     drop(plans);

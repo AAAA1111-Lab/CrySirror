@@ -194,7 +194,11 @@ fn pass(e: &Engine, vm: &mut Runtime, scripts: &[i32], m: &Bracket, d: event::De
             };
             event::prime(e, d, mouse)?;
             let (begin, end) = (m[0].clone(), m[1].clone());
-            crate::native::lifecycle::guarded(e, vm, "GUIUtility.BeginGUI", |vm| vm.invoke(begin, &[Value::I32(0), Value::I32(id), Value::I32(1)]))?;
+            let owner = {
+                let sig = vm.assembly(begin.assembly)?.method(begin.token)?.signature.params[1].clone();
+                crate::native::bind::entity_ids::typed(vm, begin.assembly, &sig, Value::I32(id))?
+            };
+            crate::native::lifecycle::guarded(e, vm, "GUIUtility.BeginGUI", |vm| vm.invoke(begin, &[Value::I32(0), owner, Value::I32(1)]))?;
             run(e, vm, id)?;
             crate::native::lifecycle::guarded(e, vm, "GUIUtility.EndGUI", |vm| vm.invoke(end, &[Value::I32(1)]))?;
             {

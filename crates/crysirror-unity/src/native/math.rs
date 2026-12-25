@@ -41,7 +41,8 @@ pub(crate) fn host(message: impl Into<String>) -> Error {
 }
 
 /// Structs of plain numbers that other Unity structs embed.
-const NUMERIC_STRUCTS: [&str; 7] = [
+const NUMERIC_STRUCTS: [&str; 8] = [
+    "UnityEngine.RefreshRate",
     "UnityEngine.Vector2",
     "UnityEngine.Vector3",
     "UnityEngine.Vector4",

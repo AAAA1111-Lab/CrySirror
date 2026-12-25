@@ -160,6 +160,9 @@ pub(crate) struct CanvasRendererState {
     pub materials: Vec<Option<i32>>,
     pub pop_materials: Vec<Option<i32>>,
     pub texture: Option<i32>,
+    /// Shader properties of a sprite's secondary textures, for custom
+    /// materials; the built-in UI shaders sample none.
+    pub secondary: Vec<(String, Option<i32>)>,
     pub color: [f32; 4],
     pub alpha: f32,
     pub clip: Option<[f32; 4]>,
@@ -178,6 +181,7 @@ impl Default for CanvasRendererState {
             materials: Vec::new(),
             pop_materials: Vec::new(),
             texture: None,
+            secondary: Vec::new(),
             color: [1.0; 4],
             alpha: 1.0,
             clip: None,

@@ -228,6 +228,19 @@ fn array_len(vm: &Runtime, a: &Value) -> R<usize> {
 }
 
 fn write_elements(vm: &mut Runtime, array: &Value, values: &[Value]) -> R<()> {
+    // Unity 6000.3 passes spans over the marshalling arrays.
+    if let Value::Struct(span) = array {
+        let ty = span.ty.generic_args.first().cloned().ok_or_else(|| host("span element type"))?;
+        let mut image = vm.span_image(array)?;
+        let mut at = 0;
+        for v in values {
+            let row = vm.native_value_image(&ty, v)?;
+            let Some(slot) = image.get_mut(at..at + row.len()) else { break };
+            slot.copy_from_slice(&row);
+            at += row.len();
+        }
+        return vm.span_assign_image(array, &image);
+    }
     let ObjectData::Array { elements, .. } = vm.heap.get_mut(array.as_object()?)? else { return Err(host("expected an array")) };
     let n = values.len().min(elements.len());
     elements.write_range(0, &values[..n])?;

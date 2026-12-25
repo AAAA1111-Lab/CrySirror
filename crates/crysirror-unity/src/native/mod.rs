@@ -31,6 +31,7 @@ pub(crate) type R<T> = Result<T, Error>;
 /// mscorlib types executed from the player's IL to retain its BCL profile.
 pub(crate) const CORLIB_IL_TYPES: &[&str] = &[
     "System.Collections.ObjectModel.ReadOnlyDictionary`2",
+    "System.Collections.ObjectModel.KeyedCollection`2",
     "System.Buffer",
     "System.ThrowHelper",
     "System.ExceptionArgument",

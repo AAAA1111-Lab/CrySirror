@@ -174,7 +174,7 @@ fn split(vm: &mut Runtime, e: &Shared) {
     });
     on(vm, e, SHADER, &["GetAllGlobalKeywords"], 0, true, |e, vm, _| globals(e, vm, false));
     on(vm, e, SHADER, &["GetEnabledGlobalKeywords"], 0, true, |e, vm, _| globals(e, vm, true));
-    for ty in [SHADER, COMPUTE] {
+    for ty in [SHADER, COMPUTE, "UnityEngine.Rendering.RayTracingShader"] {
         on(vm, e, ty, &["get_keywordSpace_Injected"], 1, false, |e, vm, a| {
             let id = e.world()?.id(&a[0])?;
             let v = space_value(e, vm, id)?;
@@ -185,6 +185,7 @@ fn split(vm: &mut Runtime, e: &Shared) {
     for (ty, count, index) in [
         (LOCAL, "GetShaderKeywordCount", "GetShaderKeywordIndex"),
         (LOCAL, "GetComputeShaderKeywordCount", "GetComputeShaderKeywordIndex"),
+        (LOCAL, "GetRayTracingShaderKeywordCount", "GetRayTracingShaderKeywordIndex"),
         (EITHER, "GetKeywordCount", "GetKeywordIndex"),
         (EITHER, "GetComputeShaderKeywordCount", "GetComputeShaderKeywordIndex"),
     ] {

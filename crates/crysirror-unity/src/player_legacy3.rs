@@ -471,6 +471,7 @@ fn finish(config: &Config, storage: Arc<dyn ClientStorage>, cancel: &Cancellatio
     )?;
     let catalog = crate::player_paths::install(&mut vm, &config.data_dir, storage.clone());
     let setup = crate::native::session::Setup {
+        host_font: None,
         script_aliases,
         catalog,
         storage,

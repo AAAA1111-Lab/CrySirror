@@ -119,14 +119,14 @@ pub(super) fn allocate_index_buffer(
     id: i32,
     count: usize,
     format: i32,
-    explicit_index: bool,
+    checked: bool,
 ) -> R<()> {
     if !matches!(format, 0 | 1)
         || vm.resource_limits().max_native_allocation_bytes.is_some_and(|limit| count > limit / 4)
     {
         return Err(host("mesh index buffer format or size out of range"));
     }
-    if explicit_index {
+    if checked {
         let data = mesh(e, id)?;
         if data.script_access_disabled || count > crate::MAX_OBJECTS {
             return Err(host("inaccessible Mesh or excessive index buffer count"));
@@ -149,7 +149,7 @@ pub(super) fn allocate_index_buffer(
     let mut gfx = e.gfx()?;
     let b = gfx.mesh_buffers.entry(id).or_default();
     b.indices = indices;
-    b.explicit_index = explicit_index;
+    b.explicit_index = true;
     b.descriptors.clear();
     Ok(())
 }

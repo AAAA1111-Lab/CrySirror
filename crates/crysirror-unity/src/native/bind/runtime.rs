@@ -361,13 +361,13 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     }
     on(vm, e, S, &["get_currentResolution_Injected", "INTERNAL_get_currentResolution"], 1, true, |e, vm, a| {
         let s = *e.screen.lock().map_err(|_| crate::native::host("screen"))?;
-        let v = e.layouts.make(vm, "UnityEngine.Resolution", &[s[0] as f32, s[1] as f32, 60.0])?;
+        let v = e.layouts.make(vm, "UnityEngine.Resolution", &[s[0] as f32, s[1] as f32, 60.0, 1.0])?;
         put(vm, &a[0], v)?;
         Ok(None)
     });
     on(vm, e, S, &["get_resolutions"], 0, true, |e, vm, _| {
         let s = *e.screen.lock().map_err(|_| crate::native::host("screen"))?;
-        let v = e.layouts.make(vm, "UnityEngine.Resolution", &[s[0] as f32, s[1] as f32, 60.0])?;
+        let v = e.layouts.make(vm, "UnityEngine.Resolution", &[s[0] as f32, s[1] as f32, 60.0, 1.0])?;
         let ty = e.layouts.get(vm, "UnityEngine.Resolution")?.ty;
         Ok(Some(Value::Object(vm.new_array(ty, vec![v])?)))
     });

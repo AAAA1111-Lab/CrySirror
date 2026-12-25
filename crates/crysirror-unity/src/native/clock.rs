@@ -36,7 +36,16 @@ impl Clock {
                 .map(|v| v as f32)
                 .with_context(|| format!("TimeManager {key}"))
         };
-        clock.fixed_delta = read("Fixed Timestep")?;
+        clock.fixed_delta = match data.fields("Fixed Timestep") {
+            // From Unity 6 the step is a count of ticks at a rational rate.
+            Some(ticks) => (|| {
+                let rate = ticks.fields("m_Rate")?;
+                let seconds = ticks.int("m_Count")? as f64 * rate.int("m_Denominator")? as f64 / rate.int("m_Numerator")? as f64;
+                seconds.is_finite().then_some(seconds as f32)
+            })()
+            .context("TimeManager Fixed Timestep")?,
+            None => read("Fixed Timestep")?,
+        };
         // The original format-5 TimeManager stores only fixed step and scale.
         if files.files[index].file.format > 6 || data.get("Maximum Allowed Timestep").is_some() {
             clock.maximum_delta = read("Maximum Allowed Timestep")?;
