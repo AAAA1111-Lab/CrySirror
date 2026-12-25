@@ -6,7 +6,9 @@ use super::*;
 const LIMIT: usize = 16 * 1024 * 1024;
 
 pub(super) fn is_dvd_media_check_list(logical: &str) -> bool {
-    logical == "dvdmediacheck/list.txt" || logical.ends_with("/dvdmediacheck/list.txt")
+    matches!(logical, "dvdmediacheck/list.txt" | "mediacheck/list.txt")
+        || logical.ends_with("/dvdmediacheck/list.txt")
+        || logical.ends_with("/mediacheck/list.txt")
 }
 
 // Delphi StrToIntDef ->405044: leading U+0020 only, no trailing whitespace,
@@ -486,9 +488,15 @@ mod tests {
     fn dvd_media_check_list_matches_standard_and_nested_paths_only() {
         assert!(is_dvd_media_check_list("script/dvdmediacheck/list.txt"));
         assert!(is_dvd_media_check_list("dvdmediacheck/list.txt"));
+        assert!(is_dvd_media_check_list("script/mediacheck/list.txt"));
+        assert!(is_dvd_media_check_list("mediacheck/list.txt"));
         assert!(!is_dvd_media_check_list("script/list.txt"));
+        assert!(!is_dvd_media_check_list("script/unlock/list.txt"));
+        assert!(!is_dvd_media_check_list("script/musicmode/list.txt"));
         assert!(!is_dvd_media_check_list("system/etc/game.txt"));
         assert!(!is_dvd_media_check_list("script/dvdmediacheck/other.txt"));
+        assert!(!is_dvd_media_check_list("script/mediacheck/other.txt"));
+        assert!(!is_dvd_media_check_list("script/notmediacheck/list.txt"));
     }
 
     #[test]
