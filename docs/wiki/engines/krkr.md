@@ -35,8 +35,8 @@ arithmetic; it exposes no GL entry points (`GLGetProcAddress`), and a capture
 callback cannot read a Layer whose image is still being prepared. The Kirikiri Z
 GPU-mode `Canvas` classes draw on the host's GPU program device, script GLSL programs included.
 Hosts without one (the console player) use a CPU reference device that runs only the kzgpu built-in
-programs, and script GLSL draws fail there. `Canvas.drawText` with styled or mapped bitmap fonts, Texture
-mipmap levels off the halving chain, `VertexBuffer.lock`, argument write-back (`Matrix32.transform`, `Matrix44.mulVector`, `Matrix44.project`) and
+programs, and script GLSL draws fail there. GPU uploads fit irregular mipmaps to the hardware halving chain.
+ `VertexBuffer.lock`, argument write-back (`Matrix32.transform`, `Matrix44.mulVector`, `Matrix44.project`) and
 `Window.GPUDrawDevice` are unavailable. Puppet secondary motion (Live2D, E-mote, LivLiv) runs on the shared
 [puppet physics crate](../../../crates/crysirror-puppet-physics/README.md). `krkrlive2d` lacks proprietary driver packages. `krkrlivliv` runs the full LivLiv character; its text watermark is drawn
 through `Window.mainWindow` and a Layer, so a game without a main window cannot load such a package. `krkreffekseer` lacks custom materials, distortion,

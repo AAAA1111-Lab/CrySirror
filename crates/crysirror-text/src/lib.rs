@@ -80,6 +80,7 @@ pub mod rich;
 pub mod font_face;
 pub mod sdf;
 pub mod decoration;
+pub mod simple_ink;
 pub mod pair_linebreak;
 pub mod emoji;
 pub mod arabic;

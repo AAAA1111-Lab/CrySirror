@@ -236,6 +236,14 @@ pub trait FontLibrary: Send + Sync {
     fn glyph_cell(&self, _alias: &str, _size: f32, _id: u32) -> Result<GlyphCell> {
         Err(crate::Error::Unsupported("scoped glyph rasterization"))
     }
+    /// Coverage at the origin, including requested font design decorations.
+    /// Pre-rendered bitmap faces carry their own decorations.
+    fn decorated_glyph_cell(&self, alias:&str, size:f32, id:u32, underline:bool, strikeout:bool) -> Result<GlyphCell> {
+        if underline || strikeout {
+            return Err(crate::Error::Unsupported("glyph decorations"));
+        }
+        self.glyph_cell(alias,size,id)
+    }
     /// Cached actual style; this performs no font parsing or I/O on the owner.
     fn face_style(&self, _alias: &str) -> Result<Option<FontFaceStyle>> {
         Err(crate::Error::Unsupported("scoped font style metadata"))

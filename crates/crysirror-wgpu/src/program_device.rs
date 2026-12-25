@@ -180,15 +180,29 @@ impl Run<'_> {
     fn surf(&self, id: SurfaceId) -> Result<&Surf> {
         self.st.surf.get(&id).with_context(|| format!("GPU surface {id} is not resident"))
     }
-    fn create(&mut self, id: SurfaceId, levels: Vec<SurfaceLevel>) -> Result<()> {
+    fn create(&mut self, id: SurfaceId, mut levels: Vec<SurfaceLevel>) -> Result<()> {
         ensure!(!levels.is_empty(), "GPU surface without levels");
         let [w, h] = [levels[0].width, levels[0].height];
         let max = self.gpu.device.limits().max_texture_dimension_2d;
         ensure!(w > 0 && h > 0 && w <= max && h <= max, "GPU surface size {w}x{h} outside the device limit {max}");
-        for (n, l) in levels.iter().enumerate() {
-            let want = [(w >> n).max(1), (h >> n).max(1)];
-            ensure!([l.width, l.height] == want, "mip level {n} is {}x{}, the device chain needs {}x{}", l.width, l.height, want[0], want[1]);
-            ensure!(l.rgba.len() == l.width as usize * l.height as usize * 4, "GPU surface level size");
+        // The script's StretchBlt result can be an arbitrary non-increasing
+        // size. Keep its filtering, then fit that image to the physical level.
+        // LOD clamps at the last addressable level (1x1).
+        levels.truncate((w.max(h).ilog2()+1) as usize);
+        for (n, l) in levels.iter_mut().enumerate() {
+            let [width,height]=[(w >> n).max(1), (h >> n).max(1)];
+            ensure!(l.rgba.len()==crysirror_image::rgba_len(l.width,l.height)?, "GPU surface level size");
+            if [l.width,l.height]!=[width,height] {
+                let src=crysirror_image::ImageSurface{width:l.width,height:l.height,rgba:std::mem::take(&mut l.rgba)};
+                let dst=if width<=src.width && height<=src.height{
+                    crysirror_image::area_resample::reduce(&src,width,height)?
+                }else{
+                    src.apply_effect(&crysirror_image::effects::ImageEffect::ResizeRegion{
+                        source:[0.,0.,src.width as f64,src.height as f64],width,height,bilinear:true,filter:None
+                    })?
+                };
+                *l=SurfaceLevel{width,height,rgba:dst.rgba};
+            }
         }
         let texture = self.gpu.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("program surface"),

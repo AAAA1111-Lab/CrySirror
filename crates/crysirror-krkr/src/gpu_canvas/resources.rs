@@ -264,11 +264,11 @@ fn texture_ctor(rt: &mut Rt, t: Option<H>, a: Vec<V>) -> Result<V> {
 }
 /// `LoadMipmap`: level 0 is the image and each listed `[w, h]` a level
 /// shrunk from it with the StretchBlt type (default stFastAreaAvg). The
-/// device chain needs each level at `max(1, size >> n)`.
+/// GPU upload repacks irregular levels. CPU sampling uses authored sizes.
 fn load_mipmap(rt: &mut Rt, h: H, size: [u32; 2], px: &[u8], list: &[V], a: &[V]) -> Result<()> {
     use crysirror_image::{ImageSurface, effects::ImageEffect};
     let count = list.len() / 2;
-    if count < 1 {
+    if count < 1 || count > 32 {
         return Err(err("Texture: invalid mipmap size list"));
     }
     let kind = given(a, 2).map(V::to_integer).transpose()?.unwrap_or(15) & 0xffff;
@@ -280,19 +280,15 @@ fn load_mipmap(rt: &mut Rt, h: H, size: [u32; 2], px: &[u8], list: &[V], a: &[V]
     let source = ImageSurface { width: size[0], height: size[1], rgba: px.to_vec() };
     let mut levels = vec![surface(size, px.to_vec())];
     let mut prev = size.map(|v| v as i64);
+    let mut bytes=px.len();
     for i in 0..count {
         let (w, hh) = (list[i * 2].to_integer()?, list[i * 2 + 1].to_integer()?);
         if w <= 0 || hh <= 0 || w > prev[0] || hh > prev[1] {
             return Err(err("Texture: invalid mipmap size list"));
         }
-        let chain = [(size[0] >> (i + 1)).max(1), (size[1] >> (i + 1)).max(1)].map(i64::from);
-        if [w, hh] != chain {
-            return Err(crate::natives::unsupported(
-                &format!("Texture mipmap level {} of {w}x{hh}", i + 1),
-                &format!("device mip chains ({}x{} at this level)", chain[0], chain[1]),
-            ));
-        }
         let (w, hh) = (w as u32, hh as u32);
+        bytes=bytes.saturating_add(crysirror_image::rgba_len(w,hh).map_err(err)?);
+        if bytes>SURFACE_BUDGET {return Err(err("Texture: mipmap budget exceeded"))}
         let filter = match kind {
             0 => Some("nearest"),
             1 | 2 | 4 => Some("bilinear"),

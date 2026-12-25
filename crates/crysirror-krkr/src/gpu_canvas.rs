@@ -185,10 +185,18 @@ impl State {
 
 /// Allocates a surface id and records its creation.
 fn create(rt: &mut Rt, levels: Vec<SurfaceLevel>) -> Result<Id> {
-    let bytes: usize = levels.iter().map(|l| l.rgba.len()).sum();
+    let base = levels.first().ok_or_else(|| err("empty GPU surface"))?;
+    let mut bytes = 0usize;
+    for (n, level) in levels.iter().enumerate() {
+        // Charge enough for either the authored level or its GPU representation.
+        let w = base.width.checked_shr(n as u32).unwrap_or(0).max(1);
+        let h = base.height.checked_shr(n as u32).unwrap_or(0).max(1);
+        let physical = crysirror_image::rgba_len(w, h).map_err(err)?;
+        bytes = bytes.saturating_add(level.rgba.len().max(physical));
+    }
     let s = st(rt);
     let used: usize = s.sizes.values().sum();
-    if used + bytes > SURFACE_BUDGET {
+    if used.saturating_add(bytes) > SURFACE_BUDGET {
         return Err(err("GPU surface budget exceeded"));
     }
     s.next += 1;
