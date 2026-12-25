@@ -686,7 +686,7 @@ fn bishop_machine_reboot_reaches_same_boot_state() {
     assert_eq!(ended, VmYield::Halted);
 }
 
-/// Only `bishop-bsx-3.3` opens; every other container fails by name, both at the
+/// Only the supported profiles open; every other container fails by name, both at the
 /// container entry point and through a machine boot.
 #[test]
 fn bishop_unsupported_bsx_profile_fails() {
@@ -694,11 +694,15 @@ fn bishop_unsupported_bsx_profile_fails() {
         .expect("the supported profile opens");
     assert_eq!(pack.profile, PROFILE);
     assert_eq!(pack.chunk(CODE_CHUNK), Some(&[][..]));
+    for (version, id) in [(b"3.1", "bishop-bsx-3.1"), (b"3.2", "bishop-bsx-3.2")] {
+        let pack = open_script_pack(&build_program(version, &[], &[])).expect("an older profile");
+        assert_eq!(pack.profile, id);
+    }
 
-    let error = open_script_pack(&build_program(b"3.2", &[], &[]))
+    let error = open_script_pack(&build_program(b"3.0", &[], &[]))
         .expect_err("an unclassified BSXScript version is refused");
     let text = error_text(&error);
-    assert!(text.contains("unsupported BSXScript profile 3.2"), "{text}");
+    assert!(text.contains("unsupported BSXScript profile 3.0"), "{text}");
 
     let error = open_script_pack(b"BSA-not-a-script-pack")
         .expect_err("a foreign container is refused");
@@ -707,14 +711,34 @@ fn bishop_unsupported_bsx_profile_fails() {
         "{error:#}"
     );
 
-    let (mut machine, mut host) = machine_with_pack(BOOT, build_program(b"3.2", &[], &[]));
+    let (mut machine, mut host) = machine_with_pack(BOOT, build_program(b"3.0", &[], &[]));
     let text = error_text(
         &machine
             .step(&mut host, InputFrame::default(), 4_096)
-            .expect_err("the machine refuses a 3.2 pack"),
+            .expect_err("the machine refuses a 3.0 pack"),
     );
-    assert!(text.contains("unsupported BSXScript profile 3.2"), "{text}");
+    assert!(text.contains("unsupported BSXScript profile 3.0"), "{text}");
     assert!(text.contains(SCRIPT_PACK), "{text}");
+}
+
+/// An install without `embed.bsa` (the 2014 to 2020 programs have no Lua) boots
+/// straight into its container.
+#[test]
+fn bishop_boots_without_a_lua_boot_volume() {
+    let pack = build_program(b"3.1", &marker(0), &[("boot", 0)]);
+    let mut host = FixtureHost::new(&[(SCRIPT_PACK, pack)]);
+    let mut config = config();
+    config.archives = vec!["data/define.bsa".to_owned()];
+    let mut machine = Machine::new(CLIENT, config).expect("the config needs no boot volume");
+    machine
+        .step(&mut host, InputFrame::default(), 4_096)
+        .expect("the container opens without boot.lua");
+    assert!(machine.boot_chain().is_empty());
+    let ended = machine
+        .step(&mut host, InputFrame::default(), 4_096)
+        .expect("the program runs");
+    assert_eq!(ended, VmYield::Halted);
+    assert_eq!(machine.current_label(), Some(0));
 }
 
 // ---- record machine fixtures (design §02.10.5) -----------------------------
