@@ -40,6 +40,7 @@ argument write-back (`Matrix32.transform`, `Matrix44.mulVector`, `Matrix44.proje
 through `Window.mainWindow` and a Layer, so a game without a main window cannot load such a package. `krkreffekseer` lacks custom materials, distortion,
 lighting, scene depth sampling and sound. `krkrthreepp` has primitive meshes
 and direct lighting without VRM, skinning or environment maps.
+Read-only `Sqlite` databases load whole through storage, up to 16 MiB, instead of being paged by a VFS.
 `clipfile` requires SQLite and supports 256×256 RGBA tile writes and leaf deletion.
 Filters are limited to brightness, tone curves, hue, invert and threshold.
 

@@ -331,6 +331,54 @@ fn sqlite_statements_callbacks_transactions_and_scoped_files() {
     assert_eq!(&bytes[..16], b"SQLite format 3\0");
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn sqlite_read_only_opens_archive_databases_through_storage_search() {
+    use crysirror_core::vfs::{MemoryProvider, VfsProvider};
+    use std::sync::Arc;
+    struct Container(MemoryProvider);
+    impl VfsProvider for Container {
+        fn kind(&self) -> &'static str {
+            "synthetic-container"
+        }
+        fn container_source(&self) -> Option<&str> {
+            Some("data.xp3")
+        }
+        fn read(&self, p: &str) -> crysirror_core::Result<Vec<u8>> {
+            self.0.read(p)
+        }
+        fn exists(&self, p: &str) -> bool {
+            self.0.exists(p)
+        }
+        fn list(&self) -> crysirror_core::Result<Vec<String>> {
+            self.0.list()
+        }
+    }
+    let mut db = rusqlite::Connection::open_in_memory().unwrap();
+    db.execute_batch("create table words(id integer primary key, word text); insert into words(word) values('archive');").unwrap();
+    let image = db.serialize(rusqlite::MAIN_DB).unwrap().to_vec();
+    let (_dir, mut rt) = fixture(r#"
+        Plugins.link("sqlite3.dll");
+        var a=new Sqlite("data.xp3>dict/words.db",true);
+        if(a.execValue("select word from words where id=1")!="archive")throw new Exception("archive path "+a.errorMessage);
+        if(a.exec("insert into words(word) values('x')")||a.errorCode!=Sqlite.SQLITE_READONLY)throw "readonly";
+        Storages.addAutoPath("data.xp3>dict/");
+        var b=new Sqlite("words.db",true);
+        if(b.execValue("select count(*) from words")!=1)throw "auto path";
+        var missing=new Sqlite("absent.db",true);
+        if(missing.exec("select 1")||missing.execValue("select 1")!==void||missing.errorCode!=Sqlite.SQLITE_CANTOPEN
+            ||missing.errorMessage!="unable to open database file"||missing.lastInsertRowId!=0)throw "missing";
+        var junk=new Sqlite("data.xp3>dict/junk.db",true);
+        if(junk.exec("select * from sqlite_master")||junk.errorCode!=Sqlite.SQLITE_NOTADB)throw "not a database";
+        Debug.message("xp3-vfs-ok");
+    "#);
+    let mut provider = MemoryProvider::new();
+    provider.insert("dict/words.db", image).unwrap();
+    provider.insert("dict/junk.db", vec![7; 2048]).unwrap();
+    rt.mount_provider(ClientId(1), "container", Arc::new(Container(provider))).unwrap();
+    finish(&mut rt, "xp3-vfs-ok");
+}
+
 #[test]
 fn krwic_saves_single_frame_gif_and_tiff_through_the_overlay() {
     let (_dir, mut rt) = fixture(r#"

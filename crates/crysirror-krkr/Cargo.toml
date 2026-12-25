@@ -26,6 +26,7 @@ crysirror-effekseer.workspace = true
 crysirror-runtime.workspace = true
 crysirror-resource.workspace = true
 crysirror-text.workspace = true
+crysirror-io = { workspace = true, features = ["sqlite"] }
 crysirror-image = { workspace = true, features = ["rusqlite"] }
 crysirror-video = { path = "../crysirror-video" }
 eluna = { package = "crysirror-codec-emote", path = "../crysirror-codec-emote" }

@@ -106,6 +106,16 @@ pub(crate) fn string(args: &[Variant], i: usize, what: &str) -> Result<String> {
     }
 }
 
+/// `TVPIsExistentStorage`: registered media, then the placed-path search
+/// over archives and patches, then the save overlay.
+pub(crate) fn storage_exists(rt: &mut Rt, name: &str) -> Result<bool> {
+    crate::wrapper_plugins::sync_proxy(rt)?;
+    if let Some(found) = crate::media::exists(rt, name) {
+        return found;
+    }
+    let storage = rt.host().storage()?;
+    Ok(storage.resolve(name).is_some() || storage.save_exists(name))
+}
 pub(crate) fn boolean(v: &Variant) -> bool {
     v.is_truthy()
 }
@@ -758,13 +768,7 @@ fn install_storages(rt: &mut Rt) {
             ("isExistentStorage", |rt, _, a| {
                 rt.host_mut().before_batch_item()?;
                 let name = string(&a, 0, "Storages.isExistentStorage")?;
-                crate::wrapper_plugins::sync_proxy(rt)?;
-                let found = if let Some(found) = crate::media::exists(rt, &name) {
-                    found?
-                } else {
-                    let storage = rt.host().storage()?;
-                    storage.resolve(&name).is_some() || storage.save_exists(&name)
-                };
+                let found = storage_exists(rt, &name)?;
                 if !found && std::env::var_os("CRYSIRROR_KRKR_TRACE_STORAGE").is_some() {
                     rt.host_mut().push_log(format!("[storage miss] {name}"));
                 }

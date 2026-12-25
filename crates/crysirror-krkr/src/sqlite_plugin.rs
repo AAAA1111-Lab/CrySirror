@@ -7,12 +7,8 @@ use crysirror_tjs2::{
     Result, TjsError,
     runtime::{ObjectHandle as H, Variant as V},
 };
-use rusqlite::{
-    Connection, MAIN_DB,
-    hooks::{AuthAction, AuthContext, Authorization},
-    limits::Limit::*,
-    types::Value,
-};
+use crysirror_io::sqlite_image::{Limits, MISUSE, Unopened};
+use rusqlite::{Connection, MAIN_DB, types::Value};
 use std::{
     collections::{BTreeMap, VecDeque},
     sync::Arc,
@@ -20,6 +16,7 @@ use std::{
 
 pub(crate) mod worker;
 const LIMIT: usize = 16 << 20;
+const LIMITS: Limits = Limits { max_bytes: LIMIT, max_pages: 4096 };
 #[derive(Default)]
 pub(crate) struct State {
     db: BTreeMap<usize, Db>,
@@ -39,6 +36,11 @@ struct Db {
     code: i64,
     message: String,
     dirty: bool,
+    /// A read-only open whose storage file was missing or unreadable
+    /// (sqlite3_xp3_vfs `xp3Open` returned `SQLITE_CANTOPEN`). The handle
+    /// stays usable; every statement reports `SQLITE_MISUSE` and the
+    /// connection keeps the open error, as `sqlite3_prepare16_v2` leaves it.
+    unopened: bool,
 }
 #[derive(Default)]
 struct Statement {
@@ -58,46 +60,7 @@ fn code(e: &rusqlite::Error) -> i64 {
         .map_or(1, |e| i64::from(e.extended_code & 255))
 }
 fn connection(bytes: Option<Vec<u8>>, ro: bool) -> rusqlite::Result<Connection> {
-    let mut c = Connection::open_in_memory()?;
-    if let Some(data) = bytes {
-        c.deserialize_read_exact(MAIN_DB, &data[..], data.len(), ro)?;
-    }
-    c.execute_batch(
-        "PRAGMA trusted_schema=OFF; PRAGMA temp_store=MEMORY; PRAGMA max_page_count=4096;",
-    )?;
-    if ro {
-        c.execute_batch("PRAGMA query_only=ON;")?;
-    }
-    for (kind, n) in [
-        (SQLITE_LIMIT_ATTACHED, 0),
-        (SQLITE_LIMIT_COLUMN, 256),
-        (SQLITE_LIMIT_LENGTH, LIMIT as i32),
-        (SQLITE_LIMIT_SQL_LENGTH, 1 << 20),
-        (SQLITE_LIMIT_VARIABLE_NUMBER, 1024),
-        (SQLITE_LIMIT_EXPR_DEPTH, 128),
-        (SQLITE_LIMIT_TRIGGER_DEPTH, 32),
-    ] {
-        c.set_limit(kind, n)?;
-    }
-    c.authorizer(Some(|ctx: AuthContext<'_>| match ctx.action {
-        // sqlite3_serialize uses PRAGMA main.page_count internally.
-        AuthAction::Pragma {
-            pragma_name,
-            pragma_value: None,
-        } if pragma_name.eq_ignore_ascii_case("page_count") => Authorization::Allow,
-        AuthAction::Attach { .. }
-        | AuthAction::Detach { .. }
-        | AuthAction::Pragma { .. }
-        | AuthAction::CreateVtable { .. }
-        | AuthAction::DropVtable { .. } => Authorization::Deny,
-        AuthAction::Function { function_name }
-            if function_name.eq_ignore_ascii_case("load_extension") =>
-        {
-            Authorization::Deny
-        }
-        _ => Authorization::Allow,
-    }))?;
-    Ok(c)
+    crysirror_io::sqlite_image::connection(bytes.as_deref(), ro, LIMITS)
 }
 fn val(v: &V) -> Value {
     match v {
@@ -294,6 +257,9 @@ fn prepare(rt: &mut Rt, h: H, a: &[V]) -> Result<std::result::Result<Statement, 
         .ok_or_else(TjsError::bad_param_count)?
         .to_tjs_string()?;
     let d = db(rt, h)?;
+    if d.unopened {
+        return Ok(Err(MISUSE));
+    }
     let mut s = match Statement::prepare(&d.conn, sql) {
         Ok(s) => s,
         Err(e) => {
@@ -342,7 +308,21 @@ fn construct(rt: &mut Rt, t: Option<H>, a: Vec<V>) -> Result<V> {
             return Err(err("database is already open for writing"));
         }
     }
-    let bytes = if !memory && (ro || rt.host().storage()?.save_exists(&name)) {
+    // krkr2 sqlite3/Main.cpp: a read-only database opens through the
+    // storage layer (sqlite3_xp3_vfs, TVPCreateIStream with a placed-path
+    // search, so archives and patches apply). A failed open does not throw.
+    let mut unopened = None;
+    let bytes = if memory {
+        None
+    } else if ro {
+        match read_only_image(rt, &name)? {
+            Ok(b) => Some(b),
+            Err(u) => {
+                unopened = Some(u);
+                None
+            }
+        }
+    } else if rt.host().storage()?.save_exists(&name) {
         let b = rt.read_storage_binary(&name, "")?;
         if b.len() > LIMIT {
             return Err(err("Sqlite database size limit"));
@@ -358,9 +338,10 @@ fn construct(rt: &mut Rt, t: Option<H>, a: Vec<V>) -> Result<V> {
         Db {
             conn,
             path,
-            code: 0,
-            message: "not an error".into(),
+            code: unopened.as_ref().map_or(0, |u| u.code),
+            message: unopened.as_ref().map_or_else(|| "not an error".into(), |u| u.message.clone()),
             dirty: false,
+            unopened: unopened.is_some(),
         },
     );
     for name in ["lastInsertRowId", "errorCode", "errorMessage"] {
@@ -413,6 +394,22 @@ fn construct(rt: &mut Rt, t: Option<H>, a: Vec<V>) -> Result<V> {
         });
     }
     Ok(V::Object(h))
+}
+/// The database image a read-only open sees, or the open error a script
+/// observes. Every storage failure maps to `SQLITE_CANTOPEN` as
+/// `TVPCreateIStream` returning NULL does; the cause goes to the log.
+fn read_only_image(rt: &mut Rt, name: &str) -> Result<std::result::Result<Vec<u8>, Unopened>> {
+    if !crate::natives::storage_exists(rt, name)? {
+        return Ok(Err(Unopened::default()));
+    }
+    match rt.read_storage_binary(name, "") {
+        Ok(b) if b.len() > LIMIT => Err(err("Sqlite database size limit")),
+        Ok(b) => Ok(Ok(b)),
+        Err(e) => {
+            rt.host_mut().push_log(format!("Sqlite: cannot open {name}: {e}"));
+            Ok(Err(Unopened::default()))
+        }
+    }
 }
 pub(crate) fn install(rt: &mut Rt) {
     let class = rt.alloc_native_constructor(construct);

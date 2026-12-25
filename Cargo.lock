@@ -2754,6 +2754,7 @@ version = "0.2.0"
 dependencies = [
  "anyhow",
  "crysirror-core",
+ "rusqlite",
 ]
 
 [[package]]
@@ -2794,6 +2795,7 @@ dependencies = [
  "crysirror-flash",
  "crysirror-formats-arc",
  "crysirror-image",
+ "crysirror-io",
  "crysirror-kag",
  "crysirror-puppet",
  "crysirror-puppet-eluna",
