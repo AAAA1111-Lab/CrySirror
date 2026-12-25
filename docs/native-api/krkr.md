@@ -1426,7 +1426,7 @@ Native API names use the Rust registration receiver when the native class is sel
 
 | ID / API | Purpose | Status | Gap / condition | Source |
 | --- | --- | --- | --- | --- |
-| `h.{op}` | {op} | Parameterized | Registration name supplied by the caller; inspect the linked registration function | [resource_rw.rs:386](../../crates/crysirror-krkr/src/resource_rw.rs#L386) |
+| `h.{op}` | {op} | Parameterized | Registration name supplied by the caller; inspect the linked registration function | [resource_rw.rs:393](../../crates/crysirror-krkr/src/resource_rw.rs#L393) |
 
 ## Registered TJS native APIs / resources / install_texture
 
@@ -4396,21 +4396,21 @@ fn language(v: &V, sub: bool) -> Result<u16>
 
 | Selector / caller branch | Pattern / condition | Implementation calls | State / restriction | Source |
 | --- | --- | --- | --- | --- |
-| `(sub, n)` | `(_, "NEUTRAL")` | Local state/value operations | Handled | [67](../../crates/crysirror-krkr/src/resource_rw.rs#L67) |
-| `(sub, n)` | `( true, "DEFAULT" \| "JAPANESE_JAPAN" \| "CHINESE_TRADITIONAL" \| "ENGLISH_US" \| "KOREAN" \| "GERMAN" \| "FRENCH", )` | Local state/value operations | Handled | [68](../../crates/crysirror-krkr/src/resource_rw.rs#L68) |
-| `(sub, n)` | `(true, "SYS_DEFAULT" \| "CHINESE_SIMPLIFIED" \| "ENGLISH_UK")` | Local state/value operations | Handled | [78](../../crates/crysirror-krkr/src/resource_rw.rs#L78) |
-| `(sub, n)` | `(true, "CHINESE_HONGKONG")` | Local state/value operations | Handled | [79](../../crates/crysirror-krkr/src/resource_rw.rs#L79) |
-| `(sub, n)` | `(true, "CHINESE_SINGAPORE")` | Local state/value operations | Handled | [80](../../crates/crysirror-krkr/src/resource_rw.rs#L80) |
-| `(sub, n)` | `(true, "CHINESE_MACAU")` | Local state/value operations | Handled | [81](../../crates/crysirror-krkr/src/resource_rw.rs#L81) |
-| `(sub, n)` | `(false, "JAPANESE")` | Local state/value operations | Handled | [82](../../crates/crysirror-krkr/src/resource_rw.rs#L82) |
-| `(sub, n)` | `(false, "CHINESE")` | Local state/value operations | Handled | [83](../../crates/crysirror-krkr/src/resource_rw.rs#L83) |
-| `(sub, n)` | `(false, "ENGLISH")` | Local state/value operations | Handled | [84](../../crates/crysirror-krkr/src/resource_rw.rs#L84) |
-| `(sub, n)` | `(false, "KOREAN")` | Local state/value operations | Handled | [85](../../crates/crysirror-krkr/src/resource_rw.rs#L85) |
-| `(sub, n)` | `(false, "GERMAN")` | Local state/value operations | Handled | [86](../../crates/crysirror-krkr/src/resource_rw.rs#L86) |
-| `(sub, n)` | `(false, "FRENCH")` | Local state/value operations | Handled | [87](../../crates/crysirror-krkr/src/resource_rw.rs#L87) |
-| `(sub, n)` | `(false, "RUSSIAN")` | Local state/value operations | Handled | [88](../../crates/crysirror-krkr/src/resource_rw.rs#L88) |
-| `(sub, n)` | `(false, "INVARIANT")` | Local state/value operations | Handled | [89](../../crates/crysirror-krkr/src/resource_rw.rs#L89) |
-| `(sub, n)` | `_` | Local state/value operations | Unsupported: unknown language name | [90](../../crates/crysirror-krkr/src/resource_rw.rs#L90) |
+| `(sub, n)` | `(_, "NEUTRAL")` | Local state/value operations | Handled | [69](../../crates/crysirror-krkr/src/resource_rw.rs#L69) |
+| `(sub, n)` | `( true, "DEFAULT" \| "JAPANESE_JAPAN" \| "CHINESE_TRADITIONAL" \| "ENGLISH_US" \| "KOREAN" \| "GERMAN" \| "FRENCH", )` | Local state/value operations | Handled | [70](../../crates/crysirror-krkr/src/resource_rw.rs#L70) |
+| `(sub, n)` | `(true, "SYS_DEFAULT" \| "CHINESE_SIMPLIFIED" \| "ENGLISH_UK")` | Local state/value operations | Handled | [80](../../crates/crysirror-krkr/src/resource_rw.rs#L80) |
+| `(sub, n)` | `(true, "CHINESE_HONGKONG")` | Local state/value operations | Handled | [81](../../crates/crysirror-krkr/src/resource_rw.rs#L81) |
+| `(sub, n)` | `(true, "CHINESE_SINGAPORE")` | Local state/value operations | Handled | [82](../../crates/crysirror-krkr/src/resource_rw.rs#L82) |
+| `(sub, n)` | `(true, "CHINESE_MACAU")` | Local state/value operations | Handled | [83](../../crates/crysirror-krkr/src/resource_rw.rs#L83) |
+| `(sub, n)` | `(false, "JAPANESE")` | Local state/value operations | Handled | [84](../../crates/crysirror-krkr/src/resource_rw.rs#L84) |
+| `(sub, n)` | `(false, "CHINESE")` | Local state/value operations | Handled | [85](../../crates/crysirror-krkr/src/resource_rw.rs#L85) |
+| `(sub, n)` | `(false, "ENGLISH")` | Local state/value operations | Handled | [86](../../crates/crysirror-krkr/src/resource_rw.rs#L86) |
+| `(sub, n)` | `(false, "KOREAN")` | Local state/value operations | Handled | [87](../../crates/crysirror-krkr/src/resource_rw.rs#L87) |
+| `(sub, n)` | `(false, "GERMAN")` | Local state/value operations | Handled | [88](../../crates/crysirror-krkr/src/resource_rw.rs#L88) |
+| `(sub, n)` | `(false, "FRENCH")` | Local state/value operations | Handled | [89](../../crates/crysirror-krkr/src/resource_rw.rs#L89) |
+| `(sub, n)` | `(false, "RUSSIAN")` | Local state/value operations | Handled | [90](../../crates/crysirror-krkr/src/resource_rw.rs#L90) |
+| `(sub, n)` | `(false, "INVARIANT")` | Local state/value operations | Handled | [91](../../crates/crysirror-krkr/src/resource_rw.rs#L91) |
+| `(sub, n)` | `_` | Local state/value operations | Unsupported: unknown language name | [92](../../crates/crysirror-krkr/src/resource_rw.rs#L92) |
 
 ### resource_rw.rs / method
 
@@ -4420,28 +4420,28 @@ fn method(rt: &mut Rt, t: Option<H>, a: Vec<V>, op: &str, writer: bool) -> Resul
 
 | Selector / caller branch | Pattern / condition | Implementation calls | State / restriction | Source |
 | --- | --- | --- | --- | --- |
-| `condition` | `op == "open"` | Local state/value operations | Handled | [136](../../crates/crysirror-krkr/src/resource_rw.rs#L136) |
-| `condition` | `op == "setLang"` | V::Integer | Handled | [144](../../crates/crysirror-krkr/src/resource_rw.rs#L144) |
-| `condition` | `op == "close" \|\| op == "finalize"` | PeData::parse, crate::binary_stream::commit | Handled | [154](../../crates/crysirror-krkr/src/resource_rw.rs#L154) |
-| `condition` | `writer && op == "close" && a.first().is_none_or(V::is_truthy) && let Some(d) = &file.open && d.dirty` | PeData::parse, crate::binary_stream::commit | Handled | [155](../../crates/crysirror-krkr/src/resource_rw.rs#L155) |
-| `condition` | `op == "isExistentResource"` | V::Integer | Handled | [172](../../crates/crysirror-krkr/src/resource_rw.rs#L172) |
-| `condition` | `matches!(op, "enumTypes" \| "enumNames" \| "enumLangs")` | Vec::new, Key::Id, V::Object | Handled | [182](../../crates/crysirror-krkr/src/resource_rw.rs#L182) |
-| `condition` | `matches!(op, "enumTypes" \| "enumNames" \| "enumLangs")` | Local state/value operations | Guard / allowlist: Predicate only; execution is defined by its caller | [182](../../crates/crysirror-krkr/src/resource_rw.rs#L182) |
-| `condition` | `op == "enumTypes"` | Local state/value operations | Handled | [183](../../crates/crysirror-krkr/src/resource_rw.rs#L183) |
-| `condition` | `op == "enumLangs"` | Local state/value operations | Handled | [188](../../crates/crysirror-krkr/src/resource_rw.rs#L188) |
-| `op` | `"enumTypes"` | Local state/value operations | Handled | [201](../../crates/crysirror-krkr/src/resource_rw.rs#L201) |
-| `op` | `"enumNames"` | Local state/value operations | Handled | [202](../../crates/crysirror-krkr/src/resource_rw.rs#L202) |
-| `op` | `_` | Key::Id | Handled | [203](../../crates/crysirror-krkr/src/resource_rw.rs#L203) |
-| `op` | `"clear"` | Local state/value operations | Return only: Boolean/optional result interpreted by the caller | [221](../../crates/crysirror-krkr/src/resource_rw.rs#L221) |
-| `op` | `"writeFromText"` | Local state/value operations | Handled | [222](../../crates/crysirror-krkr/src/resource_rw.rs#L222) |
-| `op` | `"writeFromOctet"` | Local state/value operations | Handled | [233](../../crates/crysirror-krkr/src/resource_rw.rs#L233) |
-| `op` | `"writeFromFile"` | Local state/value operations | Handled | [239](../../crates/crysirror-krkr/src/resource_rw.rs#L239) |
-| `op` | `_` | Local state/value operations | Unsupported: unknown writer operation | [240](../../crates/crysirror-krkr/src/resource_rw.rs#L240) |
-| `condition` | `op == "isExistentResource"` | V::Integer | Handled | [296](../../crates/crysirror-krkr/src/resource_rw.rs#L296) |
-| `op` | `"readToOctet"` | V::Octet | Handled | [303](../../crates/crysirror-krkr/src/resource_rw.rs#L303) |
-| `op` | `"readToText"` | std::str::from_utf8, u16::from_le_bytes, String::from_utf16, V::String | Handled | [304](../../crates/crysirror-krkr/src/resource_rw.rs#L304) |
-| `op` | `"readToFile"` | crate::binary_stream::commit, V::Integer | Handled | [319](../../crates/crysirror-krkr/src/resource_rw.rs#L319) |
-| `op` | `_` | Local state/value operations | Unsupported: unknown reader operation | [325](../../crates/crysirror-krkr/src/resource_rw.rs#L325) |
+| `condition` | `op == "open"` | Local state/value operations | Handled | [138](../../crates/crysirror-krkr/src/resource_rw.rs#L138) |
+| `condition` | `op == "setLang"` | V::Integer | Handled | [146](../../crates/crysirror-krkr/src/resource_rw.rs#L146) |
+| `condition` | `op == "close" \|\| op == "finalize"` | PeData::parse, crate::binary_stream::commit | Handled | [156](../../crates/crysirror-krkr/src/resource_rw.rs#L156) |
+| `condition` | `writer && op == "close" && a.first().is_none_or(V::is_truthy) && let Some(d) = &file.open && d.dirty` | PeData::parse, crate::binary_stream::commit | Handled | [157](../../crates/crysirror-krkr/src/resource_rw.rs#L157) |
+| `condition` | `op == "isExistentResource"` | V::Integer | Handled | [179](../../crates/crysirror-krkr/src/resource_rw.rs#L179) |
+| `condition` | `matches!(op, "enumTypes" \| "enumNames" \| "enumLangs")` | Vec::new, Key::Id, V::Object | Handled | [189](../../crates/crysirror-krkr/src/resource_rw.rs#L189) |
+| `condition` | `matches!(op, "enumTypes" \| "enumNames" \| "enumLangs")` | Local state/value operations | Guard / allowlist: Predicate only; execution is defined by its caller | [189](../../crates/crysirror-krkr/src/resource_rw.rs#L189) |
+| `condition` | `op == "enumTypes"` | Local state/value operations | Handled | [190](../../crates/crysirror-krkr/src/resource_rw.rs#L190) |
+| `condition` | `op == "enumLangs"` | Local state/value operations | Handled | [195](../../crates/crysirror-krkr/src/resource_rw.rs#L195) |
+| `op` | `"enumTypes"` | Local state/value operations | Handled | [208](../../crates/crysirror-krkr/src/resource_rw.rs#L208) |
+| `op` | `"enumNames"` | Local state/value operations | Handled | [209](../../crates/crysirror-krkr/src/resource_rw.rs#L209) |
+| `op` | `_` | Key::Id | Handled | [210](../../crates/crysirror-krkr/src/resource_rw.rs#L210) |
+| `op` | `"clear"` | Local state/value operations | Return only: Boolean/optional result interpreted by the caller | [228](../../crates/crysirror-krkr/src/resource_rw.rs#L228) |
+| `op` | `"writeFromText"` | Local state/value operations | Handled | [229](../../crates/crysirror-krkr/src/resource_rw.rs#L229) |
+| `op` | `"writeFromOctet"` | Local state/value operations | Handled | [240](../../crates/crysirror-krkr/src/resource_rw.rs#L240) |
+| `op` | `"writeFromFile"` | Local state/value operations | Handled | [246](../../crates/crysirror-krkr/src/resource_rw.rs#L246) |
+| `op` | `_` | Local state/value operations | Unsupported: unknown writer operation | [247](../../crates/crysirror-krkr/src/resource_rw.rs#L247) |
+| `condition` | `op == "isExistentResource"` | V::Integer | Handled | [303](../../crates/crysirror-krkr/src/resource_rw.rs#L303) |
+| `op` | `"readToOctet"` | V::Octet | Handled | [310](../../crates/crysirror-krkr/src/resource_rw.rs#L310) |
+| `op` | `"readToText"` | std::str::from_utf8, u16::from_le_bytes, String::from_utf16, V::String | Handled | [311](../../crates/crysirror-krkr/src/resource_rw.rs#L311) |
+| `op` | `"readToFile"` | crate::binary_stream::commit, V::Integer | Handled | [326](../../crates/crysirror-krkr/src/resource_rw.rs#L326) |
+| `op` | `_` | Local state/value operations | Unsupported: unknown reader operation | [332](../../crates/crysirror-krkr/src/resource_rw.rs#L332) |
 
 ### resource_rw/metadata.rs / icon_op
 

@@ -31,7 +31,8 @@ videoEncoder exposes video samples only and layerExAVI queues a single WAV buffe
 late publication of live DSP ramps, PSD smart objects, bevels, pattern effects, non-CUBE lookup tables and version 3 photo filters,
 JS debugger, Squirrel foreign bytecode loading, full XPath and XML edits that would merge adjacent text nodes, additional OLE classes,
 Steam and DMM online services, non-client window hooks, arbitrary dialog templates,
-system menu bitmaps and growth of the PE resource section.
+and system menu bitmaps. ResourceWriter silently discards the entire edit on close
+when it would require growing the PE resource directory.
 
 Wamsoft graphics plug-ins use offscreen captures. `krkrgles` evaluates its
 GL blend, effect, mask and stencil passes on the CPU with the plug-in's shader

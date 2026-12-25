@@ -3,7 +3,9 @@
 //! ResourceReader and ResourceWriter own data snapshots. Metadata uses shared PE codecs.
 mod metadata;
 use crate::natives::{Rt, this_of};
-use crysirror_resource::pe::{PeData, PeRawResource as Row, PeResourceName as Key};
+use crysirror_resource::pe::{
+    PeData, PeRawResource as Row, PeResourceName as Key, ResourceDirectoryFull,
+};
 use crysirror_tjs2::{
     Result, TjsError,
     runtime::{ObjectHandle as H, Variant as V},
@@ -159,11 +161,16 @@ fn method(rt: &mut Rt, t: Option<H>, a: Vec<V>, op: &str, writer: bool) -> Resul
             && d.dirty
         {
             let original = d.original.as_deref().ok_or_else(|| err("not a writer"))?;
-            let data = PeData::parse(original)
-                .and_then(|pe| pe.with_resources(&d.rows))
-                .map_err(err)?;
-            let path = d.path.clone();
-            crate::binary_stream::commit(rt, &path, &data)?;
+            match PeData::parse(original).and_then(|pe| pe.with_resources(&d.rows)) {
+                Ok(data) => {
+                    let path = d.path.clone();
+                    crate::binary_stream::commit(rt, &path, &data)?;
+                }
+                // No PE growth. Discard the entire edit and close normally,
+                // without publishing even an unchanged copy to the save mount.
+                Err(e) if e.is::<ResourceDirectoryFull>() => {}
+                Err(e) => return Err(err(e)),
+            }
         }
         rt.host_mut().resource_files.get_mut(&h.0).unwrap().open = None;
         return Ok(V::Void);

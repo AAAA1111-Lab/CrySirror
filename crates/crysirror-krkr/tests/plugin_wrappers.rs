@@ -1840,6 +1840,42 @@ fn clip_media_exposes_named_readers_and_masked_layer_pixels() -> anyhow::Result<
 }
 
 #[test]
+fn resource_rw_close_discards_edits_requiring_section_growth() {
+    // Data-only PE32 with an empty 96-byte resource directory. A single
+    // numeric entry needs 88 bytes of headers before its payload.
+    let mut pe = vec![0u8; 1024];
+    pe[..2].copy_from_slice(b"MZ");
+    pe[0x80..0x84].copy_from_slice(b"PE\0\0");
+    for (at, value) in [(0x84, 0x14cu16), (0x86, 1), (0x94, 224), (0x98, 0x10b)] {
+        pe[at..at + 2].copy_from_slice(&value.to_le_bytes());
+    }
+    for (at, value) in [
+        (0x3c, 0x80u32), (0xb4, 0x400000), (0xd0, 0x2000), (0xd4, 512),
+        (0xf4, 16), (0x108, 0x1000), (0x10c, 96),
+        (0x180, 512), (0x184, 0x1000), (0x188, 512), (0x18c, 512),
+    ] {
+        pe[at..at + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    pe[0x178..0x17d].copy_from_slice(b".rsrc");
+    run(&[
+        ("resources.bin", pe),
+        ("startup.tjs", br#"
+            Plugins.link("resourceRW.dll");
+            var w = new ResourceWriter("resources.bin");
+            w.writeFromOctet(10, 1, <% 01 02 03 04 05 06 07 08 09 %>);
+            if (w.close() !== void) throw "unexpected close result";
+            var closed = false;
+            try { w.writeFromOctet(10, 1, <% 01 %>); } catch(e) { closed = true; }
+            if (!closed) throw "writer still open";
+            w.close();
+            var r = new ResourceReader("resources.bin");
+            if (r.isExistentResource(10, 1)) throw "partial write";
+            Debug.message("resource-no-growth");
+        "#.to_vec()),
+    ], json!({}), "resource-no-growth");
+}
+
+#[test]
 fn resource_rw_icon_and_version_helpers_roundtrip() {
     run(&[("startup.tjs",br#"
         Plugins.link("resourceRW.dll");

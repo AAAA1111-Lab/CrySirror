@@ -33,7 +33,7 @@ impl Directory {
     fn reserve(&mut self, n: usize) -> Result<usize> {
         let at = self.bytes.len();
         let end = at.checked_add(n).context("resource directory overflow")?;
-        ensure!(end <= self.cap, "insufficient space in resource directory");
+        ensure!(end <= self.cap, super::ResourceDirectoryFull);
         self.bytes.resize(end, 0);
         Ok(at)
     }
