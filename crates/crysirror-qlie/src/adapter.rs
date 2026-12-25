@@ -610,14 +610,21 @@ impl QlieVm {
             _ => VmYield::WaitUntil(now + 1),
         })
     }
-    fn resolve_movie(&self, m: &Machine, name: &str) -> Result<String> {
-        // Native standalone movie loaders (BIMAN 513464/517F14) search the
-        // installed movie directory in addition to FilePack resources. The
-        // script's path manager remains ordered; no arbitrary basename match.
-        let mut candidates = self.resource_candidates(m, name)?;
-        candidates.extend(["GameData/Movie", "Movie"].into_iter().filter_map(|directory| {
-            crate::program::canonical(&format!("{directory}/{name}")).ok()
-        }));
+    fn resolve_movie_catalog(&self, m: &Machine, name: &str) -> Result<Option<String>> {
+        if let Some(actual) = self.resolve_catalog(m, name)? {
+            return Ok(Some(actual));
+        }
+        if name.is_empty() {
+            return Ok(None);
+        }
+        // Native standalone movie loaders (BIMAN 513464/517F14) and \fexs
+        // (6D8434) search the installed movie directory in addition to FilePack
+        // resources. The script's path manager remains ordered; no arbitrary
+        // basename match.
+        let mut candidates: Vec<String> = ["GameData/Movie", "Movie"]
+            .into_iter()
+            .filter_map(|directory| crate::program::canonical(&format!("{directory}/{name}")).ok())
+            .collect();
         // Chinese repacks transcode filenames between CP932 and GBK across
         // scripts/archives/loose folders; after exact/resource candidates miss,
         // try standalone movie folders under transcoded spellings too.
@@ -638,8 +645,14 @@ impl QlieVm {
         }
         for logical in candidates {
             if let Some(actual) = self.config.assets.get(&logical) {
-                return Ok(actual.clone());
+                return Ok(Some(actual.clone()));
             }
+        }
+        Ok(None)
+    }
+    fn resolve_movie(&self, m: &Machine, name: &str) -> Result<String> {
+        if let Some(actual) = self.resolve_movie_catalog(m, name)? {
+            return Ok(actual);
         }
         crate::program::canonical(name)
             .with_context(|| format!("QLIE movie name {name} at {}", m.frame.path))
@@ -1416,7 +1429,12 @@ impl QlieVm {
                     .text();
                 // An unset variable name answers "not present", as the native
                 // file manager does; invalid paths still fail visibly below.
-                if self.resolve_catalog(m, &name).is_ok_and(|actual| actual.is_some()) {
+                // Native 6D8434 also probes GameData\Movie\<name> after the
+                // path manager misses.
+                if self
+                    .resolve_movie_catalog(m, &name)
+                    .is_ok_and(|actual| actual.is_some())
+                {
                     m.result(0, Value::Int(1));
                 } else {
                     let path = crate::program::canonical(&name)?;
@@ -2338,6 +2356,73 @@ mod dispatch_slot_tests {
                 .integer()
                 .unwrap(),
             0
+        );
+    }
+
+    #[test]
+    fn fexs_finds_standalone_movie_under_movie_directories() {
+        use crysirror_core::{
+            path::VfsPath,
+            service::{FileSystem, HostServices},
+            state::{ClientId, Command},
+            Result as CoreResult,
+        };
+        use std::{collections::BTreeMap, sync::Arc};
+
+        struct NoopHost;
+        impl FileSystem for NoopHost {
+            fn read(&mut self, _: ClientId, _: &VfsPath) -> CoreResult<Vec<u8>> {
+                unreachable!()
+            }
+            fn write_atomic(&mut self, _: ClientId, _: &VfsPath, _: &[u8]) -> CoreResult<()> {
+                unreachable!()
+            }
+        }
+        impl HostServices for NoopHost {
+            fn now_ms(&self) -> u64 {
+                0
+            }
+            fn submit(&mut self, _: ClientId, _: &[Command]) -> CoreResult<()> {
+                Ok(())
+            }
+            fn submit_engine(&mut self, _: ClientId, _: u32, _: &[u8]) -> CoreResult<()> {
+                Ok(())
+            }
+        }
+
+        let prog = Arc::new(
+            crate::program::Program::parse(
+                "avg/movie.s",
+                b"@@top\n\t\\fexs,\"intro_op.ogv\"\n\t\\fexs,\"ending.ogv\"\n",
+            )
+            .unwrap(),
+        );
+        let mut machine = super::Machine::new(
+            BTreeMap::from([("avg/movie.s".into(), prog.clone())]),
+            "avg/movie.s",
+        )
+        .unwrap();
+        let mut vm = test_vm();
+        vm.config.assets.insert(
+            "gamedata/movie/intro_op.ogv".into(),
+            "GameData/movie/intro_op.ogv".into(),
+        );
+        vm.config.assets.insert(
+            "movie/ending.ogv".into(),
+            "Movie/ending.ogv".into(),
+        );
+        let mut host = NoopHost;
+
+        assert!(vm.native(&mut host, &mut machine, &prog.code[0]).unwrap());
+        assert_eq!(
+            machine.value("resultint[0]").unwrap().integer().unwrap(),
+            1
+        );
+        machine.result(0, super::Value::Int(0));
+        assert!(vm.native(&mut host, &mut machine, &prog.code[1]).unwrap());
+        assert_eq!(
+            machine.value("resultint[0]").unwrap().integer().unwrap(),
+            1
         );
     }
 
