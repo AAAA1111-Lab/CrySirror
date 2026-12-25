@@ -655,7 +655,7 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     }
     on(vm, e, PB, &["get_isEmpty"], 0, false, move |e, vm, a| {
         let (_, b) = block(e, vm, &a[0])?;
-        Ok(Some(Value::I32(i32::from(b.compute_buffers.is_empty() && b.floats.is_empty() && b.colors.is_empty() && b.textures.is_empty() && b.matrices.is_empty()
+        Ok(Some(Value::I32(i32::from(b.compute_buffers.is_empty() && b.constant_buffers.is_empty() && b.floats.is_empty() && b.colors.is_empty() && b.textures.is_empty() && b.matrices.is_empty()
             && (!typed_old_arrays || b.legacy_block_arrays.is_empty())))))
     });
     let float_set: &[&str] = if legacy_block { &["SetFloat"] } else { &["SetFloatImpl"] };
@@ -787,7 +787,12 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         e.native_set(p, NativeValue::Block(data))?;
         Ok(None)
     });
-    on(vm, e, PB, &["SetConstantBufferImpl"], 4, false, |_, _, _| Ok(None));
+    on(vm, e, PB, &["SetConstantBufferImpl"], 4, false, |e, vm, a| {
+        let (p, mut data) = block(e, vm, &a[0])?;
+        data.constant_buffers.insert(prop_name(e, &a[1])?, super::compute::constant_range(e, vm, &a[2], &a[3], &a[4])?);
+        e.native_set(p, NativeValue::Block(data))?;
+        Ok(None)
+    });
     // (block, source array, source start, destination start, count): the
     // per-instance probe arrays instanced shaders read.
     fn copy_rows(e: &Engine, vm: &mut Runtime, block_v: &Value, name: &str, dest: usize, rows: &[[f32; 4]]) -> R<()> {

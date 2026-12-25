@@ -159,6 +159,6 @@ pub(super) fn draw(
         samplers: r.samplers,
         state,
         queue,
-        skin: None,
+        shared: Vec::new(), skin: None,
     }))
 }

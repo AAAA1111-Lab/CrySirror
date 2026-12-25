@@ -427,7 +427,7 @@ fn animated_world_batch_preserves_order_and_uniform_bit_patterns() -> Result<()>
             group: 0, binding: 1,
             words: (0..512u32).map(|i| i.wrapping_mul(0x9e3779b9)).collect(),
         }],
-        textures: vec![], samplers: vec![], skin: None, queue: 2000,
+        textures: vec![], samplers: vec![], shared: Vec::new(), skin: None, queue: 2000,
         state: ProgramState {
             blend: None, write_mask: 15, depth_compare: Compare::Less, depth_write: true,
             cull: Cull::Back, depth_bias: 0, depth_bias_slope: 0.,
@@ -547,4 +547,20 @@ fn directional_masks_select_shared_shadow_from_camera_receivers() {
     assert_eq!(lights.scene.unwrap().id, 6);
     lights.choose_shared(1 << 9, &renderers);
     assert!(lights.scene.is_none());
+}
+
+#[test]
+fn large_frames_are_encoded_as_several_batches_in_order() {
+    let mut b = WorldBatch::default();
+    assert!(b.encode().unwrap().is_empty());
+    for i in 0..5000 {
+        b.push(json!({"op": "set_visible", "id": i, "visible": true}));
+    }
+    b.world.push(WorldOp::Block { op: "set_program_block", block: 7, words: Some(std::sync::Arc::new(vec![u32::MAX; 300_000])) });
+    let batches = b.encode().unwrap();
+    assert!(batches.len() == 3 && batches[..2].iter().all(|b| b.len() <= BATCH_BYTES));
+    let ops: Vec<Value> = batches.iter().flat_map(|b| serde_json::from_slice::<Value>(b).unwrap()["world"].as_array().unwrap().clone()).collect();
+    assert_eq!(ops.len(), 5001);
+    assert!(ops[..5000].iter().enumerate().all(|(i, op)| op["id"] == i));
+    assert_eq!(ops[5000]["words"].as_array().unwrap().len(), 300_000);
 }

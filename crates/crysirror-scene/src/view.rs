@@ -1163,6 +1163,8 @@ pub struct PbrScene {
     pub lights: Vec<PbrLight>,
     pub probes: Vec<PbrProbe>,
     pub volumes: Vec<PbrVolume>,
+    /// Data program draws share, by client and block.
+    pub program_blocks: std::collections::BTreeMap<(u32, u32), std::sync::Arc<Vec<u32>>>,
 }
 /// Irradiance volume in world space (ADR 0028).
 #[derive(Clone, Debug, PartialEq)]
@@ -1427,6 +1429,7 @@ impl World {
             lights,
             probes,
             volumes,
+            program_blocks: self.program_blocks(),
         }))
     }
 }

@@ -135,6 +135,9 @@ pub(super) fn elements(vm: &mut Runtime, v: &Value) -> R<Vec<Value>> {
             _ => vm.list_values(*o),
         },
         Value::Struct(span) => {
+            if let Some((layout, bytes)) = vm.packed_items(v)? {
+                return Ok(bytes.chunks_exact(layout.size.max(1)).map(|b| layout.read(b)).collect());
+            }
             let ty = span.ty.generic_args.first().cloned().ok_or_else(|| host("span element type"))?;
             let size = vm.unmanaged_size(&ty)?.filter(|n| *n > 0).ok_or_else(|| host("span element layout"))?;
             let image = vm.span_image(v)?;

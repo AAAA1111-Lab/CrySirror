@@ -8,7 +8,7 @@ use super::*;
 const TARGET_COUNTED: i32 = 64 | 128;
 const TYPE_COUNTED: i32 = 1 | 2;
 
-fn handle(e: &Engine, vm: &mut Runtime, p: isize) -> R<Value> {
+pub(in crate::native::bind) fn handle(e: &Engine, vm: &mut Runtime, p: isize) -> R<Value> {
     let id = u32::try_from(p).map_err(|_| host("graphics buffer handle"))?;
     crate::native::bind::physics::named(e, vm, "UnityEngine.GraphicsBufferHandle", &[("value", Value::I32(id as i32))])
 }

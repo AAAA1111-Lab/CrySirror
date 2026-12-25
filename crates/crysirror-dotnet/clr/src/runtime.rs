@@ -470,6 +470,8 @@ pub struct RuntimeDomain {
     app_context_host: app_context::HostState,
     time_zone_state: time::zone::State,
     memory_view_layouts: HashMap<TypeHandle, Arc<memory_views::MemoryViewLayout>>,
+    /// Fields reached through native addresses: offset, owner size, type.
+    native_fields: HashMap<FieldHandle, (usize, usize, TypeHandle)>,
     cil_layouts: HashMap<TypeHandle, Arc<crate::heap::NativeValueLayout>>,
     native_memory: native_memory::NativeMemoryState,
     native_import_paths: HashMap<String, String>,
@@ -658,6 +660,7 @@ impl Runtime {
                 app_context_host: app_context::HostState::default(),
                 time_zone_state: time::zone::State::default(),
                 memory_view_layouts: HashMap::default(),
+                native_fields: HashMap::default(),
                 cil_layouts: HashMap::default(),
                 native_memory: native_memory::NativeMemoryState::default(),
                 native_import_paths: HashMap::default(),

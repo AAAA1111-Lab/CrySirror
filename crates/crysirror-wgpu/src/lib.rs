@@ -151,11 +151,14 @@ impl Gpu {
                 .context("no suitable GPU adapter")?
         };
         let rt = path == RenderingPath::HardwareRaytrace;
-        let limits = if rt {
+        let mut limits = if rt {
             rt_capabilities::negotiate_limits(&adapter.limits())?
         } else {
             wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits())
         };
+        // Direct3D programs may declare constant buffers of 64 KiB.
+        let uniform = adapter.limits().max_uniform_buffer_binding_size.min(64 << 10);
+        limits.max_uniform_buffer_binding_size = limits.max_uniform_buffer_binding_size.max(uniform);
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("CrySirror"),

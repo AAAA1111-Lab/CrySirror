@@ -232,9 +232,15 @@ fn drawing(vm: &mut Runtime, e: &Shared) {
             Ok(Some(Value::I32(row[column])))
         });
     }
-    for ty in ["UnityEngine.Material", "UnityEngine.MaterialPropertyBlock"] {
-        constant(vm, e, ty, "HasConstantBufferImpl", 1, false, boolean(false));
-    }
+    on(vm, e, "UnityEngine.Material", &["HasConstantBufferImpl"], 1, false, |e, _, a| {
+        let key = (me(e, a)?, super::renderer::prop_name(e, &a[1])?);
+        Ok(boolean(e.gfx()?.material_constants.contains_key(&key)))
+    });
+    on(vm, e, "UnityEngine.MaterialPropertyBlock", &["HasConstantBufferImpl"], 1, false, |e, vm, a| {
+        let name = super::renderer::prop_name(e, &a[1])?;
+        let (_, data) = super::renderer::block(e, vm, &a[0])?;
+        Ok(boolean(data.constant_buffers.get(&name).is_some_and(|r| r.buffer != 0)))
+    });
     on(vm, e, "UnityEngine.Material", &["HasBufferImpl"], 1, false, |e, _, a| {
         let id = me(e, a)?;
         let name = super::renderer::prop_name(e, &a[1])?;

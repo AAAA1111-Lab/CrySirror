@@ -157,12 +157,15 @@ fn draws(vm: &mut Runtime, e: &Shared) {
     constant(vm, e, "UnityEngine.Camera", "get_sceneCullingMask", 0, false, Some(Value::I64(0xE000_0000_0000_0000u64 as i64)));
     constant(vm, e, "UnityEngine.Camera", "GetFilterMode", 0, false, Some(Value::I32(0)));
     for (name, block) in [("GetBufferImpl_Injected", false), ("GetConstantBufferImpl_Injected", true)] {
-        on(vm, e, "UnityEngine.Material", &[name], 2, false, move |e, _, a| {
-            // The handle stays zero, "no buffer"; bound ones are not reported.
-            if !block && !e.gfx()?.material_buffers.is_empty() {
-                e.warn("Material.GetBuffer does not report bound buffers");
-            }
-            let _ = me(e, a)?;
+        on(vm, e, "UnityEngine.Material", &[name], 2, false, move |e, vm, a| {
+            let id = me(e, a)?;
+            let key = (id, super::renderer::prop_name(e, &a[1])?);
+            let buffer = {
+                let g = e.gfx()?;
+                if block { g.material_constants.get(&key).map_or(0, |r| r.buffer) } else { g.material_buffers.get(&key).copied().unwrap_or(0) }
+            };
+            let v = super::compute::modern::handle(e, vm, buffer)?;
+            crate::native::math::put(vm, &a[2], v)?;
             Ok(None)
         });
     }

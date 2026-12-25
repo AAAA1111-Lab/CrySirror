@@ -579,7 +579,7 @@ mod tests {
                     samplers: r.samplers.clone(),
                     state: r.state.clone(),
                     queue: r.queue,
-                    skin: None,
+                    shared: Vec::new(), skin: None,
                 };
                 let project = json!({"schema":2,"name":"wind","content_revision":"1","canvas":[384,384],"assets":"assets","background":[0,0,0,255],
                 "clients":[{"name":"test","adapter":"crysirror-script-v1","game":"static","systems":{

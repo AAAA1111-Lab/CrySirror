@@ -1933,33 +1933,45 @@ impl Runtime {
         let view = self.address_view(address.clone(), &element, &field.owner, 0, false)?;
         Ok(Some(Value::ByRef(view)))
     }
+    /// Byte offset, owner size and type of a field in native storage.
+    fn native_field_slot(&mut self, field: &FieldHandle) -> Result<(usize, usize, TypeHandle)> {
+        // The same validated CLI value layout governs native ldfld.
+        // In particular, packed/explicit layouts may be unaligned, but
+        // no reference field or unmanaged host address may escape here.
+        let layout = self.reference_free_value_layout(&field.owner)?;
+        let crate::heap::NativeValueKind::Fields(fields) = layout.kind else {
+            return Err(invalid("native field receiver must have value-type fields"));
+        };
+        let (_, offset, shape) = fields.iter().find(|(candidate, ..)| candidate == field)
+            .ok_or_else(|| invalid("field does not belong to the native value layout"))?;
+        if offset.checked_add(shape.size).is_none_or(|end| end > layout.size) {
+            return Err(invalid("native field outside owning value"));
+        }
+        let element = self.field_type(field)?;
+        // An ldflda result may be read before any write prepares its
+        // typed view, so cache the same validated layout at creation.
+        if self.memory_view_size(&element)? != shape.size {
+            return Err(invalid("native field type does not match its declared storage"));
+        }
+        Ok((*offset, layout.size, element))
+    }
     pub(crate) fn field_address_value(&mut self, receiver: &Value, field: FieldHandle) -> Result<ManagedByRef> {
         if let Value::NativeInt(base) = *receiver {
             if base == 0 {
                 return Err(managed("System.NullReferenceException", "null native field receiver"));
             }
-            // The same validated CLI value layout governs native ldfld.
-            // In particular, packed/explicit layouts may be unaligned, but
-            // no reference field or unmanaged host address may escape here.
-            let layout = self.reference_free_value_layout(&field.owner)?;
-            let crate::heap::NativeValueKind::Fields(fields) = layout.kind else {
-                return Err(invalid("native field receiver must have value-type fields"));
+            let (offset, size, element) = match self.native_fields.get(&field) {
+                Some(found) => found.clone(),
+                None => {
+                    let found = self.native_field_slot(&field)?;
+                    self.native_fields.insert(field, found.clone());
+                    found
+                }
             };
-            let (_, offset, shape) = fields.iter().find(|(candidate, ..)| candidate == &field)
-                .ok_or_else(|| invalid("field does not belong to the native value layout"))?;
-            if offset.checked_add(shape.size).is_none_or(|end| end > layout.size) {
-                return Err(invalid("native field outside owning value"));
-            }
             let base = base as usize;
-            self.validate_guest_field_range(base, layout.size)?;
-            let address = base.checked_add(*offset)
+            self.validate_guest_field_range(base, size)?;
+            let address = base.checked_add(offset)
                 .ok_or_else(|| invalid("native field address overflow"))?;
-            let element = self.field_type(&field)?;
-            // An ldflda result may be read before any write prepares its
-            // typed view, so cache the same validated layout at creation.
-            if self.memory_view_size(&element)? != shape.size {
-                return Err(invalid("native field type does not match its declared storage"));
-            }
             return Ok(ManagedByRef::Native { address, element: element.into(), read_only: false });
         }
         if let Some(slot) = self.overlaid_list_field(receiver, &field)? {

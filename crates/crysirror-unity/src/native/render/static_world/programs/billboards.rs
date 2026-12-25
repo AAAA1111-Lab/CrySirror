@@ -135,7 +135,7 @@ pub(crate) fn draw_particles(
             samplers: r.samplers,
             queue: r.queue,
             state: r.state,
-            skin: None,
+            shared: Vec::new(), skin: None,
         },
     )))
 }

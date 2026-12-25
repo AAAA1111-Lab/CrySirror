@@ -709,7 +709,7 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
             None => String::new(),
         };
         let id = new_asset(e, vm, this.as_object()?, CLASS_MATERIAL, &name, Fields::default())?;
-        let mut m = source.unwrap_or_default();
+        let mut m = source.unwrap_or_else(|| MaterialData { render_queue: -1, ..MaterialData::default() });
         if shader.is_some() {
             m.shader = shader;
         }
@@ -982,7 +982,14 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     });
     on(vm, e, MA, &["GetTagImpl", "GetTag"], 3, false, |_, _, a| Ok(Some(a[3].clone())));
     on(vm, e, MA, &["GetFirstPropertyNameIdByAttribute"], 1, false, |_, _, _| Ok(Some(Value::I32(-1))));
-    on(vm, e, MA, &["SetBufferImpl"], 2, false, |_, _, _| Ok(None));
+    on(vm, e, MA, &["SetBufferImpl"], 2, false, |e, vm, a| {
+        let id = e.world()?.id(&a[0])?;
+        let name = e.gfx()?.property_name(a[1].as_i32()?);
+        let buffer = super::compute::binding_id(e, vm, &a[2])?;
+        let mut g = e.gfx()?;
+        if buffer == 0 { g.material_buffers.remove(&(id, name)); } else { g.material_buffers.insert((id, name), buffer); }
+        Ok(None)
+    });
 
     const SH: &str = "UnityEngine.Shader";
     on(vm, e, SH, &["Find"], 1, true, |e, vm, a| {

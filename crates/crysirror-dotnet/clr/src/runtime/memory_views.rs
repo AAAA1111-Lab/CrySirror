@@ -164,6 +164,13 @@ impl Runtime {
         let layout = &self.cached_memory_view_layout(source)?.layout;
         let stride = layout.size;
         let end = offset + count;
+        // A packed array already holds the native encoding.
+        if let ObjectData::Array { elements, .. } = self.heap.get(owner)?
+            && let Some(packed) = elements.packed().filter(|p| p.stride() == stride)
+        {
+            output.copy_from_slice(packed.bytes().get(offset..end).ok_or_else(|| invalid("byte view index"))?);
+            return Ok(output);
+        }
         match self.heap.get(owner)? {
             ObjectData::Array { elements, .. } => {
                 let mut encoded = bytes(stride)?;
@@ -218,10 +225,16 @@ impl Runtime {
             }
             return Ok(());
         }
+        let stride = layout.layout.size;
+        if let ObjectData::Array { elements, .. } = self.heap.get_mut(owner)?
+            && let Some(packed) = elements.packed_mut().filter(|p| p.stride() == stride)
+        {
+            packed.bytes_mut().get_mut(offset..offset + input.len()).ok_or_else(|| invalid("byte view index"))?.copy_from_slice(input);
+            return Ok(());
+        }
         let ObjectData::Array { elements, .. } = self.heap.get(owner)? else {
             return Err(invalid("byte view write owner is not array or string"));
         };
-        let stride = layout.layout.size;
         let first = offset / stride;
         let end = offset + input.len();
         let last = (end - 1) / stride;

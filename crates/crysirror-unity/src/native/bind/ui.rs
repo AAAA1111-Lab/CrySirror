@@ -17,7 +17,7 @@ use crate::native::{
     math::{bool_arg, boolean, f32_arg},
     world::{Kind, RectData, World},
 };
-use crysirror_dotnet::clr::{Runtime, Value, value::StructValue};
+use crysirror_dotnet::clr::{Runtime, Value, value::{PackedKind, PackedLayout, StructValue}};
 use glam::{Vec2, Vec3};
 
 pub(crate) const CLASS_CANVAS_RENDERER: i32 = 222;
@@ -253,6 +253,20 @@ fn uivertex(e: &Engine, vm: &mut Runtime, v: &Value) -> R<Vec<(String, Value)>> 
     for f in &layout.fields {
         let name = vm.assembly(f.assembly)?.field(f.token)?.name.clone();
         out.push((name, s.fields.get(f).cloned().unwrap_or(Value::Null)));
+    }
+    Ok(out)
+}
+
+/// The parts of a packed UIVertex: stream number, byte offset and layout.
+fn vertex_streams(vm: &Runtime, vertex: &PackedLayout) -> R<Vec<(usize, usize, std::sync::Arc<PackedLayout>)>> {
+    const STREAMS: [&str; 9] = ["position", "color", "uv0", "uv1", "uv2", "uv3", "normal", "tangent", "prevPosition"];
+    let PackedKind::Fields(fields) = &vertex.kind else { return Err(host("UIVertex layout")) };
+    let mut out = Vec::with_capacity(fields.len());
+    for (f, offset, layout) in fields {
+        let name = &vm.assembly(f.assembly)?.field(f.token)?.name;
+        if let Some(slot) = STREAMS.iter().position(|s| s == name) {
+            out.push((slot, *offset, layout.clone()));
+        }
     }
     Ok(out)
 }
@@ -611,7 +625,7 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     on(vm, e, CR, &["SplitIndicesStreamsInternal"], 2, true, |_, vm, a| {
         let count = match &a[0] {
             Value::Object(list) => vm.list_backing(*list)?.1,
-            span => super::renamed6000::elements(vm, span)?.len(),
+            span => vm.packed_items(span)?.map_or(0, |(layout, bytes)| bytes.len() / layout.size.max(1)),
         };
         let count = i32::try_from(count).map_err(|_| host("UI vertex count exceeds Int32"))?;
         vm.list_assign(a[1].as_object()?, (0..count).map(Value::I32).collect())?;
@@ -620,67 +634,31 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     // Unity 6000.6 adds the previous positions of motion vectors.
     for motion in [0, 1] {
         on(vm, e, CR, &["SplitUIVertexStreamsInternal"], 9 + motion, true, move |e, vm, a| {
-            let verts = super::renamed6000::elements(vm, &a[0])?;
-            let mut lists: [Vec<Value>; 9] = Default::default();
-            for v in &verts {
-                for (name, val) in uivertex(e, vm, v)? {
-                    let slot = match name.as_str() {
-                        "position" => 0,
-                        "color" => 1,
-                        "uv0" => 2,
-                        "uv1" => 3,
-                        "uv2" => 4,
-                        "uv3" => 5,
-                        "normal" => 6,
-                        "tangent" => 7,
-                        "prevPosition" => 8,
-                        _ => continue,
-                    };
-                    lists[slot].push(val);
-                }
-            }
-            for (i, values) in lists.into_iter().take(8 + motion).enumerate() {
-                if let Value::Object(l) = &a[i + 1] {
-                    vm.list_assign(*l, values)?;
-                }
+            let Some((vertex, bytes)) = vm.packed_items(&a[0])? else { return Err(host("UIVertex layout")) };
+            for (slot, offset, part) in vertex_streams(vm, &vertex)? {
+                if slot >= 8 + motion { continue }
+                let Value::Object(list) = &a[slot + 1] else { continue };
+                let stream: Vec<u8> = bytes.chunks_exact(vertex.size).flat_map(|v| &v[offset..offset + part.size]).copied().collect();
+                vm.list_assign_packed(*list, &part, &stream)?;
             }
             Ok(None)
         });
         on(vm, e, CR, &["CreateUIVertexStreamInternal"], 10 + motion, true, move |e, vm, a| {
-            let mut lists: [Vec<Value>; 9] = Default::default();
-            for (i, list) in lists.iter_mut().take(8 + motion).enumerate() {
-                *list = super::renamed6000::elements(vm, &a[i + 1])?;
-            }
-            let indices: Vec<usize> = super::renamed6000::elements(vm, &a[9 + motion])?.iter().map(|v| v.as_i32().unwrap_or(0).max(0) as usize).collect();
-            let layout = e.layouts.get(vm, "UnityEngine.UIVertex")?;
-            let template = vm.default_value(&layout.ty)?;
-            let names: Vec<String> = layout.fields.iter().map(|f| vm.assembly(f.assembly).and_then(|a| a.field(f.token)).map(|d| d.name.clone()).unwrap_or_default()).collect();
-            let mut out = Vec::with_capacity(indices.len());
-            for i in indices {
-                let mut s = match &template {
-                    Value::Struct(s) => s.clone(),
-                    _ => Box::new(StructValue::new(layout.ty.clone())),
-                };
-                for (f, name) in layout.fields.iter().zip(&names) {
-                    let slot = match name.as_str() {
-                        "position" => 0,
-                        "color" => 1,
-                        "uv0" => 2,
-                        "uv1" => 3,
-                        "uv2" => 4,
-                        "uv3" => 5,
-                        "normal" => 6,
-                        "tangent" => 7,
-                        "prevPosition" => 8,
-                        _ => continue,
-                    };
-                    if let Some(v) = lists[slot].get(i) {
-                        s.fields.insert(f.clone(), v.clone());
+            let indices = vm.packed_items(&a[9 + motion])?.filter(|(l, _)| l.size == 4).ok_or_else(|| host("UI indices"))?.1;
+            let ty = e.layouts.get(vm, "UnityEngine.UIVertex")?.ty.clone();
+            let vertex = vm.packed_layout(&ty)?.ok_or_else(|| host("UIVertex layout"))?;
+            let indices: Vec<usize> = indices.as_chunks::<4>().0.iter().map(|i| i32::from_le_bytes(*i).max(0) as usize).collect();
+            let mut out = vec![0; indices.len() * vertex.size];
+            for (slot, offset, part) in vertex_streams(vm, &vertex)? {
+                if slot >= 8 + motion { continue }
+                let Some((_, stream)) = vm.packed_items(&a[slot + 1])?.filter(|(l, _)| l.size == part.size) else { continue };
+                for (v, i) in out.chunks_exact_mut(vertex.size).zip(&indices) {
+                    if let Some(value) = stream.chunks_exact(part.size).nth(*i) {
+                        v[offset..offset + part.size].copy_from_slice(value);
                     }
                 }
-                out.push(Value::Struct(s));
             }
-            vm.list_assign(a[0].as_object()?, out)?;
+            vm.list_assign_packed(a[0].as_object()?, &vertex, &out)?;
             Ok(None)
         });
     }

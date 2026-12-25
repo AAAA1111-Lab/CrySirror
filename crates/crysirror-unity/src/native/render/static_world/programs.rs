@@ -9,6 +9,7 @@
 //! Projection matrices are Unity's Direct3D ones (reversed depth); the
 //! translated vertex stage returns standard depth for the world renderer.
 pub(crate) mod sky;
+mod shared;
 mod billboards;
 pub(crate) mod reflections;
 pub(crate) use reflections::Reflections;
@@ -52,9 +53,14 @@ pub(super) struct Translated {
     grab_names: Vec<String>,
     texture_defaults: std::collections::BTreeMap<String, String>,
     gamma_properties: BTreeSet<String>,
+    declared: Declared,
     /// The fragment stage's shadow map slot, read from the sun shadow mask.
     visibility: Option<u32>,
 }
+
+/// Declared numeric properties with their (ShaderPropertyType, default),
+/// which serve materials that do not store them.
+type Declared = std::collections::BTreeMap<String, (i64, [f32; 4])>;
 
 /// Shaders, translations and uploaded packages, cached by identity.
 #[derive(Default)]
@@ -79,6 +85,8 @@ pub(crate) struct Programs {
     /// share. A frame always admits one upload so large ones progress.
     pub(crate) budget: u64,
     pub(crate) uploaded_this_frame: bool,
+    /// Buffers scripts bound, shared by the draws reading them.
+    blocks: shared::Blocks,
 }
 
 /// Program texture and package upload bytes per frame.
@@ -228,6 +236,7 @@ impl Programs {
 
     pub(crate) fn begin_frame(&mut self) {
         self.wind.begin_frame();
+        self.blocks.begin_frame();
         self.cube_requests.clear();
         self.requested_images.clear();
         self.budget = UPLOAD_BYTES_PER_FRAME;
@@ -304,8 +313,8 @@ fn compare(v: f32) -> sp::Compare {
     }
 }
 
-fn state(pass: &PassState, m: &MaterialData) -> sp::ProgramState {
-    let floats = |n: &str| m.floats.get(n).copied();
+fn state(pass: &PassState, m: &MaterialData, declared: &Declared) -> sp::ProgramState {
+    let floats = |n: &str| m.floats.get(n).copied().or_else(|| declared.get(n).map(|(_, d)| d[0]));
     let b = &pass.blend[0];
     let (src, dst, sa, da) = (b.src.resolve(&floats), b.dst.resolve(&floats), b.src_alpha.resolve(&floats), b.dst_alpha.resolve(&floats));
     let blend = (!(src == 1. && dst == 0. && sa == 1. && da == 0.)).then(|| {
@@ -446,7 +455,8 @@ impl Programs {
             let gamma_properties = info.properties.iter()
                 .filter(|p| p.ty == 0 || p.flags & 8 != 0 || p.attributes.iter().any(|a| a == "Gamma"))
                 .map(|p| p.name.clone()).collect();
-            Ok(Translated { vertex, fragment, vs, ps, gamma_properties, visibility, state: pass.state.clone(), queue_tag, grab_names, texture_defaults: info.texture_defaults.clone() })
+            let declared = info.properties.iter().filter(|p| p.ty != 4).map(|p| (p.name.clone(), (p.ty, p.default))).collect();
+            Ok(Translated { vertex, fragment, vs, ps, gamma_properties, declared, visibility, state: pass.state.clone(), queue_tag, grab_names, texture_defaults: info.texture_defaults.clone() })
         })();
         let value = match result {
             Ok(t) => Some(Arc::new(t)),
@@ -764,7 +774,7 @@ fn builtin(name: &str, f: &Frame, light: Option<super::DirectionalLight>, object
 
 /// A material or global property by name (colors converted to the
 /// project's color space as Unity uploads them).
-fn property(name: &str, m: &MaterialData, globals: &super::super::super::gfx::Gfx, linear: bool, gamma: &BTreeSet<String>, sizes: &dyn Fn(i32) -> Option<(u32, u32)>) -> Option<Value> {
+fn property(name: &str, m: &MaterialData, globals: &super::super::super::gfx::Gfx, linear: bool, gamma: &BTreeSet<String>, declared: &Declared, sizes: &dyn Fn(i32) -> Option<(u32, u32)>) -> Option<Value> {
     if let Some(&v) = m.floats.get(name) {
         return Some(Value::V(Vec4::splat(super::project_color(v, linear && gamma.contains(name)))));
     }
@@ -773,6 +783,14 @@ fn property(name: &str, m: &MaterialData, globals: &super::super::super::gfx::Gf
         return Some(Value::V(if linear && gamma.contains(name) {
             Vec4::new(cv(c.x), cv(c.y), cv(c.z), c.w)
         } else { *c }));
+    }
+    if let Some((ty, c)) = declared.get(name) {
+        let c = Vec4::from_array(*c);
+        let convert = |x| super::project_color(x, linear && gamma.contains(name));
+        return Some(Value::V(match ty {
+            0 | 1 => Vec4::new(convert(c.x), convert(c.y), convert(c.z), c.w),
+            _ => Vec4::splat(convert(c.x)),
+        }));
     }
     if let Some(v) = globals.global_floats.get(name) {
         return Some(Value::V(Vec4::splat(*v)));
@@ -793,6 +811,9 @@ fn property(name: &str, m: &MaterialData, globals: &super::super::super::gfx::Gf
         let (w, h) = id.and_then(sizes).unwrap_or((4, 4));
         return Some(Value::V(Vec4::new(1. / w as f32, 1. / h as f32, w as f32, h as f32)));
     }
+    if let Some(base) = name.strip_suffix("_ST") && !globals.global_textures.contains_key(base) {
+        return Some(Value::V(Vec4::new(1., 1., 0., 0.)));
+    }
     if name.ends_with("_HDR") {
         return Some(Value::V(Vec4::new(1., 1., 0., 0.)));
     }
@@ -809,7 +830,7 @@ pub(crate) fn test_vec4_material_property(
 ) -> crate::native::R<Option<Vec4>> {
     let g = e.gfx()?;
     let size = |id| g.textures.get(&id).map(|t| (t.width, t.height));
-    Ok(match property(uniform, m, &g, false, &BTreeSet::new(), &size) {
+    Ok(match property(uniform, m, &g, false, &BTreeSet::new(), &Declared::new(), &size) {
         Some(Value::V(value)) => Some(value),
         _ => None,
     })
@@ -948,6 +969,10 @@ pub(crate) struct Deformation {
 }
 
 fn texture_id(e: &Engine, m: &MaterialData, name: &str, reflection: reflections::Blend) -> Option<(i32, u64)> {
+    // The pipeline's occlusion passes do not run: nothing is occluded.
+    if name == "_ScreenSpaceOcclusionTexture" {
+        return None;
+    }
     let g = e.gfx().ok()?;
     let id = m.textures.get(name).and_then(|t| t.texture).or_else(|| g.global_textures.get(name).copied()).or_else(||reflection.binding(name))?;
     let id = g.pages.resolve(id);
@@ -1038,7 +1063,10 @@ pub(crate) fn draw(
     let lights = r.translated.vs.keywords.contains("VERTEXLIGHT_ON").then(|| {
         lights::Packed::new(&frame.points, layer, center, size)
     });
-    let uniforms = lit_constants(e, &r.translated, Some(renderer.0), frame, light, object, &m, local_probe, wind.as_ref(), lights.as_ref(), reflection)?;
+    let translated = r.translated.clone();
+    let shared = shared::bindings(&mut programs.blocks, e, vm, &translated, material_id, block.as_deref())?;
+    let r = &programs.draws.0[&key];
+    let uniforms = lit_constants(e, &r.translated, &shared, Some(renderer.0), frame, light, object, &m, local_probe, wind.as_ref(), lights.as_ref(), reflection)?;
     // Blend shape frames in the package's (channel, frame) order.
     let skin = deformation.map(|d| {
         let shapes = data.skin.as_ref().map_or(&[][..], |s| &s.shapes[..]);
@@ -1049,15 +1077,15 @@ pub(crate) fn draw(
         }).collect();
         sp::SkinPose { palette: d.palette.clone(), morphs: d.frames.iter().filter_map(|&(c, f, w)| Some(((first.get(c)? + f) as u32, w))).collect() }
     });
-    Ok(Some(ProgramSpec { package: r.package.clone(), uniforms, textures: r.textures.clone(), samplers: r.samplers.clone(), state: r.state.clone(), queue: r.queue, skin }))
+    Ok(Some(ProgramSpec { package: r.package.clone(), uniforms, textures: r.textures.clone(), samplers: r.samplers.clone(), state: r.state.clone(), queue: r.queue, shared, skin }))
 }
 
 
 fn constants(e: &Engine, t: &Translated, frame: &Frame, object: Mat4, m: &MaterialData, local_probe: Option<[f32; 27]>, wind: Option<&wind::Sample>, lights: Option<&lights::Packed>, reflection: reflections::Blend) -> Result<Vec<sp::UniformData>> {
-    lit_constants(e, t, None, frame, frame.directionals.scene, object, m, local_probe, wind, lights, reflection)
+    lit_constants(e, t, &[], None, frame, frame.directionals.scene, object, m, local_probe, wind, lights, reflection)
 }
 
-fn lit_constants(e: &Engine, t: &Translated, renderer: Option<i32>, frame: &Frame, light: Option<super::DirectionalLight>, object: Mat4, m: &MaterialData, local_probe: Option<[f32; 27]>, wind: Option<&wind::Sample>, lights: Option<&lights::Packed>, reflection: reflections::Blend) -> Result<Vec<sp::UniformData>> {
+fn lit_constants(e: &Engine, t: &Translated, shared: &[sp::SharedData], renderer: Option<i32>, frame: &Frame, light: Option<super::DirectionalLight>, object: Mat4, m: &MaterialData, local_probe: Option<[f32; 27]>, wind: Option<&wind::Sample>, lights: Option<&lights::Packed>, reflection: reflections::Blend) -> Result<Vec<sp::UniformData>> {
     // Constants, per draw and frame.
     let additional = renderer.and_then(|id| frame.object_lights.get(&id)).map_or(&[][..], |l| &l[..]);
     let behind = crate::shader::queue_of(t.queue_tag.as_deref(), m.render_queue) > 2500;
@@ -1073,28 +1101,39 @@ fn lit_constants(e: &Engine, t: &Translated, renderer: Option<i32>, frame: &Fram
             }).ok().flatten()
         })
     };
+    let rendering_layers = || {
+        let mask = renderer.and_then(|id| props::with_fields(e, id, |f, _| f.int("m_RenderingLayerMask")).ok().flatten()).unwrap_or(1);
+        Vec4::new(f32::from_bits(mask as u32), 0., 0., 0.)
+    };
     let probe = gfx.indirect.probe_with_radiance(frame.ambient,local_probe.or_else(||gfx.indirect.environment(frame.scene)).or(frame.radiance),object.w_axis.truncate(),frame.scene);
     let mut uniforms = Vec::new();
     for (group, sub, tr) in [(0u32, &t.vs, &t.vertex), (1, &t.ps, &t.fragment)] {
         for b in &tr.bindings {
             let Binding::Uniform { slot, binding, size } = b else { continue };
+            if shared.iter().any(|s| (s.group, s.binding) == (group, *binding)) { continue; }
+            // A buffer nothing sets is left out and reads zeros.
+            let mut set = false;
             let mut words = vec![0u32; *size as usize * 4];
             if let Some(cb) = sub.buffers.iter().find(|c| c.slot == *slot) {
                 for p in &cb.params {
-                    if lights.is_some_and(|l| l.write(&mut words, p)) || light_indices(&mut words, p, additional) { continue; }
-                    if t.visibility.is_some() && mask_constant(&mut words, p, light, behind) { continue; }
+                    if lights.is_some_and(|l| l.write(&mut words, p)) || light_indices(&mut words, p, additional) { set = true; continue; }
+                    if t.visibility.is_some() && mask_constant(&mut words, p, light, behind) { set = true; continue; }
                     if p.array != 0 && let Some(data) = m.arrays.get(&p.name).or_else(|| gfx.global_arrays.get(&p.name)) {
                         write_array(&mut words, p, data);
+                        set = true;
                         continue;
                     }
                     let debug = if p.name == "_Color" {gfx.indirect.inspect().map(Value::V)}else{None};
-                    let value = frame_texel_size(&p.name, &t.grab_names, frame.screen).map(Value::V).or_else(|| reflection.uniform(&p.name)).or(debug).or_else(|| wind.and_then(|s| s.uniform(&p.name))).or_else(|| builtin(&p.name, frame, light, object, &probe)).or_else(|| property(&p.name, m, &gfx, frame.linear, &t.gamma_properties, &sizes));
+                    let value = frame_texel_size(&p.name, &t.grab_names, frame.screen).map(Value::V).or_else(|| reflection.uniform(&p.name)).or(debug).or_else(|| wind.and_then(|s| s.uniform(&p.name))).or_else(|| (p.name == "unity_RenderingLayer").then(|| Value::V(rendering_layers()))).or_else(|| builtin(&p.name, frame, light, object, &probe)).or_else(|| property(&p.name, m, &gfx, frame.linear, &t.gamma_properties, &t.declared, &sizes));
                     if let Some(v) = value {
                         write(&mut words, p, &v);
+                        set = true;
                     }
                 }
             }
-            uniforms.push(sp::UniformData { group, binding: *binding, words });
+            if set {
+                uniforms.push(sp::UniformData { group, binding: *binding, words });
+            }
         }
     }
     Ok(uniforms)
@@ -1316,7 +1355,7 @@ fn resolve(
         }
     }
     let queue = crate::shader::queue_of(t.queue_tag.as_deref(), m.render_queue);
-    let state = state(&t.state, m);
+    let state = state(&t.state, m, &t.declared);
     Ok(Some(Resolved { material: m.clone(), block: None, mesh_revision: data.revision, keywords: frame.keywords, receive_shadows, translated: t, texture_ids, package, textures, samplers, state, queue }))
 }
 
@@ -1385,11 +1424,15 @@ fn shaderlab_declaration_controls_gamma_and_globals_stay_raw() {
     m.colors.insert("_Sky".into(), c);
     m.colors.insert("_ColorVector".into(), c);
     m.floats.insert("_Gain".into(), 0.5);
-    let read = |name, linear| match property(name, &m, &g, linear, &gamma, &|_| None) {
+    let declared = Declared::from([("_CloudColor2".to_owned(), (1, c.to_array())), ("_Gain".to_owned(), (2, [9.; 4])), ("_Src".to_owned(), (2, [1., 0., 0., 0.]))]);
+    g.global_floats.insert("_Src".into(), 7.);
+    let read = |name, linear| match property(name, &m, &g, linear, &gamma, &declared, &|_| None) {
         Some(Value::V(v)) => v,
         _ => panic!("missing uniform"),
     };
     assert_eq!(read("_CloudColor", true), c);
+    assert_eq!(read("_CloudColor2", true), c);
+    assert_eq!(read("_Src", true), Vec4::ONE);
     assert_eq!(read("_ColorVector", true), c);
     assert_eq!(read("_Sky", false), c);
     assert_eq!(read("_Sky", true).w, c.w);

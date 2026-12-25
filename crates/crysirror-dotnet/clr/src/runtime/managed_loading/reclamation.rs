@@ -173,6 +173,7 @@ impl Runtime {
         domain.empty_dictionary_templates.clear();
         domain.reflection_types.retain(|ty, _| !dead_type(ty));
         domain.memory_view_layouts.retain(|ty, _| !dead_type(ty));
+        domain.native_fields.retain(|field, (_, _, ty)| !dead_type(&field.owner) && !dead_type(ty));
         domain.cil_layouts.retain(|ty, _| !dead_type(ty));
         domain.span_covariant_elements.retain(|(a, b)| !dead_type(a) && !dead_type(b));
         #[cfg(all(any(target_arch = "aarch64", target_arch = "x86_64"), any(target_os = "macos", target_os = "windows", target_os = "linux", target_os = "android")))]

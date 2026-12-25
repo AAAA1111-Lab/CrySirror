@@ -578,7 +578,16 @@ enum WorldOp {
         id: u32,
         program: Box<crysirror_scene::program::ProgramSpec>,
     },
+    Block {
+        op: &'static str,
+        block: u32,
+        words: Option<std::sync::Arc<Vec<u32>>>,
+    },
 }
+
+/// Bytes and commands of one submission; the host refuses larger batches.
+const BATCH_BYTES: usize = 3 << 20;
+const BATCH_COMMANDS: usize = 4096;
 
 /// `CRYSIRROR_UNITY_PROGRAM_TRACE`: print which members of a retained
 /// program changed, two levels deep.
@@ -622,6 +631,35 @@ struct WorldBatch {
 impl WorldBatch {
     fn push(&mut self, value: Value) {
         self.world.push(WorldOp::Other(value));
+    }
+
+    /// The commands in order as encoded batches within the host's limits.
+    fn encode(&self) -> Result<Vec<Vec<u8>>> {
+        const HEAD: &[u8] = br#"{"world":["#;
+        let mut out = Vec::new();
+        let mut batch = HEAD.to_vec();
+        let mut commands = 0;
+        for op in &self.world {
+            let start = batch.len();
+            if commands > 0 {
+                batch.push(b',');
+            }
+            serde_json::to_writer(&mut batch, op)?;
+            if commands > 0 && (batch.len() > BATCH_BYTES || commands == BATCH_COMMANDS) {
+                let mut next = HEAD.to_vec();
+                next.extend_from_slice(&batch[start + 1..]);
+                batch.truncate(start);
+                batch.extend_from_slice(b"]}");
+                out.push(std::mem::replace(&mut batch, next));
+                commands = 0;
+            }
+            commands += 1;
+        }
+        if commands > 0 {
+            batch.extend_from_slice(b"]}");
+            out.push(batch);
+        }
+        Ok(out)
     }
 
     fn update(&mut self, id: u32, program: &crysirror_scene::program::ProgramSpec) {
@@ -1571,6 +1609,10 @@ impl Presentation {
                     ops.push(json!({"op":"despawn","id":id}));
                 }
             }
+            let (set, removed) = self.programs.block_changes(next_programs.values());
+            let block = |(block, words)| WorldOp::Block { op: "set_program_block", block, words };
+            ops.world.splice(0..0, set.into_iter().map(block));
+            ops.world.extend(removed.into_iter().map(block));
             if !ops.world.is_empty() {
                 if std::env::var_os("CRYSIRROR_BATCH_TRACE").is_some() {
                     let mut kinds = std::collections::BTreeMap::<String, (usize, usize)>::new();
@@ -1578,6 +1620,7 @@ impl Presentation {
                         let k = match op {
                             WorldOp::Other(v) => v.get("op").and_then(|v| v.as_str()).unwrap_or("?").to_owned(),
                             WorldOp::Program { op, .. } => format!("program:{op}"),
+                            WorldOp::Block { op, .. } => (*op).to_owned(),
                         };
                         let n = serde_json::to_vec(op).map_or(0, |b| b.len());
                         let e = kinds.entry(k).or_default();
@@ -1586,7 +1629,9 @@ impl Presentation {
                     }
                     eprintln!("world {kinds:?}");
                 }
-                host.submit_engine(client, 1, &serde_json::to_vec(&ops)?)?;
+                for batch in ops.encode()? {
+                    host.submit_engine(client, 1, &batch)?;
+                }
             }
             Ok(())
         })();
@@ -1621,6 +1666,7 @@ impl Presentation {
         }
         self.particles = next_particles;
         self.program_entities = next_programs;
+        self.programs.blocks_sent(self.program_entities.values());
         self.programs.release_unused_images(host, client, &self.program_entities)?;
         self.programs.release_unused_cubes(host, client, &self.program_entities)?;
         self.environment = env;

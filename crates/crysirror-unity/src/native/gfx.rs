@@ -125,6 +125,8 @@ pub(crate) struct LegacyMaterial55Transient {
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct MaterialData {
+    /// Constant buffers by name.
+    pub constant_buffers: HashMap<String, BufferRange>,
     pub shader: Option<i32>,
     pub floats: HashMap<String, f32>,
     pub colors: HashMap<String, Vec4>,
@@ -141,6 +143,21 @@ pub(crate) struct MaterialData {
     pub render_queue: i32,
     pub instancing: bool,
     pub double_sided_gi: bool,
+}
+
+/// A range of a compute or graphics buffer, by its handle (0 for none); a
+/// size of 0 reaches the buffer's end.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct BufferRange {
+    pub buffer: isize,
+    pub offset: usize,
+    pub size: usize,
+}
+
+impl BufferRange {
+    pub fn whole(buffer: isize) -> Self {
+        Self { buffer, ..Self::default() }
+    }
 }
 
 /// Decoded pixels of a texture, top-down RGBA8, and its upload.
@@ -266,6 +283,9 @@ pub(crate) struct Gfx {
     pub global_texgen: HashMap<String, i32>,
     pub global_texture_matrices: HashMap<String, String>,
     pub material_buffers: HashMap<(i32, String), isize>,
+    pub global_buffers: HashMap<String, isize>,
+    pub material_constants: HashMap<(i32, String), BufferRange>,
+    pub global_constants: HashMap<String, BufferRange>,
     pub temporary_render_texture_depth: i32,
     pub display_modes: HashMap<isize, crate::native::bind::runtime::DisplayMode>,
     pub active_displays: std::collections::HashSet<isize>,
@@ -376,7 +396,10 @@ impl Gfx {
     }
     /// Object.Destroy and AssetBundle.Unload(true) retire the same backing.
     pub(crate) fn forget_asset(&mut self, id: i32, class: i32) {
-        if class == 21 {self.material_buffers.retain(|(owner,_),_| *owner != id);}
+        if class == 21 {
+            self.material_buffers.retain(|(owner,_),_| *owner != id);
+            self.material_constants.retain(|(owner, _), _| *owner != id);
+        }
         self.terrain_data.remove(&id);
         self.early_terrain.release(id);
         self.renderer_bounds.remove(&id);
@@ -497,6 +520,11 @@ pub(crate) fn material_from_fields(f: &Fields, resolve: &mut dyn FnMut(crate::PP
     };
     for (k, v) in pairs("m_Floats") {
         if let managed::Value::Float(x) = v {
+            m.floats.insert(k, x as f32);
+        }
+    }
+    for (k, v) in pairs("m_Ints") {
+        if let managed::Value::Int(x) = v {
             m.floats.insert(k, x as f32);
         }
     }

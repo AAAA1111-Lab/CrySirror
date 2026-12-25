@@ -295,6 +295,20 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         crate::native::math::put(vm, &a[1], b)?;
         Ok(None)
     });
+    // Reflection cubes hold linear radiance: (scale, exponent, 0, 0).
+    on(vm, e, "UnityEngine.ReflectionProbe", &["get_defaultTextureHDRDecodeValues_Injected", "INTERNAL_get_defaultTextureHDRDecodeValues"], 1, true, |e, vm, a| {
+        let intensity = super::auto::static_fields(e, "UnityEngine.RenderSettings")?.0.float("m_ReflectionIntensity").unwrap_or(1.);
+        let v = e.layouts.make(vm, "UnityEngine.Vector4", &[intensity.max(0.) as f32, 1., 0., 0.])?;
+        crate::native::math::put(vm, &a[0], v)?;
+        Ok(None)
+    });
+    on(vm, e, "UnityEngine.ReflectionProbe", &["get_textureHDRDecodeValues_Injected", "INTERNAL_get_textureHDRDecodeValues"], 1, false, |e, vm, a| {
+        let id = me(e, a)?;
+        let intensity = props::with_fields(e, id, |f, _| f.float("m_IntensityMultiplier").unwrap_or(1.))?;
+        let v = e.layouts.make(vm, "UnityEngine.Vector4", &[intensity.max(0.) as f32, 1., 0., 0.])?;
+        crate::native::math::put(vm, &a[1], v)?;
+        Ok(None)
+    });
     // Original Win64 5.5.6f1 Player ignores the editor-only positions;
     // its getter publishes a newly allocated empty Vector3 array.
     if !probe_group55::install(vm, e) {

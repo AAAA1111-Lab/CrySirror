@@ -9,6 +9,7 @@
 //! shader, values and keywords: equal materials have equal CRCs; the value
 //! itself is this implementation's, not Unity's.
 use super::*;
+use crate::native::bind::compute;
 use crate::shader::ShaderInfo;
 use glam::Mat4;
 use std::collections::{HashMap, HashSet};
@@ -20,8 +21,6 @@ struct State {
     tag_ids: HashMap<String, i32>,
     override_tags: HashMap<i32, HashMap<String, String>>,
     disabled_passes: HashMap<i32, HashSet<String>>,
-    global_buffers: HashMap<String, Option<i32>>,
-    material_buffers: HashMap<(i32, String), Option<i32>>,
     global_lod: Option<i32>,
     render_pipeline: String,
     defaults: HashMap<&'static str, Option<i32>>,
@@ -306,16 +305,16 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
         let t = e.gfx()?.global_textures.get(&name).copied();
         Ok(Some(e.world()?.wrapper_opt(t)))
     });
-    on(vm, e, SH, &["SetGlobalBuffer", "SetGlobalBufferImpl"], 2, true, |e, _, a| {
+    on(vm, e, SH, &["SetGlobalBuffer", "SetGlobalBufferImpl"], 2, true, |e, vm, a| {
         let name = global_name(e, &a[0])?;
-        let buffer = e.world()?.try_id(&a[1]);
-        state()?.global_buffers.insert(name, buffer);
+        let buffer = compute::binding_id(e, vm, &a[1])?;
+        e.gfx()?.global_buffers.insert(name, buffer);
         Ok(None)
     });
-    on(vm, e, SH, &["SetGlobalConstantBufferImpl"], 4, true, |e, _, a| {
+    on(vm, e, SH, &["SetGlobalConstantBufferImpl"], 4, true, |e, vm, a| {
         let name = global_name(e, &a[0])?;
-        let buffer = e.world()?.try_id(&a[1]);
-        state()?.global_buffers.insert(name, buffer);
+        let range = compute::constant_range(e, vm, &a[1], &a[2], &a[3])?;
+        e.gfx()?.global_constants.insert(name, range);
         Ok(None)
     });
     for (kind, element, width) in ARRAY_KINDS {
@@ -520,11 +519,12 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
     };
     on(vm, e, MA, &["GetMatrixImpl_Injected"], 2, false, move |e, vm, a| get_matrix(e, vm, &a[0], &a[1], &a[2]));
     on(vm, e, MA, &["INTERNAL_CALL_GetMatrixImpl"], 3, true, move |e, vm, a| get_matrix(e, vm, &a[0], &a[1], &a[2]));
-    on(vm, e, MA, &["SetConstantBufferImpl"], 4, false, |e, _, a| {
+    on(vm, e, MA, &["SetConstantBufferImpl"], 4, false, |e, vm, a| {
         let id = e.world()?.id(&a[0])?;
         let name = global_name(e, &a[1])?;
-        let buffer = e.world()?.try_id(&a[2]);
-        state()?.material_buffers.insert((id, name), buffer);
+        let range = compute::constant_range(e, vm, &a[2], &a[3], &a[4])?;
+        let mut g = e.gfx()?;
+        if range.buffer == 0 { g.material_constants.remove(&(id, name)); } else { g.material_constants.insert((id, name), range); }
         Ok(None)
     });
     on(vm, e, MA, &["GetDefaultMaterial"], 0, true, |e, vm, _| default_material(e, vm, "Default-Material"));

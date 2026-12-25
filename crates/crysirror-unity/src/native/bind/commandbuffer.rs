@@ -265,6 +265,16 @@ pub(super) fn execute_snapshot(e: &Engine, vm: &mut Runtime, commands: Vec<Comma
                     e.gfx()?.global_textures.insert(key, t);
                 }
             }
+            "SetGlobalBuffer" | "SetGlobalBufferInternal" | "SetGlobalGraphicsBufferInternal" => {
+                let key = prop(e, &args[0])?;
+                let buffer = super::compute::binding_id(e, vm, &args[1])?;
+                e.gfx()?.global_buffers.insert(key, buffer);
+            }
+            "SetGlobalConstantBuffer" | "SetGlobalConstantBufferInternal" | "SetGlobalConstantGraphicsBufferInternal" => {
+                let key = prop(e, &args[1])?;
+                let range = super::compute::constant_range(e, vm, &args[0], &args[2], &args[3])?;
+                e.gfx()?.global_constants.insert(key, range);
+            }
             "SetGlobalInteger" => {
                 let key = prop(e, &args[0])?;
                 let v = args[1].as_i32()? as f32;

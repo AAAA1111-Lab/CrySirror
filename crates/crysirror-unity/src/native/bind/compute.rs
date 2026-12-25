@@ -6,7 +6,7 @@
 //! parameters follow the asset, and Dispatch reports visibly once per shader.
 use super::{on, props};
 use crate::managed;
-use crate::native::{Engine, R, Shared, host, math::{f32_arg, put}};
+use crate::native::{Engine, R, Shared, gfx::BufferRange, host, math::{f32_arg, put}};
 use crysirror_dotnet::clr::{Runtime, Value, value::{ManagedByRef, ObjectData}};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Mutex, MutexGuard};
@@ -15,7 +15,7 @@ const CB: &str = "UnityEngine.ComputeBuffer";
 const GB: &str = "UnityEngine.GraphicsBuffer";
 const CS: &str = "UnityEngine.ComputeShader";
 
-mod modern;
+pub(super) mod modern;
 
 /// Storage belongs to the CLR domain and participates in its native
 /// allocation limit. Handles in managed fields are never storage addresses.
@@ -111,6 +111,23 @@ pub(super) fn binding_id(e: &Engine, vm: &mut Runtime, this: &Value) -> R<isize>
     if this.is_null() {return Ok(0)}
     let id = vm.get_field(this.as_object()?, "m_Ptr")?.as_native_int()?;
     Ok(if buffers(e)?.contains_key(&id) { id } else { 0 })
+}
+
+/// (buffer, offset, size) operands of a constant buffer binding.
+pub(super) fn constant_range(e: &Engine, vm: &mut Runtime, buffer: &Value, offset: &Value, size: &Value) -> R<BufferRange> {
+    Ok(BufferRange { buffer: binding_id(e, vm, buffer)?, offset: index(offset)?, size: index(size)? })
+}
+
+/// The words of a bound range, or none once its buffer is released.
+pub(crate) fn words(e: &Engine, vm: &mut Runtime, r: BufferRange) -> R<Option<Vec<u32>>> {
+    let Some(b) = buffers(e)?.get(&r.buffer).copied() else { return Ok(None) };
+    let rest = (b.count * b.stride).saturating_sub(r.offset);
+    let size = if r.size == 0 { rest } else { rest.min(r.size) } & !3;
+    if size == 0 {
+        return Ok(None);
+    }
+    let bytes = vm.read_native(range(b, r.offset, size)?, size)?;
+    Ok(Some(bytes.as_chunks::<4>().0.iter().map(|w| u32::from_le_bytes(*w)).collect()))
 }
 
 fn ptr(vm: &mut Runtime, this: &Value) -> R<isize> {

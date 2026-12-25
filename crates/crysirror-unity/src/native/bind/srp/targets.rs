@@ -161,8 +161,9 @@ fn copy(e: &Engine, source: Output, target: Output, material: Option<i32>, scale
             graphics::note_shader(e, material);
             graphics::blit(e, Some(from), Some(to), scale, offset)
         }
-        (_, Output::Texture(_)) => {
-            e.warn("A command buffer copies the camera's image into a texture, which keeps its previous contents");
+        (_, Output::Texture(to)) => {
+            let name = e.world()?.obj(to)?.name.clone();
+            e.warn(format!("A command buffer copies the camera's image into texture {name:?}, which keeps its previous contents"));
             Ok(())
         }
         // The composed scene already is the camera's output.

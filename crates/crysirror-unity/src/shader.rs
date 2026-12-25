@@ -110,6 +110,8 @@ pub struct SubProgram {
     pub textures: Vec<TextureParam>,
     /// Inline samplers: (sampler state code, register).
     pub samplers: Vec<(u32, u32)>,
+    /// Structured buffers: (name, register `t#`).
+    pub resources: Vec<(String, u32)>,
     /// Blob entry of parameters not read yet, and those its stage shares.
     pub stored: Option<(u32, std::sync::Arc<Parameters>)>,
 }
@@ -226,18 +228,33 @@ fn structs<'a>(f: &'a Fields, k: &str) -> impl Iterator<Item = &'a Fields> {
     })
 }
 
+/// Constant buffer offset of a parameter; renamed in 6000.6.
+fn offset(f: &Fields) -> u32 {
+    f.int("m_Index").or_else(|| f.int("m_OffsetInConstantBuffer")).unwrap_or(0) as u32
+}
+
+/// Register of a resource: a number, or since 6000.6 a `Binding`. An absent
+/// sampler has every bit set.
+fn register(f: &Fields, number: &str, binding: &str) -> Option<u32> {
+    let slot = match f.fields(binding) {
+        Some(b) => int(b, "m_Slot") as i32,
+        None => int(f, number) as i32,
+    };
+    (slot >= 0).then_some(slot as u32 & 0xffff)
+}
+
 fn params(f: &Fields, names: &BTreeMap<i64, String>) -> Result<Vec<Param>> {
     let name = |i: i64| names.get(&i).cloned().with_context(|| format!("shader name index {i}"));
     let mut out = Vec::new();
     for v in structs(f, "m_VectorParams") {
-        out.push(Param { name: name(int(v, "m_NameIndex"))?, offset: int(v, "m_Index") as u32, array: int(v, "m_ArraySize") as u32, ty: int(v, "m_Type"), kind: ParamKind::Vector { dim: int(v, "m_Dim").max(1) as u32 } });
+        out.push(Param { name: name(int(v, "m_NameIndex"))?, offset: offset(v), array: int(v, "m_ArraySize") as u32, ty: int(v, "m_Type"), kind: ParamKind::Vector { dim: int(v, "m_Dim").max(1) as u32 } });
     }
     for m in structs(f, "m_MatrixParams") {
-        out.push(Param { name: name(int(m, "m_NameIndex"))?, offset: int(m, "m_Index") as u32, array: int(m, "m_ArraySize") as u32, ty: int(m, "m_Type"), kind: ParamKind::Matrix { rows: int(m, "m_RowCount").max(1) as u32 } });
+        out.push(Param { name: name(int(m, "m_NameIndex"))?, offset: offset(m), array: int(m, "m_ArraySize") as u32, ty: int(m, "m_Type"), kind: ParamKind::Matrix { rows: int(m, "m_RowCount").max(1) as u32 } });
     }
     // Struct parameters (arrays of structs) flatten their members.
     for s in structs(f, "m_StructParams") {
-        let base = int(s, "m_Index") as u32;
+        let base = offset(s);
         let stride = int(s, "m_StructSize") as u32;
         let count = int(s, "m_ArraySize").max(1) as u32;
         let members = params(s, names)?;
@@ -260,6 +277,8 @@ pub struct Parameters {
     slots: BTreeMap<String, u32>,
     textures: Vec<TextureParam>,
     samplers: Vec<(u32, u32)>,
+    /// Structured buffers and their registers.
+    resources: Vec<(String, u32)>,
 }
 
 impl Parameters {
@@ -270,16 +289,16 @@ impl Parameters {
         };
         // Built-in resource shaders pack stage flags above the register
         // (0x0401_0000 = vertex b0); player shaders store the register.
-        let slots = structs(f, "m_ConstantBufferBindings").map(|b| Ok((name(b)?, (int(b, "m_Index") as u32) & 0xffff))).collect::<Result<_>>()?;
+        let slots = structs(f, "m_ConstantBufferBindings").map(|b| Ok((name(b)?, register(b, "m_Index", "m_Binding").unwrap_or(0)))).collect::<Result<_>>()?;
         let buffers = structs(f, "m_ConstantBuffers").map(|cb| Ok((name(cb)?, int(cb, "m_Size") as u32, params(cb, names)?))).collect::<Result<_>>()?;
         let textures = structs(f, "m_TextureParams")
             .map(|t| {
-                let sampler = int(t, "m_SamplerIndex");
-                Ok(TextureParam { name: name(t)?, slot: (int(t, "m_Index") as u32) & 0xffff, sampler: (sampler >= 0).then_some((sampler as u32) & 0xffff), dim: int(t, "m_Dim") })
+                Ok(TextureParam { name: name(t)?, slot: register(t, "m_Index", "m_Binding").unwrap_or(0), sampler: register(t, "m_SamplerIndex", "m_SamplerBinding"), dim: int(t, "m_Dim") })
             })
             .collect::<Result<_>>()?;
-        let samplers = structs(f, "m_Samplers").map(|s| (int(s, "sampler") as u32, int(s, "bindPoint") as u32)).collect();
-        Ok(Self { loose: params(f, names)?, buffers, slots, textures, samplers })
+        let samplers = structs(f, "m_Samplers").map(|s| (int(s, "sampler") as u32, register(s, "bindPoint", "m_Binding").unwrap_or(0))).collect();
+        let resources = structs(f, "m_BufferParams").map(|b| Ok((name(b)?, register(b, "m_Index", "m_Binding").unwrap_or(0) & 0xffff))).collect::<Result<_>>()?;
+        Ok(Self { loose: params(f, names)?, buffers, slots, textures, samplers, resources })
     }
 
     /// The parameter entry late 2021.3 and newer releases store next to the
@@ -312,10 +331,65 @@ impl Parameters {
                     Ok(Param { name, offset: index as u32, array: array as u32, ty: i64::from(ty), kind })
                 }).collect()
             }
+            /// 6000.6 lists vectors and matrices apart and packs the rank
+            /// (low byte) with the scalar type.
+            fn packed(&mut self) -> Result<Vec<Param>> {
+                let mut out = Vec::new();
+                for matrix in [false, true] {
+                    for _ in 0..self.count()? {
+                        let name = self.text()?;
+                        let [shape, array, offset] = [self.int()?, self.int()?, self.int()?];
+                        let rank = (shape & 0xff).max(1) as u32;
+                        let kind = if matrix { ParamKind::Matrix { rows: rank } } else { ParamKind::Vector { dim: rank } };
+                        out.push(Param { name, offset: offset as u32, array: array as u32, ty: i64::from(shape >> 16), kind });
+                    }
+                }
+                Ok(out)
+            }
+            fn binding(&mut self) -> Result<i32> {
+                let space = self.int()?;
+                ensure!(space == 0, "shader binding space {space:#x}");
+                self.int()
+            }
         }
         let mut r = Words(bytes);
         let mut out = Self::default();
-        let _version = r.int()?;
+        let version = r.int()?;
+        if version >= 202_605_290 {
+            // From 6000.7 specialization constants replace the loose group.
+            let loose = version < 202_606_220;
+            if !loose {
+                let n = r.count()?;
+                ensure!(n == 0, "{n} shader specialization constants");
+            }
+            for group in 0..r.count()? {
+                let name = r.text()?;
+                let size = r.int()? as u32;
+                let params = r.packed()?;
+                let structs = r.count()?;
+                ensure!(structs == 0, "{structs} struct parameters of constant buffer {name}");
+                if loose && group == 0 { out.loose = params } else { out.buffers.push((name, size, params)) }
+            }
+            for _ in 0..r.count()? {
+                let name = r.text()?;
+                let [slot, sampler, dim] = [r.binding()?, r.binding()?, r.int()?];
+                out.textures.push(TextureParam { name, slot: slot as u32 & 0xffff, sampler: (sampler >= 0).then_some(sampler as u32 & 0xffff), dim: i64::from(dim) >> 1 });
+            }
+            let buffers = r.count()?;
+            ensure!(buffers == 0, "{buffers} shader buffer parameters");
+            for _ in 0..r.count()? {
+                let name = r.text()?;
+                out.slots.insert(name, r.binding()? as u32 & 0xffff);
+            }
+            let views = r.count()?;
+            ensure!(views == 0, "{views} shader unordered access views");
+            for _ in 0..r.count()? {
+                let slot = r.binding()? as u32;
+                out.samplers.push((r.int()? as u32, slot));
+            }
+            ensure!(r.0.is_empty(), "{} bytes after the shader parameters", r.0.len());
+            return Ok(out);
+        }
         for group in 0..r.count()? {
             let name = r.text()?;
             let size = r.int()? as u32;
@@ -339,8 +413,9 @@ impl Parameters {
                     out.textures.push(TextureParam { name, slot: index as u32 & 0xffff, sampler: (extra >= 0).then_some(extra as u32 & 0xffff), dim });
                 }
                 1 => { out.slots.insert(name, index as u32 & 0xffff); }
-                // Structured buffer, then unordered access view.
-                2 | 3 => {}
+                2 => out.resources.push((name, index as u32 & 0xffff)),
+                // Unordered access view.
+                3 => {}
                 4 => out.samplers.push((extra as u32, index as u32)),
                 other => bail!("shader resource kind {other}"),
             }
@@ -363,6 +438,7 @@ impl Parameters {
         self.slots.extend(other.slots.iter().map(|(k, v)| (k.clone(), *v)));
         self.textures.extend(other.textures.iter().cloned());
         self.samplers.extend(other.samplers.iter().copied());
+        self.resources.extend(other.resources.iter().cloned());
     }
 }
 
@@ -372,7 +448,7 @@ impl SubProgram {
             let slot = *table.slots.get(&name).with_context(|| format!("constant buffer {name} binding"))?;
             Ok(ConstantBuffer { name, slot, size, params })
         }).collect::<Result<_>>()?;
-        (self.loose, self.textures, self.samplers) = (table.loose, table.textures, table.samplers);
+        (self.loose, self.textures, self.samplers, self.resources) = (table.loose, table.textures, table.samplers, table.resources);
         self.stored = None;
         Ok(self)
     }
@@ -415,6 +491,7 @@ fn sub_program(f: &Fields, names: &BTreeMap<i64, String>, table: &[Value]) -> Re
         loose: Vec::new(),
         textures: Vec::new(),
         samplers: Vec::new(),
+        resources: Vec::new(),
         stored: None,
     };
     program.with(Parameters::read(f.fields("m_Parameters").unwrap_or(f), names)?)
@@ -457,6 +534,7 @@ fn stage_programs(stage: &Fields, names: &BTreeMap<i64, String>, table: &[Value]
                 loose: Vec::new(),
                 textures: Vec::new(),
                 samplers: Vec::new(),
+                resources: Vec::new(),
                 stored: Some((*index as u32, common.clone())),
             });
         }
@@ -711,6 +789,41 @@ mod tests {
     use super::*;
 
     #[test]
+    fn bindings_of_6000_6_and_6000_7_parameter_entries() -> Result<()> {
+        let text = |out: &mut Vec<u8>, s: &str| {
+            out.extend((s.len() as i32).to_le_bytes());
+            out.extend(s.as_bytes());
+            out.resize(out.len().next_multiple_of(4), 0);
+        };
+        let ints = |out: &mut Vec<u8>, v: &[i32]| out.extend(v.iter().flat_map(|v| v.to_le_bytes()));
+        for (version, head) in [(202_605_290, &[2, 0, 0, 0, 0, 0][..]), (202_606_220, &[0, 1])] {
+            let mut b = Vec::new();
+            ints(&mut b, &[version]);
+            ints(&mut b, head);
+            text(&mut b, "$Globals");
+            ints(&mut b, &[64, 1]);
+            text(&mut b, "_Eye");
+            ints(&mut b, &[0x1_0001, 8, 48, 1]);
+            text(&mut b, "_VP");
+            ints(&mut b, &[4, 0, 16, 0, 1]);
+            text(&mut b, "_MainTex");
+            ints(&mut b, &[0, 3, 0, -1, 8, 0, 1]);
+            text(&mut b, "$Globals");
+            ints(&mut b, &[0, 2, 0, 1, 0, 5, 341]);
+            let p = Parameters::parse(&b)?;
+            assert!(p.loose.is_empty());
+            assert_eq!(p.slots["$Globals"], 2);
+            let (name, size, params) = &p.buffers[0];
+            assert_eq!((name.as_str(), *size), ("$Globals", 64));
+            assert_eq!(params[0], Param { name: "_Eye".into(), offset: 48, array: 8, ty: 1, kind: ParamKind::Vector { dim: 1 } });
+            assert_eq!(params[1], Param { name: "_VP".into(), offset: 16, array: 0, ty: 0, kind: ParamKind::Matrix { rows: 4 } });
+            assert_eq!(p.textures, [TextureParam { name: "_MainTex".into(), slot: 3, sampler: None, dim: 4 }]);
+            assert_eq!(p.samplers, [(341, 5)]);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn local_and_global_indices_select_the_same_variant_as_flat_indices() -> Result<()> {
         let names = BTreeMap::from([(1,"SUN".into()),(2,"CLOUDS".into())]);
         let flat = Fields(vec![("m_KeywordIndices".into(),Value::Array(vec![Value::Int(1),Value::Int(2)]))]);
@@ -769,7 +882,7 @@ mod tests {
     }
 
     fn variant(index: u32, keywords: &[&str]) -> SubProgram {
-        SubProgram { blob_index: index, keywords: keywords.iter().map(|k| (*k).to_owned()).collect(), tier: 0, gpu_type: 0, buffers: Vec::new(), loose: Vec::new(), textures: Vec::new(), samplers: Vec::new(), stored: None }
+        SubProgram { blob_index: index, keywords: keywords.iter().map(|k| (*k).to_owned()).collect(), tier: 0, gpu_type: 0, buffers: Vec::new(), loose: Vec::new(), textures: Vec::new(), samplers: Vec::new(), resources: Vec::new(), stored: None }
     }
 
     fn set(keywords: &[&str]) -> BTreeSet<String> {
