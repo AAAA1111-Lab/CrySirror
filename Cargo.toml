@@ -13,6 +13,7 @@ members = [
     "crates/crysirror-vfx",
     "crates/crysirror-dxbc",
     "crates/crysirror-flex",
+    "crates/crysirror-guest-x64",
     "crates/crysirror-core",
     "crates/crysirror-compat",
     "crates/crysirror-host",

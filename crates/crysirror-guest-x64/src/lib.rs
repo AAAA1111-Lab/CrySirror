@@ -1,0 +1,12 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Runs an x86-64 Windows DLL inside an emulated process. The guest sees
+//! its own memory, cooperative threads, the Win32 functions of `win32` and
+//! whatever the embedder provides by import name; it never reaches the host.
+mod machine;
+mod spec;
+#[cfg(test)]
+mod tests;
+mod unwind;
+mod win32;
+
+pub use machine::{Files, Import, Machine, Object, Out, Res, Stat, Stop, Thread, Wait, bad};

@@ -1,0 +1,12 @@
+[package]
+name = "crysirror-guest-x64"
+version = "0.1.0"
+edition.workspace = true
+license = "MPL-2.0"
+publish = false
+description = "Run an x86-64 Windows DLL in an emulated process"
+
+[dependencies]
+icicle-vm = { git = "https://github.com/icicle-emu/icicle-emu", rev = "638508b72f480f9be6fe2e267ef09de8f1541f9a" }
+pcode = { git = "https://github.com/icicle-emu/icicle-emu", rev = "638508b72f480f9be6fe2e267ef09de8f1541f9a" }
+tempfile = "3.12"
