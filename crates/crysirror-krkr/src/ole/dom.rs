@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Local, read-only MSXML DOM dispatch. Native WIN32OLE hands member names to
+//! Local MSXML DOM dispatch. Native WIN32OLE hands member names to
 //! IDispatch. This subset keeps each parse immutable so old node and list
 //! handles survive document reload without borrowing the parser or TJS heap.
+mod edit;
 use super::*;
 use std::{collections::BTreeMap, ops::Range, sync::Arc};
 const MAX_SOURCE: usize = 4 << 20;
@@ -99,6 +100,7 @@ impl Failure {
     }
 }
 struct Tree {
+    preserve: bool,
     source: String,
     nodes: Vec<Node>,
 }
@@ -133,7 +135,7 @@ impl Tree {
         let mut nodes = Vec::new();
         Self::visit(&source, &mut nodes, doc.root(), None, 0, preserve, preserve)?;
         drop(doc);
-        Ok(Self { source, nodes })
+        Ok(Self { source, nodes, preserve })
     }
     fn visit(
         source: &str,
@@ -277,12 +279,19 @@ impl Tree {
                 .map_or((step, None), |(s, p)| (s, Some(p)));
             let mut index = None;
             let mut attribute = None;
+            let mut present = None;
+            let mut last = false;
             if let Some(p) = pred {
                 let p = p
                     .strip_suffix(']')
                     .ok_or_else(|| error("invalid XML predicate"))?
                     .trim();
-                if let Some(a) = p.strip_prefix('@') {
+                if p == "last()" {
+                    last = true;
+                } else if let Some(key) = p.strip_prefix('@').filter(|s| !s.contains('=')) {
+                    if key.is_empty() { return Err(error("invalid attribute predicate")); }
+                    present = Some(key);
+                } else if let Some(a) = p.strip_prefix('@') {
                     let (key, value) = a
                         .split_once('=')
                         .ok_or_else(|| error("expected attribute equality"))?;
@@ -305,6 +314,13 @@ impl Tree {
                     );
                 }
             }
+            if !descendants && pred.is_none() && matches!(token, "." | "..") {
+                if token == ".." {
+                    scope = scope.into_iter().filter_map(|i| self.nodes[i].parent)
+                        .collect::<std::collections::BTreeSet<_>>().into_iter().collect();
+                }
+                continue;
+            }
             let attr = token.starts_with('@');
             let tag = token.strip_prefix('@').unwrap_or(token);
             if tag.is_empty()
@@ -324,6 +340,7 @@ impl Tree {
                 };
                 for base in parent..end {
                     let mut matched = 0;
+                    let mut tail = None;
                     budget = budget
                         .checked_sub(1)
                         .ok_or_else(|| error("XML query budget"))?;
@@ -339,15 +356,19 @@ impl Tree {
                             child.ty == if attr { 2 } else { 1 }
                                 && (tag == "*" || child.name == tag)
                         };
-                        if !fits || attribute.is_some_and(|(k, v)| self.attribute(i, k) != Some(v))
+                        if !fits || present.is_some_and(|k| self.attribute(i,k).is_none())
+                            || attribute.is_some_and(|(k, v)| self.attribute(i, k) != Some(v))
                         {
                             continue;
                         }
                         matched += 1;
-                        if index.is_none_or(|p| p == matched) {
+                        if last {
+                            tail = Some(i);
+                        } else if index.is_none_or(|p| p == matched) {
                             out.insert(i);
                         }
                     }
+                    if let Some(i) = tail { out.insert(i); }
                 }
             }
             scope = out.into_iter().collect();
@@ -369,6 +390,8 @@ fn node(rt: &mut Rt, tree: Arc<Tree>, id: Option<usize>) -> Result<V> {
         "selectNodes",
         "getElementsByTagName",
         "getAttribute",
+        "setAttribute",
+        "removeAttribute",
         "hasChildNodes",
     ] {
         rt.register_object_native(h, op, move |rt: &mut Rt, t, a: Vec<V>| {
@@ -413,7 +436,13 @@ fn node(rt: &mut Rt, tree: Arc<Tree>, id: Option<usize>) -> Result<V> {
                     .ok_or_else(|| error("released XML node"))?;
                 member(rt, tree, id, &prop.to_ascii_lowercase(), &[])
             },
-            crate::natives::read_only,
+            move |rt, t, value| {
+                if !matches!(prop, "nodeValue" | "text") {
+                    return crate::natives::read_only(rt, t, value);
+                }
+                let h = this_of(rt, t, prop)?;
+                edit::value(rt, h, prop, &value.to_tjs_string()?)
+            },
         );
     }
     Ok(V::Object(h))
@@ -474,6 +503,12 @@ fn member(rt: &mut Rt, tree: Arc<Tree>, id: usize, op: &str, a: &[V]) -> Result<
         "text" => V::String(tree.text(id)),
         "xml" => V::String(tree.source[n.span.clone()].into()),
         "haschildnodes" => V::Integer((!n.children.is_empty()).into()),
+        "setattribute" | "removeattribute" => {
+            let key = arg(a, 0)?.to_tjs_string()?;
+            let value = if op == "setattribute" { Some(arg(a, 1)?.to_tjs_string()?) } else { None };
+            edit::attribute(rt, &tree, id, &key, value.as_deref())?;
+            V::Void
+        }
         "getattribute" => tree
             .attribute(id, &arg(a, 0)?.to_tjs_string()?)
             .map_or(V::Null, |s| V::String(s.into())),
@@ -591,6 +626,7 @@ pub(super) fn dispatch(rt: &mut Rt, h: H, op: &str, set: bool, a: &[V]) -> Resul
         _ => {
             let tree = doc.tree.clone().unwrap_or_else(|| {
                 Arc::new(Tree {
+                    preserve: doc.preserve,
                     source: String::new(),
                     nodes: vec![Node {
                         name: "#document".into(),

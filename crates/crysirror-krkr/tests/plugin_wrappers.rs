@@ -1257,6 +1257,17 @@ fn ole_xml_local_load_navigation_and_retained_nodes() {
         if(all.item(1).getAttribute("id")!="b" || all.item(2)!=null)throw "attributes";
         if(dom.selectSingleNode("/books/book[2]/@id").nodeValue!="b")throw "attr";
         if(dom.selectNodes("//book[@id='b']").item(0).text!="Title")throw "filter";
+        var first=all.item(0), second=all.item(1), attr=first.attributes.getNamedItem("id");
+        first.setAttribute("id", "a&b");
+        if(attr.nodeValue!="a&b" || first.getAttribute("id")!="a&b")throw "attribute alias";
+        attr.nodeValue="revised";
+        first.setAttribute("note","a>b");
+        first.text="<edited>&";
+        if(dom.selectSingleNode("//book[@id='revised']").text!="<edited>&")throw "text write";
+        if(dom.selectSingleNode("//book[last()]/..").nodeName!="books")throw "parent";
+        if(dom.selectNodes("//book[@note]").length!=1 || second.text!="Title")throw "shifted sibling";
+        first.removeAttribute("note");
+        if(dom.selectNodes("//book[@note]").length!=0)throw "attribute removal";
         if(dom.loadXML("<a>") || !dom.parseError.errorCode || !dom.parseError.line)throw "bad xml";
         if(dom.loadXML("<!DOCTYPE x><x/>"))throw "DTD";
         if(!dom.invoke("loadXML","<new/>") || dom.documentElement.nodeName!="new")throw "reload";
