@@ -3682,7 +3682,11 @@ fn layer_assign_images(rt: &mut Rt, t: Option<ObjectHandle>, a: Vec<Variant>) ->
 /// `drawText(x, y, text, color, opa = 255, aa = true, shadowlevel = 0, ...)`.
 fn layer_draw_text(rt: &mut Rt, t: Option<ObjectHandle>, a: Vec<Variant>) -> Result<Variant> {
     let h = this_of(rt, t, "Layer.drawText")?;
-    check_face(rt, h, "Layer.drawText")?;
+    let atop = match draw_face(rt, h) {
+        0 => false,
+        1 => rt.object_member(h, "__lp_holdAlpha").is_truthy(),
+        _ => { check_face(rt, h, "Layer.drawText")?; false }
+    };
     let (x, y) = (
         need_int(&a, 0, "Layer.drawText")?,
         need_int(&a, 1, "Layer.drawText")?,
@@ -3761,13 +3765,14 @@ fn layer_draw_text(rt: &mut Rt, t: Option<ObjectHandle>, a: Vec<Variant>) -> Res
         foreground.push(json!({"op":"draw","id":slot,"layer":{"id":0,"rect":[x,y,image_width.max(1),image_height.max(1)],"paint":{"kind":"glyph_run","font":alias,"size":size,"color":color,"bold":bold,"glyphs":glyphs}}}));
     }
     let host = rt.host_mut();
-    if host.layer(h)?.full_alpha != Some(255) {
+    if !atop && host.layer(h)?.full_alpha != Some(255) {
         host.layer_mut(h)?.full_alpha = None;
     }
-    for draw in shadows.into_iter().chain(foreground) {
+    for mut draw in shadows.into_iter().chain(foreground) {
+        if atop { draw["atop"] = json!("normal"); }
         host.canvas_op(draw);
     }
-    host.layer_mut(h)?.blank = false;
+    if !atop { host.layer_mut(h)?.blank = false; }
     host.api_calls += 1;
     Ok(Variant::Void)
 }
@@ -3805,21 +3810,31 @@ fn transform_blit(
     opacity: Option<u8>,
     member: &str,
 ) -> Result<Variant> {
-    check_face(rt, h, member)?;
+    // Alpha-on-alpha writes both planes. On the opaque face HoldAlpha
+    // retains the destination alpha for both copies and normal blends.
+    let hold = rt.object_member(h, "__lp_holdAlpha").is_truthy();
+    let atop = match draw_face(rt, h) {
+        0 => None,
+        1 if hold => Some(if opacity.is_none() { "copy" } else { "normal" }),
+        _ => { check_face(rt, h, member)?; None }
+    };
     if rect[2] <= 0. || rect[3] <= 0. || opacity == Some(0) {
         return Ok(Variant::Void);
     }
+    crate::image_api::before_bitmap_call(rt)?;
     let source = rt.host().layer(src)?.clone();
     let dest = rt.host().layer(h)?.clone();
     let host = rt.host_mut();
-    let replace = opacity.is_none() && !dest.blank;
+    let replace = opacity.is_none() && atop.is_none() && !dest.blank;
     host.canvas_op(
         json!({"op":"transform_copy","source":source.slot,"destination":dest.slot,
         "rect":rect,"matrix":matrix,"replace":replace,"clip":dest.draw_clip,
-        "opacity":opacity.unwrap_or(255)}),
+        "opacity":opacity.unwrap_or(255),"atop":atop}),
     );
-    host.layer_mut(h)?.blank = dest.blank && source.blank;
-    host.layer_mut(h)?.full_alpha = None;
+    if atop.is_none() {
+        host.layer_mut(h)?.blank = dest.blank && source.blank;
+        host.layer_mut(h)?.full_alpha = None;
+    }
     host.api_calls += 1;
     Ok(Variant::Void)
 }
@@ -3851,15 +3866,12 @@ fn layer_stretch_copy(rt: &mut Rt, t: Option<ObjectHandle>, a: Vec<Variant>) -> 
 
 /// `Layer.operateStretch(dl, dt, dw, dh, src, sl, st, sw, sh, mode, opacity,
 /// type)`: stretchCopy's geometry blended like operateRect. Normal alpha
-/// modes (omAuto/omAlpha) without holdAlpha are engine blends; others fail
+/// modes (omAuto/omAlpha) use the resolved draw face. Other modes fail
 /// visibly. The stretch filter type selects interpolation quality only; the
 /// renderer's filtered sampling stands in for every type, as in stretchCopy.
 fn layer_operate_stretch(rt: &mut Rt, t: Option<ObjectHandle>, a: Vec<Variant>) -> Result<Variant> {
     const M: &str = "Layer.operateStretch";
     let h = this_of(rt, t, M)?;
-    if rt.object_member(h, "__lp_holdAlpha").to_integer().unwrap_or(0) != 0 {
-        return Err(unsupported(&format!("{M} with holdAlpha"), "keep-alpha transformed canvas blend"));
-    }
     let mode = int(&a, 9, 128)?;
     if !matches!(mode, 2 | 128) {
         return Err(unsupported(&format!("{M} mode {mode}"), "canvas blend operation modes"));
@@ -3955,16 +3967,13 @@ fn affine_matrix(a: &[Variant], [sl, st, sw, sh]: [f64; 4], affine: bool) -> Res
 /// `Layer.operateAffine(src, sl, st, sw, sh, affine, a/x0, b/y0, c/x1, d/y1,
 /// tx/x2, ty/y2, mode=omAuto, opa=255, type)` (krkrz LayerIntf.cpp:7455):
 /// affineCopy's geometry blended like operateStretch -- alpha modes
-/// (omAlpha, or omAuto) without holdAlpha are engine blends, other modes fail
+/// (omAlpha or omAuto) use the resolved draw face. Other modes fail
 /// visibly; the filter type is the renderer's sampling.
 fn layer_operate_affine(rt: &mut Rt, t: Option<ObjectHandle>, a: Vec<Variant>) -> Result<Variant> {
     const M: &str = "Layer.operateAffine";
     let h = this_of(rt, t, M)?;
     if a.len() < 12 {
         return Err(TjsError::bad_param_count());
-    }
-    if rt.object_member(h, "__lp_holdAlpha").to_integer().unwrap_or(0) != 0 {
-        return Err(unsupported(&format!("{M} with holdAlpha"), "keep-alpha transformed canvas blend"));
     }
     let mode = int(&a, 12, 128)?;
     if !matches!(mode, 2 | 128) {

@@ -157,6 +157,10 @@ and opaque alpha mattes (`clAlphaMat`) in the shared image pipeline.
 `clPalIdx` requires original indexed PNG or BMP samples. A keyed load
 publishes an independent image, leaving the unkeyed asset cache intact.
 
+On the opaque face, `holdAlpha` preserves destination alpha for text, normal
+stretch/affine blends and axis-aligned transformed RGB copies. The alpha face
+writes both planes. Oblique RGB replacement still requires a coverage mask.
+
 | Plug-in | Available features | Restrictions |
 | --- | --- | --- |
 | `layerExImage.dll` | Brightness/contrast, colorization, HSL adjustment, noise, white noise and Gaussian blur. | Only these image operations are available. |

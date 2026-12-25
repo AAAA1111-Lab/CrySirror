@@ -186,6 +186,9 @@ pub enum CanvasCommand {
         /// (krkr `operateStretch`/`operateAffine` opacity); 255 by default.
         #[serde(default = "opaque", skip_serializing_if = "is_opaque")]
         opacity: u8,
+        /// Blend against the isolated destination while preserving its alpha.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        atop: Option<AtopMode>,
     },
     /// Freeze a visible, static, normal-alpha Layer subtree as one snapshot draw.
     /// The renderer rasterizes it at its original size before later effects.
@@ -850,7 +853,9 @@ impl CanvasSystem {
                     replace,
                     clip: draw_clip,
                     opacity,
+                    atop,
                 } => {
+                    ensure!(!*replace || atop.is_none(), "cannot replace and preserve alpha together");
                     ensure!(
                         !*replace || *opacity == 255,
                         "canvas transform copy: replace is opaque"
@@ -910,6 +915,7 @@ impl CanvasSystem {
                     let quarter = (rotate / std::f32::consts::FRAC_PI_2).round()
                         * std::f32::consts::FRAC_PI_2;
                     let oblique = (rotate - quarter).abs() > 1e-4;
+                    ensure!(!oblique || *atop != Some(AtopMode::Copy), "oblique color replacement needs a coverage mask");
                     if *replace {
                         ensure!(
                             !oblique,
@@ -924,7 +930,7 @@ impl CanvasSystem {
                     let nodes = if oblique {
                         rotated_source_pages(&source, local, *matrix, bounds, [dst.width, dst.height])?
                     } else {
-                        clip_to_band(&source.nodes, local, false)
+                        clip_to_band_mode(&source.nodes, local, false, *atop == Some(AtopMode::Copy))
                     };
                     let group = CanvasNode::Group {
                         offset: [tx, ty],
@@ -936,7 +942,7 @@ impl CanvasSystem {
                     };
                     let group = with_opacity(group, *opacity, bounds, [dst.width, dst.height])?;
                     // The draw clip is destination-space: an outer plain group.
-                    dst.nodes.push(match draw_clip {
+                    let group = match draw_clip {
                         Some(_) => CanvasNode::Group {
                             offset: [0., 0.],
                             clip: bounds,
@@ -946,7 +952,15 @@ impl CanvasSystem {
                             scale: [1., 1.],
                         },
                         None => group,
-                    });
+                    };
+                    if let Some(mode) = atop {
+                        let full = [0., 0., dst.width as f32, dst.height as f32];
+                        if let Some(region) = intersect(bounds, full) {
+                            draw_atop(dst, region, group, *mode)?;
+                        }
+                    } else {
+                        dst.nodes.push(group);
+                    }
                 }
                 CanvasCommand::DrawSubtree{source,destination}=>{
                     next.rebuild(c,next_layers,&dirty_sources,&dirty_presentations)?;
@@ -2300,6 +2314,29 @@ fn snapshot_specs(
 #[cfg(test)]
 mod region_snapshot_tests {
     use super::*;
+
+    #[test]
+    fn transformed_atop_isolates_only_the_destination_clip() {
+        let mut surfaces = CanvasSystem::default();
+        let mut layers = LayerSystem::default();
+        let client = ClientId(1);
+        let commands = [
+            CanvasCommand::Create { id: 1, width: 8, height: 8 },
+            CanvasCommand::Create { id: 2, width: 8, height: 8 },
+            CanvasCommand::Clear { id: 1, color: [255,0,0,128] },
+            CanvasCommand::Clear { id: 2, color: [0,0,255,64] },
+            CanvasCommand::TransformCopy {
+                source: 1, destination: 2, rect: [0.,0.,4.,4.],
+                matrix: [2.,0.,0.,2.,0.,0.], clip: Some([1.,2.,3.,4.]),
+                opacity: 128, replace: false, atop: Some(AtopMode::Normal),
+            },
+        ];
+        surfaces.apply_batch(client, &commands, &mut layers).unwrap();
+        let surface = surfaces.surface(client, 2).unwrap();
+        assert!(surface.nodes.iter().any(|node| matches!(node,
+            CanvasNode::Draw {layer} if layer.rect == [1.,2.,3.,4.] && matches!(layer.paint, Paint::Snapshot { .. })
+        )));
+    }
 
     #[test]
     fn keep_alpha_snapshot_stays_isolated_over_an_existing_draw() {

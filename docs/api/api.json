@@ -8534,6 +8534,24 @@
       "fields": [
         {
           "default": null,
+          "doc": "Replace alpha by RGB inequality. An omitted key uses the first row.",
+          "name": "color_key",
+          "rust_type": "rgb: Option<[u8; 3]>"
+        },
+        {
+          "default": null,
+          "doc": "Select a transparent source index before palette information is lost.",
+          "name": "palette_key",
+          "rust_type": "index: u8"
+        },
+        {
+          "default": null,
+          "doc": "Composite straight alpha on a constant opaque color in byte space.",
+          "name": "alpha_matte",
+          "rust_type": "rgb: [u8; 3]"
+        },
+        {
+          "default": null,
           "doc": "Remove alpha-marked border and resize nine retained image cells.",
           "name": "nine_patch",
           "rust_type": "width: u32, height: u32"
@@ -28120,7 +28138,7 @@
           "default": null,
           "doc": "Copy `rect` of `source` through an affine map of source-surface coordinates (`[a, b, c, d, tx, ty]`: x' = a·x + c·y + tx, y' = b·x + d·y + ty) without skew. `replace` replaces the covered destination region; it requires an axis-aligned result.",
           "name": "transform_copy",
-          "rust_type": "source: u32, destination: u32, rect: [f32; 4], matrix: [f32; 6], replace: bool, clip: Option<[f32; 4]>, opacity: u8"
+          "rust_type": "source: u32, destination: u32, rect: [f32; 4], matrix: [f32; 6], replace: bool, clip: Option<[f32; 4]>, opacity: u8, atop: Option<AtopMode>"
         },
         {
           "default": null,
