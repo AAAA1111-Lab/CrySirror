@@ -269,7 +269,6 @@ pub struct QlieVm {
     /// Button clicked while a btn wait runs.
     button_clicked: Option<String>,
     thread_image: Option<(String, u32, crysirror_core::image_processing::ImageJob)>,
-    file_hash: Option<(String, Task<Option<String>>)>,
     pack_slots: BTreeSet<u32>,
     filter_job: Option<filters::Preparation>,
     wait: Option<Wait>,
@@ -442,7 +441,6 @@ impl QlieVm {
             frame_waits: BTreeMap::new(),
             button_clicked: None,
             thread_image: None,
-            file_hash: None,
             pack_slots: BTreeSet::new(),
             filter_job: None,
             wait: None,
@@ -560,7 +558,6 @@ impl QlieVm {
             || self.glyph_sheet.is_some()
             || self.sound_scan.is_some()
             || self.thread_image.is_some()
-            || self.file_hash.is_some()
             || self.filter_job.is_some()
             || self.audio_ticket.is_some()
             || self.audio_seek.is_some()
@@ -1275,7 +1272,6 @@ impl QlieVm {
         }
         match ins.op.as_str() {
             "thrd" | "srct" | "tsub" => return self.thread_instruction(h, m, ins),
-            "fsha" => return self.file_hash(h, m, a),
             "vget" | "vset" => {
                 ensure!(a.len() == 2, "QLIE cross-thread object value ABI");
                 let (destination, source) = if ins.op == "vget" {
