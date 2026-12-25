@@ -11,8 +11,9 @@
 | [AMBITIOUS MISSION After Episode 2 Yae & Nijimu & Charl](https://vndb.org/v46789) | Story | The second episode also passed the first story click on Windows. |
 
 Known gaps: full libwebp tuning controls; SWF playback on hosts without the Flash feature; scroll and zoom-fade subtree
-transitions on the Vita and Switch shader packages; cross-motion Join, outline rendering, queued fades
-and independently timed child-clip actions in motionplayer.dll (physics integrators snapshot for host saves only); layerExDraw metafile recording. Intersecting asymmetric pen bands
+transitions on the Vita and Switch shader packages; cross-motion Join, outline rendering, queued fades,
+independently timed child-clip actions and physics state in the script save dictionary of motionplayer.dll (no
+original source or SDK documents them; physics integrators snapshot for host saves only); layerExDraw metafile recording. Intersecting asymmetric pen bands
 and custom caps can differ at cusps. Decorative hatch tiles, synthetic font
 styles and line breaks can differ from the native rasterizer.
 
