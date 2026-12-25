@@ -389,12 +389,6 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
     void setUnlockGalleryLogsEnabled(boolean enabled) {
         getPreferences(0).edit().putBoolean("unlock_gallery_logs", enabled).apply();
     }
-    boolean isOverlayPcSystemDataEnabled() {
-        return getPreferences(0).getBoolean("overlay_pc_system_data", false);
-    }
-    void setOverlayPcSystemDataEnabled(boolean enabled) {
-        getPreferences(0).edit().putBoolean("overlay_pc_system_data", enabled).apply();
-    }
     File findChildCaseInsensitive(File dir, String targetName) {
         File[] children = dir.listFiles();
         if (children != null) {
@@ -622,11 +616,6 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
         galleryUnlock.setMinHeight(minRow);
         galleryUnlock.setChecked(isUnlockGalleryLogsEnabled());
         settings.addView(galleryUnlock);
-        Switch pcSystemDataOverlay=new Switch(this);
-        pcSystemDataOverlay.setText("Overlay pcsavedata/SystemData.dat (in-memory only)");
-        pcSystemDataOverlay.setMinHeight(minRow);
-        pcSystemDataOverlay.setChecked(isOverlayPcSystemDataEnabled());
-        settings.addView(pcSystemDataOverlay);
         button(settings,"Controllers and keyboard",()->controllers.show());
         android.app.AlertDialog[] dialogRef = new android.app.AlertDialog[1];
         if(game!=null) {
@@ -643,7 +632,6 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
                     getPreferences(0).edit().putString("encoding:"+game,encoding.getSelectedItem().toString()).apply();
                 setExternalSaveRedirectEnabled(saveRedirect.isChecked());
                 setUnlockGalleryLogsEnabled(galleryUnlock.isChecked());
-                setOverlayPcSystemDataEnabled(pcSystemDataOverlay.isChecked());
                 getPreferences(0).edit().putBoolean("library.list",list.isChecked())
                     .putBoolean("library.reduceMotion",motion.isChecked()).apply();
                 if(!playing)library();
@@ -848,10 +836,6 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
             if(isUnlockGalleryLogsEnabled()) {
                 try { startReq.put("unlock_gallery_logs",true); } catch(JSONException ignored) {}
                 android.util.Log.i("CrySirror","In-memory gallery log unlock enabled (saves untouched)");
-            }
-            if(isOverlayPcSystemDataEnabled()) {
-                try { startReq.put("overlay_pc_system_data",true); } catch(JSONException ignored) {}
-                android.util.Log.i("CrySirror","In-memory PC SystemData overlay enabled (pcsavedata/SystemData.dat; saves untouched)");
             }
             JSONObject r=parse(Native.start(startReq.toString(),holder.getSurface(),width,height));
             session=r.optLong("session",0);binding.session=session;binding.generation=r.optLong("surface_generation",0);

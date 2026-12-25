@@ -43,8 +43,9 @@ pub struct Options {
     pub translation: Option<PathBuf>,
     #[serde(default)]
     pub unlock_gallery_logs: bool,
+    /// Explicit host-staged native `IMOSYSDATA12` SystemData.dat overlay file.
     #[serde(default)]
-    pub overlay_pc_system_data: bool,
+    pub pc_system_data: Option<PathBuf>,
 }
 #[derive(Clone, Serialize)]
 pub struct Status {
@@ -479,7 +480,7 @@ fn prepare(options: &Options, shared: &Shared) -> Result<Core> {
     std::fs::create_dir_all(&options.state_dir)?;
     let state = options.state_dir.canonicalize()?;
     let apply_qlie_toggles = |value: &mut serde_json::Value| {
-        if !(options.unlock_gallery_logs || options.overlay_pc_system_data) {
+        if !(options.unlock_gallery_logs || options.pc_system_data.is_some()) {
             return;
         }
         if let Some(clients) = value["clients"].as_array_mut() {
@@ -492,11 +493,10 @@ fn prepare(options: &Options, shared: &Shared) -> Result<Core> {
                                 serde_json::Value::Bool(true),
                             );
                         }
-                        if options.overlay_pc_system_data {
-                            config.insert(
-                                "overlay_pc_system_data".into(),
-                                serde_json::Value::Bool(true),
-                            );
+                        if let Some(path) = &options.pc_system_data {
+                            if let Ok(path_value) = serde_json::to_value(path) {
+                                config.insert("pc_system_data_path".into(), path_value);
+                            }
                         }
                     }
                 }
@@ -1903,5 +1903,29 @@ mod audio_clock_tests {
         }
         // 3 x 0.4 ms = 1.2 ms: exactly one whole millisecond is due.
         assert_eq!(total, 1);
+    }
+
+    #[test]
+    fn host_start_options_accept_pc_system_data() {
+        let opts: super::Options = serde_json::from_str(
+            r#"{
+                "game": "/storage/emulated/0/Games/Demo",
+                "state_dir": "/data/user/0/org.crysirror.player/files/state",
+                "save_dir": "/storage/emulated/0/Games/Demo/SaveData",
+                "font": "/data/user/0/org.crysirror.player/files/font/custom.ttf",
+                "muted": true,
+                "unlock_gallery_logs": true,
+                "pc_system_data": "/data/user/0/org.crysirror.player/files/overlay/SystemData.dat"
+            }"#,
+        )
+        .unwrap();
+        assert!(opts.muted);
+        assert!(opts.unlock_gallery_logs);
+        assert_eq!(
+            opts.pc_system_data.as_deref(),
+            Some(std::path::Path::new(
+                "/data/user/0/org.crysirror.player/files/overlay/SystemData.dat"
+            ))
+        );
     }
 }

@@ -2408,7 +2408,7 @@ mod tests {
             executable: None,
             loose_overrides: Vec::new(),
             unlock_gallery_logs: false,
-            overlay_pc_system_data: false,
+            pc_system_data_path: None,
         };
         let mut vm = QlieVm::new(ClientId(1), config).unwrap();
         let program = Program::parse_text(script, "").unwrap();
@@ -4490,7 +4490,7 @@ mod hardening_animation_tests {
             executable: None,
             loose_overrides: Vec::new(),
             unlock_gallery_logs: false,
-            overlay_pc_system_data: false,
+            pc_system_data_path: None,
         };
         let mut vm = QlieVm::new(ClientId(0), config.clone()).unwrap();
         vm.system_input_active = true;

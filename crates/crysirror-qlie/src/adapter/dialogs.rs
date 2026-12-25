@@ -167,7 +167,7 @@ mod tests {
             executable: None,
             loose_overrides: Vec::new(),
             unlock_gallery_logs: false,
-            overlay_pc_system_data: false,
+            pc_system_data_path: None,
         };
         let mut vm = QlieVm::new(ClientId(1), config).unwrap();
         let mut host = Host;
@@ -224,7 +224,7 @@ mod tests {
             executable: None,
             loose_overrides: Vec::new(),
             unlock_gallery_logs: false,
-            overlay_pc_system_data: false,
+            pc_system_data_path: None,
         };
         let mut vm = QlieVm::new(ClientId(1), config).unwrap();
         let mut host = RecordingHost::default();

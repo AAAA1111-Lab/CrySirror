@@ -75,15 +75,18 @@ impl QlieVm {
                         Ok(SdatIo::Wrote)
                     })?
                 }
-                "l" => self.pool.spawn(move |cancel| {
-                    cancel.check()?;
-                    let bytes = if path.relative() == system_data::FILE {
-                        system_data::read(storage, &cancel, key)?
-                    } else {
-                        system_data::read_file(storage, path.relative(), &cancel)?
-                    };
-                    Ok(SdatIo::Read(bytes))
-                })?,
+                "l" => {
+                    let config_svars = system_data::collect_config_svar_names(&m.programs);
+                    self.pool.spawn(move |cancel| {
+                        cancel.check()?;
+                        let bytes = if path.relative() == system_data::FILE {
+                            system_data::read(storage, &cancel, key, &config_svars)?
+                        } else {
+                            system_data::read_file(storage, path.relative(), &cancel)?
+                        };
+                        Ok(SdatIo::Read(bytes))
+                    })?
+                }
                 "d" => self.pool.spawn(move |cancel| {
                     cancel.check()?;
                     let found = storage.metadata(path.mount(), path.relative())?.is_some();
@@ -257,7 +260,7 @@ mod tests {
                 executable: None,
                 loose_overrides: Vec::new(),
                 unlock_gallery_logs: false,
-                overlay_pc_system_data: false,
+                pc_system_data_path: None,
             },
         )
         .unwrap();
@@ -328,21 +331,22 @@ mod tests {
             .lock()
             .unwrap()
             .insert("SystemData.dat".into(), crysirror_bytes.clone());
-        storage
-            .assets
-            .lock()
-            .unwrap()
-            .insert("pcsavedata/SystemData.dat".into(), native_bytes);
+        let staged = std::env::temp_dir().join(format!(
+            "crysirror-qlie-sdat-overlay-1-{}.dat",
+            std::process::id()
+        ));
+        std::fs::write(&staged, &native_bytes).unwrap();
 
         let mut host = MemHost {
             storage: storage.clone(),
             logs: Vec::new(),
         };
         let (mut vm, mut m) = test_vm_and_machine();
-        vm.config.overlay_pc_system_data = true;
+        vm.config.pc_system_data_path = Some(staged.clone());
         while !vm.poll_system_data_boot(&mut host, &mut m).unwrap() {
             std::thread::yield_now();
         }
+        let _ = std::fs::remove_file(&staged);
 
         assert!(vm.system_data.overlay_active);
         assert!(vm.read_lines.contains(&("scenario/ch1.s".into(), 42)));
@@ -362,6 +366,136 @@ mod tests {
         assert!(vm.sdat_method(&mut host, &mut m, "s", &[]).unwrap());
         assert!(vm.sdat_method(&mut host, &mut m, "l", &[]).unwrap());
         assert_eq!(m.eval("clearflag").unwrap().integer().unwrap(), 1);
+        assert_eq!(
+            storage.files.lock().unwrap().get("SystemData.dat"),
+            Some(&crysirror_bytes)
+        );
+    }
+
+    #[test]
+    fn native_overlay_preserves_local_settings_and_persists_config_txt() {
+        let startup = Arc::new(Program::parse_text("startup.s", "@@Top\n").unwrap());
+        let cfg_script = Arc::new(
+            Program::parse_text(
+                "script/config/value.s",
+                "@@!ConfigValueInit\n\t\\svar,int,#CustomUiSlider\n",
+            )
+            .unwrap(),
+        );
+        let programs = BTreeMap::from([
+            ("startup.s".into(), startup),
+            ("script/config/value.s".into(), cfg_script),
+        ]);
+
+        // Seed local CrySirror save with user's local volume & custom slider settings.
+        let (base_vm, mut base_m) = test_vm_and_machine();
+        base_m
+            .overlay_shared_bank(
+                BTreeMap::from([
+                    ("#mastervolume".into(), Value::Int(40)),
+                    ("#customuislider".into(), Value::Int(7)),
+                ]),
+                BTreeMap::new(),
+                BTreeMap::from([
+                    ("#mastervolume".into(), "int".into()),
+                    ("#customuislider".into(), "int".into()),
+                ]),
+                BTreeMap::new(),
+            )
+            .unwrap();
+        let crysirror_bytes = base_vm.system_data_bytes(&base_m).unwrap();
+
+        // PC SystemData.dat has different settings + unlock flags.
+        let native_bytes = super::super::native_system_data::build_test_unicode_envelope(
+            &[
+                ("#MasterVolume", Value::Int(100)),
+                ("#CustomUiSlider", Value::Int(99)),
+                ("#ClearFlag_A", Value::Int(1)),
+                ("#SystemVoiceEnable_Hero", Value::Int(1)),
+            ],
+            &[("cg\\ev01.png", 5)],
+            &[],
+            344815,
+        );
+
+        let storage = Arc::new(MemStorage::default());
+        storage
+            .files
+            .lock()
+            .unwrap()
+            .insert("SystemData.dat".into(), crysirror_bytes.clone());
+        let staged = std::env::temp_dir().join(format!(
+            "crysirror-qlie-sdat-overlay-2-{}.dat",
+            std::process::id()
+        ));
+        std::fs::write(&staged, &native_bytes).unwrap();
+
+        let mut host = MemHost {
+            storage: storage.clone(),
+            logs: Vec::new(),
+        };
+        let mut m = Machine::new(programs, "startup.s").unwrap();
+        let mut vm = QlieVm::new(
+            ClientId(1),
+            crate::adapter::Config {
+                script: "startup.s".into(),
+                canvas: [800, 600],
+                assets: BTreeMap::from([("startup.s".into(), "startup.s".into())]),
+                parameters: Vec::new(),
+                executable: None,
+                loose_overrides: Vec::new(),
+                unlock_gallery_logs: false,
+                pc_system_data_path: Some(staged.clone()),
+            },
+        )
+        .unwrap();
+
+        while !vm.poll_system_data_boot(&mut host, &mut m).unwrap() {
+            std::thread::yield_now();
+        }
+        let _ = std::fs::remove_file(&staged);
+
+        // Local settings are preserved; PC progress/unlocks are overlaid.
+        assert_eq!(m.eval("#mastervolume").unwrap().integer().unwrap(), 40);
+        assert_eq!(m.eval("#customuislider").unwrap().integer().unwrap(), 7);
+        assert_eq!(m.eval("#clearflag_a").unwrap().integer().unwrap(), 1);
+        assert_eq!(m.eval("#systemvoiceenable_hero").unwrap().integer().unwrap(), 1);
+
+        // Config.txt changes still persist even while overlay_active skips SystemData.dat.
+        let cfg = vm.objects.entry("cfg".into()).or_insert_with(|| Object {
+            kind: "cfg".into(),
+            layer: 1,
+            gain: 1.,
+            ..Default::default()
+        });
+        cfg.properties
+            .insert("native/config_loaded".into(), vec![Value::Int(1)]);
+        cfg.properties.insert("ms".into(), vec![Value::Int(12)]);
+
+        vm.persist_system_data(&mut host, &m, true).unwrap();
+        while !storage
+            .files
+            .lock()
+            .unwrap()
+            .contains_key("GameData/System/Config.txt")
+        {
+            std::thread::yield_now();
+        }
+        let cfg_bytes = storage
+            .files
+            .lock()
+            .unwrap()
+            .get("GameData/System/Config.txt")
+            .unwrap()
+            .clone();
+        let units: Vec<u16> = cfg_bytes
+            .strip_prefix(&[0xff, 0xfe])
+            .unwrap()
+            .chunks_exact(2)
+            .map(|p| u16::from_le_bytes([p[0], p[1]]))
+            .collect();
+        let cfg_text = String::from_utf16(&units).unwrap();
+        assert!(cfg_text.contains("MessageSpeed=12"), "unexpected config: {cfg_text}");
         assert_eq!(
             storage.files.lock().unwrap().get("SystemData.dat"),
             Some(&crysirror_bytes)

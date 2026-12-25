@@ -78,8 +78,153 @@ struct Body {
     llog: Option<Log>,
     read_lines: Vec<(String, usize)>,
 }
-fn native_body(bytes: &[u8], key: u32) -> Result<Body> {
-    let native = super::native_system_data::decode(bytes, key)?;
+/// Collect lowercased base names of `svar` variables statically declared in
+/// config scripts (paths containing a `config` / `config_*` segment) or inside
+/// a `ConfigValueInit` label block.
+pub(super) fn collect_config_svar_names(
+    programs: &BTreeMap<String, Arc<crate::program::Program>>,
+) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
+    for (path, program) in programs {
+        let norm = path.replace('\\', "/").to_ascii_lowercase();
+        let is_config_path = norm
+            .split('/')
+            .any(|seg| seg == "config" || seg.starts_with("config_"));
+        if is_config_path {
+            for ins in &program.code {
+                if ins.op.eq_ignore_ascii_case("svar") && ins.args.len() >= 2 {
+                    for decl in &ins.args[1..] {
+                        let base = decl
+                            .split('[')
+                            .next()
+                            .unwrap_or(decl)
+                            .trim()
+                            .to_ascii_lowercase();
+                        if !base.is_empty() {
+                            names.insert(base);
+                        }
+                    }
+                }
+            }
+            continue;
+        }
+        // Fallback for scripts that inline ConfigValueInit outside a config/ directory.
+        let mut label_pcs: Vec<usize> = program.labels.values().copied().collect();
+        label_pcs.sort_unstable();
+        label_pcs.dedup();
+        for (label, &start_pc) in &program.labels {
+            if !label.contains("configvalueinit") {
+                continue;
+            }
+            let end_pc = label_pcs
+                .iter()
+                .copied()
+                .find(|&pc| pc > start_pc)
+                .unwrap_or(program.code.len());
+            for ins in program.code.get(start_pc..end_pc).into_iter().flatten() {
+                if ins.op.eq_ignore_ascii_case("svar") && ins.args.len() >= 2 {
+                    for decl in &ins.args[1..] {
+                        let base = decl
+                            .split('[')
+                            .next()
+                            .unwrap_or(decl)
+                            .trim()
+                            .to_ascii_lowercase();
+                        if !base.is_empty() {
+                            names.insert(base);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    names
+}
+
+fn is_protected_progress_svar(base: &str) -> bool {
+    let bare = base.strip_prefix('#').unwrap_or(base);
+    bare == "runcount"
+        || bare.contains("clear")
+        || bare.contains("open")
+        || bare.contains("unlock")
+        || bare.starts_with("systemvoiceenable")
+}
+
+fn is_generic_setting_svar(base: &str) -> bool {
+    let bare = base.strip_prefix('#').unwrap_or(base);
+    bare.ends_with("volume")
+        || bare.contains("volume_")
+        || bare.ends_with("_vol")
+        || bare.ends_with("mute")
+        || bare.contains("mute_")
+        || bare.starts_with("autoplay")
+        || (bare.starts_with("autosave") && !bare.ends_with("filecount"))
+        || bare.starts_with("mousegesture")
+        || bare.starts_with("swipeenable")
+        || (bare.starts_with("config")
+            && (bare.contains("page") || bare.contains("scroll") || bare.contains("select")))
+        || matches!(
+            bare,
+            "skipmode"
+                | "keepskip"
+                | "keepskipmodevalue"
+                | "keepautoplay"
+                | "keepautomodevalue"
+                | "clickvoicestop"
+                | "effectspeed"
+                | "syseffectspeed"
+                | "readtextcolor"
+                | "selectedcolor"
+                | "displaylocation"
+                | "displaymusic"
+                | "cursorautomove"
+                | "cursorhidetime"
+                | "interfacehide"
+                | "interfacedesign"
+                | "spacemode"
+                | "sceneskipmenu"
+                | "sceneskiplogenable"
+                | "logjumpenable"
+                | "logjumpinterval"
+                | "voicescrollindex"
+                | "backupconfigscroll"
+                | "musicvoiceplayvolumedown"
+        )
+}
+
+fn should_exclude_pc_svar(base: &str, config_svars: &BTreeSet<String>) -> bool {
+    if is_protected_progress_svar(base) {
+        return false;
+    }
+    config_svars.contains(base) || is_generic_setting_svar(base)
+}
+
+/// Remove game-setting `svar` entries decoded from a PC `SystemData.dat` so
+/// local settings (or `ValueDefault.txt` defaults) are preserved.
+fn filter_native_settings(
+    native: &mut super::native_system_data::NativeSystemData,
+    config_svars: &BTreeSet<String>,
+) -> usize {
+    let before = native.values.len();
+    native.values.retain(|key, _| {
+        let base = key.split('[').next().unwrap_or(key);
+        !should_exclude_pc_svar(base, config_svars)
+    });
+    native
+        .arrays
+        .retain(|name, _| !should_exclude_pc_svar(name, config_svars));
+    native
+        .array_types
+        .retain(|name, _| !should_exclude_pc_svar(name, config_svars));
+    native
+        .array_shapes
+        .retain(|name, _| !should_exclude_pc_svar(name, config_svars));
+    before.saturating_sub(native.values.len())
+}
+
+fn native_body(bytes: &[u8], key: u32, config_svars: &BTreeSet<String>) -> Result<Body> {
+    let mut native = super::native_system_data::decode(bytes, key)?;
+    filter_native_settings(&mut native, config_svars);
     let log = |entries: Vec<(String, i32)>| {
         let mut table = BTreeMap::new();
         for (name, value) in entries {
@@ -103,7 +248,12 @@ fn native_body(bytes: &[u8], key: u32) -> Result<Body> {
     })
 }
 
-pub(super) fn read(storage: Arc<dyn ClientStorage>, cancel: &crysirror_tasks::Cancellation, key: u32) -> Result<Option<Vec<u8>>> {
+pub(super) fn read(
+    storage: Arc<dyn ClientStorage>,
+    cancel: &crysirror_tasks::Cancellation,
+    key: u32,
+    config_svars: &BTreeSet<String>,
+) -> Result<Option<Vec<u8>>> {
     for file in [FILE, "systemdata.dat"] {
         if let Some(local) = read_file(storage.clone(), file, cancel)? {
             return Ok(Some(local));
@@ -122,7 +272,7 @@ pub(super) fn read(storage: Arc<dyn ClientStorage>, cancel: &crysirror_tasks::Ca
         if super::native_system_data::is_native_system_data(&bytes) {
             cancel.check()?;
             let mut tagged = TAG.to_vec();
-            serde_json::to_writer(&mut tagged, &native_body(&bytes, key)?)?;
+            serde_json::to_writer(&mut tagged, &native_body(&bytes, key, config_svars)?)?;
             ensure!(tagged.len() as u64 <= LIMIT, "QLIE imported SystemData byte budget");
             return Ok(Some(tagged));
         }
@@ -252,31 +402,34 @@ fn read_shipped_config(
     }
     Ok(None)
 }
-fn read_native_overlay(
-    storage: Arc<dyn ClientStorage>,
+fn read_native_overlay_file(
+    path: std::path::PathBuf,
     cancel: &crysirror_tasks::Cancellation,
 ) -> Result<Option<(String, Vec<u8>)>> {
-    const CANDIDATES: &[&str] = &[
-        "pcsavedata/SystemData.dat",
-        "pcsavedata/systemdata.dat",
-    ];
-    for &rel in CANDIDATES {
-        cancel.check()?;
-        let path = VfsPath::new(Mount::Asset, rel)?;
-        let reader = match storage.open_asset(&path) {
-            Ok(r) => r,
-            Err(Error::NotFound) => continue,
-            Err(e) => return Err(e.into()),
-        };
-        if reader.len()? > LIMIT {
-            continue;
+    use std::io::Read as _;
+    cancel.check()?;
+    let file = match std::fs::File::open(&path) {
+        Ok(f) => f,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => {
+            log::warn!(
+                "QLIE native SystemData overlay unreadable ({}): {error}",
+                path.display()
+            );
+            return Ok(None);
         }
-        let bytes = crysirror_resource::read_all(reader.as_ref(), LIMIT)?;
-        if super::native_system_data::is_native_system_data(&bytes) {
-            return Ok(Some((format!("Asset/{rel}"), bytes)));
-        }
+    };
+    let mut bytes = Vec::new();
+    file.take(LIMIT + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > LIMIT {
+        log::warn!(
+            "QLIE native SystemData overlay exceeds {} bytes ({}), ignored",
+            LIMIT,
+            path.display()
+        );
+        return Ok(None);
     }
-    Ok(None)
+    Ok(Some((path.display().to_string(), bytes)))
 }
 fn shipped_text(bytes: Option<&[u8]>, has_user_config: bool) -> Result<Option<String>> {
     let Some(bytes) = bytes else { return Ok(None) };
@@ -371,14 +524,17 @@ impl QlieVm {
             let config = storage.clone();
             let shipped_config = storage.clone();
             let key = self.save_key();
-            if self.config.overlay_pc_system_data {
-                let overlay_storage = storage.clone();
+            let config_svars = collect_config_svar_names(&m.programs);
+            if let Some(path) = self.config.pc_system_data_path.clone() {
                 self.system_data.overlay_boot = Some(
                     self.pool
-                        .spawn(move |cancel| read_native_overlay(overlay_storage, &cancel))?,
+                        .spawn(move |cancel| read_native_overlay_file(path, &cancel))?,
                 );
             }
-            self.system_data.boot = Some(self.pool.spawn(move |cancel| read(storage, &cancel, key))?);
+            self.system_data.boot = Some(
+                self.pool
+                    .spawn(move |cancel| read(storage, &cancel, key, &config_svars))?,
+            );
             self.system_data.config_boot =
                 Some(self.pool.spawn(move |cancel| read_file(config, CONFIG, &cancel))?);
             self.system_data.shipped_config_boot = Some(
@@ -474,7 +630,7 @@ impl QlieVm {
         bytes: &[u8],
     ) -> Result<bool> {
         let key = self.save_key();
-        let native = match super::native_system_data::decode(bytes, key) {
+        let mut native = match super::native_system_data::decode(bytes, key) {
             Ok(data) => data,
             Err(error) => {
                 let message = format!(
@@ -485,6 +641,8 @@ impl QlieVm {
                 return Ok(false);
             }
         };
+        let config_svars = collect_config_svar_names(&m.programs);
+        let filtered_count = filter_native_settings(&mut native, &config_svars);
         let svar_count = native.values.len();
         let flog_count = native.flog.len();
         let llog_count = native.llog.len();
@@ -537,7 +695,7 @@ impl QlieVm {
         }
         self.system_data.overlay_active = true;
         let message = format!(
-            "QLIE in-memory native SystemData overlay loaded from {source} (svar={svar_count}, flog={flog_count}, llog={llog_count}; saves untouched)"
+            "QLIE in-memory native SystemData overlay loaded from {source} (svar={svar_count}, filtered_settings={filtered_count}, flog={flog_count}, llog={llog_count}; saves untouched)"
         );
         h.append_log(self.client, &message)?;
         log::info!("{message}");
@@ -553,7 +711,8 @@ impl QlieVm {
     ) -> Result<bool> {
         let native = super::native_system_data::is_native_system_data(bytes);
         let body: Body = if native {
-            native_body(bytes, self.save_key())?
+            let config_svars = collect_config_svar_names(&m.programs);
+            native_body(bytes, self.save_key(), &config_svars)?
         } else if let Some(json) = bytes.strip_prefix(TAG.as_slice()) {
             serde_json::from_slice(json).context("QLIE SystemData body")?
         } else {
@@ -678,14 +837,17 @@ impl QlieVm {
         m: &Machine,
         force: bool,
     ) -> Result<()> {
-        if !self.system_data.loaded || self.system_data.foreign || self.system_data.overlay_active {
+        if !self.system_data.loaded {
             return Ok(());
         }
-        if let Some(task) = self.system_data.write.as_mut() {
-            if task.try_take()?.is_none() {
-                return Ok(());
+        let skip_system_data = self.system_data.foreign || self.system_data.overlay_active;
+        if !skip_system_data {
+            if let Some(task) = self.system_data.write.as_mut() {
+                if task.try_take()?.is_none() {
+                    return Ok(());
+                }
+                self.system_data.write = None;
             }
-            self.system_data.write = None;
         }
         let now = h.now_ms();
         if !force
@@ -709,6 +871,9 @@ impl QlieVm {
                     Ok(())
                 })?);
             }
+        }
+        if skip_system_data {
+            return Ok(());
         }
         let started = std::time::Instant::now();
         let bytes = self.system_data_bytes(m)?;
@@ -771,12 +936,12 @@ mod tests {
         let cancel = crysirror_tasks::Cancellation::default();
         let source = Arc::new(Profile {local:None,pc:pc.clone()});
         assert!(exists(source.as_ref()).unwrap());
-        let seed = read(source,&cancel,42).unwrap().unwrap();
+        let seed = read(source, &cancel, 42, &BTreeSet::new()).unwrap().unwrap();
         let data: Body = serde_json::from_slice(seed.strip_prefix(TAG.as_slice()).unwrap()).unwrap();
         assert_eq!(data.flog.unwrap().table["map/secret"], "9");
         let path = VfsPath::new(Mount::Save,FILE).unwrap();
         let existing = Arc::new(Profile {local:Some(seed.clone()),pc:vec![1,2,3]});
-        assert_eq!(read(existing.clone(), &cancel, 42).unwrap().unwrap(),seed);
+        assert_eq!(read(existing.clone(), &cancel, 42, &BTreeSet::new()).unwrap().unwrap(), seed);
         check_destination(existing.as_ref(),&path).unwrap();
         let protected = Profile { local:Some(pc),pc:vec![] };
         assert!(check_destination(&protected,&path).is_err());
@@ -888,5 +1053,126 @@ mod tests {
         // Once Font[0].Name is recorded, even an explicit Style=0 is respected.
         let customized_user = "MessageSpeed=5\r\nFont[0].Name=Sans\r\nFont[0].Style=0\r\nFont[0].StyleColor=0\r\nFont[0].AA=1\r\n";
         assert!(!is_unseeded_font0_stub(customized_user, shipped));
+    }
+
+    #[test]
+    fn collect_config_svars_finds_config_paths_and_inlined_init_blocks() {
+        let mut programs = BTreeMap::new();
+        programs.insert(
+            "script/config/value.s".into(),
+            Arc::new(
+                crate::program::Program::parse_text(
+                    "script/config/value.s",
+                    "@@!ConfigValueInit\n\t\\svar,int,#CustomSlider,#CustomArray[4]\n",
+                )
+                .unwrap(),
+            ),
+        );
+        programs.insert(
+            "startup.s".into(),
+            Arc::new(
+                crate::program::Program::parse_text(
+                    "startup.s",
+                    "@@Top\n\t\\svar,int,#RunCount\n@@!ConfigValueInit\n\t\\svar,int,#InlinedOpt\n@@Other\n\t\\svar,int,#StoryProgress\n",
+                )
+                .unwrap(),
+            ),
+        );
+        programs.insert(
+            "scenario/value.s".into(),
+            Arc::new(
+                crate::program::Program::parse_text(
+                    "scenario/value.s",
+                    "@@Init\n\t\\svar,int,#ClearFlag_A,#RouteFlag\n",
+                )
+                .unwrap(),
+            ),
+        );
+
+        let svars = collect_config_svar_names(&programs);
+        assert!(svars.contains("#customslider"));
+        assert!(svars.contains("#customarray"));
+        assert!(svars.contains("#inlinedopt"));
+        assert!(!svars.contains("#runcount"));
+        assert!(!svars.contains("#storyprogress"));
+        assert!(!svars.contains("#clearflag_a"));
+        assert!(!svars.contains("#routeflag"));
+    }
+
+    #[test]
+    fn pc_import_filters_settings_while_preserving_progress_and_unlocks() {
+        let config_svars = BTreeSet::from([
+            "#customslider".to_owned(),
+            "#customarray".to_owned(),
+            "#clearflag_in_cfg".to_owned(),
+        ]);
+        let mut native = super::super::native_system_data::NativeSystemData {
+            values: BTreeMap::from([
+                ("#customslider".into(), Value::Int(80)),
+                ("#customarray[0]".into(), Value::Int(1)),
+                ("#customarray[1]".into(), Value::Int(2)),
+                ("#mastervolume".into(), Value::Int(100)),
+                ("#skipmode".into(), Value::Int(1)),
+                ("#autoplayvoicewait".into(), Value::Int(1)),
+                ("#clearflag_in_cfg".into(), Value::Int(1)),
+                ("#spopenflag".into(), Value::Int(1)),
+                ("#systemvoiceenable_hero".into(), Value::Int(1)),
+                ("#runcount".into(), Value::Int(12)),
+                ("#customroute".into(), Value::Int(3)),
+            ]),
+            arrays: BTreeMap::from([("#customarray".into(), 2)]),
+            array_types: BTreeMap::from([
+                ("#customslider".into(), "int".into()),
+                ("#customarray".into(), "int".into()),
+                ("#customroute".into(), "int".into()),
+            ]),
+            array_shapes: BTreeMap::from([("#customarray".into(), vec![2])]),
+            flog: Vec::new(),
+            llog: Vec::new(),
+        };
+
+        let removed = filter_native_settings(&mut native, &config_svars);
+        assert_eq!(removed, 6);
+        assert!(!native.values.contains_key("#customslider"));
+        assert!(!native.values.contains_key("#customarray[0]"));
+        assert!(!native.values.contains_key("#customarray[1]"));
+        assert!(!native.arrays.contains_key("#customarray"));
+        assert!(!native.array_types.contains_key("#customarray"));
+        assert!(!native.array_shapes.contains_key("#customarray"));
+        assert!(!native.values.contains_key("#mastervolume"));
+        assert!(!native.values.contains_key("#skipmode"));
+        assert!(!native.values.contains_key("#autoplayvoicewait"));
+
+        assert_eq!(native.values["#clearflag_in_cfg"].integer().unwrap(), 1);
+        assert_eq!(native.values["#spopenflag"].integer().unwrap(), 1);
+        assert_eq!(native.values["#systemvoiceenable_hero"].integer().unwrap(), 1);
+        assert_eq!(native.values["#runcount"].integer().unwrap(), 12);
+        assert_eq!(native.values["#customroute"].integer().unwrap(), 3);
+    }
+
+    #[test]
+    fn explicit_pc_system_data_path_reads_staged_native_file() {
+        let cancel = crysirror_tasks::Cancellation::default();
+        let pc = super::super::native_system_data::build_test_unicode_envelope(
+            &[],
+            &[("Map\\Gallery", 1)],
+            &[],
+            77,
+        );
+        let dir = std::env::temp_dir().join(format!(
+            "crysirror-qlie-pc-sysdata-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+        let file = dir.join("SystemData.dat");
+        std::fs::write(&file, &pc).unwrap();
+        let (source, bytes) = read_native_overlay_file(file.clone(), &cancel)
+            .unwrap()
+            .expect("staged file loaded");
+        assert!(source.contains("SystemData.dat"));
+        assert_eq!(bytes, pc);
+        let missing = read_native_overlay_file(dir.join("missing.dat"), &cancel).unwrap();
+        assert!(missing.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
