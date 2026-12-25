@@ -2,6 +2,7 @@
 //! Runs an x86-64 Windows DLL inside an emulated process. The guest sees
 //! its own memory, cooperative threads, the Win32 functions of `win32` and
 //! whatever the embedder provides by import name; it never reaches the host.
+pub mod il2cpp;
 mod machine;
 mod spec;
 #[cfg(test)]
