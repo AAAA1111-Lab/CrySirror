@@ -29,7 +29,7 @@ impl Version {
     fn supported(self) -> bool {
         matches!(
             (self.0, self.1),
-            (5, 0..=6) | (2017..=2019, 1..=4) | (2020..=2022, 1..=3) | (2023, 1..=3)
+            (5, 0..=6) | (2017..=2019, 1..=4) | (2020..=2022, 1..=3) | (2023, 1..=3) | (6000, _)
         )
     }
 }
@@ -136,6 +136,18 @@ pub(super) fn extend(
 mod tests {
     use super::*;
     #[test]
+    fn unity_6_players_have_scene_classes() {
+        for version in ["6000.0.0f1", "6000.3.5f1", "6000.7.0f1"] {
+            for class in [1, 4, 20, 23, 33, 43, 82, 114, 198, 218, 1839735485] {
+                assert_eq!(layout(version, class).is_some(), class != 114, "{version} class {class}");
+            }
+        }
+        // Sprites carry scriptable objects from 6000.0 on.
+        let has = |v: &str| layout(v, 213).unwrap().nodes.iter().any(|n| n.name == "m_ScriptableObjects");
+        assert!(!has("2022.3.0f1") && has("6000.0.0f1"));
+    }
+
+    #[test]
     fn validate_all_release_changes() {
         let db = catalog();
         assert!(
@@ -153,7 +165,7 @@ mod tests {
         }
         assert!(Version::parse("2019.4.10f1") > Version::parse("2019.4.9f1"));
         assert!(Version::parse("5.6.0p1") > Version::parse("5.6.0f3"));
-        for v in ["", "2017.3", "2017.3.1f1junk", "4.7.2f1", "6000.0.0f1"] {
+        for v in ["", "2017.3", "2017.3.1f1junk", "4.7.2f1"] {
             assert!(layout(v, 20).is_none());
         }
     }
