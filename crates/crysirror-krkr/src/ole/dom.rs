@@ -3,11 +3,14 @@
 //! IDispatch. This subset keeps each parse immutable so old node and list
 //! handles survive document reload without borrowing the parser or TJS heap.
 mod edit;
+mod structure;
 use super::*;
 use std::{collections::BTreeMap, ops::Range, sync::Arc};
 const MAX_SOURCE: usize = 4 << 20;
 const MAX_NODES: usize = 32768;
 pub(super) const METHODS: &[&str] = &[
+    "createElement", "createTextNode", "createCDATASection", "createComment",
+    "appendChild", "insertBefore", "replaceChild", "removeChild",
     "loadXML",
     "load",
     "selectSingleNode",
@@ -100,6 +103,7 @@ impl Failure {
     }
 }
 struct Tree {
+    fragment: bool,
     preserve: bool,
     source: String,
     nodes: Vec<Node>,
@@ -135,7 +139,7 @@ impl Tree {
         let mut nodes = Vec::new();
         Self::visit(&source, &mut nodes, doc.root(), None, 0, preserve, preserve)?;
         drop(doc);
-        Ok(Self { source, nodes, preserve })
+        Ok(Self { source, nodes, preserve, fragment:false })
     }
     fn visit(
         source: &str,
@@ -389,6 +393,7 @@ fn node(rt: &mut Rt, tree: Arc<Tree>, id: Option<usize>) -> Result<V> {
         "selectSingleNode",
         "selectNodes",
         "getElementsByTagName",
+        "cloneNode", "appendChild", "insertBefore", "replaceChild", "removeChild",
         "getAttribute",
         "setAttribute",
         "removeAttribute",
@@ -496,6 +501,8 @@ fn list(rt: &mut Rt, tree: Arc<Tree>, ids: Vec<usize>) -> Result<V> {
 fn member(rt: &mut Rt, tree: Arc<Tree>, id: usize, op: &str, a: &[V]) -> Result<V> {
     let n = &tree.nodes[id];
     Ok(match op {
+        "clonenode" => structure::copy(rt, &tree, id, a.first().is_some_and(V::is_truthy))?,
+        "appendchild" | "insertbefore" | "replacechild" | "removechild" => structure::modify(rt, &tree, id, op, a)?,
         "nodename" | "tagname" => V::String(n.name.clone()),
         "nodetype" => V::Integer(n.ty),
         "nodevalue" if matches!(n.ty, 1 | 9) => V::Null,
@@ -563,6 +570,9 @@ pub(super) fn dispatch(rt: &mut Rt, h: H, op: &str, set: bool, a: &[V]) -> Resul
         return Ok(V::Void);
     }
     match op {
+        "createelement" | "createtextnode" | "createcdatasection" | "createcomment" => {
+            structure::create(rt, op, &arg(a,0)?.to_tjs_string()?)
+        }
         "load" | "loadxml" => {
             let preserve = doc.preserve;
             let input = arg(a, 0)?.to_tjs_string()?;
@@ -625,21 +635,11 @@ pub(super) fn dispatch(rt: &mut Rt, h: H, op: &str, set: bool, a: &[V]) -> Resul
         }
         _ => {
             let tree = doc.tree.clone().unwrap_or_else(|| {
-                Arc::new(Tree {
-                    preserve: doc.preserve,
-                    source: String::new(),
-                    nodes: vec![Node {
-                        name: "#document".into(),
-                        ty: 9,
-                        value: String::new(),
-                        span: 0..0,
-                        parent: None,
-                        children: vec![],
-                        attrs: vec![],
-                        end: 1,
-                    }],
-                })
+                Arc::new(Tree::empty(doc.preserve))
             });
+            if matches!(op,"appendchild"|"insertbefore") && doc.tree.is_none() {
+                doc.tree=Some(tree.clone());
+            }
             member(rt, tree, 0, op, a)
         }
     }

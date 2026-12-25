@@ -1288,6 +1288,24 @@ fn ole_xml_local_load_navigation_and_retained_nodes() {
         if(!dom.invoke("loadXML","<new/>") || dom.documentElement.nodeName!="new")throw "reload";
         all.reset();
         if(all.nextNode().nextSibling.text!="Title" || root.childNodes.length!=2)throw "retention";
+        var doc=new WIN32OLE("Microsoft.XMLDOM");
+        var r=doc.createElement("root"), a=doc.createElement("a"), b=doc.createElement("b");
+        doc.appendChild(r);
+        var content=doc.createTextNode("A&B");
+        a.appendChild(content);
+        r.appendChild(b); r.insertBefore(a,b);
+        if(doc.xml!="<root><a>A&amp;B</a><b/></root>" || content.parentNode.nodeName!="a")throw "insert";
+        r.appendChild(a);
+        if(b.nextSibling.text!="A&B"||a.previousSibling.nodeName!="b")throw "move";
+        var copy=a.cloneNode(true);
+        var detached=r.replaceChild(copy,b);
+        if(detached.parentNode!=null || r.childNodes.length!=2)throw "replace";
+        r.removeChild(a);
+        content.nodeValue="changed";
+        if(a.parentNode!=null || copy.text!="A&B" || a.text!="changed")throw "detach";
+        r.appendChild(a);
+        var bad=false;try{a.appendChild(r);}catch(e){bad=true;}
+        if(!bad || r.lastChild.text!="changed")throw "transaction";
         Debug.message("xml-ok");
     "#.to_vec()),("books.xml",br#"<books> <book id="a">A&amp;B</book><book id="b"><t>Title</t></book></books>"#.to_vec())],json!({}),"xml-ok");
 }

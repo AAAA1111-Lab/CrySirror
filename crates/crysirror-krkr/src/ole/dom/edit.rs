@@ -3,7 +3,7 @@
 //! node and list aliases. Reloaded documents have distinct tree identities.
 use super::*;
 
-fn escaped(value: &str, attr: bool) -> Result<String> {
+pub(super) fn escaped(value: &str, attr: bool) -> Result<String> {
     if value.len() > MAX_SOURCE {
         return Err(error("XML value too large"));
     }
@@ -41,7 +41,7 @@ fn replace(
     source.push_str(&old.source[..range.start]);
     source.push_str(replacement);
     source.push_str(&old.source[range.end..]);
-    let next = Tree::parse(source, old.preserve).map_err(|e| error(&e.reason))?;
+    let next = old.reparse(source)?;
     let by_position: BTreeMap<_, _> = next
         .nodes
         .iter()
@@ -66,30 +66,22 @@ fn replace(
         .collect();
     let state = &mut rt.host_mut().ole_dom;
     let next = state.retain(next)?;
+    publish(state, old, &next, &map);
+    Ok(())
+}
+
+pub(super) fn publish(
+    state: &mut DomState,
+    old: &Arc<Tree>,
+    next: &Arc<Tree>,
+    map: &[Option<usize>],
+) {
     for doc in state.docs.values_mut() {
         if doc.tree.as_ref().is_some_and(|t| Arc::ptr_eq(t, old)) {
             doc.tree = Some(next.clone());
         }
     }
-    for (tree, id) in state.nodes.values_mut() {
-        if Arc::ptr_eq(tree, old)
-            && let Some(mapped) = map[*id]
-        {
-            *tree = next.clone();
-            *id = mapped;
-        }
-    }
-    // A query result retains its original membership. If a member was
-    // removed, retain that list's old snapshot rather than alias another node.
-    for list in state.lists.values_mut() {
-        if Arc::ptr_eq(&list.tree, old) && list.ids.iter().all(|&i| map[i].is_some()) {
-            for i in &mut list.ids {
-                *i = map[*i].unwrap();
-            }
-            list.tree = next.clone();
-        }
-    }
-    Ok(())
+    structure::rebind(state, old, next, map);
 }
 
 pub(super) fn attribute(
