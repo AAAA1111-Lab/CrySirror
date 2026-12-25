@@ -477,6 +477,7 @@ impl Reader<'_> {
             end_cap: None,
             inset: false,
             outset: false,
+            side: 0,
             compound: vec![],
             min_device_width: 0.,
         });

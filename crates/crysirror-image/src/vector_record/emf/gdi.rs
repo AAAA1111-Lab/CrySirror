@@ -111,6 +111,7 @@ fn stroke(style: u32, width: f32, brush: Brush, mut dash: Vec<f32>) -> Result<Op
         end_cap: Some(end),
         inset: style & 15 == 6,
         outset: false,
+        side: 0,
         compound: vec![],
         min_device_width: 1.,
     }))
@@ -871,10 +872,37 @@ fn text(reader: &mut Reader, kind: u32, data: &[u8], m: Affine2, dc: &mut Dc) ->
     Ok(())
 }
 
+fn raster_mode(reader: &mut Reader, dc: &Dc, code: u32) -> Result<()> {
+    let table = (code >> 16) as u8;
+    if table == 0xcc {
+        return Ok(());
+    }
+    let pattern = match &dc.brush {
+        Some(Brush::Solid { color }) => [color[0], color[1], color[2]],
+        Some(Brush::Hatch { fore, .. }) => [fore[0], fore[1], fore[2]],
+        _ => [0; 3],
+    };
+    let pass = reader
+        .recording
+        .passes
+        .last_mut()
+        .context("missing raster pass")?;
+    let index = pass
+        .nodes
+        .len()
+        .checked_sub(1)
+        .context("missing raster node")?;
+    pass.raster.insert(
+        index,
+        crysirror_core::vector_scene::VectorBlend::RasterOp { table, pattern },
+    );
+    Ok(())
+}
 fn bitmap(reader: &mut Reader, kind: u32, data: &[u8], m: Affine2, dc: &Dc) -> Result<()> {
     let mut r = Input(&data[8..]);
     r.take(16)?;
-    let [x, y] = r.xy()?;
+    let [x, mut y] = r.xy()?;
+    let mut scans = None;
     let mut blend = 0x00cc0020;
     let (mut dst, mut src, mut span);
     if kind == 80 || kind == 81 {
@@ -902,6 +930,22 @@ fn bitmap(reader: &mut Reader, kind: u32, data: &[u8], m: Affine2, dc: &Dc) -> R
                 Ok(())
             };
         }
+        let table = (blend >> 16) as u8;
+        if matches!(kind, 76 | 77) && (table ^ (table >> 2)) & 0x33 == 0 {
+            // Source-independent operations do not require a packed DIB.
+            if table == 0xaa {
+                return Ok(());
+            }
+            reader.path(
+                geo::gdi_rectangle([x, y, dst[0], dst[1]]),
+                false,
+                Some(solid([0, 0, 0, 255])),
+                None,
+                None,
+                m,
+            )?;
+            return raster_mode(reader, dc, blend);
+        }
         ensure!(source_transform == IDENTITY, "GDI transformed source DC");
     }
     let off = r.count(data.len())?;
@@ -918,10 +962,10 @@ fn bitmap(reader: &mut Reader, kind: u32, data: &[u8], m: Affine2, dc: &Dc) -> R
         } else {
             let start = r.dword()?;
             let lines = r.dword()?;
-            ensure!(
-                start == 0 && lines as f32 == span[1].abs(),
-                "partial DIB scans"
-            );
+            if lines == 0 {
+                return Ok(());
+            }
+            scans = Some((start, lines));
         }
     } else if kind != 76 {
         span = r.xy()?;
@@ -929,7 +973,7 @@ fn bitmap(reader: &mut Reader, kind: u32, data: &[u8], m: Affine2, dc: &Dc) -> R
     let mut bmi = Input(info);
     ensure!(bmi.dword()? >= 40, "GDI bitmap header");
     let (w, h) = (bmi.dword()?, bmi.dword()? as i32);
-    let height = h.unsigned_abs();
+    let mut height = h.unsigned_abs();
     let length = crate::rgba_len(w, height)?;
     ensure!(
         length <= MAX_BYTES && bmi.word()? == 1,
@@ -938,6 +982,50 @@ fn bitmap(reader: &mut Reader, kind: u32, data: &[u8], m: Affine2, dc: &Dc) -> R
     let depth = bmi.word()?;
     let codec = bmi.dword()?;
     ensure!(matches!(codec, 0..=3), "unsupported DIB codec");
+    // EMR_SETDIBITSTODEVICE can carry just the selected physical rows.
+    // Crop in scan order before BMP decoding reverses a bottom-up bitmap.
+    let mut partial = None;
+    if let Some((start, lines)) = scans {
+        ensure!(start <= height && lines <= height - start, "GDI scan range");
+        if start != 0 || lines != height {
+            ensure!(
+                matches!(codec, 0 | 3) && matches!(depth, 1 | 4 | 8 | 16 | 24 | 32),
+                "compressed partial DIB"
+            );
+            let pitch = usize::try_from((u64::from(w) * u64::from(depth)).div_ceil(32) * 4)?;
+            let full = pitch.checked_mul(height as usize).context("DIB pitch")?;
+            let offset = if pixels.len() >= full {
+                start as usize * pitch
+            } else {
+                0
+            };
+            let rows = block(pixels, offset, lines as usize * pitch)?;
+            let mut header = info.to_vec();
+            ensure!(header.len() >= 40, "GDI short bitmap header");
+            let signed = if h < 0 { -(lines as i32) } else { lines as i32 };
+            header[8..12].copy_from_slice(&signed.to_le_bytes());
+            header[20..24].copy_from_slice(&(rows.len() as u32).to_le_bytes());
+            let lo = src[1].max(start as f32);
+            let hi = (src[1] + span[1]).min((start + lines) as f32);
+            if lo >= hi {
+                return Ok(());
+            }
+            y += if h < 0 {
+                lo - src[1]
+            } else {
+                src[1] + span[1] - hi
+            };
+            src[1] = lo - start as f32;
+            span[1] = hi - lo;
+            dst[1] = span[1];
+            height = lines;
+            partial = Some((header, rows));
+        }
+    }
+    let (info, pixels) = partial
+        .as_ref()
+        .map_or((info, pixels), |(header, rows)| (header.as_slice(), *rows));
+    let n = pixels.len();
     let mut file = b"BM".to_vec();
     for value in [14 + len + n, 0, 14 + len] {
         file.extend((value as u32).to_le_bytes())
@@ -975,8 +1063,6 @@ fn bitmap(reader: &mut Reader, kind: u32, data: &[u8], m: Affine2, dc: &Dc) -> R
                 p[3] = a;
             }
         }
-    } else if kind != 116 {
-        ensure!(blend == 0xcc0020, "GDI raster operation {blend:#x}");
     }
     for p in image.rgba.chunks_exact_mut(4) {
         if kind == 116 {
@@ -1039,5 +1125,9 @@ fn bitmap(reader: &mut Reader, kind: u32, data: &[u8], m: Affine2, dc: &Dc) -> R
         None,
         Some((input, size)),
         transform,
-    )
+    )?;
+    if matches!(kind, 76 | 77 | 81) {
+        raster_mode(reader, dc, blend)?;
+    }
+    Ok(())
 }

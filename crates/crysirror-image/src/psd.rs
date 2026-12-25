@@ -1323,6 +1323,7 @@ fn item(c: &mut Cursor, depth: u32) -> Result<Item> {
             Item::Raw(c.take(n)?.to_vec())
         }
         b"obj " => {
+            let mut channel = None;
             let n = c.u32()?;
             for _ in 0..n {
                 let kind = c.key()?;
@@ -1339,8 +1340,11 @@ fn item(c: &mut Cursor, depth: u32) -> Result<Item> {
                     b"Enmr" => {
                         let _ = c.unicode()?;
                         id_string(c)?;
-                        id_string(c)?;
-                        id_string(c)?;
+                        let ty = id_string(c)?;
+                        let name = id_string(c)?;
+                        if ty == "Chnl" {
+                            channel = Some(Item::Enum(name));
+                        }
                     }
                     b"rele" => {
                         let _ = c.unicode()?;
@@ -1356,7 +1360,7 @@ fn item(c: &mut Cursor, depth: u32) -> Result<Item> {
                     other => bail!("descriptor reference {:?}", String::from_utf8_lossy(other)),
                 }
             }
-            Item::Class
+            channel.unwrap_or(Item::Class)
         }
         other => bail!("descriptor type {:?}", String::from_utf8_lossy(other)),
     })

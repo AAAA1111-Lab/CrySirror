@@ -3907,6 +3907,22 @@ impl Default for DynamicFrameState {
 // An entire nested motion can be indexed by a parameter (for example an
 // eyelid drawing at successive blink positions). Its ordinary child layers
 // and draw priority table all sample that same motion time.
+/// Map an authored parameterized motion onto the same tick domain used by
+/// pose sampling. This lets event dispatch follow range reversal, clamping
+/// and discrete steps without re-evaluating an entire sprite hierarchy.
+pub fn parameterized_motion_tick(
+    motion: &PsbValue,
+    root: &PsbValue,
+    values: &BTreeMap<String, f32>,
+) -> Option<f32> {
+    let table = motion
+        .field("parameter")
+        .and_then(PsbValue::as_list)
+        .or_else(|| root.field("parameter").and_then(PsbValue::as_list));
+    resolve_parameterize(motion.field("parameterize")?, table)?;
+    layer_parameter_eval(motion, table, values, &[], 0.).map(|sample| sample.local_time_ticks)
+}
+
 fn sampled_motion_time(
     motion: &PsbValue, time_ticks: f32, parameters: Option<&[PsbValue]>, variables: &dyn PoseVariables,
 ) -> f32 {

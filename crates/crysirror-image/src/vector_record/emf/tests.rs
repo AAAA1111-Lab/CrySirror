@@ -140,6 +140,7 @@ fn path_with_continuations_and_dashed_pen_roundtrips() {
                 }),
                 inset: false,
                 outset: false,
+                side: 0,
                 compound: vec![],
                 min_device_width: 0.,
             }),
@@ -760,5 +761,56 @@ fn gdi_transparent_blt_uses_colorref_key() -> Result<()> {
     let rgba = crate::decode_standard(bytes)?.rgba;
     assert_eq!(rgba[3], 0);
     assert_eq!(&rgba[4..], &[0, 255, 0, 255]);
+    Ok(())
+}
+
+#[test]
+fn partial_setdib_selects_physical_scans_in_both_orders() -> Result<()> {
+    for (height, top) in [(3, 2.), ((-3i32) as u32, 0.)] {
+        let mut dib = vec![0, 0, 1, 3, 0, 0, 0, 0, 1, 3, 76, 40, 116, 4, 0, 0, 1];
+        dib.extend([40, 1, height, 0x00180001, 0, 4, 0, 0, 0, 0, 0x00ff0000]);
+        let rec = Recording::load(plain(&[(80, &dib)]))?;
+        let Some(ImageInput::Encoded { bytes, size, .. }) = rec.texture_inputs().next() else {
+            panic!()
+        };
+        assert_eq!(*size, [1, 1]);
+        assert_eq!(crate::decode_standard(bytes)?.rgba, [255, 0, 0, 255]);
+        let VectorNode::Path { transform, .. } = &rec.passes[0].nodes[0] else {
+            panic!()
+        };
+        assert_eq!(transform[5], top);
+        dib[15] = 3;
+        assert!(Recording::load(plain(&[(80, &dib)])).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn xor_reads_the_previous_dib_and_survives_export() -> Result<()> {
+    let dib = |op, pixel| {
+        let mut data = vec![0, 0, 1, 1, 0, 0, 0, 0, 1, 1, 80, 40, 120, 4, 0, op, 1, 1];
+        data.extend([40, 1, 1, 0x00180001, 0, 4, 0, 0, 0, 0, pixel]);
+        data
+    };
+    let rec = Recording::load(plain(&[
+        (81, &dib(0xcc0020, 0xff0000)),
+        (81, &dib(0x660046, 0x00ff00)),
+    ]))?;
+    let textures: Vec<Arc<dyn crysirror_core::image_processing::ImageResource>> = rec
+        .texture_inputs()
+        .map(|input| {
+            let ImageInput::Encoded { bytes, size, .. } = input else {
+                panic!()
+            };
+            let rgba = crate::decode_standard(bytes).unwrap().rgba;
+            Arc::new(RgbaImage::new(ClientId(1), *size, rgba.into()).unwrap())
+                as Arc<dyn crysirror_core::image_processing::ImageResource>
+        })
+        .collect();
+    let saved = Recording::load(rec.encode_emf_plus([1, 1], &textures)?)?;
+    let Some(ImageInput::Encoded { bytes, .. }) = saved.texture_inputs().next() else {
+        panic!()
+    };
+    assert_eq!(crate::decode_standard(bytes)?.rgba, [255, 255, 0, 255]);
     Ok(())
 }

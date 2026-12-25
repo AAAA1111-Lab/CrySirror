@@ -10,7 +10,14 @@ pub enum MotionEvent {
     Sync,
 }
 #[derive(Clone)]
+struct Driver {
+    source: Arc<Key>,
+    end: f64,
+    key_tick: f64,
+}
+#[derive(Clone)]
 struct Mark {
+    driver: Option<Driver>,
     tick: f64,
     event: MotionEvent,
 }
@@ -72,6 +79,7 @@ fn layers(v: &PsbValue, marks: &mut Vec<Mark>, left: &mut usize) -> Result<()> {
                 );
                 let layer = shared.get_or_insert_with(|| Arc::from(label)).clone();
                 marks.push(Mark {
+                    driver: None,
                     tick,
                     event: MotionEvent::Action {
                         action: Arc::from(action),
@@ -81,6 +89,7 @@ fn layers(v: &PsbValue, marks: &mut Vec<Mark>, left: &mut usize) -> Result<()> {
             }
             if sync {
                 marks.push(Mark {
+                    driver: None,
                     tick,
                     event: MotionEvent::Sync,
                 })
@@ -99,6 +108,7 @@ struct Child {
 }
 #[derive(Default)]
 struct Clip {
+    parameterized: bool,
     marks: Vec<Mark>,
     children: Vec<Child>,
     duration: f64,
@@ -191,6 +201,19 @@ fn expand(
             continue;
         }
         for mark in expand(&child.key, clips, stack, left, visits)? {
+            if source.parameterized && mark.driver.is_none() {
+                *left = left.checked_sub(1).context("parameter event limit")?;
+                marks.push(Mark {
+                    tick: child.start,
+                    driver: Some(Driver {
+                        source: Arc::new(child.key.clone()),
+                        end: child.end,
+                        key_tick: mark.tick,
+                    }),
+                    event: mark.event,
+                });
+                continue;
+            }
             let mut tick = child.start + mark.tick - child.offset;
             let period = source
                 .looping
@@ -204,6 +227,11 @@ fn expand(
             while tick >= child.start && tick <= end && tick < child.end {
                 *left = left.checked_sub(1).context("child motion event limit")?;
                 marks.push(Mark {
+                    driver: mark.driver.as_ref().map(|d| Driver {
+                        source: d.source.clone(),
+                        end: (tick + d.end - mark.tick).min(child.end),
+                        key_tick: d.key_tick,
+                    }),
                     tick,
                     event: mark.event.clone(),
                 });
@@ -233,6 +261,12 @@ impl Events {
                 .unwrap_or_default()
             {
                 let mut info = Clip {
+                    parameterized: eluna::emote::parameterized_motion_tick(
+                        clip,
+                        root,
+                        &BTreeMap::new(),
+                    )
+                    .is_some(),
                     duration: f64::from(clip.field_f32("lastTime").unwrap_or(0.)),
                     looping: clip.field_f32("loopTime").map(f64::from),
                     ..Default::default()
@@ -317,6 +351,36 @@ impl MotionModel {
         clock: &mut MotionClock,
         ms: f64,
     ) -> Result<(bool, Vec<MotionEvent>)> {
+        self.advance_sampled(
+            object,
+            animation,
+            clock,
+            ms,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+        )
+    }
+
+    /// Whether the active clip needs variable endpoints for event dispatch.
+    pub fn has_driven_events(&self, object: &str, animation: &str) -> bool {
+        self.events
+            .0
+            .get(object)
+            .and_then(|o| o.get(animation))
+            .is_some_and(|marks| marks.iter().any(|m| m.driver.is_some()))
+    }
+
+    /// Advance with the evaluated variable values on both sides of this step.
+    /// A driven clip has no independent wall-clock event stream.
+    pub fn advance_sampled(
+        &self,
+        object: &str,
+        animation: &str,
+        clock: &mut MotionClock,
+        ms: f64,
+        before: &BTreeMap<String, f32>,
+        after: &BTreeMap<String, f32>,
+    ) -> Result<(bool, Vec<MotionEvent>)> {
         let delta = ms * 0.06 * clock.speed;
         ensure!(
             delta.is_finite() && (clock.tick + delta).is_finite(),
@@ -331,7 +395,83 @@ impl MotionModel {
             .and_then(|o| o.get(animation))
             .map(Vec::as_slice)
             .unwrap_or_default();
-        let batch = crossed(marks, clock, delta)?;
+        let batch = if marks.iter().any(|m| m.driver.is_some()) && clock.playing && delta > 0. {
+            let root = &self.psb.root;
+            let objects = root.field("object").context("motion event objects")?;
+            let mut sampled = Vec::new();
+            let mut cache = BTreeMap::new();
+            for mark in marks {
+                let Some(d) = &mark.driver else { continue };
+                let (a, b) = *cache.entry(d.source.as_ref()).or_insert_with(|| {
+                    let motion = objects
+                        .field(&d.source.0)
+                        .and_then(|o| o.field("motion"))
+                        .and_then(|m| m.field(&d.source.1));
+                    let time = |vars| {
+                        motion
+                            .and_then(|m| eluna::emote::parameterized_motion_tick(m, root, vars))
+                            .map(f64::from)
+                            .unwrap_or(0.)
+                    };
+                    (time(before), time(after))
+                });
+                if a == b {
+                    continue;
+                }
+                let fraction = (d.key_tick - a) / (b - a);
+                if fraction <= 0. || fraction > 1. {
+                    continue;
+                }
+                let tick = clock.tick + delta * fraction;
+                let local = if let Some(start) = clock.timing.loop_start
+                    && tick >= clock.timing.duration
+                {
+                    let period = clock.timing.duration - start;
+                    ensure!(period > 0., "invalid motion loop");
+                    start + (tick - clock.timing.duration) % period
+                } else {
+                    tick
+                };
+                if local >= mark.tick
+                    && local < d.end
+                    && (clock.timing.duration <= 0. || local <= clock.timing.duration)
+                {
+                    sampled.push(Mark {
+                        tick,
+                        driver: None,
+                        event: mark.event.clone(),
+                    });
+                }
+            }
+            // Place a driven crossing only once even if this update spans
+            // several loops. Static keys repeat in each authored window.
+            let mut all = Vec::new();
+            for m in marks.iter().filter(|m| m.driver.is_none()) {
+                let mut t = m.tick;
+                if let Some(loop_start) = clock.timing.loop_start
+                    && m.tick >= loop_start
+                {
+                    let period = clock.timing.duration - loop_start;
+                    ensure!(period > 0., "invalid motion loop");
+                    if t <= clock.tick {
+                        t += period;
+                    }
+                    while t <= clock.tick + delta {
+                        ensure!(all.len() < 4096, "motion event delivery limit");
+                        all.push((t, m.event.clone()));
+                        t += period;
+                    }
+                } else if t > clock.tick && t <= clock.tick + delta {
+                    all.push((t, m.event.clone()));
+                }
+            }
+            all.extend(sampled.into_iter().map(|m| (m.tick, m.event)));
+            ensure!(all.len() <= 4096, "motion event delivery limit");
+            all.sort_by(|a, b| a.0.total_cmp(&b.0));
+            all.into_iter().map(|(_, event)| event).collect()
+        } else {
+            crossed(marks, clock, delta)?
+        };
         *clock = next;
         Ok((finished, batch))
     }
@@ -348,6 +488,7 @@ mod tests {
         });
         c.tick = 8.;
         let marks = [3., 8., 10.].map(|tick| Mark {
+            driver: None,
             tick,
             event: MotionEvent::Sync,
         });

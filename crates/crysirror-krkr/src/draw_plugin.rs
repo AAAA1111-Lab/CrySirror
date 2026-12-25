@@ -609,7 +609,7 @@ fn weight_stroke(fill: &paint::Fill, width: f32) -> crysirror_core::vector_scene
     VectorStroke {
         brush: fill.brush.clone(), width, cap: VectorLineCap::Round, join: VectorLineJoin::Round,
         miter_limit: 1., dash: vec![], dash_offset: 0., start_cap: None, end_cap: None,
-        inset: false, outset: false, compound: vec![], min_device_width: 0.,
+        inset: false, outset: false, side: 0, compound: vec![], min_device_width: 0.,
     }
 }
 /// StringFormat::GenericDefault measurement: the layout box adds 1/6 em on
@@ -870,7 +870,7 @@ const GDI_ENUMS: &[(&str, i64)] = &[
     ("LineCapFlat", 0), ("LineCapSquare", 1), ("LineCapRound", 2), ("LineCapTriangle", 3), ("LineCapNoAnchor", 0x10),
     ("LineCapSquareAnchor", 0x11), ("LineCapRoundAnchor", 0x12), ("LineCapDiamondAnchor", 0x13), ("LineCapArrowAnchor", 0x14),
     ("LineJoinMiter", 0), ("LineJoinBevel", 1), ("LineJoinRound", 2), ("LineJoinMiterClipped", 3),
-    ("PenAlignmentCenter", 0), ("PenAlignmentInset", 1),
+    ("PenAlignmentCenter", 0), ("PenAlignmentInset", 1), ("PenAlignmentOutset", 2), ("PenAlignmentLeft", 3), ("PenAlignmentRight", 4),
     ("WrapModeTile", 0), ("WrapModeTileFlipX", 1), ("WrapModeTileFlipY", 2), ("WrapModeTileFlipXY", 3), ("WrapModeClamp", 4),
     ("MatrixOrderPrepend", 0), ("MatrixOrderAppend", 1),
     ("ImageTypeUnknown", 0), ("ImageTypeBitmap", 1), ("ImageTypeMetafile", 2),
@@ -894,7 +894,7 @@ const VECTOR_ENUMS: &[&str] = &[
     "LinearGradientModeForwardDiagonal", "LinearGradientModeBackwardDiagonal", "DashStyleSolid", "DashStyleDash",
     "DashStyleDot", "DashStyleDashDot", "DashStyleDashDotDot", "DashStyleCustom", "DashCapFlat", "DashCapRound",
     "DashCapTriangle", "LineCapNoAnchor", "LineCapSquareAnchor", "LineCapRoundAnchor", "LineCapDiamondAnchor",
-    "LineCapArrowAnchor", "PenAlignmentCenter", "PenAlignmentInset", "FontStyleRegular", "FontStyleBold",
+    "LineCapArrowAnchor", "PenAlignmentCenter", "PenAlignmentInset", "PenAlignmentOutset", "PenAlignmentLeft", "PenAlignmentRight", "FontStyleRegular", "FontStyleBold",
     "FontStyleItalic", "FontStyleBoldItalic", "FontStyleUnderline", "FontStyleStrikeout",
     "TextRenderingHintSystemDefault", "TextRenderingHintSingleBitPerPixelGridFit",
     "TextRenderingHintSingleBitPerPixel", "TextRenderingHintAntiAliasGridFit", "TextRenderingHintAntiAlias",

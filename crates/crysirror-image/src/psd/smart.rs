@@ -4,6 +4,7 @@
 pub(super) mod artwork;
 mod kernel;
 mod mask;
+mod special;
 use super::*;
 use crate::{ImageSurface, fixed_raster, layer_blend, warp};
 
@@ -69,6 +70,16 @@ impl Effects {
         }
         Ok(result)
     }
+    pub(super) fn bind_maps(&mut self, mut load: impl FnMut(&str) -> Option<std::sync::Arc<[u8]>>) {
+        for f in &mut self.filters {
+            if let Some(special::Effect::Displace { path, data, .. }) = f.special.as_deref_mut()
+                && data.is_none()
+                && let Some(name) = path
+            {
+                *data = load(name);
+            }
+        }
+    }
     pub(super) fn render(
         &self,
         src: ImageSurface,
@@ -111,6 +122,7 @@ impl Effects {
 struct Filter {
     id: i32,
     kernel: Option<kernel::Kernel>,
+    special: Option<Box<special::Effect>>,
     radius: f32,
     amount: f32,
     threshold: f32,
@@ -126,6 +138,7 @@ impl Filter {
         let args = object(d, "Fltr").unwrap_or(d);
         let blend = object(d, "blendOptions").unwrap_or(d);
         let mut kernel = None;
+        let mut special = None;
         let radius = match id {
             1098281575 => 0., // Average
             1114403360 | 1399353968 | 1399353933 | 1399353925 => 1.,
@@ -133,13 +146,18 @@ impl Filter {
             1299407648 => number(args, "ClSz", 1.),
             697 | 698 | 702 | 1198747202 | 1214736464 | 1433301837 => number(args, "Rds ", 1.),
             _ => {
-                kernel = Some(kernel::Kernel::read(id, args)?);
+                if let Some(effect) = special::Effect::read(id, args)? {
+                    special = Some(Box::new(effect));
+                } else {
+                    kernel = Some(kernel::Kernel::read(id, args)?);
+                }
                 0.
             }
         };
         Ok(Self {
             id,
             kernel,
+            special,
             radius: radius.clamp(0., 1024.) as f32,
             amount: if id == 1399353933 {
                 2.
@@ -161,6 +179,17 @@ impl Filter {
             .checked_sub((w * h) as u64)
             .context("PSD filter budget")?;
         ensure!(image.rgba.len() <= 64 << 20, "PSD filter scratch limit");
+        if let Some(effect) = &self.special {
+            let result = effect.render(image, budget)?;
+            for (p, q) in image
+                .rgba
+                .chunks_exact_mut(4)
+                .zip(result.rgba.chunks_exact(4))
+            {
+                self.mix(p, [q[0], q[1], q[2]], q[3]);
+            }
+            return Ok(());
+        }
         if let Some(kernel) = &self.kernel {
             let source = image.clone();
             for (i, pixel) in image.rgba.chunks_exact_mut(4).enumerate() {

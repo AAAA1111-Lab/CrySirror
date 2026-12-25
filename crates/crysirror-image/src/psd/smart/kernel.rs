@@ -48,7 +48,7 @@ pub(super) enum Warp {
     Wave(f32, f32, f32, f32),
 }
 
-fn hash(mut n: u32) -> u32 {
+pub(super) fn hash(mut n: u32) -> u32 {
     n ^= n >> 16;
     n = n.wrapping_mul(0x7feb352d);
     n ^= n >> 15;

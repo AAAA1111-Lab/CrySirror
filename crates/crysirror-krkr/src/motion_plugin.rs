@@ -122,6 +122,7 @@ struct Player {
     // Parameter id -> (script key, native write mode). The binding mode is
     // metadata in PlayerVariable.cpp, never a duration.
     bindings: BTreeMap<String, (String, i32)>,
+    event_variables: BTreeMap<String, f32>,
     resource: Option<Arc<Resource>>,
     clock: MotionClock,
     /// Timelines, variables (and their transitions) and physics: the shared
@@ -145,7 +146,11 @@ struct Player {
 }
 impl Player {
     fn sample_variables(&self) -> BTreeMap<String, f32> {
-        let mut variables = self.control.variables();
+        self.bound_variables(&self.control)
+    }
+
+    fn bound_variables(&self, control: &MotionControl) -> BTreeMap<String, f32> {
+        let mut variables = control.variables();
         for (id, (key, _mode)) in &self.bindings {
             if let Some(value) = variables.get(key).copied() {
                 variables.insert(id.clone(), value);
@@ -479,6 +484,7 @@ fn construct_player(rt:&mut Rt,t:Option<ObjectHandle>,a:Vec<Variant>,emote:bool)
             sequence: Arc::new(()),
             edits: BTreeMap::new(),
             bindings: BTreeMap::new(),
+            event_variables: BTreeMap::new(),
             resource: None,
             clock: MotionClock {
                 tick: 0.,
@@ -551,6 +557,7 @@ fn select_motion(rt: &mut Rt, h: ObjectHandle, animation: String) -> Result<()> 
     p.clock = MotionClock::new(timing);
     p.clock.speed = speed;
     p.clock.playing = p.resource.is_some();
+    p.event_variables = p.sample_variables();
     Ok(())
 }
 
@@ -790,7 +797,7 @@ fn install_player(rt: &mut Rt, c: ObjectHandle, emote: bool) {
                 }
                 p.animation = animation;
                 p.object = object;
-                // Cross-model joins carry local pose values only.
+                p.event_variables = p.sample_variables();
                 p.edits.clear();
                 p.sequence=Arc::new(());
                 if flags & PLAY_JOIN != 0 {
@@ -902,11 +909,39 @@ fn progress(rt: &mut Rt, t: Option<ObjectHandle>, a: Vec<Variant>) -> Result<Var
     };
     let ticks=(ms*0.06*p.clock.speed) as f32;
     if !ticks.is_finite()||ticks<0.{return Err(err("invalid motion delta"))}
-    let (finished,mut events)=if let Some(resource)=&p.resource{
-        resource.model.advance_with_events(&p.object,&p.animation,&mut p.clock,ms).map_err(err)?
-    }else{(p.clock.advance_ms(ms).map_err(err)?,Vec::new())};
-    // Progress first. A script handler may re-enter the player or release it.
-    p.control.progress(ticks).map_err(err)?;
+    let (finished, mut events) = if let Some(resource) = &p.resource
+        && resource.model.has_driven_events(&p.object, &p.animation)
+    {
+        let mut control = p.control.clone();
+        control.progress(ticks).map_err(err)?;
+        let values = p.bound_variables(&control);
+        let result = resource
+            .model
+            .advance_sampled(
+                &p.object,
+                &p.animation,
+                &mut p.clock,
+                ms,
+                &p.event_variables,
+                &values,
+            )
+            .map_err(err)?;
+        p.event_variables = values;
+        p.control = control;
+        result
+    } else {
+        let result = if let Some(resource) = &p.resource {
+            resource
+                .model
+                .advance_with_events(&p.object, &p.animation, &mut p.clock, ms)
+                .map_err(err)?
+        } else {
+            (p.clock.advance_ms(ms).map_err(err)?, Vec::new())
+        };
+        p.control.progress(ticks).map_err(err)?;
+        result
+    };
+    // Publish progress before invoking handlers that may re-enter or release the player.
     p.color.progress(ticks);
     p.view.progress(ticks);
     p.sync_active=p.sync_waiting && (p.clock.playing || p.control.player().is_timeline_playing(""));

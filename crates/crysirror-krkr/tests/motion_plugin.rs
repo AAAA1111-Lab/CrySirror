@@ -580,3 +580,104 @@ fn cross_model_join_keeps_live_particles_until_destination_clip_expires() {
             .any(|l| l.path.contains("/@particle/"))
     );
 }
+
+#[test]
+fn motion_feedback_reuses_one_pose_and_accepts_buffered_blends() {
+    use crysirror_puppet::PartBlend;
+    use crysirror_puppet_eluna::motion::MotionModel;
+    let bytes=PlainFixture::default().pack(json!({
+        "object":{"actor":{"motion":{"pose":{"lastTime":60,"layer":[
+            {"type":0,"label":"tile","frameList":[{"time":0,"type":3,"content":{
+                "src":"atlas","icon":"tile","opa":255,"bm":274
+            }}]},
+            {"type":10,"label":"echo","screenBounds":{"left":-16,"top":-16,"right":16,"bottom":16},
+            "frameList":[{"time":0,"type":3,"content":{"opa":255,"feedback":{"timespan":1}}}]}
+        ]}}}},
+        "source":{"atlas":{"texture":{"pixel":0,"width":32,"height":32,"type":"BERGBA8"},"icon":{"tile":{"left":0,"top":0,"width":32,"height":32}}}}
+    }),vec![255;4096]);
+    let model = MotionModel::from_vec(bytes).unwrap();
+    let sample = |tick, previous| {
+        model
+            .step(
+                "actor",
+                "pose",
+                tick,
+                &BTreeMap::new(),
+                [1., 0., 0., 1., 16., 16.],
+                [32., 32.],
+                1.,
+                previous,
+            )
+            .unwrap()
+    };
+    let (frame, first) = sample(0., None);
+    assert_eq!(frame.parts.len(), 1);
+    assert_eq!(frame.parts[0].blend, PartBlend::Overlay);
+    let (frame, second) = sample(1., Some(&first));
+    frame.validate().unwrap();
+    assert_eq!(frame.parts.len(), 2);
+    assert!(
+        frame
+            .parts
+            .iter()
+            .any(|p| p.id.starts_with("feedback/") && !p.positions.is_empty())
+    );
+    let (frame, _) = sample(2., Some(&second));
+    assert_eq!(frame.parts.len(), 2);
+}
+
+#[test]
+fn child_event_keys_follow_parameter_crossings_and_reverse() {
+    use crysirror_puppet_eluna::motion::{MotionClock, MotionEvent, MotionModel};
+    let bytes=PlainFixture::default().pack(json!({
+        "object":{"actor":{"motion":{
+            "pose":{"lastTime":60,"layer":[{"type":3,"frameList":[
+                {"time":0,"type":3,"content":{"src":"motion/actor/sub"}},
+                {"time":20,"type":3,"content":{}}
+            ]}]},
+            "sub":{"lastTime":10,"parameterize":{"id":"eye","rangeBegin":0,"rangeEnd":100,"division":10},
+                "layer":[{"type":0,"label":"lid","frameList":[
+                    {"time":2,"type":3,"content":{"action":"first"}},
+                    {"time":6,"type":3,"content":{"sync":1}}
+                ]}]}
+        }}},
+        "source":{"atlas":{"texture":{"pixel":0,"width":32,"height":32,"type":"BERGBA8"},"icon":{"tile":{"left":0,"top":0,"width":32,"height":32}}}}
+    }),vec![255;4096]);
+    let model = MotionModel::from_vec(bytes).unwrap();
+    let mut clock = MotionClock::new(model.timing("actor", "pose").unwrap());
+    let values = |v| BTreeMap::from([("eye".to_owned(), v)]);
+    let mut advance = |a, b| {
+        model
+            .advance_sampled("actor", "pose", &mut clock, 100., &values(a), &values(b))
+            .unwrap()
+            .1
+    };
+    assert!(advance(0., 0.).is_empty());
+    let action = MotionEvent::Action {
+        action: "first".into(),
+        layer: "lid".into(),
+    };
+    assert_eq!(advance(0., 80.), [action.clone(), MotionEvent::Sync]);
+    assert_eq!(advance(80., 0.), [MotionEvent::Sync, action]);
+    assert!(advance(0., 30.).is_empty());
+}
+
+#[test]
+fn motion_texture_payloads_are_bounded_by_declared_size() {
+    use crysirror_puppet_eluna::motion::decode_pixels;
+    let rgba = [1, 2, 3, 255];
+    let png = crysirror_image::encode_png_pixels(1, 1, &rgba).unwrap();
+    assert_eq!(decode_pixels(&png, None, 1, 1, Some("PNG")).unwrap(), rgba);
+    assert!(decode_pixels(&png, None, 1, 2, Some("PNG")).is_err());
+    for (name, data) in [
+        ("lz4", vec![0x40, 1, 2, 3, 255]),
+        ("deflate", vec![1, 4, 0, 251, 255, 1, 2, 3, 255]),
+        (
+            "zlib",
+            vec![120, 1, 1, 4, 0, 251, 255, 1, 2, 3, 255, 1, 19, 1, 6],
+        ),
+    ] {
+        assert_eq!(decode_pixels(&data, None, 1, 1, Some(name)).unwrap(), rgba);
+        assert!(decode_pixels(&data, None, 1, 2, Some(name)).is_err());
+    }
+}

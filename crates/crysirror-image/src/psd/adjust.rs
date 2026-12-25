@@ -550,7 +550,7 @@ fn dissolve_weight(alpha: u32, dst: u8, noise: u32) -> u32 {
     if noise <= mix { 255 } else { 0 }
 }
 // Natural cubic spline through the authored input/output pairs.
-fn curve_lut(points: &[(u16, u16)]) -> [u8; 256] {
+pub(super) fn curve_lut(points: &[(u16, u16)]) -> [u8; 256] {
     let n = points.len();
     let mut second = vec![0.; n];
     let mut rhs = vec![0.; n];

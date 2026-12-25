@@ -344,3 +344,24 @@ fn plain_gdi_record_loads_as_layer_and_image() {
     assert_eq!(px(&p, 2, 2), [0x33, 0x66, 0x99, 255]);
     assert_eq!(px(&p, 7, 2)[3], 0);
 }
+
+#[test]
+fn layer_ex_draw_directed_pen_constants_and_coverage() {
+    let (_d, mut r) = fixture(
+        r#"
+ Plugins.link('layerExDraw.dll');
+ var w=new Window();var root=new Layer(w,null);var l=new Layer(w,root);l.setImageSize(32,32);l.clear(0);
+ var a=new GdiPlus.Appearance();
+ a.addPen(0xffff0000,%[width:3,alignment:GdiPlus.PenAlignmentLeft],0,0);
+ var b=new GdiPlus.Appearance();
+ b.addPen(0xff00ff00,%[width:3,alignment:GdiPlus.PenAlignmentRight],0,0);
+ var left=l.drawLine(a,2,10,26,10);var right=l.drawLine(b,2,10,26,10);
+ if(left.y!=7||right.y!=10||left.height!=3||right.height!=3)throw new Exception('directed bounds');
+ Debug.message('directed-ok');
+ "#,
+    );
+    run_until(&mut r, "directed-ok");
+    let p = pixels(&r, 2);
+    assert_eq!(px(&p, 10, 8), [255, 0, 0, 255]);
+    assert_eq!(px(&p, 10, 11), [0, 255, 0, 255]);
+}

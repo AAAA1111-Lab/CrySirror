@@ -220,6 +220,7 @@ impl MotionModel {
             .map(|s| (s.draw_frame_info.native_draw_key.as_slice(), &s.draw_frame_info))
             .collect();
         let mut parts = Vec::new();
+        let mut vertices_left = MAX_VERTICES;
         let mut masks = Vec::new();
         let mut keys = HashMap::new();
         if std::env::var_os("CRYSIRROR_MOTION_TRACE_PARTS").is_some() {
@@ -232,12 +233,105 @@ impl MotionModel {
             }
         }
         for sprite in scene.sprites.iter().filter(|s| s.visible && s.opacity > 0.) {
+            if sprite.feedback_history {
+                // Reproject one previously published model pose. A feedback
+                // pass never recursively samples its own historical geometry.
+                let Some(old) = previous.filter(|old| old.base_object == scene.base_object) else {
+                    continue;
+                };
+                let old_infos = old
+                    .layer_states
+                    .iter()
+                    .map(|s| {
+                        (
+                            s.draw_frame_info.native_draw_key.as_slice(),
+                            &s.draw_frame_info,
+                        )
+                    })
+                    .collect();
+                let prefix = parts.len() as u64;
+                let tag = |key: &[u64]| [vec![u64::MAX, prefix], key.to_vec()].concat();
+                let tint = sprite
+                    .corner_colors
+                    .map(|v| super::corner_color(v, sprite.blend_mode, sprite.opacity));
+                let [a, b, c, d, tx, ty] = sprite.world_transform;
+                let rect = [sprite.left(), sprite.top(), sprite.right(), sprite.bottom()];
+                for prior in old
+                    .sprites
+                    .iter()
+                    .filter(|s| s.visible && !s.feedback_history && s.opacity > 0.)
+                {
+                    let Some(&slot) = slots.get(&prior.texture_resource_index) else {
+                        continue;
+                    };
+                    ensure!(parts.len() < MAX_PARTS, "motion feedback part limit");
+                    if let Some(mesh) = prior.mesh {
+                        ensure!(
+                            (u64::from(mesh.division_x) + 1) * (u64::from(mesh.division_y) + 1)
+                                <= MAX_VERTICES as u64,
+                            "feedback mesh limit"
+                        );
+                    }
+                    let mut part = super::sprite_part(prior, slot)?;
+                    part.visible = !matches!(
+                        prior.draw_frame_info.pass,
+                        EmoteDrawPass::MaskGeneration | EmoteDrawPass::StencilCompositeMask
+                    );
+                    part.id = format!("feedback/{prefix}/{}", part.id);
+                    if let Some(clip) = prior.draw_frame_info.clip_rect {
+                        crysirror_puppet::clip_part_rect(&mut part, clip)?;
+                    }
+                    crysirror_puppet::clip_part_rect(&mut part, rect)?;
+                    for (xy, color) in part.positions.iter_mut().zip(&mut part.colors) {
+                        let u = (xy[0] - rect[0]) / sprite.width;
+                        let v = (xy[1] - rect[1]) / sprite.height;
+                        let x = if sprite.scale_x < 0. {
+                            rect[2] - u * sprite.width
+                        } else {
+                            xy[0]
+                        };
+                        let y = if sprite.scale_y < 0. {
+                            rect[3] - v * sprite.height
+                        } else {
+                            xy[1]
+                        };
+                        *xy = [a * x + c * y + tx, b * x + d * y + ty];
+                        if part.visible {
+                            let gain = super::bilerp(&tint, u, v);
+                            for ch in 0..3 {
+                                color[ch] = (color[ch] * gain[ch]).min(2.);
+                            }
+                            color[3] *= gain[3] * opacity.clamp(0., 1.);
+                        }
+                    }
+                    if let Some(clip) = sprite.draw_frame_info.clip_rect {
+                        crysirror_puppet::clip_part_rect(&mut part, clip)?;
+                    }
+                    if sprite.blend_mode & 0xff0f != 0 {
+                        part.blend = super::frame_blend(sprite.blend_mode, sprite.blend_parameter)?;
+                    }
+                    let (mut groups, empty) = super::stencil_groups(old, &old_infos, prior);
+                    for (_, keys) in &mut groups {
+                        for key in keys {
+                            *key = tag(key);
+                        }
+                    }
+                    let (parent, hidden) = super::stencil_groups(&scene, &infos, sprite);
+                    groups.extend(parent);
+                    masks.push((groups, empty || hidden));
+                    keys.insert(tag(&prior.draw_frame_info.native_draw_key), parts.len());
+                    vertices_left = vertices_left
+                        .checked_sub(part.positions.len())
+                        .context("motion feedback vertex limit")?;
+                    parts.push(part);
+                }
+                continue;
+            }
             ensure!(
-                !sprite.feedback_history,
-                "motion framebuffer feedback is unsupported"
-            );
-            ensure!(
-                matches!(sprite.blend_mode & 0xFF0F, 0..=5),
+                matches!(
+                    sprite.blend_mode & 0xFF0F,
+                    0..=5 | 0x102 | 0x103 | 0x105 | 0x108 | 0x10c
+                ),
                 "unsupported motion blend {}",
                 sprite.blend_mode
             );
@@ -278,8 +372,12 @@ impl MotionModel {
             for color in &mut part.colors {
                 color[3] *= opacity.clamp(0., 1.);
             }
+            vertices_left = vertices_left
+                .checked_sub(part.positions.len())
+                .context("motion vertex limit")?;
             parts.push(part);
         }
+        ensure!(parts.len()<=MAX_PARTS,"motion total part limit exceeded");
         let empty=masks.iter().any(|(_,zero)|*zero).then(||super::append_empty_stencil(&mut parts));
         let mut stacks=Vec::with_capacity(parts.len());
         for (i,(groups,zero)) in masks.into_iter().enumerate(){
@@ -604,8 +702,9 @@ fn texture_resources(psb: &PsbFile, plain: &[u8]) -> Result<(Vec<MotionTexture>,
             // Vec-to-Arc copy of a texture that can reach 64 MiB).
             let mut rgba: Arc<[u8]> = std::iter::repeat_n(0u8, width as usize * height as usize * 4).collect();
             let out = Arc::get_mut(&mut rgba).context("motion texture buffer is shared")?;
-            decode_pixels_into(raw, palette, width, height, icon.field_str("compress"), out)?;
-            if bgra && palette.is_none() {
+            let codec = icon.field_str("compress");
+            decode_pixels_into(raw, palette, width, height, codec, out)?;
+            if bgra && palette.is_none() && !encoded_texture(codec) {
                 for p in out.chunks_exact_mut(4) {
                     p.swap(0, 2);
                 }
@@ -630,6 +729,13 @@ fn texture_resources(psb: &PsbFile, plain: &[u8]) -> Result<(Vec<MotionTexture>,
         }
     }
     Ok((textures.into_values().collect(), consumed))
+}
+fn encoded_texture(codec: Option<&str>) -> bool {
+    codec.is_some_and(|c| {
+        ["png", "jpg", "jpeg", "webp", "bmp"]
+            .iter()
+            .any(|v| c.eq_ignore_ascii_case(v))
+    })
 }
 /// Bounded RL decoder; malformed runs cannot allocate beyond declared image size.
 pub fn decode_pixels(
@@ -677,11 +783,32 @@ pub fn decode_pixels_into(
         out
     };
     match compression {
+        Some(codec) if encoded_texture(Some(codec)) => {
+            ensure!(
+                palette.is_none()
+                    && crysirror_image::encoded_dimensions_hint(raw) == Some([width, height]),
+                "motion encoded texture dimensions"
+            );
+            let surface = crysirror_image::decode_standard(raw)?;
+            ensure!(
+                [surface.width, surface.height] == [width, height]
+                    && surface.rgba.len() == expected,
+                "motion decoded texture dimensions"
+            );
+            data.copy_from_slice(&surface.rgba);
+        }
+        Some(codec)
+            if ["zlib", "deflate", "lz4"]
+                .iter()
+                .any(|c| codec.eq_ignore_ascii_case(c)) =>
+        {
+            eluna::psb::expand_texture(codec, raw, data)?;
+        }
         None | Some("") => {
             ensure!(raw.len() == expected, "motion raw texture size mismatch");
             data.copy_from_slice(raw)
         }
-        Some("RL") => {
+        Some(codec) if codec.eq_ignore_ascii_case("RL") => {
             let mut cursor = 0;
             let mut at = 0;
             while cursor < raw.len() {

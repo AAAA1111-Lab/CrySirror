@@ -242,7 +242,7 @@ impl Resources {
 
 // A document cannot grant access to an absolute path, parent directory,
 // virtual protocol, archive member syntax or a Windows device.
-fn relative_name(name: &str) -> Option<String> {
+pub(super) fn relative_name(name: &str) -> Option<String> {
     let name = name.replace('\\', "/");
     let name = name.strip_prefix("./").unwrap_or(&name);
     if name.len() > 1024
@@ -263,29 +263,38 @@ impl Document {
     pub fn bind_linked_assets(&mut self, mut read: impl FnMut(&str, usize) -> Option<Vec<u8>>) {
         let mut left = 64usize << 20;
         let mut seen = BTreeMap::new();
-        for layer in &self.layers {
-            let Some(place) = &layer.placed else { continue };
-            let id = &place.id;
-            if self.embedded.objects.contains_key(id)
-                || self.embedded.resolved.contains_key(id)
-                || (0..3).all(|i| layer.channels.iter().any(|ch| ch.id == i && ch.length > 2))
-            {
-                continue;
+        let mut resolve = |name: &str| {
+            if let Some(data) = seen.get(name) {
+                return Option::clone(data);
             }
-            let Some(name) = self.embedded.links.get(id) else {
+            if left == 0 || seen.len() >= 128 {
+                return None;
+            }
+            let data = read(name, left)
+                .filter(|b| !b.is_empty() && b.len() <= left)
+                .map(|bytes| {
+                    left -= bytes.len();
+                    std::sync::Arc::<[u8]>::from(bytes)
+                });
+            seen.insert(name.to_owned(), data.clone());
+            data
+        };
+        for layer in &mut self.layers {
+            let Some(place) = &mut layer.placed else {
                 continue;
             };
-            if left == 0 || seen.len() >= 128 {
-                break;
+            if (0..3).all(|i| layer.channels.iter().any(|ch| ch.id == i && ch.length > 2)) {
+                continue;
             }
-            let data = seen.entry(name).or_insert_with(|| {
-                let bytes = read(name, left).filter(|b| !b.is_empty() && b.len() <= left)?;
-                left -= bytes.len();
-                Some(std::sync::Arc::<[u8]>::from(bytes))
-            });
-            if let Some(data) = data {
-                self.embedded.resolved.insert(id.clone(), data.clone());
+            let id = &place.id;
+            if !self.embedded.objects.contains_key(id)
+                && !self.embedded.resolved.contains_key(id)
+                && let Some(name) = self.embedded.links.get(id)
+                && let Some(bytes) = resolve(name)
+            {
+                self.embedded.resolved.insert(id.clone(), bytes);
             }
+            place.effects.bind_maps(&mut resolve);
         }
     }
 }

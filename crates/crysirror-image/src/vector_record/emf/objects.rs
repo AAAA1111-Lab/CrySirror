@@ -380,7 +380,7 @@ fn pen(r: &mut Input, depth: usize, layout: &MetafileLayout<'_>, dpi: u32) -> Re
     for v in &mut dash {
         *v *= unit;
     }
-    let alignment = if field(512) { r.count(2)? } else { 0 };
+    let alignment = if field(512) { r.count(4)? } else { 0 };
     let compound = if field(1024) {
         let n = r.count(64)?;
         values(r, n)?
@@ -411,6 +411,11 @@ fn pen(r: &mut Input, depth: usize, layout: &MetafileLayout<'_>, dpi: u32) -> Re
             end_cap,
             inset: alignment == 1,
             outset: alignment == 2,
+            side: match alignment {
+                3 => -1,
+                4 => 1,
+                _ => 0,
+            },
             compound,
             min_device_width: if width == 0. { 1. } else { 0. },
         },

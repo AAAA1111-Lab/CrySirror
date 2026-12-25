@@ -16,14 +16,15 @@ Known gaps include SWF playback on hosts without the Flash feature. The gameswf 
 stage-sized frame instead of rendering vectors at the layer size; scroll, scanline and zoom-fade subtree
 transitions on console packages lacking the current composite shader. Motion outlines approximate silhouettes with translated meshes.
 Cross-model particle joins approximate renamed children by emitter slot and drop
-particles without a compatible destination. Nested events follow authored clock windows and
-do not track dynamic parameter remapping. Script physics snapshots use optional
+particles without a compatible destination. Parameter-driven events sample the endpoints of each progress call. Feedback
+reprojects only the preceding pose, so older trails and unrelated layers are absent. Script physics snapshots use optional
 CrySirror fields that the original DLL does not supply.
-The layerExDraw plain EMF reader rejects unsupported records, including destination-dependent
-raster operations, partial DIB scans and transfers from external devices.
-Dual files play the EMF+ stream once. Re-export writes EMF+ Only.
+The layerExDraw EMF reader requires embedded source pixels for source-dependent
+blits. Compressed partial scans, transformed source DCs and external devices are unsupported.
+Pattern-dependent raster operations approximate hatch brushes by their foreground colour.
+Dual files play the EMF+ stream once. EMF+ export flattens ROP3 recordings.
 With `updateWhenDraw` enabled, drawing and clearing require the built-in `Layer.update`.
-Pens accept centre, inset and outset alignment. Left and right alignment remain unsupported.
+Directed pens choose sides in path coordinates. Closed contour winding uses the control polygon.
 Embedded images use their intrinsic resolution. Filter kernels, tone curves,
 eye correction, flattened gradient contours and font fallback can differ
 from GDI+. Driver glyph indices require the matching font face. Intersecting asymmetric pen bands
@@ -37,7 +38,8 @@ Scalable MPEG-4 layers are unavailable.
 WMV3 codecs. WMV3 motion search uses exact even-pixel matches. Subpixel estimation and system codec configuration remain unavailable. The original
 videoEncoder exposes video samples only and layerExAVI queues a single WAV buffer. Other limitations include
 late publication of live DSP ramps, unsupported ICC colour spaces, approximate warp
-presets and smart filter kernels, legacy Illustrator text and graphics state transforms,
+presets and smart filters, unsupported Liquify grid formats, missing displacement maps,
+legacy Illustrator text and graphics state transforms,
 PDF fonts without embedded glyphs,
 Squirrel foreign bytecode loading, full XPath and XML edits that would merge adjacent text nodes, additional OLE classes,
 Steam and DMM online services, OS-level secondary windows, system menu handles,
