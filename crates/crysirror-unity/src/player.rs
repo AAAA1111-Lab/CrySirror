@@ -820,12 +820,23 @@ mod tests {
     #[ignore = "requires original SAMABAKE_ROOT and isolated UNITY_QA_STATE; reports the first full IL2CPP startup error"]
     fn installed_samabake_il2cpp_bootstrap_through_three_updates() -> Result<()> {
         let root = PathBuf::from(std::env::var_os("SAMABAKE_ROOT").context("SAMABAKE_ROOT")?);
+        installed_il2cpp_bootstrap(root, "SamabakeScramble_Data")
+    }
+
+    #[test]
+    #[ignore = "requires original ROOM_GIRL_ROOT and isolated UNITY_QA_STATE"]
+    fn installed_room_girl_il2cpp_bootstrap_through_three_updates() -> Result<()> {
+        let root = PathBuf::from(std::env::var_os("ROOM_GIRL_ROOT").context("ROOM_GIRL_ROOT")?);
+        installed_il2cpp_bootstrap(root, "RoomGirl_Data")
+    }
+
+    fn installed_il2cpp_bootstrap(root: PathBuf, data: &str) -> Result<()> {
         let scratch = PathBuf::from(std::env::var_os("UNITY_QA_STATE").context("UNITY_QA_STATE")?);
         let mut vfs = crysirror_runtime::vfs::DiskVfs::new(&root, &scratch)?;
         let client = ClientId(1);
-        vfs.register(client, "unity", "samabake-bootstrap")?;
+        vfs.register(client, "unity", data)?;
         let config = Config {
-            data_dir: "SamabakeScramble_Data".to_owned(),
+            data_dir: data.to_owned(),
             backend: Backend::Il2cpp,
             canvas: None,
         };
