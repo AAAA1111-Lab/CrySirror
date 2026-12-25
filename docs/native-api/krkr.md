@@ -631,7 +631,7 @@ Native API names use the Rust registration receiver when the native class is sel
 
 | ID / API | Purpose | Status | Gap / condition | Source |
 | --- | --- | --- | --- | --- |
-| `class.copyRaster` | copyRaster | Handled | — | [image_api.rs:667](../../crates/crysirror-krkr/src/image_api.rs#L667) |
+| `class.copyRaster` | copyRaster | Handled | — | [image_api.rs:666](../../crates/crysirror-krkr/src/image_api.rs#L666) |
 
 ## Registered TJS native APIs / json_plugin / install
 
@@ -3217,7 +3217,7 @@ fn queue_chain(
 
 | Selector / caller branch | Pattern / condition | Implementation calls | State / restriction | Source |
 | --- | --- | --- | --- | --- |
-| `condition` | `e["kind"] == "flip"` | Local state/value operations | Handled | [723](../../crates/crysirror-krkr/src/image_api.rs#L723) |
+| `condition` | `e["kind"] == "flip"` | Local state/value operations | Handled | [753](../../crates/crysirror-krkr/src/image_api.rs#L753) |
 
 ### image_api.rs / save_format
 

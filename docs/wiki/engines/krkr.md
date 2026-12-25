@@ -30,7 +30,8 @@ Scalable MPEG-4 layers are unavailable.
 [Recording](../../../crates/crysirror-video/README.md#recording) uses built-in DIB, MJPEG and
 WMV3 codecs. WMV3 motion search uses exact even-pixel matches. Subpixel estimation and system codec configuration remain unavailable. The original
 videoEncoder exposes video samples only and layerExAVI queues a single WAV buffer. Other limitations include
-late publication of live DSP ramps, PSD smart objects, bevels, pattern effects, non-CUBE lookup tables and version 3 photo filters,
+late publication of live DSP ramps, PSD adjustments that require ICC profiles,
+external-only smart objects without cached pixels, smart filters and mesh warps without a saved rendering,
 Squirrel foreign bytecode loading, full XPath and XML edits that would merge adjacent text nodes, additional OLE classes,
 Steam and DMM online services, OS-level secondary windows, system menu handles,
 custom Win32 control classes and binary dialog resources. Modeless windows share the game canvas.

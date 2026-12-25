@@ -91,7 +91,7 @@ Default/arrow/hidden cursors and empty hints are supported; other cursor resourc
 nonempty tooltip UI, focusable layers and modal input require additional mappings.
 Identity adjustGamma is an actual no-op. ADR 0090 subsequently adds shared
 worker gamma, grayscale and flips for loaded/processed/uniform images, plus
-a full-clip layerExRaster facade. Composed Canvas/text readback, unsupported
+a clip-aware layerExRaster facade. Composed Canvas/text readback, unsupported
 blend/clip/partial-replace operations still fail visibly.
 
 ## Native persistence and deliberately incomplete surfaces

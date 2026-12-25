@@ -659,29 +659,59 @@ pub(crate) fn prepare_hit_image(
     Ok(false)
 }
 
-/// A real layerExRaster facade. Only full clip boxes and shared source resources
-/// are admitted; raw pointer buffers are never exposed to TJS or plugins.
+/// Preserve aliasing by selecting the single-input worker for self-copy.
 pub fn install_raster(rt: &mut Rt) {
-    if let Some(class) = rt.global_member("Layer").object_handle() {
-        if !matches!(rt.object_member(class, "copyRaster"), Variant::Closure(_)) {
-            rt.register_object_native(class,"copyRaster",|rt:&mut Rt,t,a:Vec<Variant>|{
-    if a.len()<5{return Err(TjsError::bad_param_count())}
-    let h=this_of(rt,t,"Layer.copyRaster")?;
-    let source=object_arg(&a[0]).map(|v|rt.bound_this(v).unwrap_or(v)).ok_or_else(||TjsError::runtime("copyRaster source must be a Layer"))?;
-    if h==source{return Err(unsupported("self copyRaster","native overlapping in-place row-copy profile"))}
-    let d=rt.host().layer(h)?;let s=rt.host().layer(source)?;
-    if !d.has_image||!s.has_image{return Err(TjsError::runtime("Not drawable layer type"))}
-    if [d.image_width,d.image_height]!=[s.image_width,s.image_height]{return Ok(Variant::Void)}
-    let input=ImageInput::Raster{destination:Box::new(input(rt,h)?),source:Box::new(input(rt,source)?)};
-    let amplitude=i32::try_from(a[1].to_integer()?).map_err(|_|TjsError::runtime("row-copy amplitude overflow"))?;
-    let lines=i32::try_from(a[2].to_integer()?).map_err(|_|TjsError::runtime("row-copy line count overflow"))?;
-    let cycle=i32::try_from(a[3].to_integer()?).map_err(|_|TjsError::runtime("row-copy cycle overflow"))?;
-    let time=a[4].to_integer()?;
-    queue(rt,h,input,json!({"kind":"sine_row_copy","spec":{"amplitude":amplitude,"lines":lines,"cycle":cycle,"time":time}}))
-   });
-        }
+    let Some(class) = rt.global_member("Layer").object_handle() else { return };
+    if !matches!(rt.object_member(class, "copyRaster"), Variant::Closure(_)) {
+        rt.register_object_native(class, "copyRaster", copy_raster);
     }
 }
+
+fn copy_raster(rt: &mut Rt, t: Option<ObjectHandle>, args: Vec<Variant>) -> Result<Variant> {
+    if args.len() < 5 {
+        return Err(TjsError::bad_param_count());
+    }
+    let h = this_of(rt, t, "Layer.copyRaster")?;
+    let source = object_arg(&args[0])
+        .map(|v| rt.bound_this(v).unwrap_or(v))
+        .ok_or_else(|| TjsError::runtime("copyRaster source must be a Layer"))?;
+    let d = rt.host().layer(h)?;
+    let s = rt.host().layer(source)?;
+    if !d.has_image || !s.has_image {
+        return Err(TjsError::runtime("Not drawable layer type"));
+    }
+    if [d.image_width, d.image_height] != [s.image_width, s.image_height] {
+        return Ok(Variant::Void);
+    }
+    let Some(clip) = clip_rect(d, [0, 0, d.image_width, d.image_height]) else {
+        return Ok(Variant::Void);
+    };
+    let param = |i: usize| {
+        i32::try_from(args[i].to_integer()?)
+            .map_err(|_| TjsError::runtime("copyRaster parameter overflow"))
+    };
+    let spec = crysirror_image::row_copy::SineRowCopy {
+        amplitude: param(1)?,
+        lines: param(2)?,
+        cycle: param(3)?,
+        time: args[4].to_integer()?,
+    };
+    if spec.lines == 0 || spec.cycle == 0 {
+        return Ok(Variant::Void);
+    }
+    let destination = input(rt, h)?;
+    let (kind, pixels) = if h == source {
+        ("sine_row_copy_in_place", destination)
+    } else {
+        let pair = ImageInput::Raster {
+            destination: Box::new(destination),
+            source: Box::new(input(rt, source)?),
+        };
+        ("sine_row_copy", pair)
+    };
+    queue(rt, h, pixels, json!({"kind":kind, "clip":clip, "spec":spec}))
+}
+
 pub(crate) fn input(rt: &Rt, h: ObjectHandle) -> Result<ImageInput> {
     let l = rt.host().layer(h)?;
     if let Some(input) = &l.image_source {

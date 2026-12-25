@@ -277,13 +277,20 @@ pub enum ImageEffect {
     SpriteAlpha {
         spec: crate::sprite_alpha::SpriteAlpha,
     },
-    /// Two-input whole-pixel row copy; preserves uncovered destination pixels.
     /// Midpoint-circle discs copied from the raster source (second input).
     DiscCopies {
         spec: crate::disc_copy::DiscCopies,
     },
+    /// Two-input whole-pixel row copy, preserving uncovered pixels.
     SineRowCopy {
         spec: crate::row_copy::SineRowCopy,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        clip: Option<[u32; 4]>,
+    },
+    /// One-input, left-to-right row copy with overlapping reads and writes.
+    SineRowCopyInPlace {
+        spec: crate::row_copy::SineRowCopy,
+        clip: [u32; 4],
     },
     /// Two-input clipped coverage multiplication with optional exterior clear.
     AlphaClipRect {
@@ -556,7 +563,7 @@ impl ImageEffect {
             Self::PiecewiseResample { spec } => spec.validate()?,
             Self::StripeReveal { spec } => spec.validate()?,
             Self::SpriteAlpha { spec } => spec.validate()?,
-            Self::SineRowCopy { .. } => (),
+            Self::SineRowCopy { .. } | Self::SineRowCopyInPlace { .. } => (),
             Self::DiscCopies { spec } => spec.validate()?,
             Self::AlphaClipRect { spec } => spec.validate()?,
             Self::ShrinkCopy { spec } => spec.validate()?,
@@ -735,6 +742,9 @@ impl ImageSurface {
         }
         if let ImageEffect::NearestCellSample { spec } = effect {
             return spec.apply(self, check);
+        }
+        if let ImageEffect::SineRowCopyInPlace { spec, clip } = effect {
+            return self.sine_copy_region(None, spec, *clip, check);
         }
         if let ImageEffect::CelConvert { spec } = effect {
             return spec.apply(self, check);

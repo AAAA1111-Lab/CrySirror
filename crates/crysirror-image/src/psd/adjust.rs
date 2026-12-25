@@ -3,6 +3,7 @@
 //! records are the 8BIM additional layer data used by libpsd (a2b1f666).
 use super::*;
 mod color;
+mod fill;
 mod lookup;
 pub(super) mod style;
 
@@ -11,6 +12,8 @@ pub(super) enum Adjustment {
     Invert,
     Lookup(std::sync::Arc<lookup::Cube>),
     Solid([u8; 3]),
+    Pattern(pattern::Pattern),
+    GradientFill(fill::Gradient),
     Selective(bool, [[i16; 4]; 9]),
     Gradient(Box<[[u8; 3]; 256]>),
     Monochrome([f32; 6], Option<[u8; 3]>),
@@ -31,6 +34,39 @@ impl Adjustment {
     pub(super) fn parse(key: &[u8; 4], body: &[u8]) -> Result<Option<Self>> {
         let mut c = Cursor::new(body, 0);
         Ok(Some(match key {
+            b"GdFl" => {
+                ensure!(c.u32()? == 16, "PSD gradient descriptor");
+                Self::GradientFill(fill::Gradient::read(&descriptor(&mut c)?)?)
+            }
+            b"CgEd" => {
+                if c.u32()? != 16 {
+                    return Ok(None);
+                }
+                let d = descriptor(&mut c)?;
+                let (Some(b), Some(k)) = (
+                    d.get("Brgh").and_then(Item::int),
+                    d.get("Cntr").and_then(Item::int),
+                ) else {
+                    return Ok(None);
+                };
+                if d.get("useLegacy").and_then(Item::boolean) == Some(true) {
+                    Self::Brightness(b.clamp(-100, 100) as i16, k.clamp(-100, 100) as i16)
+                } else {
+                    // Bounded midtone S-curve, retaining black and white.
+                    let gamma = 2f64.powf(-f64::from(b.clamp(-150, 150)) / 100.);
+                    let slope = 2f64.powf(f64::from(k.clamp(-100, 100)) / 100.);
+                    let lut = std::array::from_fn(|i| {
+                        let x = (i as f64 / 255.).powf(gamma);
+                        let y = x.powf(slope);
+                        (255. * y / (y + (1. - x).powf(slope))).round() as u8
+                    });
+                    Self::Levels(Box::new([lut; 3]))
+                }
+            }
+            b"PtFl" => {
+                ensure!(c.u32()? == 16, "PSD pattern descriptor");
+                Self::Pattern(pattern::Pattern::read(&descriptor(&mut c)?)?)
+            }
             b"phfl" => return lookup::photo(&mut c),
             b"clrL" => return lookup::lookup(&mut c),
             b"expA" => return color::exposure(&mut c),
@@ -172,6 +208,7 @@ impl Adjustment {
     }
     fn apply(&self, rgb: [u8; 3]) -> [u8; 3] {
         match self {
+            Self::Pattern(_) | Self::GradientFill(_) => unreachable!("spatial fill"),
             Self::Solid(rgb) => *rgb,
             Self::Lookup(cube) => cube.apply(rgb),
             Self::Monochrome(weights, tint) => color::monochrome(rgb, *weights, *tint),
@@ -267,6 +304,14 @@ impl Document {
     /// Crop the author's composite, or render a nested RGB layer stack when
     /// no preview was saved. Never apply an adjustment to the preview twice.
     pub fn composite_region(&self, [x, y, w, h]: [u32; 4]) -> Result<Option<Vec<u8>>> {
+        self.composite_with_budget([x, y, w, h], &mut { MAX_PIXELS })
+    }
+
+    pub(super) fn composite_with_budget(
+        &self,
+        [x, y, w, h]: [u32; 4],
+        budget: &mut u64,
+    ) -> Result<Option<Vec<u8>>> {
         ensure!(
             w > 0
                 && h > 0
@@ -298,8 +343,7 @@ impl Document {
                 children[l.parent.unwrap_or(root)].push(i)
             }
         }
-        let mut budget = MAX_PIXELS;
-        self.render_stack(&children, root, [x, y, w, h], &mut dst, &mut budget, 0)?;
+        self.render_stack(&children, root, [x, y, w, h], &mut dst, budget, 0)?;
         Ok(Some(dst))
     }
     fn render_stack(
@@ -366,14 +410,26 @@ impl Document {
                 None
             };
             let (rect, mut source) = match l.layer_type {
-                LayerType::Normal => self.layer_rgba(index, ImageMode::MaskedImage)?,
+                LayerType::Normal => self.layer_pixels(index, ImageMode::MaskedImage, budget)?,
                 LayerType::Folder | LayerType::Adjust | LayerType::Fill => {
                     let mut data = vec![];
                     if l.layer_type == LayerType::Fill {
-                        let Some(Adjustment::Solid([r, g, b])) = l.adjustment.as_ref() else {
-                            bail!("unsupported PSD fill")
-                        };
-                        data = [*r, *g, *b, 255].repeat(pixels as usize);
+                        match l.adjustment.as_ref() {
+                            Some(Adjustment::Solid([r, g, b])) => {
+                                data = [*r, *g, *b, 255].repeat(pixels as usize)
+                            }
+                            Some(Adjustment::GradientFill(g)) => data = g.paint(self, l, area),
+                            Some(Adjustment::Pattern(pattern)) => {
+                                let tile = pattern.resolve(self, &l.rect, budget)?;
+                                data.reserve_exact(pixels as usize * 4);
+                                for row in y..y + h {
+                                    for col in x..x + w {
+                                        data.extend(tile.sample(i64::from(col), i64::from(row)));
+                                    }
+                                }
+                            }
+                            _ => bail!("unsupported PSD fill"),
+                        }
                     } else if l.layer_type == LayerType::Folder {
                         data = if pass {
                             dst.to_vec()
@@ -395,16 +451,8 @@ impl Document {
                 _ => bail!("unsupported PSD fallback layer type"),
             };
             if l.layer_type == LayerType::Normal && l.styles.enabled() {
-                l.styles.paint(
-                    &rect,
-                    &mut source,
-                    area,
-                    dst,
-                    l,
-                    &base,
-                    self.global_angle,
-                    budget,
-                )?;
+                l.styles
+                    .paint(&rect, &mut source, area, dst, l, &base, self, budget)?;
                 opacity = u32::from(l.opacity);
             }
             if capture {

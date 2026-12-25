@@ -47,11 +47,12 @@ or opaque loaded, processed or uniform images. Flips also call Core RegionMap.fl
 for interaction provinces, preserving overlap order. Composed Canvas/text readback,
 unsupported native blend/clip operations and nonresumable callbacks fail visibly.
 
-layerExRaster.dll is now a real native facade for copyRaster. It preserves the
-reference full-image sine displacement/truncation/phase and uncovered destination
-pixels, through shared SineRowCopy. Inputs are shared image descriptors, never raw
-native buffers. Native size mismatch and zero lines/cycle are no-ops. Overlapping
-self-copy and partial clip profiles fail instead of claiming snapshot equivalence.
+`layerExRaster.dll` maps `copyRaster` to shared image workers. Both paths
+advance the sine phase from the destination clip top, truncate displacements
+toward zero and preserve uncovered pixels. Distinct layers use two immutable
+image inputs. For self-copy the worker owns one mutable output and reads it
+in increasing x order, allowing overlapping writes to feed later reads.
+Size mismatch and zero lines or cycle remain no-ops.
 No C++ plugin, alternate renderer or legacy composed screen is loaded. Other
 plugins can map only when shared capabilities and exact native semantics exist.
 

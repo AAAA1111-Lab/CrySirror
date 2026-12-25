@@ -49,7 +49,7 @@ const FACADES: &[Facade] = &[
     // names the same semantic adapter onto the engine MenuSpec service.
     facade!("menu.dll", "UI.MenuSpec"),
     facade!("kagparser.dll", "native KAG scenario VM", |rt, _| { crate::kag::install(rt); Ok(()) }),
-    facade!("layerexraster.dll", "shared ImageEffect sine row copy (full clip/source-resource profile)", |rt, _| { crate::image_api::install_raster(rt); Ok(()) }),
+    facade!("layerexraster.dll", "shared clipped sine row copy with forward overlap", |rt, _| { crate::image_api::install_raster(rt); Ok(()) }),
     facade!("clipboardex.dll", "Clipboard formats with per-client TJS and layer snapshots", |rt,_|crate::clipboard::extend(rt)),
     facade!("clipboardexfixastext.dll", "Clipboard.asText over Unicode presenter text"),
     #[cfg(all(feature="flash",not(any(target_arch="wasm32",target_os="vita",target_os="horizon"))))]

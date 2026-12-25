@@ -724,12 +724,10 @@ fn process_input(
                     .ok_or_else(|| anyhow::anyhow!("disc copy source absent"))?,
                 &|| cancel.check(),
             )?
-        } else if let ImageEffect::SineRowCopy { spec } = &effect {
-            image.sine_copy_from(
-                other
-                    .as_ref()
-                    .ok_or_else(|| anyhow::anyhow!("row-copy source absent"))?,
-                spec,
+        } else if let ImageEffect::SineRowCopy { spec, clip } = &effect {
+            let src = other.as_ref().ok_or_else(|| anyhow::anyhow!("row-copy source absent"))?;
+            image.sine_copy_region(
+                Some(src), spec, clip.unwrap_or([0, 0, image.width, image.height]),
                 &|| cancel.check(),
             )?
         } else if let ImageEffect::Transition { spec } = &effect {

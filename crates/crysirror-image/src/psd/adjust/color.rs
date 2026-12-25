@@ -145,8 +145,11 @@ pub(super) fn correct(rgb: [u8; 3], absolute: bool, plates: &[[i16; 4]; 9]) -> [
         }
     };
     for i in 0..6 {
-        let distance = (hue - i * 60).abs();
-        let opacity = (45 - distance).clamp(0, 30) * 255 / 30;
+        let arc = (hue - i * 60).abs();
+        // Neutral pixels have no hue. Weight chromatic plates by the
+        // available chroma, with red straddling the 360-degree seam.
+        let distance = arc.min(360 - arc);
+        let opacity = (45 - distance).clamp(0, 30) * range / 30;
         if opacity > 0 {
             apply(i as usize, opacity);
         }

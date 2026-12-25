@@ -9032,15 +9032,21 @@
         },
         {
           "default": null,
-          "doc": "Two-input whole-pixel row copy; preserves uncovered destination pixels. Midpoint-circle discs copied from the raster source (second input).",
+          "doc": "Midpoint-circle discs copied from the raster source (second input).",
           "name": "disc_copies",
           "rust_type": "spec: crate::disc_copy::DiscCopies"
         },
         {
           "default": null,
-          "doc": "",
+          "doc": "Two-input whole-pixel row copy, preserving uncovered pixels.",
           "name": "sine_row_copy",
-          "rust_type": "spec: crate::row_copy::SineRowCopy"
+          "rust_type": "spec: crate::row_copy::SineRowCopy, clip: Option<[u32; 4]>"
+        },
+        {
+          "default": null,
+          "doc": "One-input, left-to-right row copy with overlapping reads and writes.",
+          "name": "sine_row_copy_in_place",
+          "rust_type": "spec: crate::row_copy::SineRowCopy, clip: [u32; 4]"
         },
         {
           "default": null,
@@ -16561,7 +16567,7 @@
       "used_by": "Bitmap.transitionAsync options"
     },
     {
-      "doc": "Whole-image copy profile. Unlike sampling distortion, uncovered destination pixels retain their old values. Displacement truncates toward zero; the phase advances per row from -omega*time/cycle*(image_height/2), with integer height/2.",
+      "doc": "Sine row displacement. Unlike sampling distortion, uncovered destination pixels retain their old values. Displacement truncates toward zero; the phase advances per row from -omega*time/cycle*(image_height/2), with integer height/2.",
       "fields": [
         {
           "default": null,
@@ -31996,7 +32002,7 @@
       "used_by": "UiEvent.widget client/local identity"
     }
   ],
-  "fingerprint": "f72dde72def7abe7",
+  "fingerprint": "484a3e0d804bb8f4",
   "generated_by": "crysirror-engine api_doc (tests/api_docs.rs)",
   "globals": [
     {

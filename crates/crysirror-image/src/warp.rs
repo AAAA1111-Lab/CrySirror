@@ -81,17 +81,26 @@ pub fn inverse_quad_transform(quad: [[f32; 2]; 4]) -> Result<[f64; 9]> {
 }
 impl ImageSurface {
     pub fn perspective(&self, quad: [[f32; 2]; 4], check: &dyn Fn() -> Result<()>) -> Result<Self> {
+        self.perspective_into(quad, [self.width, self.height], check)
+    }
+
+    pub(crate) fn perspective_into(
+        &self,
+        quad: [[f32; 2]; 4],
+        [width, height]: [u32; 2],
+        check: &dyn Fn() -> Result<()>,
+    ) -> Result<Self> {
         self.validate()?;
         validate_quad(&quad)?;
         ensure!(
-            u64::from(self.width) * u64::from(self.height) <= crate::effects::MAX_EFFECT_PIXELS,
+            u64::from(width) * u64::from(height) <= crate::effects::MAX_EFFECT_PIXELS,
             "perspective pixel budget"
         );
         let m = inverse_quad_transform(quad)?;
-        let mut out = Self::filled(self.width, self.height, [0; 4])?;
-        for y in 0..self.height {
+        let mut out = Self::filled(width, height, [0; 4])?;
+        for y in 0..height {
             check()?;
-            for x in 0..self.width {
+            for x in 0..width {
                 let px = f64::from(x) + 0.5;
                 let py = f64::from(y) + 0.5;
                 let d = m[6] * px + m[7] * py + m[8];
@@ -123,7 +132,7 @@ impl ImageSurface {
                         sum[3] += f64::from(p[3]) * wx * wy;
                     }
                 }
-                let at = ((y * self.width + x) * 4) as usize;
+                let at = ((y * width + x) * 4) as usize;
                 out.rgba[at + 3] = sum[3].round().clamp(0., 255.) as u8;
                 for c in 0..3 {
                     out.rgba[at + c] = if sum[3] > 0. {

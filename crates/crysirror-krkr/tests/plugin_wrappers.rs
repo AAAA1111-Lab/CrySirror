@@ -677,6 +677,29 @@ fn plugin_loading_prefers_builtins_and_preserves_the_prumai_fallback() {
 }
 
 #[test]
+fn raster_self_copy_reads_forward_within_clip() {
+    run(
+        &[("startup.tjs", br#"
+            Plugins.link("layerExRaster.dll");
+            var w = new Window(), root = new Layer(w,null), a = new Layer(w,root);
+            a.setImageSize(7,4);
+            for (var x=0; x<7; x++) a.fillRect(x,0,1,4,0xff000000+x);
+            a.setClip(1,1,5,3);
+            a.copyRaster(a,2,4,1,0);
+            var right=[0,1,2,1,2,1,6], left=[0,3,4,5,4,5,6];
+            for (var i=0; i<7; i++) {
+                if ((a.getMainPixel(i,1)&255)!=right[i]) throw "right overlap";
+                if ((a.getMainPixel(i,3)&255)!=left[i]) throw "left overlap";
+                if ((a.getMainPixel(i,2)&255)!=i) throw "zero shift";
+            }
+            Debug.message("forward copy passed");
+        "#.to_vec())],
+        json!({}),
+        "forward copy passed",
+    );
+}
+
+#[test]
 fn layer_ex_btoa_and_shrink_copy_members() {
     run(
         &[(
